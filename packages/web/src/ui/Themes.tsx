@@ -5,6 +5,7 @@
  * prefers-color-scheme. Hovering (or focusing) a theme in a picker shows it on the whole app until the
  * pointer leaves the list; clicking keeps it.
  */
+import './Themes.css';
 import { effect, signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { DEFAULT_DARK, DEFAULT_LIGHT, THEMES, themeById, tokens, type Theme } from '../themes.ts';
@@ -49,7 +50,7 @@ export function applyTheme(t: Theme, keep: boolean) {
   if (keep)
     try {
       // Store only the theme's own tokens so transient inline vars (--sidebar-w, --details-w, --app-h) never leak across reloads.
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ scheme: t.scheme, vars }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ id: t.id, scheme: t.scheme, vars }));
     } catch {}
 }
 
@@ -156,8 +157,8 @@ export function ThemeList({ onChosen, compact }: { onChosen?: () => void; compac
 }
 
 /** The title bar's theme button: a dropdown on a desktop, a sheet on a phone. */
-export function ThemeButton({ class: cls }: { class?: string }) {
-  const [open, setOpen] = useState(false);
+export function ThemeButton({ class: cls, initialOpen = false }: { class?: string; initialOpen?: boolean }) {
+  const [open, setOpen] = useState(initialOpen);
   const box = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   useOverlay(

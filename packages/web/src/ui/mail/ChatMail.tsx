@@ -3,6 +3,7 @@
  * this is the rest, from its body: the quoted text, the mail as it was sent (its HTML, framed), and its files. In
  * Mail's chunk, with the renderers the reader used.
  */
+import '../ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { bareSubject } from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
@@ -12,7 +13,7 @@ import { canWrite, destination, move, moveKind, star } from '../../mail/ops.ts';
 import { api, db, mailRev, toast } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
 import { bodies, bodyState, details, loadBody, retryBody } from '../../mail/api.ts';
-import type { MenuEntry } from '../ContextMenu.tsx';
+import type { MenuEntry } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
 import { ImageBanner } from './ImageBanner.tsx';
 import { Loading } from '../Loader.tsx';

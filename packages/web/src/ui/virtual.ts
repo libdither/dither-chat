@@ -391,6 +391,9 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
   } = opts;
 
   const active = keys.length > threshold;
+  const wasActive = useRef(active);
+  const justActivated = active && !wasActive.current;
+  wasActive.current = active;
   const ownCache = useRef<VirtualCache | null>(null);
   if (!ownCache.current && !opts.cache) ownCache.current = new VirtualCache();
   const cache = opts.cache ?? ownCache.current!;
@@ -404,6 +407,42 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
     leadingOffset: 0,
     trailingOffset: 0,
   });
+
+  // When transitioning `active: false -> true` (e.g. a timeline growing past threshold while scrolled up),
+  // synchronously seed scroll position and already-laid-out item heights before building offsets/range so visible
+  // items never unmount and drop scroll anchors.
+  if (justActivated) {
+    const scroller = scrollerRef.current;
+    if (scroller) {
+      scrollState.current.scrollTop = scroller.scrollTop;
+      if (scroller.clientHeight > 0) scrollState.current.viewportSize = scroller.clientHeight;
+      const first = scroller.firstElementChild;
+      const container =
+        reverse && first instanceof HTMLElement && !first.id.startsWith('m-') && !first.dataset.rowKey && !first.dataset.row
+          ? first
+          : scroller;
+      if (container && scroller.clientHeight > 0) {
+        const keySet = new Set(keys);
+        const kids = container.children;
+        for (let i = 0; i < kids.length; i++) {
+          const el = kids[i];
+          if (!(el instanceof HTMLElement)) continue;
+          const rawId = el.id.startsWith('m-') ? el.id.slice(2) : '';
+          const k =
+            (rawId && (keySet.has(rawId) ? rawId : keySet.has(`m:${rawId}`) ? `m:${rawId}` : undefined)) ??
+            el.dataset.rowKey ??
+            el.dataset.row;
+          if (k && keySet.has(k) && cache.get(k) === undefined) {
+            const next = kids[i + 1];
+            const rect = el.getBoundingClientRect();
+            const nextRect = next instanceof HTMLElement ? next.getBoundingClientRect() : null;
+            const h = nextRect && nextRect.top > rect.top ? nextRect.top - rect.top : rect.height || el.offsetHeight;
+            if (h > 0) cache.set(k, Math.round(h));
+          }
+        }
+      }
+    }
+  }
 
   const metrics = useMemo(
     () => (active ? buildOffsets(keys, estimateHeight, cache) : { offsets: new Float64Array(1), totalHeight: 0 }),
@@ -542,7 +581,52 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
     };
   }, [active, scrollerRef]);
 
-  // Measure mounted items between topSpacer and botSpacer in useLayoutEffect + ResizeObserver (never in render).
+  // Measure mounted items between topSpacer and botSpacer in useLayoutEffect + a single persistent ResizeObserver
+  // that incrementally diffs observed nodes and checks borderBoxSize before scheduling layout reads.
+  const observedRef = useRef<Set<HTMLElement>>(new Set());
+  const borderHeightsRef = useRef<WeakMap<Element, number>>(new WeakMap());
+  const itemRoRef = useRef<ResizeObserver | null>(null);
+  const measureFnRef = useRef<() => void>(() => {});
+  const measureRafRef = useRef(0);
+
+  useLayoutEffect(() => {
+    if (!active) return;
+    const scheduleMeasure = () => {
+      if (measureRafRef.current) return;
+      measureRafRef.current = requestAnimationFrame(() => {
+        measureRafRef.current = 0;
+        measureFnRef.current();
+      });
+    };
+    const ro =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver((entries) => {
+            let changed = false;
+            const heights = borderHeightsRef.current;
+            for (let i = 0; i < entries.length; i++) {
+              const e = entries[i];
+              const h = Math.round(e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height);
+              if (h > 0 && heights.get(e.target) !== h) {
+                heights.set(e.target, h);
+                changed = true;
+              }
+            }
+            if (changed) scheduleMeasure();
+          })
+        : null;
+    itemRoRef.current = ro;
+    const observed = observedRef.current;
+    return () => {
+      if (measureRafRef.current) {
+        cancelAnimationFrame(measureRafRef.current);
+        measureRafRef.current = 0;
+      }
+      ro?.disconnect();
+      itemRoRef.current = null;
+      observed.clear();
+    };
+  }, [active, scrollerRef]);
+
   useLayoutEffect(() => {
     if (!active) return;
     const scroller = scrollerRef.current;
@@ -568,11 +652,10 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       return out;
     };
 
-    let measureRaf = 0;
     const scheduleMeasure = () => {
-      if (measureRaf) return;
-      measureRaf = requestAnimationFrame(() => {
-        measureRaf = 0;
+      if (measureRafRef.current) return;
+      measureRafRef.current = requestAnimationFrame(() => {
+        measureRafRef.current = 0;
         measure();
       });
     };
@@ -586,6 +669,7 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       let changed = false;
       let aboveDelta = 0;
       let belowDelta = 0;
+      const heights = borderHeightsRef.current;
       for (let j = 0; j < entries.length; j++) {
         const { el, idx, key } = entries[j];
         const rect = el.getBoundingClientRect();
@@ -593,6 +677,7 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
         const nextRect = j + 1 < entries.length ? entries[j + 1].el.getBoundingClientRect() : null;
         const rawH = nextRect && nextRect.top > rect.top ? nextRect.top - rect.top : rect.height;
         if (!Number.isFinite(rawH) || rawH <= 0) continue;
+        heights.set(el, Math.round(rect.height));
         const h = Math.max(1, Math.round(rawH));
         const prevH = cur.metrics.offsets[idx + 1] - cur.metrics.offsets[idx];
         if (cur.cache.set(key, h)) {
@@ -611,27 +696,36 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
         scroller.scrollTop -= belowDelta;
         scrollState.current.scrollTop = scroller.scrollTop;
       }
-      if (!measureRaf) {
-        measureRaf = requestAnimationFrame(() => {
-          measureRaf = 0;
+      if (!measureRafRef.current) {
+        measureRafRef.current = requestAnimationFrame(() => {
+          measureRafRef.current = 0;
           setMeasureTick((n) => n + 1);
         });
       }
     };
+    measureFnRef.current = measure;
 
     const scrolledAway = latest.current.reverse ? scroller.scrollTop < -1 : scroller.scrollTop > 0;
     if (scrolledAway) measure();
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleMeasure) : null;
+    const ro = itemRoRef.current;
     if (ro) {
-      for (const { el } of collectEls()) ro.observe(el);
+      const nextEls = new Set<HTMLElement>();
+      for (const { el } of collectEls()) {
+        nextEls.add(el);
+        if (!observedRef.current.has(el)) {
+          ro.observe(el);
+          observedRef.current.add(el);
+        }
+      }
+      for (const prev of observedRef.current) {
+        if (!nextEls.has(prev)) {
+          ro.unobserve(prev);
+          observedRef.current.delete(prev);
+        }
+      }
     } else if (!scrolledAway) {
       scheduleMeasure();
     }
-
-    return () => {
-      if (measureRaf) cancelAnimationFrame(measureRaf);
-      ro?.disconnect();
-    };
   }, [active, scrollerRef, effectiveRange.start, effectiveRange.end]);
 
   const scrollToIndex = useCallback(

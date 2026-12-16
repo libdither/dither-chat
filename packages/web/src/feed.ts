@@ -6,11 +6,9 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 
-/**
- * A feed, or the posts the hub logged (variant 'posts', docs/feed.md "Threads"): neither is a chat. Out of the inbox's
- * rows, every unread total and a profile's In common.
- */
-export const isQuietConv = (c: Pick<P.ConversationView, 'variant'> | null | undefined) => c?.variant === 'feed' || c?.variant === 'posts';
+import { isPostKey, isQuietConv } from './feedKeys.ts';
+
+export { isPostKey, isQuietConv };
 
 /** One card: what was done, by whom (newest first, each once), to which post, and when the newest was. */
 interface FeedCard {
@@ -309,7 +307,6 @@ export function shortCount(n: number): string {
  */
 export const postKey = (network: P.Network, post: string) => `pst_${network}_${post}`;
 export const postMessageKey = (messageId: string) => `pst_m_${messageId}`;
-export const isPostKey = (key: string | null | undefined) => !!key?.startsWith('pst_');
 
 /** What a post key names: a network's post, or a logged post's message. */
 export function parsePostKey(key: string): { network: P.Network; post: string } | { message: string } | null {

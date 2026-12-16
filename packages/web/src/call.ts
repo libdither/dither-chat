@@ -8,6 +8,7 @@
  */
 
 import { api } from './api.ts';
+import { activeCall } from './callState.ts';
 import { answerable } from './ringing.ts';
 import { onceListed } from './versions.ts';
 import { pauseNowPlaying } from './nowplaying.ts';
@@ -133,7 +134,8 @@ function heard(ids: Set<string>) {
 /** How long a sound or an emoji someone sent stays on the call's bar. */
 const EFFECT_MS = 6000;
 
-export const activeCall = signal<ActiveCall | null>(null);
+// `activeCall` lives in callState.ts so startup never pulls call.ts in.
+export { activeCall };
 
 /** What a mode needs to provide. */
 export interface Transport {

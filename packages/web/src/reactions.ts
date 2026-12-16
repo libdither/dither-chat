@@ -2,7 +2,10 @@
  * Reacting, as the client sees it. The picker, the pills and the long-press sheet all go
  * through here, so a reaction shows at once and is taken back with a toast if the network refuses.
  */
-import { computed, signal, type ReadonlySignal } from '@preact/signals';
+import { computed, type ReadonlySignal } from '@preact/signals';
+import { pickerFor, reactorsFor } from './reactionState.ts';
+
+export { pickerFor, reactorsFor };
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey, NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
 import { fullTime, stamp } from './format.ts';
@@ -13,10 +16,6 @@ export interface Picked {
   key: string;
   emoji?: P.CustomEmojiView;
 }
-
-/** The floating UI: one of each, mounted once, so a timeline's scroll box can never clip it. */
-export const pickerFor = signal<{ message: P.MessageView; anchor: DOMRect | null } | null>(null);
-export const reactorsFor = signal<{ message: P.MessageView; key: string; style: P.ReactionStyle; anchor: DOMRect } | null>(null);
 
 const FALLBACK_QUICK = ['👍', '❤️', '😂', '🎉', '😮', '🙏', '🔥', '👀', '🤔', '💯'];
 
@@ -67,6 +66,8 @@ export function reactionContext(conversationId: string): Promise<P.ReactionConte
   const value = api<P.ReactionContextView>(`/api/conversations/${conversationId}/reaction-context${account ? `?account=${account.id}` : ''}`).catch((): P.ReactionContextView => ({ accountId: account?.id ?? null, canReact: true, custom: [] }));
   // What was known goes on meaning the same until the answer comes.
   const entry: { at: number; value: Promise<P.ReactionContextView>; known?: P.ReactionContextView } = { at: Date.now(), value, known: hit?.known };
+  if (contexts.has(cacheKey)) contexts.delete(cacheKey);
+  else if (contexts.size >= 500) contexts.delete(contexts.keys().next().value!);
   contexts.set(cacheKey, entry);
   const drawn = scopeOf(hit?.known);
   value.then((v) => {

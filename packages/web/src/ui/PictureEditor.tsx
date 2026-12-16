@@ -4,6 +4,7 @@
  * earlier one opens the editor, which crops it to the shape the network draws, shows it at the sizes the app uses,
  * and sends nothing until Save. Saved pictures can be put back from the toast. A chunk of its own (PictureEditorLazy.tsx).
  */
+import './ContextMenu.css';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, SELF_LIMITS } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
@@ -13,7 +14,7 @@ import { api, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { centred, clamp, cover, cropRect, MAX_ZOOM, zoomAbout as zoomAt, type Place } from '../picturecrop.ts';
 import { phone } from '../phone.ts';
-import { groups, openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { groups, openMenu, type MenuEntry } from './menuState.tsx';
 import { Modal } from './bits.tsx';
 import { Icon } from './icons.tsx';
 

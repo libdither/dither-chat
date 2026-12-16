@@ -1,3 +1,4 @@
+import './ChatTimeline.css';
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';

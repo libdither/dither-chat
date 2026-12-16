@@ -4,13 +4,15 @@
  * container query, Timeline.tsx's room-pane). The room itself (CallRoom.tsx) is a chunk of its own, loaded the first
  * time, with a Try again when it could not load.
  */
+import './ChatTimeline.css';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { activeCall, roomRequests, type ActiveCall } from '../call.ts';
+import { activeCall, type ActiveCall } from '../callState.ts';
 import { metaRev } from '../state.ts';
 import { lazyChunk } from './lazy.ts';
 
 const roomChunk = lazyChunk(() => import('./CallRoom.tsx'));
+const callModChunk = lazyChunk(() => import('../call.ts'));
 
 /** Conversations switched to their chat while their room is on (narrow panes; this tab, this call only). */
 const toChat = signal<ReadonlySet<string>>(new Set());
@@ -47,9 +49,10 @@ export function roomSide(c: P.ConversationView): 'room' | 'chat' {
 export function RoomSwitch({ c }: { c: P.ConversationView }) {
   metaRev.value; // the account's abilities, which say who you may invite, change without `call` changing
   const call = roomCall(c);
+  const callMod = callModChunk.use(!!call).mod;
   if (!call || !roomHasChat(c)) return null;
   const room = roomSide(c) === 'room';
-  const asks = roomRequests(call).length;
+  const asks = callMod ? callMod.roomRequests(call).length : 0;
   return (
     <div class="room-switch" role="group" aria-label="Show">
       <button aria-pressed={room} class={room ? 'on' : ''} onClick={() => setRoomShown(c.id, true)} data-track="room switch room">

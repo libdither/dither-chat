@@ -15,7 +15,7 @@ import { bytes as bytesText } from '../../format.ts';
 import { bodies, details } from '../../mail/api.ts';
 import { api, go, toast } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
-import { groups, openMenu } from '../ContextMenu.tsx';
+import { groups, openMenu } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;

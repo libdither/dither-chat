@@ -22,8 +22,21 @@ export const SPAM_TITLE = 'Filed as spam';
 /** Where requests for someone else to answer go (a room's moderators): after the rest, to see only. */
 export const OTHERS_TITLE = 'For the moderators of groups you’re in';
 
-/** Requests that wait on you: not what someone else answers. */
-export const waitingOnYou = (rs: readonly P.RequestView[]) => rs.filter((r) => !r.forOthers);
+import {
+  requestLine,
+  requestsChatSummary,
+  resolutionLabel,
+  waitingOnYou,
+  type RequestHistorySummary,
+} from './requestsSummary.ts';
+
+export {
+  requestLine,
+  requestsChatSummary,
+  resolutionLabel,
+  waitingOnYou,
+  type RequestHistorySummary,
+};
 
 /**
  * One group per kind that has any, newest first in each; what the network filed as spam in a group of its own, then
@@ -38,24 +51,6 @@ export function groupRequests(rs: readonly P.RequestView[]): { kind: Kind; title
   if (spam.length) groups.push({ kind: spam[0]!.kind, title: SPAM_TITLE, requests: spam });
   if (others.length) groups.push({ kind: others[0]!.kind, title: OTHERS_TITLE, requests: others, forOthers: true });
   return groups;
-}
-
-/** What it asks, after their name: "wants to be friends", "invited you to Nix Hackathon 2026". */
-export function requestLine(r: Pick<P.RequestView, 'kind' | 'network' | 'target' | 'forOthers'>): string {
-  const place = r.target?.name ?? null;
-  const noun = r.target?.kind === 'space' ? NETWORK_META[r.network].spaceNoun : 'group';
-  switch (r.kind) {
-    case 'friend':
-      return 'wants to be friends';
-    case 'follow':
-      return 'wants to follow you';
-    case 'invite':
-      return place ? `invited you to ${place}` : `invited you to a ${noun}`;
-    case 'message':
-      return 'sent you a message request';
-    case 'join':
-      return place ? `asks to join ${place}` : `asks to join ${r.forOthers ? 'a' : 'your'} ${noun}`;
-  }
 }
 
 /** Which of your accounts it came to (or sits on, for a group join request): "to your Discord account main". */
@@ -85,21 +80,6 @@ export function targetMembers(r: Pick<P.RequestView, 'target'>): string | null {
 
 export const ANSWER_LABEL: Record<P.RequestAnswer, string> = { accept: 'Accept', decline: 'Decline', block: 'Block' };
 
-/** Plain words for how a closed request ended. */
-const RESOLUTION_LABEL: Record<P.RequestResolution, string> = {
-  accepted: 'Accepted',
-  declined: 'Declined',
-  blocked: 'Blocked',
-  gone: 'Closed elsewhere',
-};
-
-/** Status word for a closed request: moderator-only ones that disappeared just say "Closed". */
-export function resolutionLabel(r: Pick<P.RequestView, 'resolution' | 'forOthers'>): string {
-  if (!r.resolution) return '';
-  if (r.resolution === 'gone' && r.forOthers) return 'Closed';
-  return RESOLUTION_LABEL[r.resolution];
-}
-
 /** Past-tense one-line summary for collapsed history rows. */
 export function requestPastLine(r: Pick<P.RequestView, 'kind' | 'network' | 'target' | 'forOthers'>): string {
   const place = r.target?.name ?? null;
@@ -121,72 +101,6 @@ export function requestPastLine(r: Pick<P.RequestView, 'kind' | 'network' | 'tar
 /** Whether a request collapses into a single muted line in the feed by default (click to expand in place). */
 export const isCollapsedRequest = (r: Pick<P.RequestView, 'resolution' | 'forOthers' | 'spam'>): boolean =>
   !!r.resolution || !!r.forOthers || !!r.spam;
-
-/** Summary backing the ranked Requests inbox row (matching approval chats like Alerts / Accounts). */
-export interface RequestsChatSummary {
-  /** Actionable non-spam requests waiting on you. */
-  waiting: number;
-  /** Open spam-flagged requests waiting on you (quiet: never counted on the badge). */
-  spam: number;
-  /** Total stored requests (open + closed). */
-  total: number;
-  /** Latest activity timestamp across open and closed requests (for inbox ranking & row time). */
-  lastAt: number;
-  /** Timestamp of the newest waiting non-spam request, if any (for `owedSince`). */
-  lastWaitingAt: number | null;
-  /** Preview line under "Requests" in the inbox row. */
-  preview: string;
-  /** Requester names for inbox search matching. */
-  names: string[];
-}
-
-export interface RequestHistorySummary {
-  lastAt: number | null;
-  total: number;
-  latest: P.RequestView | null;
-}
-
-/**
- * Build the ranked Requests inbox row summary from live open requests and the hub's history summary.
- * Returns null only when there are no open requests and no stored request history.
- */
-export function requestsChatSummary(
-  open: readonly P.RequestView[],
-  history: RequestHistorySummary | null,
-  nameOf: (identityId: string | null) => string,
-): RequestsChatSummary | null {
-  const mine = waitingOnYou(open);
-  const plain = mine.filter((r) => !r.spam).sort((a, b) => b.ts - a.ts);
-  const spam = mine.length - plain.length;
-  const openNewest = open.reduce((max, r) => Math.max(max, r.ts), 0);
-  const total = Math.max(open.length, history?.total ?? 0);
-  const lastAt = Math.max(openNewest, history?.lastAt ?? 0);
-  if (!total && !open.length) return null;
-  const names = plain.length ? [...new Set(plain.map((r) => nameOf(r.from)))].slice(0, 4) : [];
-  let preview: string;
-  if (plain.length) {
-    preview = `${names.join(', ')}${plain.length > names.length ? '…' : ''}${spam ? ` · ${spam} filed as spam` : ''}`;
-  } else if (spam > 0) {
-    preview = `${spam} filed as spam`;
-  } else if (history?.latest) {
-    const latest = history.latest;
-    const who = nameOf(latest.from);
-    if (latest.resolution) preview = `${resolutionLabel(latest)} · ${who}`;
-    else if (latest.forOthers) preview = `${who} ${requestLine(latest)}`;
-    else preview = 'All caught up';
-  } else {
-    preview = 'All caught up';
-  }
-  return {
-    waiting: plain.length,
-    spam,
-    total,
-    lastAt: lastAt || Date.now(),
-    lastWaitingAt: plain.length ? plain[0]!.ts : null,
-    preview,
-    names,
-  };
-}
 
 /**
  * Merge live open requests, paginated history pages, and locally answered optimistic resolutions
@@ -279,10 +193,6 @@ export function approverNoticeText(
 }
 
 /** The open message request a conversation waits on, if any. */
-export function heldRequest(rs: readonly P.RequestView[], conversationId: string): P.RequestView | undefined {
-  return rs.find((r) => r.kind === 'message' && r.target?.kind === 'conversation' && r.target.id === conversationId);
-}
-
 // ------------------------------------------------------------------ profile buttons
 
 /** How a network lets you reach a stranger, where it has a way. */

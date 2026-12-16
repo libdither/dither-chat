@@ -11,7 +11,7 @@
  */
 import { signal } from '@preact/signals';
 import { noteOpen } from './activity.ts';
-import { activeCall, answerNotification } from './call.ts';
+import { activeCall } from './callState.ts';
 import { isPlayingMedia } from './nowplaying.ts';
 import { layerCount } from './phone.ts';
 import { hasRingingCall } from './ringing.ts';
@@ -425,7 +425,7 @@ export function registerServiceWorker() {
     if (e.data?.t === 'open') {
       noteOpen(e.data.hash);
       go(parseHash(e.data.hash), false);
-      if (e.data.call) void answerNotification(e.data);
+      if (e.data.call) void import('./call.ts').then((m) => m.answerNotification(e.data));
     }
   });
   // Each time the hub's data is in, the worker hears which accounts there are: pictures kept for one that left go.

@@ -3,6 +3,7 @@
  * links), what you share (servers with their nickname and roles there, group chats, friends), what they said lately,
  * and how you stand with them (accounts, notifications, your note). The actions from their menu sit in the hero.
  */
+import './Pairs.css';
 import type * as P from '@dither-chat/protocol';
 import { MATCH_STRONG, RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
 import { connections, connectionTags, withChanges } from '../connections.ts';
@@ -23,7 +24,7 @@ import { hasMyCode } from '../qrApps.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
-import { copy, groups, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { copy, groups, useMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { nicknameEntries, NicknameInput, ownName } from './Nickname.tsx';
 import { ActivityCard } from './ActivityCard.tsx';

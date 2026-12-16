@@ -5,7 +5,7 @@
 import type * as P from '@dither-chat/protocol';
 import { PIN_DURATIONS, durationLabel } from '@dither-chat/protocol';
 import { api, db, ownAccount, toast } from './state.ts';
-import { heldRequest } from './requests.ts';
+import { heldRequest } from './requestsSummary.ts';
 
 /** An open message request stays quiet: no vote, no poll, nothing that says it was seen (docs/add.md). */
 const held = (conversationId: string) => !!heldRequest(db.requests, conversationId);

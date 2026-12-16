@@ -1,22 +1,126 @@
 /**
  * A text box that grows with what is in it, up to the cap its CSS sets (max-height), and scrolls inside past that,
  * as Discord's does. The cap is in CSS, so it follows the keyboard and the window by itself: about five lines on a
- * phone, never more than 40% of what is visible (styles.css, "composer").
+ * phone, never more than 40% of what is visible (ChatTimeline.css, "composer").
  *
- * Where the browser sizes a field to its content (`field-sizing: content`: Chromium, so Android and its WebView), CSS
- * does it all and nothing here measures. Elsewhere the box is measured when its text changes, and never while it is
- * empty, which is one line by `rows`: opening a chat lays nothing out.
+ * Avoids `field-sizing: content` (which triggers a full layout pass on every keystroke in Chromium even on a single
+ * line): single-line input below the cached character threshold does zero DOM reads and zero style writes, and only
+ * measures `scrollHeight` on newlines, long wrapped lines, or shrinking back from multi-line.
  */
-import { useLayoutEffect } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 
-const fieldSizing = typeof CSS !== 'undefined' && !!CSS.supports?.('field-sizing', 'content');
+interface GrowState {
+  grown: boolean;
+  /** Conservative char count guaranteed to fit on one line without measuring. */
+  singleChars: number;
+  lastWidth: number;
+  raf: number;
+  queued: (() => void) | null;
+}
 
-export function useGrow(ta: { current: HTMLTextAreaElement | null }, text: string) {
+let postPaintPort: MessagePort | null = null;
+const postPaintQueue = new Set<() => void>();
+
+function enqueuePostPaint(fn: () => void) {
+  if (!postPaintPort) {
+    const ch = new MessageChannel();
+    ch.port1.onmessage = () => {
+      const fns = [...postPaintQueue];
+      postPaintQueue.clear();
+      for (const f of fns) f();
+    };
+    postPaintPort = ch.port2;
+  }
+  const empty = postPaintQueue.size === 0;
+  postPaintQueue.add(fn);
+  if (empty) postPaintPort.postMessage(null);
+}
+
+function cancelGrow(st: GrowState) {
+  if (st.raf) {
+    cancelAnimationFrame(st.raf);
+    st.raf = 0;
+  }
+  if (st.queued) {
+    postPaintQueue.delete(st.queued);
+    st.queued = null;
+  }
+}
+
+function checkSingleLineOverflow(el: HTMLTextAreaElement, st: GrowState) {
+  if (!el.isConnected || st.grown) return;
+  if (st.lastWidth === 0) {
+    const w = el.clientWidth;
+    if (w > 0) {
+      st.lastWidth = w;
+      // Conservative 10px per char (wide glyphs / CJK fall back cleanly once length reaches threshold).
+      st.singleChars = Math.max(18, Math.floor(w / 10));
+      if (el.value.length < st.singleChars) return;
+    }
+  }
+  const sh = el.scrollHeight;
+  if (sh <= el.clientHeight + 1) return;
+  el.style.height = `${sh}px`;
+  st.grown = true;
+}
+
+export function createGrowState(): GrowState {
+  return { grown: false, singleChars: 18, lastWidth: 0, raf: 0, queued: null };
+}
+
+/**
+ * Adjust textarea height only when text may wrap or span multiple lines.
+ * When `deferSingleLine` is true (live typing on a single-line box), overflow checks run right after Blink's paint
+ * via `rAF` + `MessageChannel` while layout is clean, avoiding forced synchronous reflows inside the `input` handler.
+ */
+export function syncGrow(el: HTMLTextAreaElement | null, text: string, st: GrowState, deferSingleLine = false) {
+  if (!el) return;
+  if (!text) {
+    cancelGrow(st);
+    if (st.grown) {
+      el.style.height = '';
+      st.grown = false;
+    }
+    return;
+  }
+  const hasNewline = text.includes('\n');
+  if (!hasNewline && !st.grown) {
+    if (text.length < st.singleChars) return;
+    if (deferSingleLine && typeof requestAnimationFrame === 'function' && typeof MessageChannel === 'function') {
+      if (!st.raf && !st.queued) {
+        st.raf = requestAnimationFrame(() => {
+          st.raf = 0;
+          const run = () => {
+            st.queued = null;
+            checkSingleLineOverflow(el, st);
+          };
+          st.queued = run;
+          enqueuePostPaint(run);
+        });
+      }
+      return;
+    }
+    checkSingleLineOverflow(el, st);
+    return;
+  }
+  cancelGrow(st);
+  el.style.height = 'auto';
+  const h = el.scrollHeight;
+  if (!hasNewline && h <= 40) {
+    el.style.height = '';
+    st.grown = false;
+  } else {
+    el.style.height = `${h}px`;
+    st.grown = true;
+  }
+}
+
+export function useGrow(ta: { current: HTMLTextAreaElement | null }, text: string, state?: { current: GrowState }) {
+  const own = useRef<GrowState | null>(null);
+  if (!own.current && !state) own.current = createGrowState();
+  const ref = state ?? own;
   useLayoutEffect(() => {
-    const el = ta.current;
-    if (!el || fieldSizing) return;
-    if (!text) return void (el.style.height = '');
-    el.style.height = 'auto';
-    el.style.height = `${el.scrollHeight}px`;
+    syncGrow(ta.current, text, ref.current!);
   }, [text]);
+  useEffect(() => () => cancelGrow(ref.current!), []);
 }

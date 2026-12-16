@@ -44,45 +44,60 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
   const author = host.ensureIdentity(acc, f.author);
   const old = host.db.query('SELECT * FROM message WHERE id = ?').get(id) as Row | null;
   const existed = !!old;
-  const before = old ? JSON.stringify(messageViews(host, [old])) : null;
-  const convBefore = old ? host.placeSig('conversation', cid) : null;
   const replyTo = f.replyTo ? hubId('msg', acc.network, f.replyTo) : null;
   const thread = f.threadRoot ? hubId('cnv', acc.network, f.threadRoot) : null;
   const reworded = old && [old.kind, f.kind].some((k) => k === 'system' || k === 'sticker' || k === 'call');
+  let editsAdded = false;
   if (old && !old.deleted && old.body && f.body !== old.body && !reworded && host.keeps('edits', acc)) {
     messageEvent(host, id, 'edit', { body: old.body }, author, acc.id, f.editedTs ?? Date.now());
+    editsAdded = true;
   }
-  host.db
-    .query(
-      `INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, edited_ts, kind, body, reply_to_id, thread_id, mentions_self, mentions_all, mentions_group, extra)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (network, native_id) DO UPDATE SET
-         edited_ts = COALESCE(excluded.edited_ts, edited_ts), kind = excluded.kind, imported = 0,
-         body = CASE WHEN deleted = 1 AND excluded.body = '' THEN body ELSE excluded.body END,
-         reply_to_id = COALESCE(excluded.reply_to_id, reply_to_id), thread_id = COALESCE(excluded.thread_id, thread_id),
-         mentions_self = MAX(mentions_self, excluded.mentions_self),
-         mentions_all = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_all ELSE mentions_all END,
-         mentions_group = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_group ELSE mentions_group END, extra = COALESCE(excluded.extra, extra)`,
-    )
-    .run(
-      id,
-      cid,
-      acc.network,
-      f.nativeId,
-      author,
-      f.ts,
-      f.editedTs ?? null,
-      f.kind ?? 'text',
-      f.body,
-      replyTo,
-      thread,
-      f.mentionsSelf ? 1 : 0,
-      f.mentionsSelf && f.mentionsAll ? 1 : 0,
-      f.mentionsSelf && !f.mentionsAll && f.mentionsGroup ? 1 : 0,
-      f.extra || f.forward || f.silent ? JSON.stringify({ ...scrubEventGuests(f.extra), ...(f.forward ? { forward: f.forward } : {}), ...(f.silent ? { silent: true } : {}) }) : null,
-    );
+  const kind = f.kind ?? 'text';
+  const mentionsSelf = f.mentionsSelf ? 1 : 0;
+  const mentionsAll = f.mentionsSelf && f.mentionsAll ? 1 : 0;
+  const mentionsGroup = f.mentionsSelf && !f.mentionsAll && f.mentionsGroup ? 1 : 0;
+  const nextExtra = f.extra || f.forward || f.silent ? JSON.stringify({ ...scrubEventGuests(f.extra), ...(f.forward ? { forward: f.forward } : {}), ...(f.silent ? { silent: true } : {}) }) : null;
+  // Compute post-conflict columns directly so we detect changes in O(1) without materializing 2x messageViews() (~24 SQL queries).
+  const nextEditedTs = f.editedTs ?? old?.edited_ts ?? null;
+  const nextBody = old?.deleted && f.body === '' ? old.body : f.body;
+  const nextReplyTo = replyTo ?? old?.reply_to_id ?? null;
+  const nextThread = thread ?? old?.thread_id ?? null;
+  const nextMentionsSelf = old ? Math.max(old.mentions_self, mentionsSelf) : mentionsSelf;
+  const nextMentionsAll = mentionsSelf === 1 ? mentionsAll : (old?.mentions_all ?? 0);
+  const nextMentionsGroup = mentionsSelf === 1 ? mentionsGroup : (old?.mentions_group ?? 0);
+  const resolvedExtra = nextExtra ?? old?.extra ?? null;
+  const rowChanged =
+    !old ||
+    old.edited_ts !== nextEditedTs ||
+    old.kind !== kind ||
+    old.imported !== 0 ||
+    old.body !== nextBody ||
+    old.reply_to_id !== nextReplyTo ||
+    old.thread_id !== nextThread ||
+    old.mentions_self !== nextMentionsSelf ||
+    old.mentions_all !== nextMentionsAll ||
+    old.mentions_group !== nextMentionsGroup ||
+    old.extra !== resolvedExtra;
+
+  if (rowChanged) {
+    host.db
+      .query(
+        `INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, edited_ts, kind, body, reply_to_id, thread_id, mentions_self, mentions_all, mentions_group, extra)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (network, native_id) DO UPDATE SET
+           edited_ts = COALESCE(excluded.edited_ts, edited_ts), kind = excluded.kind, imported = 0,
+           body = CASE WHEN deleted = 1 AND excluded.body = '' THEN body ELSE excluded.body END,
+           reply_to_id = COALESCE(excluded.reply_to_id, reply_to_id), thread_id = COALESCE(excluded.thread_id, thread_id),
+           mentions_self = MAX(mentions_self, excluded.mentions_self),
+           mentions_all = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_all ELSE mentions_all END,
+           mentions_group = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_group ELSE mentions_group END, extra = COALESCE(excluded.extra, extra)`,
+      )
+      .run(id, cid, acc.network, f.nativeId, author, f.ts, f.editedTs ?? null, kind, f.body, replyTo, thread, mentionsSelf, mentionsAll, mentionsGroup, nextExtra);
+  }
   if (replyTo && old?.reply_to_id !== replyTo && !host.db.query('SELECT 1 FROM message WHERE id = ?').get(replyTo)) host.dropped.note(acc, 'replyTo');
+  let moved = false;
   if (f.moved && old && old.conversation_id !== cid) {
+    moved = true;
     host.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(cid, id);
     host.db.query('UPDATE reply_mark SET conversation_id = ? WHERE message_id = ?').run(cid, id);
     host.db.query('UPDATE saved_message SET conversation_id = ? WHERE message_id = ?').run(cid, id);
@@ -90,17 +105,65 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
     host.dirty.conversations.add(old.conversation_id as string);
     host.journal.movedOut(old.conversation_id as string);
   }
+  let attsChanged = false;
   if (f.attachments && !(old?.deleted && !f.attachments.length)) {
-    host.db.query('DELETE FROM attachment WHERE message_id = ?').run(id);
-    if (sizeless(f.attachments)) host.sizelessPictures = true;
-    f.attachments.forEach((a, i) => {
-      host.db
-        .query(`INSERT INTO attachment (id, message_id, kind, mime, name, size, width, height, url, position, alt, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(hubId('att', acc.network, `${f.nativeId}#${a.nativeId ?? i}`), id, a.kind, a.mime ?? null, a.name ?? null, a.size ?? null, a.width ?? null, a.height ?? null, a.url, i, a.alt?.slice(0, 2000) || null, attachmentExtra(a));
-    });
+    const incoming = f.attachments.map((a, i) => ({
+      id: hubId('att', acc.network, `${f.nativeId}#${a.nativeId ?? i}`),
+      kind: a.kind,
+      mime: a.mime ?? null,
+      name: a.name ?? null,
+      size: a.size ?? null,
+      width: a.width ?? null,
+      height: a.height ?? null,
+      url: a.url,
+      position: i,
+      alt: a.alt?.slice(0, 2000) || null,
+      extra: attachmentExtra(a),
+    }));
+    const prevAtts = existed
+      ? (host.db.query('SELECT id, kind, mime, name, size, width, height, url, position, alt, extra FROM attachment WHERE message_id = ? ORDER BY position').all(id) as Row[])
+      : [];
+    const sameAtts =
+      existed &&
+      prevAtts.length === incoming.length &&
+      prevAtts.every(
+        (p, i) =>
+          p.id === incoming[i]!.id &&
+          p.kind === incoming[i]!.kind &&
+          p.mime === incoming[i]!.mime &&
+          p.name === incoming[i]!.name &&
+          p.size === incoming[i]!.size &&
+          p.width === incoming[i]!.width &&
+          p.height === incoming[i]!.height &&
+          p.url === incoming[i]!.url &&
+          p.position === incoming[i]!.position &&
+          p.alt === incoming[i]!.alt &&
+          p.extra === incoming[i]!.extra,
+      );
+    if (!sameAtts) {
+      attsChanged = true;
+      host.db.query('DELETE FROM attachment WHERE message_id = ?').run(id);
+      if (sizeless(f.attachments)) host.sizelessPictures = true;
+      const ins = host.db.query(`INSERT INTO attachment (id, message_id, kind, mime, name, size, width, height, url, position, alt, extra) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+      for (const a of incoming) ins.run(a.id, id, a.kind, a.mime, a.name, a.size, a.width, a.height, a.url, a.position, a.alt, a.extra);
+    }
   }
-  if (f.reactions) reactionSnapshot(host, acc, id, f.reactions, existed);
-  if (existed && f.extra?.poll) pollSeen(host.db, id, f.extra);
+  let rxnChanged = false;
+  if (f.reactions) {
+    const rxSig = () =>
+      JSON.stringify([
+        host.db.query('SELECT key, style, count, colors FROM reaction_tally WHERE message_id = ? ORDER BY seq').all(id),
+        host.db.query('SELECT identity_id, key, style, at, at_exact FROM reaction WHERE message_id = ? ORDER BY key, style, identity_id').all(id),
+      ]);
+    const beforeRx = existed ? rxSig() : null;
+    reactionSnapshot(host, acc, id, f.reactions, existed);
+    rxnChanged = !existed || rxSig() !== beforeRx;
+  }
+  let pollChanged = false;
+  if (existed && f.extra?.poll) {
+    pollSeen(host.db, id, f.extra);
+    pollChanged = rowChanged;
+  }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
   if (host.taps.size && !live) {
     for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
@@ -109,27 +172,36 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
 
   const conv = host.db.query('SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid) as Row;
   const isDeleted = !!old?.deleted && old.gone_how !== 'disappeared';
+  let convChanged = !existed || moved;
+  let newLastId = conv.last_message_id as string | null;
   if (!isDeleted && (conv.last_message_at == null || f.ts >= conv.last_message_at)) {
-    host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
+    if (conv.last_message_id !== id || conv.last_message_at !== f.ts) {
+      host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
+      convChanged = true;
+      newLastId = id;
+    }
     if (!live && conv.last_message_id !== id) host.dirty.identities.add(author);
   }
   const fromSelf = author === acc.self_identity || host.isSelf(author);
   if (!fromSelf && !existed && conv.variant === 'feed') host.ensurePerson(author);
   if (newForAccount && !fromSelf && conv.variant !== 'posts' && (live || conv.variant !== 'follow')) {
-    host.db
+    const u = host.db
       .query(
         `UPDATE vantage SET unread = unread + 1, mentions = mentions + ?, wildcards = wildcards + ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?
            AND (last_read_ts IS NULL OR last_read_ts < ? OR ?)`,
       )
       .run(f.mentionsSelf ? 1 : 0, f.mentionsSelf && f.mentionsAll ? 1 : 0, acc.id, cid, f.ts, conv.variant === 'follow' ? 1 : 0);
+    if (u.changes > 0) convChanged = true;
   }
   if (fromSelf && newForAccount) {
-    host.db
+    const u = host.db
       .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`)
       .run(f.ts, acc.id, cid);
+    if (u.changes > 0) convChanged = true;
   }
-  const changed = before === null || JSON.stringify(messageViews(host, [host.db.query('SELECT * FROM message WHERE id = ?').get(id) as Row])) !== before;
-  if (changed || host.placeSig('conversation', cid) !== convBefore) host.dirty.conversations.add(cid);
+  const changed = !existed || rowChanged || editsAdded || moved || attsChanged || rxnChanged || pollChanged || newForAccount;
+  if (changed && newLastId === id) convChanged = true;
+  if (changed || convChanged) host.dirty.conversations.add(cid);
   if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
   return !existed && (live || late) && !fromSelf ? id : null;
 }
@@ -974,8 +1046,11 @@ export function addKnownReactors(host: StoreHost, acc: AccountRow, messageId: st
 }
 
 export function reactionUsage(host: StoreHost): P.ReactionUsage[] {
-  const accountOfNetwork = (network: P.Network): string | null =>
-    ((host.db.query('SELECT id FROM account WHERE network = ? AND demo = 0 LIMIT 1').get(network) as Row | null)?.id as string | undefined) ?? null;
+  // Preload one non-demo account per network instead of issuing an N+1 query per custom-emoji row.
+  const accountByNet = new Map<P.Network, string>();
+  for (const a of host.db.query('SELECT id, network FROM account WHERE demo = 0').all() as Row[]) {
+    if (!accountByNet.has(a.network as P.Network)) accountByNet.set(a.network as P.Network, a.id as string);
+  }
   const rows = host.db
     .query(
       `SELECT r.key, i.network, COUNT(*) AS n, e.key AS emoji_key, e.name, e.url, e.animated
@@ -991,7 +1066,7 @@ export function reactionUsage(host: StoreHost): P.ReactionUsage[] {
     key: r.key,
     network: r.network,
     count: r.n,
-    emoji: r.emoji_key ? emojiView(host, { key: r.emoji_key, name: r.name, url: r.url, animated: r.animated }, accountOfNetwork(r.network)) : undefined,
+    emoji: r.emoji_key ? emojiView(host, { key: r.emoji_key, name: r.name, url: r.url, animated: r.animated }, accountByNet.get(r.network as P.Network) ?? null) : undefined,
   }));
 }
 
@@ -1250,7 +1325,8 @@ export function messages(host: StoreHost, conversationId: string, beforeTs: numb
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
-  const replyIds = msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !page.some((p) => p.id === x));
+  const inPage = new Set(page.map((p) => p.id as string));
+  const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !inPage.has(x)))];
   const quoted = replyIds.length ? messageViews(host, host.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds)) as Row[]) : [];
   return { messages: msgs, identities: identitiesOf(host, [...msgs, ...quoted]), hasMore, ...(quoted.length ? { quoted } : {}) } as P.MessagePage;
 }
@@ -1259,10 +1335,11 @@ export function postActivity(host: StoreHost, network: P.Network, postId: string
   const rows = host.db
     .query(
       `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
-       WHERE c.variant = 'feed' AND c.network = ? AND m.deleted = 0 AND json_extract(m.extra, '$.feed.post.id') = ?
+       WHERE c.variant = 'feed' AND c.network = ? AND m.network = ? AND m.deleted = 0
+         AND json_extract(m.extra, '$.feed.post.id') IS NOT NULL AND json_extract(m.extra, '$.feed.post.id') = ?
        ORDER BY m.ts DESC LIMIT ?`,
     )
-    .all(network, postId, limit + 1) as Row[];
+    .all(network, network, postId, limit + 1) as Row[];
   const msgs = messageViews(host, rows.slice(0, limit));
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit } as P.MessagePage;
 }
@@ -1309,6 +1386,13 @@ export function inbox(host: StoreHost, sinceTs: number, now = Date.now()): P.Inb
   for (const q of inboxQueries(sinceTs, now)) {
     const left = q.limit - (got.get(q.pick) ?? 0);
     if (left <= 0) continue;
+    // Skip the unscored message_ts scan completely when no unscored triage rows exist in this tier's window.
+    if (
+      q.sql.includes('t.score IS NULL') &&
+      !host.db.query(`SELECT 1 FROM triage WHERE decision = ? AND score IS NULL AND (message_ts IS NULL OR message_ts >= ?) LIMIT 1`).get(q.pick, q.since)
+    ) {
+      continue;
+    }
     const r = host.db.query(q.sql).all(q.since, left) as Row[];
     got.set(q.pick, (got.get(q.pick) ?? 0) + r.length);
     rows.push(...r);

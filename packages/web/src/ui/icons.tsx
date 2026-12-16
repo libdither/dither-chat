@@ -1,4 +1,4 @@
-import type { JSX } from 'preact';
+import { memo } from './memo.ts';
 
 const P: Record<string, string> = {
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
@@ -126,7 +126,83 @@ const P: Record<string, string> = {
 
 type IconName = keyof typeof P;
 
-export function Icon({ name, size = 18, class: cls, style }: { name: IconName | string; size?: number; class?: string; style?: Record<string, string | number> }) {
+interface CompiledIcon {
+  stroke: string;
+  fill: string;
+}
+
+const compiled = new Map<string, CompiledIcon>();
+
+function attrsOf(raw: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const m of raw.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) out[m[1]] = m[2];
+  return out;
+}
+
+function pointsToPath(pts: string, close: boolean): string {
+  const nums = pts.trim().split(/[\s,]+/).filter(Boolean);
+  if (nums.length < 2) return '';
+  let d = `M${nums[0]} ${nums[1]}`;
+  for (let i = 2; i + 1 < nums.length; i += 2) d += `L${nums[i]} ${nums[i + 1]}`;
+  return close ? `${d}Z` : d;
+}
+
+function shapeToPath(tag: string, a: Record<string, string>): string {
+  if (tag === 'path') return a.d ?? '';
+  if (tag === 'line') return `M${a.x1 ?? 0} ${a.y1 ?? 0}L${a.x2 ?? 0} ${a.y2 ?? 0}`;
+  if (tag === 'polyline') return pointsToPath(a.points ?? '', false);
+  if (tag === 'polygon') return pointsToPath(a.points ?? '', true);
+  if (tag === 'circle') {
+    const cx = Number(a.cx ?? 0);
+    const cy = Number(a.cy ?? 0);
+    const r = Number(a.r ?? 0);
+    return `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${r * 2} 0a${r} ${r} 0 1 0 ${-r * 2} 0`;
+  }
+  if (tag === 'rect') {
+    const x = Number(a.x ?? 0);
+    const y = Number(a.y ?? 0);
+    const w = Number(a.width ?? 0);
+    const h = Number(a.height ?? 0);
+    const rx = Math.min(Number(a.rx ?? a.ry ?? 0), w / 2);
+    const ry = Math.min(Number(a.ry ?? a.rx ?? 0), h / 2);
+    if (!rx && !ry) return `M${x} ${y}h${w}v${h}h${-w}Z`;
+    return `M${x + rx} ${y}h${w - 2 * rx}a${rx} ${ry} 0 0 1 ${rx} ${ry}v${h - 2 * ry}a${rx} ${ry} 0 0 1 ${-rx} ${ry}h${-(w - 2 * rx)}a${rx} ${ry} 0 0 1 ${-rx} ${-ry}v${-(h - 2 * ry)}a${rx} ${ry} 0 0 1 ${rx} ${-ry}Z`;
+  }
+  return '';
+}
+
+function compileIcon(key: string): CompiledIcon {
+  let c = compiled.get(key);
+  if (c) return c;
+  const raw = P[key] ?? P.info;
+  let stroke = '';
+  let fill = '';
+  for (const m of raw.matchAll(/<([a-z]+)\s+([^/>]+?)\/>/g)) {
+    const a = attrsOf(m[2]);
+    const d = shapeToPath(m[1], a);
+    if (!d) continue;
+    if (a.fill === 'currentColor') fill += d;
+    else stroke += d;
+  }
+  c = { stroke, fill };
+  compiled.set(key, c);
+  return c;
+}
+
+// redraws: pure icon lookup from static path table; never reads hub state.
+export const Icon = memo(function Icon({
+  name,
+  size = 18,
+  class: cls,
+  style,
+}: {
+  name: IconName | string;
+  size?: number;
+  class?: string;
+  style?: Record<string, string | number>;
+}) {
+  const key = name in P ? name : 'info';
+  const { stroke, fill } = compileIcon(key);
   return (
     <svg
       class={`icon ${cls ?? ''}`}
@@ -140,30 +216,37 @@ export function Icon({ name, size = 18, class: cls, style }: { name: IconName | 
       stroke-linejoin="round"
       aria-hidden="true"
       style={style}
-      dangerouslySetInnerHTML={{ __html: P[name] ?? P.info }}
-    />
-  );
-}
-
-/** The dither mark: a disc shaded with a 4x4 ordered (Bayer) dither. */
-export function DitherMark({ size = 28 }: { size?: number }) {
-  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
-  const n = 12;
-  const cells: JSX.Element[] = [];
-  for (let y = 0; y < n; y++)
-    for (let x = 0; x < n; x++) {
-      const cx = x + 0.5 - n / 2;
-      const cy = y + 0.5 - n / 2;
-      const r = Math.hypot(cx, cy) / (n / 2);
-      if (r > 1) continue;
-      // Light comes from the top left.
-      const shade = Math.min(1, Math.max(0, 0.15 + 0.55 * ((x + y) / (2 * n)) + 0.35 * r));
-      if (shade * 16 > bayer[(y % 4) * 4 + (x % 4)]) continue;
-      cells.push(<rect x={x} y={y} width="1" height="1" />);
-    }
-  return (
-    <svg width={size} height={size} viewBox={`0 0 ${n} ${n}`} shape-rendering="crispEdges" fill="currentColor" aria-label="dither-chat">
-      {cells}
+    >
+      {stroke && <path d={stroke} />}
+      {fill && <path d={fill} fill="currentColor" />}
     </svg>
   );
-}
+});
+
+const DITHER_N = 12;
+const DITHER_PATH = (() => {
+  const bayer = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+  let d = '';
+  for (let y = 0; y < DITHER_N; y++)
+    for (let x = 0; x < DITHER_N; x++) {
+      const cx = x + 0.5 - DITHER_N / 2;
+      const cy = y + 0.5 - DITHER_N / 2;
+      const r = Math.hypot(cx, cy) / (DITHER_N / 2);
+      if (r > 1) continue;
+      // Light comes from the top left.
+      const shade = Math.min(1, Math.max(0, 0.15 + 0.55 * ((x + y) / (2 * DITHER_N)) + 0.35 * r));
+      if (shade * 16 > bayer[(y % 4) * 4 + (x % 4)]) continue;
+      d += `M${x} ${y}h1v1h-1z`;
+    }
+  return d;
+})();
+
+/** The dither mark: a disc shaded with a 4x4 ordered (Bayer) dither. */
+// redraws: pure static mark; never reads hub state.
+export const DitherMark = memo(function DitherMark({ size = 28 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox={`0 0 ${DITHER_N} ${DITHER_N}`} shape-rendering="crispEdges" fill="currentColor" aria-label="dither-chat">
+      <path d={DITHER_PATH} />
+    </svg>
+  );
+});

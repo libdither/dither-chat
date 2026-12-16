@@ -4,6 +4,7 @@
  * only where the sending account says it can (capabilities 'sendStickers', 'sendMedia' with or without 'sendVoice',
  * 'sendViewOnce').
  */
+import './ChatTimeline.css';
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { signalStickerLink } from '@dither-chat/protocol';

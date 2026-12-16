@@ -21,7 +21,7 @@ import { NetBadge } from './bits.tsx';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
 import { RoomSlot, roomTiles } from './CallSlot.tsx';
-import { openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { openMenu, type MenuEntry } from './menuState.tsx';
 import './CallRoom.css';
 
 /** How many of the audience show by face before "+N more". */

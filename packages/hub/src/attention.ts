@@ -46,7 +46,7 @@ const QUIET = 5_000;
 /** Scores move with time (an unanswered message ages, recency fades): all are recomputed this often. */
 const RESCORE_EVERY = 5 * MIN;
 /** Conversations scored between turns of the event loop when all are. */
-export const RESCORE_STEP = 64;
+export const RESCORE_STEP = 32;
 
 // ------------------------------------------------------------------ features
 
@@ -794,6 +794,9 @@ export class Attention {
   private recorded = new Set<string>();
   /** Per-pass snapshot of recent observation gaps during rescoreAll, so scoring never repeats gap queries per chat. */
   private passGaps: { from: number; to: number; hub: Interval[]; byAccount: Map<string, Interval[]> } | null = null;
+  /** Per-pass notify_rule map & open request set during rescoreAll, avoiding ~2×N redundant scans. */
+  private passRules: Map<string, P.NotifyLevel> | null = null;
+  private passHeldRequests: Set<string> | null = null;
 
   constructor(
     private store: Store,
@@ -1278,10 +1281,10 @@ export class Attention {
 
   private input(cid: string, now: number): (ScoreInput & { listed: boolean; peerKey: string | null }) | null {
     const db = this.store.db;
-    const c = db.query(`SELECT c.id, c.shape, c.variant, c.last_message_at, ${LISTED} AS listed FROM conversation c WHERE c.id = ?`).get(cid) as Row | null;
+    const c = db.query(`SELECT c.*, ${LISTED} AS listed FROM conversation c WHERE c.id = ?`).get(cid) as Row | null;
     // An open message request waits under Requests, not in the inbox (add.ts); a network's notifications have a row
     // of their own (docs/feed.md).
-    if (!c || QUIET_VARIANTS.has(c.variant) || requestHeld(db, cid)) return null;
+    if (!c || QUIET_VARIANTS.has(c.variant) || (this.passHeldRequests ? this.passHeldRequests.has(cid) : requestHeld(db, cid))) return null;
     // Across accounts, the most mentions and the most of them to you (not @everyone).
     const v = db
       .query(`SELECT MAX(unread) AS unread, MAX(mentions) AS mentions, MAX(mentions - wildcards) AS direct, MIN(COALESCE(last_read_ts, 0)) AS read FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`)
@@ -1296,7 +1299,7 @@ export class Attention {
     const pushedUnread = unread > 0 && !!state.lastPush && state.lastPush.ts > (v?.read ?? 0);
     // Everything else only while it has something for you.
     if (!listed && !mentions && !pushedUnread) return null;
-    const eff = this.triage.effectiveLevel(cid);
+    const eff = this.triage.effectiveLevel(cid, this.passRules ? { rules: this.passRules, conv: c } : { conv: c });
     // Notes to self are silent by default because you do not notify yourself, not because you muted them.
     const quiet = eff.level === 'none' || eff.level === 'digest';
     const muted = quiet && !(c.shape === 'self' && !eff.explicit) ? eff.source : null;
@@ -1329,6 +1332,7 @@ export class Attention {
       peer = (db.query('SELECT i.id, i.person_id FROM participant pa JOIN identity i ON i.id = pa.identity_id WHERE pa.conversation_id = ?').all(cid) as Row[]).find((p) => !this.mine(p.id, p.person_id)) ?? null;
     }
     const turn = state.turn?.addressed != null ? state.turn : null;
+    if (!turn) this.turnFacts.delete(cid);
     const author = turn?.authorKey
       ? sumTallies([...(db.query('SELECT tally FROM conv_author_feature WHERE author_key = ?').all(turn.authorKey) as Row[]).map((r) => JSON.parse(r.tally)), ...(this.otherTallies?.(turn.authorKey) ?? [])], now)
       : null;
@@ -1580,6 +1584,18 @@ export class Attention {
     const items: P.AttentionView[] = [];
     const removed: string[] = [];
     this.passGaps = this.readGapSnapshot(Math.max(0, now - 14 * DAY), now);
+    this.passRules = new Map(
+      this.store
+        .rules()
+        .filter((r) => r.level !== 'smart')
+        .map((r) => [`${r.scope}:${r.target ?? ''}`, r.level]),
+    );
+    this.passHeldRequests = new Set(
+      (db.query(`SELECT target_id FROM add_request WHERE kind = 'message' AND target_kind = 'conversation' AND target_id IS NOT NULL AND resolved_at IS NULL`).all() as Row[]).map(
+        (r) => r.target_id as string,
+      ),
+    );
+    if (this.recorded.size > 5000) this.recorded.clear();
     yield 1;
     let done = 0;
     try {
@@ -1597,6 +1613,8 @@ export class Attention {
       yield* this.fromSourcesSteps(now, true, items, removed);
     } finally {
       this.passGaps = null;
+      this.passRules = null;
+      this.passHeldRequests = null;
     }
     this.scored = true;
     // A live sync during a yield can already have sent a newer answer for this chat.

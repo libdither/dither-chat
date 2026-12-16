@@ -3,6 +3,7 @@
  * who joined and left) or a person (names, pictures, bio, pronouns on each network), newest first. A person's status
  * and presence over time are in their Activity section (ActivityCard.tsx) instead.
  */
+import './Profile.css';
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_KEYS, ABOUT_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';

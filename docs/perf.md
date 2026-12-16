@@ -1900,30 +1900,66 @@ The performance world gives the contact calls, reactions, reads and changes with
 for payload budgets. The Linux CI job runs the disposable hub and browser with `TMPDIR=/dev/shm` to limit
 interference from disk contention. A stall failure includes the work in progress and process CPU and fault counts.
 
+## Adversarial performance pass (2026-12-16)
+
+Targeted both the hub and the web app across slow links (300 ms RTT, 1.6 Mbit/s), throttled CPUs (4×/6×), long timelines,
+reconnect storms, and high-frequency message/click bursts:
+
+- **Hub SQLite & worker paths**:
+  - `BootstrapThread` coalesces concurrent identical `/api/bootstrap` requests onto one worker pass and serves warm repeats
+    from an in-memory prefix cache keyed by `total_changes()`, `PRAGMA data_version`, and journal position (5× concurrent
+    seeded bootstrap 456 → 132 ms, −71%; warm repeat 33.3 → 0.02 ms).
+  - `Store.ingest()` diffs message rows, attachments, and reactions before writing (200-message unchanged replay 283 → 17.2 ms, −94%),
+    and `Store.flush()` batches dirty identity, conversation, and message-identity lookups.
+  - `syncResponse()` queries each conversation with `message_conv_ts` index seeks (`LIMIT N+1`) instead of temp B-tree sorts across
+    merged timelines; `Triage.isNovelGroup()` caps at `LIMIT 3`; `MailStore.insertMessage()` updates thread counters incrementally;
+    `rankhistory.ts` adds `createUsageTracker()` for O(S + T) monotonic stay sweeps (500 stays × 500 timestamps 3.61 → 0.34 ms, −91%);
+    partial indexes cover `message_feed_post`, `add_request_open`, and `person_link_requested`.
+  - Background jobs (`Attention.rescoreAll`, `Triage`, `Activity`, `SamePeople`, `Retrain`, `Closeness`) cooperate cleanly with
+    event-loop slicing and off-thread workers; `packages/hub/test/hub-load.test.ts` adds deterministic `EXPLAIN QUERY PLAN` and
+    SQL-count regression gates (zero timing gates).
+- **Web startup & payload**:
+  - Split calls, context menus, command palette, requests, forwarding, login, and lazy route stylesheets (`ChatTimeline.css`,
+    `Call.css`, `ContextMenu.css`, `ForYou.css`, `Forward.css`, `Pairs.css`, `Ringing.css`, `Themes.css`, `Attach.css`) out of
+    the startup bundle, grouped shared chat helpers into `chat-common`, and excluded non-critical modals from the blocking SW
+    `PRECACHE` manifest (`startup.bytes` 1,028.9 → 662.8 KB, −35.6%; `startup.gzip` 323.4 → 214.4 KB, −33.7%; `startup.files` 4 → 3).
+  - Deferred non-critical boot tasks (SW registration, `startAhead`, `hydratePages`, device/activity reporting) past `dither:content`
+    (`boot.ts`), batched prefetching into `/api/sync?ahead=1` (`a1x.ahead.requests` 12 → 2, −83%; `a1x.ahead.bytes` −31%), and set
+    `priority: 'low'` + bounded concurrency on SW `fillShell` / `warmLazy`.
+- **Web rendering, virtualization, and interaction**:
+  - Per-message `MsgActionsSlot` mounts `.msg-actions` only for the hovered/focused message (`1x.long.reopen.nodes` 7,844 → 2,677, −66%;
+    scroll-up desktop `peakNodes` 14,570 → 4,804, −67%).
+  - Memoized single-path SVG `Icon`, virtualized People/Mail/Feed lists, uncontrolled composer typing with debounced draft persistence
+    and post-paint single-line height checks (`grow.ts`), and scoped per-identity/per-conversation signals (`versions.ts`) eliminated
+    27 of 43 entries from `scripts/response-known.json` (43 → 16, −63%).
+
+Interleaved A/B medians on the 0.1-scale seeded world (`origin/main` vs this pass):
+
+| metric | before | after | change |
+|---|---|---|---|
+| `startup.bytes` / `startup.gzip` (`budgets.json`) | 1,028.9 KB / 323.4 KB | 662.8 KB / 214.4 KB | −35.6% / −33.7% |
+| slow-4G cold load to list (`s4x.cold.content`) | 4,713 ms | 3,311 ms | −30% |
+| slow-4G cold load to fresh (`s4x.cold.fresh`) | 3,629 ms | 2,610 ms | −28% |
+| slow-4G bytes / requests to list (`s4x.cold.toContent.*`) | 365.3 KB / 29 | 256.8 KB / 15 | −30% / −48% |
+| slow-4G prefetch requests (`s4x.ahead.requests`) | 13 | 4 | −69% |
+| desktop scroll-up `frameP95` / `frameMax` / `longestTask` | 33 / 167 / 173 ms | 25 / 83 / 85 ms | −24% / −50% / −51% |
+| phone scroll-up `frameP95` / `jankFrames` / `slowFrames` | 50 ms / 180 / 32 | 33 ms / 98 / 22 | −34% / −46% / −31% |
+| phone list scroll (`p4x.listTravel.slowFrames`) | 19 | 8 | −58% |
+| long timeline DOM nodes (`4x.long.reopen.nodes`) | 7,101 | 2,669 | −62% |
+| phone People / Mail DOM nodes (`p4x.people.nodes`, `p4x.mail.nodes`) | 1,915 / 1,671 | 1,078 / 971 | −44% / −42% |
+| `scripts/response-known.json` known list redraws | 43 | 16 | −63% |
+
 ## Next
 
 What these numbers point at, not done yet:
-
-- **On a slow link the precache shared it with the bootstrap** ([above](#over-a-slow-link-2026-11-24)). Since the
-  bootstrap is asked for from `index.html` it is mostly in before the precache starts, here; registering later did not
-  help ([above](#over-a-slow-link-2026-11-24), the end). With a bootstrap the live hub's size it may.
-- **The bootstrap now shares the link with the startup script** on a cold start: 405 KB of it came down beside the
-  bootstrap. Each is wanted for the list; a smaller one of either is the next gain there.
-- **The startup script, 196 KB compressed** (zstd at level 19, as the hub sends it) since [Left out of the first
-  load](#left-out-of-the-first-load-2026-11-24) (294 KB before; 345 KB before the hub packed it at level 19,
-  [above](#the-web-build-on-the-wire-2026-11-24)), is the longest wait of a cold start on a slow link before any of
-  the app runs. Every KB off it is 5 ms there. Of what is left: Requests.tsx's page and a profile's connections (about
-  10 KB), the details panel (about 8 KB), and calls (about 35 KB, tied up with ringing, which has to be there from the
-  start).
 
 - **The bootstrap is 4.4–5.4 MB**, two thirds of it conversations, and most of those channels nobody has written in.
   On the live hub's copy, leaving out null and default fields saves 25%, leaving out the 3,489 channels without
   messages 43%, both 55%. It needs a snapshot schema change (snapshot.ts keeps the bootstrap as the hub sent it), so
   it is a change of its own.
-- **A layout of a new page** is now the longest task of most first opens on a phone at 4×: 70–150 ms for the frame
-  after a conversation, the Home tab or People is drawn, 2,000 to 2,500 layout objects, a few hundred of them dirty
-  (traced on 2026-11-11). The `.app` element's classes change with every page on a phone (`rest-*`, `narrow`, `tabs`),
-  which restyles and lays out the whole tree; scoping those to the parts that move would shrink it.
-- **Attention's rescoring of everything** (`rescoreAll`, every five minutes and after the inbox ranking refits) is
-  one run of 0.4–0.8 s on the live copy: after a bootstrap's own, the longest hold left after a restart. A sliced one would
-  need care where `list()` and `sync` read the views it is writing.
+- **A layout of a new page** is still the longest task of some first opens on a phone at 4×: the `.app` element's
+  classes change with every page on a phone (`rest-*`, `narrow`, `tabs`), which restyles and lays out the whole tree;
+  scoping those to the parts that move would shrink it further.
+- **First-open chunk fetch on slow 4G** (`s4x.open.ms`): splitting `Timeline` + `chat-common` + `ChatTimeline.css` out
+  of startup saved ~1.4 s on cold inbox paint while moving ~0.8 s to the first chat open (net ~0.6 s faster cold-to-chat);
+  trimming `Timeline.js` itself (currently ~69 KB gzip) would cut both cold-to-chat and SW precache further.

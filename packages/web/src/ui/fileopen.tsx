@@ -9,7 +9,7 @@ import type { DownloadAs } from '@dither-chat/protocol';
 import { hubMedia, mediaAs } from '../download.ts';
 import { fileKind, fileMime, type FileSource } from '../files.ts';
 import { toast } from '../state.ts';
-import { menuPoint, openMenu } from './ContextMenu.tsx';
+import { menuPoint, openMenu } from './menuState.tsx';
 
 type FileRef = Pick<FileSource, 'url' | 'name' | 'mime'> & Partial<Pick<FileSource, 'kind' | 'info'>>;
 

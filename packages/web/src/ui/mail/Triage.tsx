@@ -4,7 +4,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { isTier } from '../../marks.ts';
-import { menuPoint, openMenu, type MenuSpec } from '../ContextMenu.tsx';
+import { menuPoint, openMenu, type MenuSpec } from '../menuState.tsx';
 import { TriageWhy } from '../Marks.tsx';
 import type { MessageAction } from './slots.tsx';
 

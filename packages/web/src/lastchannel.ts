@@ -20,12 +20,33 @@ export function readLastChannels(): LastChannels {
   }
 }
 
-export function saveLastChannels(m: LastChannels) {
+let pendingLastChannels: LastChannels | null = null;
+let lastChannelsTimer: ReturnType<typeof setTimeout> | null = null;
+let lastChannelsHooked = false;
+
+function writeLastChannels() {
+  if (lastChannelsTimer !== null) {
+    clearTimeout(lastChannelsTimer);
+    lastChannelsTimer = null;
+  }
+  const m = pendingLastChannels;
+  if (!m) return;
+  pendingLastChannels = null;
   try {
     localStorage.setItem(KEY, JSON.stringify(m));
   } catch {
     // Private windows and full storage: the next open just shows the server's list.
   }
+}
+
+export function saveLastChannels(m: LastChannels, immediate = false) {
+  pendingLastChannels = m;
+  if (immediate || typeof window === 'undefined') return writeLastChannels();
+  if (!lastChannelsHooked) {
+    lastChannelsHooked = true;
+    window.addEventListener('pagehide', writeLastChannels);
+  }
+  if (lastChannelsTimer === null) lastChannelsTimer = setTimeout(writeLastChannels, 250);
 }
 
 /** `m` with `conv` as the server's latest, moved to the end; null when that is already so. */

@@ -13,7 +13,7 @@ import { activeScheduled, scheduled, watchScheduled } from '../sending.ts';
 import { api, pref, setPrefs, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { Picker, Segmented } from './kit/index.ts';
-import { sendPanel } from './SendExtras.tsx';
+import { sendPanel } from './sendExtrasState.ts';
 
 const CHOICES = [0, 5, 10, 15, 20, 30, 60, HOLD_SECONDS_MAX];
 

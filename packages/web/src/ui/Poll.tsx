@@ -4,6 +4,7 @@
  * (Signal), and its end. Where the network lets a vote change, a tap votes; where it does not, you choose, then
  * Vote. A poll you made ends early from its card where the network allows.
  */
+import './ChatTimeline.css';
 import { computed } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';

@@ -5,7 +5,7 @@
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { db, mailRev } from '../../state.ts';
-import type { MenuEntry } from '../ContextMenu.tsx';
+import type { MenuEntry } from '../menuState.tsx';
 import { lazyChunk } from '../lazy.ts';
 import { Loading } from '../Loader.tsx';
 import { composePlace, type MailSlot } from '../../mail/place.ts';

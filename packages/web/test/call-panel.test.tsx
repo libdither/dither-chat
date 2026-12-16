@@ -16,7 +16,7 @@ mock.module('../src/phone.ts', phoneMock);
 const { activeCall, roomOnPage } = await import('../src/call.ts');
 const { CallPanel } = await import('../src/ui/CallPanel.tsx');
 const { CallControls } = await import('../src/ui/CallControls.tsx');
-const { closeMenu, contextMenu } = await import('../src/ui/ContextMenu.tsx');
+const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
 
 let dom: DomEnv;
 

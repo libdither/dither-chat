@@ -6,7 +6,7 @@
  * quiet hours, as for the devices' ring), while the page is visible, and not while this device is in a call.
  */
 import { effect, signal } from '@preact/signals';
-import { activeCall } from './call.ts';
+import { activeCall } from './callState.ts';
 import { ringingCalls, ringsAloud } from './ringing.ts';
 
 /** One ring: two tones twice, then a pause, as a phone's. Hz; each tone 400 ms. */

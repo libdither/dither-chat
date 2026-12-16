@@ -11,12 +11,11 @@ import { openConv } from '../opening.ts';
 import { reactionContext } from '../reactions.ts';
 import { chipDefault, pickedThread, pickThread, streamConvIds, takesOwn } from '../stream.ts';
 import { ableAccount } from '../threads.ts';
-import { LinkBanner } from './Requests.tsx';
 import { TopicChip } from './TopicChip.tsx';
 import { TypingBar } from './Typing.tsx';
 import { setDraftReply } from '../composerDrafts.ts';
 import './Stream.css';
-import { Composer, composerBlocker, ConvHeader, DropPane, firstUnread, Timeline, useDraftReply, ViewSwitch, type StreamOpts } from './Timeline.tsx';
+import { Composer, composerBlocker, ConvHeader, DropPane, firstUnread, LinkBannerLazy, Timeline, useDraftReply, ViewSwitch, type StreamOpts } from './Timeline.tsx';
 
 /**
  * A channel's stream (stream.ts, docs/threads.md "The channel stream"): every thread's messages together by time, with
@@ -133,7 +132,7 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
     <DropPane class="stream-pane">
       <ConvHeader c={c} onBack={onBack} />
       <ViewSwitch c={c} shows="stream" />
-      {c.pending && <LinkBanner c={c} />}
+      {c.pending && <LinkBannerLazy c={c} />}
       <Timeline tkey={tkey} convIds={ids} onReply={onReply} firstUnreadTs={null} focus={focus} stream={opts} />
       <TypingBar convIds={ids} tkey={tkey} lead={<TopicChip c={c} value={target} newName={newName} own={own} canNew={canNew} onPick={pick} onNew={setNewName} />} />
       <Composer

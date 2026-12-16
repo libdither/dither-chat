@@ -199,6 +199,8 @@ CREATE INDEX IF NOT EXISTS message_gone ON message(gone_how) WHERE gone_how IS N
 CREATE INDEX IF NOT EXISTS message_post_reply ON message(reply_to_id) WHERE native_id LIKE 'post:%';
 -- Non-null reply links across all networks, for closeness, attention-time and interaction ties without full table scans.
 CREATE INDEX IF NOT EXISTS message_reply_to ON message(reply_to_id) WHERE reply_to_id IS NOT NULL;
+-- Logged feed posts by native post id (posts.ts), avoiding full table scan of message.
+CREATE INDEX IF NOT EXISTS message_feed_post ON message(network, json_extract(extra, '$.feed.post.id'), ts DESC) WHERE json_extract(extra, '$.feed.post.id') IS NOT NULL;
 
 -- Full-text search over bodies, kept current by triggers. Store backfills it once for older databases.
 -- It follows message.rowid, so after a VACUUM run: INSERT INTO message_fts(message_fts) VALUES ('rebuild');
@@ -1522,6 +1524,7 @@ CREATE TABLE IF NOT EXISTS add_request (
 );
 CREATE INDEX IF NOT EXISTS add_request_target ON add_request(target_id);
 CREATE INDEX IF NOT EXISTS add_request_ts ON add_request(ts DESC);
+CREATE INDEX IF NOT EXISTS add_request_open ON add_request(resolved_at) WHERE resolved_at IS NULL;
 -- Each account's list: friends, requests it sent, blocks, contacts, follows (the relationships events).
 CREATE TABLE IF NOT EXISTS person_link (
   account_id   TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
@@ -1531,6 +1534,7 @@ CREATE TABLE IF NOT EXISTS person_link (
   PRIMARY KEY (account_id, identity_id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS person_link_identity ON person_link(identity_id);
+CREATE INDEX IF NOT EXISTS person_link_requested ON person_link(relationship) WHERE relationship = 'requested';
 CREATE TABLE IF NOT EXISTS add_pace (
   account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
   kind       TEXT NOT NULL,

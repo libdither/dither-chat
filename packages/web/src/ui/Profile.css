@@ -1187,3 +1187,415 @@
     color: var(--on-accent);
   }
 }
+
+@layer components {
+  /* ------------------------------------------------------------------ profile pages (docs/profile.md) */
+  /* No padding on the picture or the name, so the name starts where the line under it does. */
+  .pf-head {
+    min-height: 52px;
+  }
+  /* The hero says the name; the bar is for the way back, which a phone needs. */
+  @media (min-width: 821px) {
+    .pf-head {
+        display: none;
+      }
+  }
+  .pf-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding: 0 0 40px;
+  }
+  .pf-hero {
+    position: relative;
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 0 28px;
+  }
+  .pf-banner {
+    height: 132px;
+    margin: 0 -28px;
+    background-color: var(--pf-accent);
+    background-image: linear-gradient(135deg, color-mix(in oklab, var(--pf-accent) 85%, white 15%), color-mix(in oklab, var(--pf-accent) 55%, var(--bg-center)));
+    background-size: cover;
+    background-position: center;
+  }
+  .pf-banner.pic {
+    background-color: var(--bg-raised);
+  }
+  @media (min-width: 1101px) {
+    .pf-banner {
+        margin: 16px 0 0;
+        border-radius: var(--radius-lg);
+      }
+  }
+  .pf-ident {
+    display: flex;
+    align-items: flex-start;
+    gap: 18px;
+    padding: 0 4px;
+  }
+  /* Only the picture overlaps the banner; the name starts under it. */
+  .pf-ident .pf-avatar {
+    margin-top: -50px;
+  }
+  .pf-avatar {
+    flex: none;
+    border-radius: 50%;
+    padding: 5px;
+    background: var(--bg-center);
+    box-shadow: 0 2px 10px rgb(0 0 0 / 0.18);
+  }
+  .pf-avatar.square {
+    /* ui-check: large profile avatar squircle */
+    border-radius: 32px;
+  }
+  .pf-avatar .avatar-net {
+    display: none;
+  }
+  /* A picture you may change (PictureEditor.tsx): a button, with a camera at rest and "Change" over it on hover. */
+  .pf-avatar-edit {
+    position: relative;
+    display: block;
+    border: 0;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+  }
+  /* Anyone else's picture opens full screen in the image viewer, to zoom. */
+  .pf-avatar-view {
+    position: relative;
+    display: block;
+    border: 0;
+    font: inherit;
+    color: inherit;
+    cursor: zoom-in;
+  }
+  .pf-avatar-edit:focus-visible,
+  .pf-avatar-view:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .pf-avatar-over {
+    position: absolute;
+    inset: 5px;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    border-radius: 50%;
+    background: rgb(0 0 0 / 0.5);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 600;
+    opacity: 0;
+    transition: opacity 0.12s;
+  }
+  .pf-avatar-edit.square .pf-avatar-over {
+    /* ui-check: large profile avatar edit overlay */
+    border-radius: 27px;
+  }
+  .pf-avatar-edit:focus-visible .pf-avatar-over {
+    opacity: 1;
+  }
+  /* A phone has no hover: a tap would leave "Change" stuck over the picture; the camera says it already. */
+  @media (hover: hover) {
+    .pf-avatar-edit:hover .pf-avatar-over {
+        opacity: 1;
+      }
+  }
+  .pf-avatar-badge {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 3px solid var(--bg-center);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .pf-names {
+    min-width: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-top: 12px;
+  }
+  .pf-title h1,
+  .pf-title .about-text h2 {
+    font-size: 24px;
+    font-weight: 700;
+    line-height: 1.2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  .pf-sub,
+  .pf-kind {
+    font-size: 13px;
+    color: var(--text-dim);
+  }
+  .pf-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .pf-tags:empty {
+    display: none;
+  }
+  .pf-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 2px 8px;
+    border-radius: var(--radius-sm);
+    color: var(--text-dim);
+    background: var(--bg-hover);
+  }
+  .pf-tag.accent {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .pf-tag.warn {
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 15%, transparent);
+  }
+  .pf-tag.muted {
+    color: var(--text-faint);
+  }
+  .pf-status {
+    font-size: 13px;
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  .pf-status-emoji {
+    font-size: 16px;
+  }
+  img.pf-status-emoji {
+    width: 18px;
+    height: 18px;
+    object-fit: contain;
+    vertical-align: -4px;
+  }
+  .pf-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 18px 4px 6px;
+  }
+  .pf-action {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    border-radius: 10px;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    background: var(--bg-raised);
+    border: 1px solid var(--border-soft);
+  }
+  .pf-action:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
+  }
+  .pf-action.primary {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+    border-color: transparent;
+  }
+  .pf-action.primary:hover {
+    filter: brightness(1.08);
+  }
+  .pf-cols {
+    max-width: 1080px;
+    margin: 0 auto;
+    padding: 14px 28px 24px;
+    display: grid;
+    grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr);
+    gap: 16px;
+    align-items: start;
+  }
+  .pf-cols:has(> .pf-side:empty) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .pf-main,
+  .pf-side,
+  .pf-lead {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  /* One column below 900px: each side's lead (the glance, About, Between you, Accounts, In common) before the rest. */
+  @media (max-width: 900px) {
+    .pf-cols {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+      }
+    .pf-main,
+      .pf-side {
+        display: contents;
+      }
+    .pf-lead {
+        order: -1;
+      }
+    .pf-hero,
+      .pf-cols {
+        padding-left: 16px;
+        padding-right: 16px;
+      }
+    .pf-banner {
+        margin: 0 -16px;
+        height: 104px;
+      }
+    .pf-ident {
+        flex-direction: column;
+        gap: 4px;
+      }
+    .pf-names {
+        padding-top: 0;
+        align-self: stretch;
+      }
+  }
+  .pf-card {
+    background: var(--bg-raised);
+    border: 1px solid var(--border-soft);
+    border-radius: var(--radius-lg);
+    padding: 14px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+  }
+  .pf-card > h3 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11.5px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--text-faint);
+    margin: 0;
+  }
+  .pf-count {
+    font-size: 11px;
+    padding: 0 6px;
+    border-radius: 10px;
+    background: var(--bg-hover);
+    color: var(--text-dim);
+  }
+  .pf-card-extra {
+    margin-left: auto;
+    text-transform: none;
+    letter-spacing: 0;
+    font-weight: 500;
+  }
+  /* css-scope: Profile activity column (.act also appears as a mail sort bucket name) */
+  .act {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+  }
+  .pf-empty,
+  .pf-hint {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-faint);
+  }
+  .pf-stale {
+    margin: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--text-faint);
+    padding: 6px 9px;
+    border-radius: 8px;
+    background: var(--bg-hover);
+  }
+  .pf-facts {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    gap: 6px 16px;
+    margin: 2px 0 0;
+    font-size: 13px;
+  }
+  .pf-facts dt {
+    color: var(--text-faint);
+  }
+  .pf-facts dd {
+    margin: 0;
+    color: var(--text);
+    overflow-wrap: anywhere;
+  }
+  .pf-rows {
+    display: flex;
+    flex-direction: column;
+    margin: 0 -8px;
+  }
+  .pf-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 8px;
+    border-radius: 10px;
+    text-align: left;
+    min-width: 0;
+  }
+  .pf-row:hover {
+    background: var(--bg-hover);
+  }
+  .pf-row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .pf-row-text b {
+    font-size: 13px;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-row-text small {
+    font-size: 11.5px;
+    color: var(--text-faint);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pf-level select {
+    width: 100%;
+  }
+  .pf-card .toggle-row {
+    padding: 4px 0;
+  }
+  .pf-chan-icon {
+    width: 26px;
+    height: 26px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    border-radius: 8px;
+    background: var(--bg-center);
+    color: var(--text-dim);
+  }
+}

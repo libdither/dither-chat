@@ -28,7 +28,7 @@ const { changed, flush } = await import('../src/versions.ts');
 const { clearAllDrafts, resetDraftRuntime, setDraftFiles } = await import('../src/composerDrafts.ts');
 const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
 const { attachmentMenu, imageMenu, linkMenu } = await import('../src/ui/menus.tsx');
-import type { MenuEntry } from '../src/ui/ContextMenu.tsx';
+import type { MenuEntry } from '../src/ui/menuState.tsx';
 import type { UploadJob } from '../src/upload.ts';
 
 let dom: DomEnv;

@@ -142,7 +142,11 @@ export function inboxSnapshot(items: readonly Ranked[], hold?: Hold): InboxSnaps
 }
 
 /** Two snapshots show the same order. */
-export const sameInbox = (a: InboxSnapshot | null, b: InboxSnapshot): boolean => !!a && a.keys.join('\n') === b.keys.join('\n');
+export function sameInbox(a: InboxSnapshot | null, b: InboxSnapshot): boolean {
+  if (!a || a.keys.length !== b.keys.length) return false;
+  for (let i = 0; i < a.keys.length; i++) if (a.keys[i] !== b.keys[i]) return false;
+  return true;
+}
 
 /** Whether a fresh ranking would show a different order from the snapshot. */
 export function inboxChanged(snap: InboxSnapshot | null, fresh: readonly Ranked[], hold?: Hold): boolean {
@@ -151,11 +155,30 @@ export function inboxChanged(snap: InboxSnapshot | null, fresh: readonly Ranked[
 
 /**
  * The inbox on screen: the snapshot's order for what it knows and anything new after it (as `stabilize`). `keep`
- * is the filter; it hides rows without moving any.
+ * is the filter; it hides rows without moving any. Only sorts items absent from `snap`, avoiding O(R log R) sort
+ * when every item is already positioned by the snapshot.
  */
 export function inboxView(snap: InboxSnapshot | null, fresh: readonly Ranked[], keep: (key: string) => boolean = () => true): string[] {
-  const order = rank(fresh);
-  return (snap ? stabilize(snap.keys, order) : order).filter(keep);
+  if (!snap) return rank(fresh).filter(keep);
+  const present = new Set<string>();
+  for (let i = 0; i < fresh.length; i++) present.add(fresh[i]!.key);
+  const known = new Set<string>();
+  const out: string[] = [];
+  for (let i = 0; i < snap.keys.length; i++) {
+    const k = snap.keys[i]!;
+    known.add(k);
+    if (present.has(k) && keep(k)) out.push(k);
+  }
+  let added: Ranked[] | null = null;
+  for (let i = 0; i < fresh.length; i++) {
+    const item = fresh[i]!;
+    if (!known.has(item.key)) (added ??= []).push(item);
+  }
+  if (added) {
+    const extra = rank(added);
+    for (let i = 0; i < extra.length; i++) if (keep(extra[i]!)) out.push(extra[i]!);
+  }
+  return out;
 }
 
 /** The inbox's filter (docs/inbox.md): everything, chats with one other person, the other chats, or mail. */

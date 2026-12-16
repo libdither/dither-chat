@@ -17,7 +17,7 @@ import { MarkToggles, percent, TIER_ICON } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
-import { useMenu } from './ContextMenu.tsx';
+import { useMenu } from './menuState.tsx';
 import { messageMenu } from './menus.tsx';
 import './HowItSorts.css';
 

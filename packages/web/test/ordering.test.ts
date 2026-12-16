@@ -164,6 +164,15 @@ describe('the inbox', () => {
     expect(inboxView(snap, fresh, (k) => k.startsWith('g'))).toEqual(['g1', 'g2']);
     expect(inboxView(snap, fresh, (k) => k.startsWith('dm'))).toEqual(['dm1', 'dm2']);
   });
+
+  test('inboxView preserves snap order without mutating snap and appends unseen rows in rank order', () => {
+    const snap = inboxSnapshot([r('a', 50), r('b', 40), r('c', 30)]);
+    const origSnapKeys = [...snap.keys];
+    // Existing rows invert scores, 'b' disappears, and two brand-new rows arrive out of score order.
+    const fresh = [r('c', 99), r('a', 1), r('new-low', 10), r('new-high', 80)];
+    expect(inboxView(snap, fresh)).toEqual(['a', 'c', 'new-high', 'new-low']);
+    expect(snap.keys).toEqual(origSnapKeys);
+  });
 });
 
 describe('one list, no sections', () => {

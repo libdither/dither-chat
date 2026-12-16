@@ -228,16 +228,21 @@ export class Triage {
   }
 
   /** The effective level for a conversation and where it came from. Also used by the UI's "why" panel. */
-  effectiveLevel(conversationId: string): { level: P.NotifyLevel; source: string; explicit: boolean; native?: boolean } {
+  effectiveLevel(
+    conversationId: string,
+    pre?: { rules?: Map<string, P.NotifyLevel>; conv?: Row | null },
+  ): { level: P.NotifyLevel; source: string; explicit: boolean; native?: boolean } {
     const s = this.store;
-    const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
+    const c = pre?.conv !== undefined ? pre.conv : s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
     if (!c) return { level: 'mentions', source: 'default', explicit: false };
-    const rules = new Map(
-      s
-        .rules()
-        .filter((r) => r.level !== 'smart')
-        .map((r) => [`${r.scope}:${r.target ?? ''}`, r.level]),
-    );
+    const rules =
+      pre?.rules ??
+      new Map(
+        s
+          .rules()
+          .filter((r) => r.level !== 'smart')
+          .map((r) => [`${r.scope}:${r.target ?? ''}`, r.level]),
+      );
     const hit = (scope: string, target: string | null) => rules.get(`${scope}:${target ?? ''}`);
     const label = (x: Row) => `${x.name}${x.kind === 'section' ? '' : ` (${NETWORK_META[x.network as P.Network].spaceNoun})`}`;
 
@@ -245,11 +250,15 @@ export class Triage {
     if (l) return { level: l, source: 'this conversation', explicit: true };
     const parent = c.shape === 'thread' && c.parent_id ? s.one<Row>('SELECT * FROM conversation WHERE id = ?', c.parent_id) : null;
     if (parent && (l = hit('conversation', parent.id))) return { level: l, source: `#${parent.name ?? 'parent'}`, explicit: true };
-    for (const sp of this.ancestors(parent?.id ?? c.id)) {
-      if ((l = hit('space', sp.id))) return { level: l, source: label(sp), explicit: true };
+    // Compute ancestors once and share them with nativeLevel() so we never walk space_edge + space twice.
+    let anc: Row[] | null = null;
+    const getAnc = () => (anc ??= this.ancestors(parent?.id ?? c.id));
+    if (rules.size > 0) {
+      for (const sp of getAnc()) {
+        if ((l = hit('space', sp.id))) return { level: l, source: label(sp), explicit: true };
+      }
     }
     const accounts = s.vantageAccounts('conversation', c.id);
-    const mute = this.nativeMute(c.id, parent?.id);
     const base = (() => {
       for (const a of accounts) {
         const r = hit('account', a);
@@ -257,10 +266,11 @@ export class Triage {
       }
       if ((l = hit('network', c.network))) return { level: l, source: `all of ${NETWORK_META[c.network as P.Network].name}` };
       if ((l = hit('global', null))) return { level: l, source: 'global default' };
-      const n = this.nativeLevel(c);
+      const n = this.nativeLevel(c, Date.now(), getAnc());
       return { level: (n === 'none' ? 'digest' : n) as P.NotifyLevel, source: `as in ${NETWORK_META[c.network as P.Network].name}`, native: true };
     })();
     if ('native' in base) return { ...base, explicit: false };
+    const mute = this.nativeMute(c.id, parent?.id);
     if (mute && rank(base.level) > rank(mute.level)) {
       return { level: mute.level, source: `muted in ${NETWORK_META[c.network as P.Network].name}`, explicit: false };
     }
@@ -288,7 +298,7 @@ export class Triage {
   }
 
   /** What the network itself does with a conversation's messages: notify on every one, only on mentions, or not at all. */
-  nativeLevel(c: Row, now = Date.now()): 'all' | 'mentions' | 'none' {
+  nativeLevel(c: Row, now = Date.now(), preAncestors?: Row[]): 'all' | 'mentions' | 'none' {
     const loud = { none: 0, mentions: 1, all: 2 } as const;
     const at = (kind: 'conversation' | 'space', id: string): 'all' | 'mentions' | 'none' | null => {
       let best: 'all' | 'mentions' | 'none' | null = null;
@@ -301,7 +311,8 @@ export class Triage {
       return best;
     };
     const parent = c.shape === 'thread' && c.parent_id ? (c.parent_id as string) : null;
-    const chain: ['conversation' | 'space', string][] = [['conversation', c.id], ...(parent ? [['conversation', parent] as ['conversation', string]] : []), ...this.ancestors(parent ?? c.id).map((sp) => ['space', sp.id] as ['space', string])];
+    const anc = preAncestors ?? this.ancestors(parent ?? c.id);
+    const chain: ['conversation' | 'space', string][] = [['conversation', c.id], ...(parent ? [['conversation', parent] as ['conversation', string]] : []), ...anc.map((sp) => ['space', sp.id] as ['space', string])];
     for (const [kind, id] of chain) {
       const lv = at(kind, id);
       if (lv) return lv;
@@ -357,7 +368,12 @@ export class Triage {
    */
   private isNovelGroup(conversationId: string, ts: number): boolean {
     if (this.store.one('SELECT 1 FROM visit WHERE conversation_id = ? AND active >= 3 LIMIT 1', conversationId)) return false;
-    const prior = this.store.one<{ n: number }>(`SELECT COUNT(*) AS n FROM triage t JOIN message m ON m.id = t.message_id WHERE m.conversation_id = ? AND t.decision != 'silent'`, conversationId)?.n ?? 0;
+    // Stop after 3 rows instead of counting every triaged message in a 50k-message group.
+    const prior =
+      this.store.one<{ n: number }>(
+        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM triage t JOIN message m ON m.id = t.message_id WHERE m.conversation_id = ? AND t.decision != 'silent' LIMIT 3)`,
+        conversationId,
+      )?.n ?? 0;
     if (prior === 0) return true;
     if (prior >= 3) return false;
     const first = this.store.one<{ ts: number }>(`SELECT MIN(ts) AS ts FROM message WHERE conversation_id = ? AND deleted = 0`, conversationId)?.ts;

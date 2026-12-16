@@ -578,8 +578,7 @@ export class MailStore {
 
   // ------------------------------------------------------------ ingest
 
-  private lookup(accountId: string): ThreadLookup {
-    const self = this.selfAddresses(accountId);
+  private lookup(accountId: string, self = this.selfAddresses(accountId)): ThreadLookup {
     const info = (r: Row | null): ThreadInfo | null =>
       r
         ? {
@@ -685,7 +684,7 @@ export class MailStore {
     const others = [...new Set([...s.from, ...s.to, ...s.cc].map((a) => lc(a.email)).filter((e) => e && !self.has(e)))];
     const place = placeMessage(
       { accountId, key, messageId: s.messageId, threadId: s.threadId, inReplyTo: s.inReplyTo ?? null, references: s.references ?? [], subject: s.subject, at: s.receivedAt, others },
-      this.lookup(accountId),
+      this.lookup(accountId, self),
     );
     this.ensureThread(accountId, place.threadId, s, place.by === 'native' ? s.threadId : null);
     for (const t of place.merge) this.mergeThread(t, place.threadId, out.threads);
@@ -723,8 +722,32 @@ export class MailStore {
     this.putRefs(accountId, place.threadId, [s.messageId, s.inReplyTo ?? null, ...(s.references ?? [])]);
     out.added.push(id);
     out.threads.add(place.threadId);
-    // Later messages in the same batch thread against it as it now is.
-    this.recompute(place.threadId);
+    // Keep only the fields lookup() reads (first_at, last_at, participants) current for later messages in this batch;
+    // ingest() runs full recompute() once per touched thread when the batch finishes.
+    if (place.merge.length) this.recompute(place.threadId);
+    else this.bumpThreadForLookup(place.threadId, s.receivedAt, others);
+  }
+
+  private bumpThreadForLookup(threadId: string, receivedAt: number, others: string[]) {
+    const cur = this.one<{ first_at: number; last_at: number; participants: string }>('SELECT first_at, last_at, participants FROM mail_thread WHERE id = ?', threadId);
+    if (!cur) return;
+    const firstAt = Math.min(cur.first_at, receivedAt);
+    const lastAt = Math.max(cur.last_at, receivedAt);
+    const parts = json<{ e: string }[]>(cur.participants, []);
+    let added = false;
+    if (others.length) {
+      const have = new Set(parts.map((p) => p.e));
+      for (const e of others) {
+        if (!have.has(e)) {
+          parts.push({ e });
+          have.add(e);
+          added = true;
+        }
+      }
+    }
+    if (firstAt !== cur.first_at || lastAt !== cur.last_at || added) {
+      this.run('UPDATE mail_thread SET first_at = ?, last_at = ?, participants = ? WHERE id = ?', firstAt, lastAt, added ? JSON.stringify(parts) : cur.participants, threadId);
+    }
   }
 
   /** The thread's row, until recompute fills it in from its messages. */

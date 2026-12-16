@@ -12,8 +12,8 @@ import { isTopLayer, phone, slideAway, useLayer, useOverlay, useSheetDrag } from
 import { nextMenuIndex } from '../menuKeys.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
-import { onMenu } from './ContextMenu.tsx';
-import { accountMenu } from './accountMenu.tsx';
+import { onMenu } from './menuState.tsx';
+import { accountMenuLazy as accountMenu } from './menusLazy.ts';
 import { drawLater } from './Later.tsx';
 import { PresenceDot, type PresenceOf } from './PresenceDot.tsx';
 

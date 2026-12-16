@@ -5,6 +5,7 @@
  * the keyboard's place (ui/panel/), with the phone's own gallery and files. The files are the composer's own
  * (ComposerFiles.tsx): each starts uploading as it is attached, so send is quick.
  */
+import './Attach.css';
 import type * as P from '@dither-chat/protocol';
 import { createPortal, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';

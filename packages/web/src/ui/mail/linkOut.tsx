@@ -4,7 +4,7 @@
  */
 import { hostsDiffer, shownHost } from '@dither-chat/protocol';
 import { openLink } from '../../desk.ts';
-import { copy, openMenu } from '../ContextMenu.tsx';
+import { copy, openMenu } from '../menuState.tsx';
 
 /** Opened as chat's links are: the desktop helper, else a new tab (Android: its browser). */
 export function openOut(url: string) {

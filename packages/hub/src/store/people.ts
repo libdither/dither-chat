@@ -997,7 +997,16 @@ export class PeopleIndex {
     const now = Date.now();
     for (const s of top) {
       let c = this.postedCache.get(s.r.id as string);
-      if (!c || now - c.at > 3_600_000) this.postedCache.set(s.r.id as string, (c = { n: (posted.get(s.r.id) as Row).n as number, at: now }));
+      if (!c || now - c.at > 3_600_000) {
+        if (this.postedCache.size >= 4000) {
+          let drop = 1000;
+          for (const pk of this.postedCache.keys()) {
+            this.postedCache.delete(pk);
+            if (--drop <= 0) break;
+          }
+        }
+        this.postedCache.set(s.r.id as string, (c = { n: (posted.get(s.r.id) as Row).n as number, at: now }));
+      }
       const n = c.n;
       s.score += (s.r.person_id ? 40 : 0) + (s.r.starred ? 30 : 0) + 6 * Math.log10(1 + n);
     }

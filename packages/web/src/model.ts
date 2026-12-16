@@ -9,17 +9,18 @@ import { untracked } from '@preact/signals';
 import { categoryThreshold, effectiveAttachmentLimit, mutedNow, NETWORK_META, POST_NETWORKS, RULE_LABEL } from '@dither-chat/protocol';
 import { db, inbox, isSelfIdentity, mailTriage, pref } from './state.ts';
 import { plainMessageBody } from './confirm.ts';
-import { accountsDataVersion, convsChangedSince, mailDataVersion, metaDataVersion, placesDataVersion } from './versions.ts';
+import { accountsDataVersion, convsChangedSince, mailDataVersion, metaDataVersion, onBootstrapReset, placesDataVersion } from './versions.ts';
 import { isMailItem, triageBoard, type Board, type BoardItem } from './board.ts';
 import { mailInboxRows, mailNames, scopeAccounts } from './mail/model.ts';
 import { routesByPerson, routesVersion } from './mail/chats.ts';
 import { accountName, chatKey, groupChats } from './chatroutes.ts';
 import { channelKey, groupChannels } from './channelrows.ts';
-import { isQuietConv } from './feed.ts';
+import { isQuietConv } from './feedKeys.ts';
 import { approvalChats, type ApprovalChatSummary } from './approvals.ts';
 import { requestSummary } from './requestfeed.ts';
-import { requestsChatSummary, type RequestsChatSummary } from './requests.ts';
+import { requestsChatSummary, type RequestsChatSummary } from './requestsSummary.ts';
 import { loadNotices, noticesPage } from './notices.ts';
+import { afterContent } from './boot.ts';
 import { selfNameMode, selfPictureMode } from './selfdisplay.ts';
 
 /**
@@ -83,6 +84,28 @@ const keepUnless = (set: () => ReadonlySet<string>) => <T>(prev: T, ids: Readonl
 const keep = <T>(prev: T) => prev;
 
 const metaMemos = new Map<string, Map<string, { rev: number; value: unknown; until: number }>>();
+let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
+let inboxAllMemo: {
+  places: number;
+  mail: number;
+  notices: unknown;
+  approvals: unknown;
+  reqSummary: unknown;
+  reqs: unknown;
+  rows: InboxRow[];
+} | null = null;
+
+/** Drop derived memos after a full bootstrap replaces `db` so evicted conversations/spaces do not linger. */
+function resetModelCaches() {
+  placesMemos.clear();
+  metaMemos.clear();
+  lastShown.clear();
+  mailMemo = null;
+  inboxAllMemo = null;
+  untils.length = 0;
+  untilsOf = -1;
+}
+onBootstrapReset(resetModelCaches);
 /** The soonest a native mute looked at while working something out runs out (nativeLevel): no later than that is it kept. */
 let expires = Infinity;
 /**
@@ -858,9 +881,17 @@ export function railEntries(which: 'shown' | 'hidden' = 'shown'): RailEntry[] {
     () => {
       // Conversations you added to the rail and not to a folder: by id, since what is where moves only with settings.
       const railed = metaMemo('railed', '', () => {
-        const inFolder = new Set(db.folders.flatMap((f) => f.items.map((i) => `${i.kind}:${i.id}`)));
-        // Whether you added it first: most conversations have no place settings, and `placePref` makes them some.
-        return { inFolder, convs: [...db.conversations.values()].filter((c) => db.placePrefs.get(`conversation:${c.id}`)?.railed && visibleConv(c) && !inFolder.has(`conversation:${c.id}`)).map((c) => c.id) };
+        const inFolder = new Set<string>();
+        for (const f of db.folders) for (const it of f.items) inFolder.add(`${it.kind}:${it.id}`);
+        // Iterate `placePrefs` (small set) rather than scanning all conversations.
+        const convs: string[] = [];
+        for (const [key, p] of db.placePrefs) {
+          if (!p.railed || !key.startsWith('conversation:') || inFolder.has(key)) continue;
+          const id = key.slice('conversation:'.length);
+          const c = db.conversations.get(id);
+          if (c && visibleConv(c)) convs.push(id);
+        }
+        return { inFolder, convs };
       });
       const items: RailItem[] = [];
       const add = (e: RailEntry, group: number, base: number) => {
@@ -888,7 +919,21 @@ export function railEntries(which: 'shown' | 'hidden' = 'shown'): RailEntry[] {
 
 /** Communities not inside another one you can see, as they are listed. */
 const topCommunities = () =>
-  metaMemo('communities', '', () => [...db.spaces.values()].filter((s) => s.kind === 'community' && visibleSpace(s) && !spaceParents(s.id).some((p) => p.kind === 'community' && visibleSpace(p))));
+  metaMemo('communities', '', () => {
+    const out: P.SpaceView[] = [];
+    for (const s of db.spaces.values()) {
+      if (s.kind !== 'community' || !visibleSpace(s)) continue;
+      let underCommunity = false;
+      for (const p of spaceParents(s.id)) {
+        if (p.kind === 'community' && visibleSpace(p)) {
+          underCommunity = true;
+          break;
+        }
+      }
+      if (!underCommunity) out.push(s);
+    }
+    return out;
+  });
 
 export function allCommunities(): P.SpaceView[] {
   return placesMemo('allCommunities', '', () => {
@@ -1023,6 +1068,12 @@ interface Effective {
   scope: P.NotifyScope | 'default' | 'native';
 }
 
+const hasAnySpaceNativeMute = () =>
+  metaMemo('spaceNativeMuteAny', '', () => {
+    for (const s of db.spaces.values()) if (s.nativeMute) return true;
+    return false;
+  });
+
 export function effectiveLevel(c: P.ConversationView): Effective {
   // From rules, places and native mutes, all of which move metaRev: not worked out again for a message or a read.
   return metaMemo('lvl', c.id, () => {
@@ -1033,19 +1084,24 @@ export function effectiveLevel(c: P.ConversationView): Effective {
     if ((l = hit('conversation', c.id))) return set(l, 'this conversation', true, 'conversation');
     const parent = c.shape === 'thread' && c.parentId ? db.conversations.get(c.parentId) : undefined;
     if (parent && (l = hit('conversation', parent.id))) return set(l, convLabel(parent), true, 'conversation');
-    // Breadth-first over containing spaces.
-    const seen = new Set<string>();
-    let frontier = [...(parent ?? c).spaceIds];
-    while (frontier.length) {
-      const next: string[] = [];
-      for (const sid of frontier) {
-        if (seen.has(sid)) continue;
-        seen.add(sid);
-        const s = db.spaces.get(sid);
-        if (s && (l = hit('space', sid))) return set(l, s.kind === 'section' ? s.name : `${s.name} (${NETWORK_META[s.network].spaceNoun})`, true, 'space');
-        next.push(...(db.parents.get(sid) ?? []).map((e) => e.parentId));
+    // Breadth-first over containing spaces (skipped entirely when no space rules exist or no containing spaces).
+    const rootSpaces = (parent ?? c).spaceIds;
+    const spaceRules = rules.get('space');
+    if (rootSpaces.length && spaceRules && spaceRules.size) {
+      const seen = new Set<string>();
+      let frontier = [...rootSpaces];
+      while (frontier.length) {
+        const next: string[] = [];
+        for (const sid of frontier) {
+          if (seen.has(sid)) continue;
+          seen.add(sid);
+          const s = db.spaces.get(sid);
+          if (s && (l = spaceRules.get(sid))) return set(l, s.kind === 'section' ? s.name : `${s.name} (${NETWORK_META[s.network].spaceNoun})`, true, 'space');
+          const ps = db.parents.get(sid);
+          if (ps) for (const e of ps) next.push(e.parentId);
+        }
+        frontier = next;
       }
-      frontier = next;
     }
     let base: Effective | null = null;
     for (const v of c.vantages) {
@@ -1077,22 +1133,28 @@ function nativeLevel(c: P.ConversationView, parent?: P.ConversationView): 'all' 
     if (m?.until !== undefined && m.until > now) expires = Math.min(expires, m.until);
     return !m || (m.until !== undefined && m.until <= now) ? null : mutedNow(m, now) ? 'none' : (m.level ?? null);
   };
-  for (const m of [c.nativeMute, parent?.nativeMute]) {
-    const lv = at(m);
+  let lv = at(c.nativeMute);
+  if (lv) return lv;
+  if (parent) {
+    lv = at(parent.nativeMute);
     if (lv) return lv;
   }
-  const seen = new Set<string>();
-  let frontier = [...(parent ?? c).spaceIds];
-  while (frontier.length) {
-    const next: string[] = [];
-    for (const sid of frontier) {
-      if (seen.has(sid)) continue;
-      seen.add(sid);
-      const lv = at(db.spaces.get(sid)?.nativeMute);
-      if (lv) return lv;
-      next.push(...(db.parents.get(sid) ?? []).map((e) => e.parentId));
+  const rootSpaces = (parent ?? c).spaceIds;
+  if (rootSpaces.length && hasAnySpaceNativeMute()) {
+    const seen = new Set<string>();
+    let frontier = [...rootSpaces];
+    while (frontier.length) {
+      const next: string[] = [];
+      for (const sid of frontier) {
+        if (seen.has(sid)) continue;
+        seen.add(sid);
+        const slv = at(db.spaces.get(sid)?.nativeMute);
+        if (slv) return slv;
+        const ps = db.parents.get(sid);
+        if (ps) for (const e of ps) next.push(e.parentId);
+      }
+      frontier = next;
     }
-    frontier = next;
   }
   return NATIVE_DEFAULT[c.shape];
 }
@@ -1102,13 +1164,18 @@ function nativeMuteLevel(c: P.ConversationView, parent?: P.ConversationView): Le
   // A thread's own setting is its answer over its channel's (a Zulip topic unmuted in a muted channel), as in nativeLevel.
   const own = c.nativeMute;
   const says = !!own && (mutedNow(own, now) || (own.level !== undefined && !(own.until !== undefined && own.until <= now)));
-  const mutes: (P.NativeMute | null)[] = [own, says ? null : (parent?.nativeMute ?? null), ...(parent ?? c).spaceIds.map((s) => db.spaces.get(s)?.nativeMute ?? null)];
   let best: Level | null = null;
-  for (const m of mutes) {
-    if (!m) continue;
+  const consider = (m: P.NativeMute | null | undefined) => {
+    if (!m) return;
     if (m.until && m.until > now) expires = Math.min(expires, m.until);
     const lv: Level | null = mutedNow(m, now) ? 'digest' : m.level === 'mentions' ? 'mentions' : null;
     if (lv && (!best || rank(lv) < rank(best))) best = lv;
+  };
+  consider(own);
+  if (!says) consider(parent?.nativeMute);
+  const rootSpaces = (parent ?? c).spaceIds;
+  if (rootSpaces.length && hasAnySpaceNativeMute()) {
+    for (const s of rootSpaces) consider(db.spaces.get(s)?.nativeMute);
   }
   return best;
 }
@@ -1235,7 +1302,17 @@ export function totalUnread(): Unread {
       const t = newTally(true);
       const held = heldByRequest();
       // Something unread first: it adds nothing otherwise, and most of the world's conversations are read.
-      for (const c of db.conversations.values()) if (c.vantages.some((v) => v.unread || v.mentions) && visibleConv(c) && !held.has(c.id) && !isQuietConv(c)) tallyAdd(t, c.id, partOf(c));
+      for (const c of db.conversations.values()) {
+        let has = false;
+        for (let i = 0; i < c.vantages.length; i++) {
+          const v = c.vantages[i];
+          if (v.unread || v.mentions) {
+            has = true;
+            break;
+          }
+        }
+        if (has && visibleConv(c) && !held.has(c.id) && !isQuietConv(c)) tallyAdd(t, c.id, partOf(c));
+      }
       return { t, total: tallyTotal(t) };
     },
     // A message or a read: that conversation's part out, and in again as it is now.
@@ -1376,13 +1453,22 @@ export function annotateAccounts(network: P.Network): boolean {
  * alt) marks only the chats it is in. Counted again when chats or accounts come or go.
  */
 export function usualAccount(network: P.Network): string | null {
-  return metaMemo('usual', network, () => {
+  const all = metaMemo('usualAll', '', () => {
     const counts = new Map<string, number>();
-    for (const c of db.conversations.values()) if (c.network === network) for (const v of c.vantages) counts.set(v.accountId, (counts.get(v.accountId) ?? 0) + 1);
-    let best: string | null = null;
-    for (const a of accountsOf(network)) if (best === null || (counts.get(a.id) ?? 0) > (counts.get(best) ?? 0)) best = a.id;
-    return best;
+    for (const c of db.conversations.values()) {
+      for (let i = 0; i < c.vantages.length; i++) {
+        const aid = c.vantages[i].accountId;
+        counts.set(aid, (counts.get(aid) ?? 0) + 1);
+      }
+    }
+    const byNet = new Map<P.Network, string | null>();
+    for (const a of db.accounts.values()) {
+      const prev = byNet.get(a.network);
+      if (prev === undefined || (counts.get(a.id) ?? 0) > (counts.get(prev!) ?? 0)) byNet.set(a.network, a.id);
+    }
+    return byNet;
   });
+  return all.get(network) ?? null;
 }
 
 // ------------------------------------------------------------------ inbox
@@ -1560,32 +1646,49 @@ function convRows(): ConvInboxRow[] {
   return placesMemo('inboxConvRows', '',
     () => {
       const base = new Map<string, BaseRow>();
+      const unscored = new Set<string>();
       const held = heldByRequest();
       for (const c of db.conversations.values()) {
         const row = baseRow(c, held);
-        if (row) base.set(c.id, row);
+        if (row) {
+          base.set(c.id, row);
+          if (!db.attention.has(c.id)) unscored.add(c.id);
+        }
       }
-      return { base, out: groupRows([...base.values()]) };
+      return { base, unscored, out: groupRows([...base.values()]) };
     },
-    // A message, a read or a new score: those conversations' rows made again in their places, and the rows not yet
-    // scored by the hub, whose order moves with the time. One that comes into the inbox or leaves it: all again, as
-    // its place among the rest is the conversations' order.
+    // A message, a read or a new score: those conversations' rows made again in their places, and only the rows not yet
+    // scored by the hub (`unscored`, typically small), whose order moves with the time.
     (prev, ids) => {
       const held = heldByRequest();
       const base = new Map(prev.base);
+      const unscored = new Set(prev.unscored);
       for (const id of ids) {
         const c = db.conversations.get(id);
         const row = c ? baseRow(c, held) : null;
         if (!row !== !base.has(id)) return undefined;
-        if (row) base.set(id, row);
+        if (row) {
+          base.set(id, row);
+          if (db.attention.has(id)) unscored.delete(id);
+          else unscored.add(id);
+        }
       }
-      for (const [id, row] of base) {
-        if (db.attention.has(id) || ids.has(id)) continue;
+      for (const id of unscored) {
+        if (ids.has(id)) continue;
+        if (db.attention.has(id)) {
+          unscored.delete(id);
+          continue;
+        }
+        const row = base.get(id);
+        if (!row) {
+          unscored.delete(id);
+          continue;
+        }
         const again = baseRow(row.conv, held);
         if (!again) return undefined;
         base.set(id, again);
       }
-      return { base, out: groupRows([...base.values()]) };
+      return { base, unscored, out: groupRows([...base.values()]) };
     },
     true, // a person's first email route makes their DM a chat, grouped with the rest (groupRows)
   ).out;
@@ -1634,7 +1737,7 @@ function noticeRows(): NoticeInboxRow[] {
     const key = missing.sort().join(',');
     if (key !== lastMissingNotices) {
       lastMissingNotices = key;
-      void loadNotices();
+      afterContent(() => void loadNotices());
     }
   } else if (!missing.length) {
     lastMissingNotices = '';
@@ -1686,15 +1789,28 @@ function requestsInboxRows(): RequestsInboxRow[] {
   ];
 }
 
-let mailMemo: { places: number; mail: number; rows: InboxRow[]; waiting: boolean } | null = null;
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */
 export function inboxRows(): InboxRow[] {
+  const places = placesDataVersion();
+  const mail = db.mail.accounts.size ? mailDataVersion() : 0;
+  const noticesVal = noticesPage.peek();
+  const approvalsVal = approvalChats.peek();
+  const reqSummaryVal = requestSummary.peek();
+  if (
+    inboxAllMemo &&
+    inboxAllMemo.places === places &&
+    inboxAllMemo.mail === mail &&
+    inboxAllMemo.notices === noticesVal &&
+    inboxAllMemo.approvals === approvalsVal &&
+    inboxAllMemo.reqSummary === reqSummaryVal &&
+    inboxAllMemo.reqs === db.requests
+  ) {
+    return inboxAllMemo.rows;
+  }
   const convs = convRows();
   let base: InboxRow[] = convs;
   if (db.mail.accounts.size) {
     // Mail moves on its own version (versions.ts): the rows are made again when either places or mail moved.
-    const places = placesDataVersion();
-    const mail = mailDataVersion();
     if (mailMemo?.places !== places || mailMemo.mail !== mail) {
       const rows = mailRows();
       let scored = 0;
@@ -1706,8 +1822,9 @@ export function inboxRows(): InboxRow[] {
   const notices = noticeRows();
   const approvals = approvalRows();
   const reqs = requestsInboxRows();
-  if (!notices.length && !approvals.length && !reqs.length) return base;
-  return [...base, ...notices, ...approvals, ...reqs];
+  const rows = !notices.length && !approvals.length && !reqs.length ? base : [...base, ...notices, ...approvals, ...reqs];
+  inboxAllMemo = { places, mail, notices: noticesVal, approvals: approvalsVal, reqSummary: reqSummaryVal, reqs: db.requests, rows };
+  return rows;
 }
 
 /**

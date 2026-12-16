@@ -8,6 +8,7 @@
  * into text (Backspace, or a click) to be fixed. Undo (Ctrl+Z) in the text is the editor's; elsewhere it goes back
  * through chips, files and From; a discarded draft comes back from the strip (discard.ts).
  */
+import '../ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { mailAddressText, parseMailAddress } from '@dither-chat/protocol';

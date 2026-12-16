@@ -1,57 +1,26 @@
 /** Arranging the sidebar: what a drop saves, and the menu entries for everything that is not a drag. */
 import type * as P from '@dither-chat/protocol';
 import { deleteFolder, undoDeleteFolder } from '../folderUndo.ts';
-import { applyDrop, mayHold, moveStep, type DropTarget, type Layout } from '../layout.ts';
-import { convsUnder, convTitle, directsOf, folderConvs, placePref, railEntries, sumUnread } from '../model.ts';
+import { mayHold, moveStep } from '../layout.ts';
+import { convsUnder, convTitle, directsOf, folderConvs, placePref, sumUnread } from '../model.ts';
 import { askPrompt } from '../confirm.ts';
 import { db, go, markAllRead, patchPlaces, route, saveFolders, toast } from '../state.ts';
-import { type MenuEntry } from './ContextMenu.tsx';
+import { type MenuEntry } from './menuState.tsx';
 import { arrangedRail, freezeOrder, organizing, sortOf } from '../arrange.ts';
 import { canIndex, startIndexing } from '../indexjobs.ts';
-import { FINDS_LABEL } from './MentionFinds.tsx';
+import {
+  currentPlaceLayout as currentLayout,
+  dropPlace,
+  folderItemKey as toKey,
+  placeLabel,
+  randomFolderId as randomId,
+  savePlaceLayout as save,
+  splitPlaceKey as splitKey,
+} from './placeDrop.ts';
 
-const randomId = () => 'fld_' + Math.random().toString(36).slice(2, 12);
-const splitKey = (key: string) => {
-  const i = key.indexOf(':');
-  return { kind: key.slice(0, i), id: key.slice(i + 1) };
-};
-const toKey = (it: P.FolderView['items'][number]) => `${it.kind}:${it.id}`;
+export { dropPlace, placeLabel };
 
-function currentLayout(): Layout {
-  return { order: railEntries().map((e) => e.key), folders: db.folders.map((f) => ({ id: f.id, items: f.items.map(toKey) })) };
-}
-
-function save(next: Layout, pinned?: { key: string; pinned: boolean }) {
-  const had = new Map(db.folders.map((f) => [f.id, f]));
-  const changed = next.folders.length !== db.folders.length || next.folders.some((f) => had.get(f.id)?.items.map(toKey).join() !== f.items.join());
-  if (changed) {
-    saveFolders(
-      next.folders.map((f) => ({
-        id: f.id,
-        name: had.get(f.id)?.name ?? 'New folder',
-        icon: had.get(f.id)?.icon ?? null,
-        color: had.get(f.id)?.color ?? null,
-        items: f.items.map((k) => {
-          const { kind, id } = splitKey(k);
-          return { kind: kind as P.FolderItemKind, id };
-        }),
-      })),
-    );
-  }
-  const items: P.PlacePrefPatch[] = next.order.map((k, i) => {
-    const { kind, id } = splitKey(k);
-    return { kind: kind as P.PlaceKind, id, position: i, ...(k === pinned?.key ? { pinned: pinned.pinned } : {}) };
-  });
-  return patchPlaces(items);
-}
-
-/** Drops anywhere in the sidebar end here. Dropped next to a pinned entry, it becomes pinned too. */
-export function dropPlace(key: string, target: DropTarget) {
-  const next = applyDrop(currentLayout(), key, target, randomId);
-  const anchor = target.folder ? null : splitKey(target.key);
-  const pinned = anchor && target.where !== 'into' ? { key, pinned: placePref(anchor.kind as P.PlaceKind, anchor.id).pinned } : undefined;
-  save(next, pinned);
-}
+const FINDS_LABEL: Record<P.MentionScope, string> = { here: 'People here', friends: 'Here and friends', everyone: 'Everyone you know' };
 
 function moveToFolder(key: string, folderId: string | null) {
   const l = currentLayout();
@@ -196,12 +165,4 @@ export function placeConvs(kind: string, id: string): P.ConversationView[] {
   if (kind === 'person') return directsOf(id);
   const c = db.conversations.get(id);
   return c ? [c] : [];
-}
-
-export function placeLabel(key: string): string {
-  const { kind, id } = splitKey(key);
-  if (kind === 'folder') return db.folders.find((f) => f.id === id)?.name ?? 'Folder';
-  if (kind === 'space') return db.spaces.get(id)?.name ?? 'Space';
-  if (kind === 'person') return db.persons.get(id)?.name ?? 'Person';
-  return convTitle(db.conversations.get(id));
 }

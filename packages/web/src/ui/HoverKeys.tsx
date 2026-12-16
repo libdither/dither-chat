@@ -13,7 +13,7 @@ import { readHoverKey } from '../hoverkeys.ts';
 import { isMailThread } from '../mail/chats.ts';
 import { layerCount, phone, touchOnly } from '../phone.ts';
 import { route } from '../state.ts';
-import { contextMenu, openHoverMenu, openMenu, peekMenu, type MenuEntry } from './ContextMenu.tsx';
+import { contextMenu, openHoverMenu, openMenu, peekMenuOrAsync, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
@@ -28,8 +28,7 @@ function isCovered(): boolean {
 type ActionItem = Extract<MenuEntry, { label: string; kind?: 'item' }>;
 const isAction = (e: MenuEntry): e is ActionItem => (!e.kind || e.kind === 'item') && !e.disabled;
 
-function runMenuHint(el: Element, x: number, y: number, hint: string, force = false): boolean {
-  const spec = peekMenu(el, x, y);
+function applyMenuHint(spec: MenuSpec | null, x: number, y: number, hint: string, force: boolean): boolean {
   if (!spec) return false;
   const item = spec.items.find((it): it is ActionItem => isAction(it) && (it.hint?.toLowerCase() === hint || !!it.altHints?.includes(hint)));
   if (!item) return false;
@@ -40,6 +39,16 @@ function runMenuHint(el: Element, x: number, y: number, hint: string, force = fa
   else if (item.sub) openMenu({ x, y }, { label: item.label, track: spec.track, items: item.sub });
   else item.run?.();
   return true;
+}
+
+function runMenuHint(el: Element, x: number, y: number, hint: string, force = false): boolean {
+  const res = peekMenuOrAsync(el, x, y);
+  if (!res) return false;
+  if (typeof (res as Promise<MenuSpec | null>).then === 'function') {
+    void (res as Promise<MenuSpec | null>).then((spec) => applyMenuHint(spec, x, y, hint, force));
+    return true;
+  }
+  return applyMenuHint(res as MenuSpec, x, y, hint, force);
 }
 
 /** Mounted once at the app root (App.tsx). */

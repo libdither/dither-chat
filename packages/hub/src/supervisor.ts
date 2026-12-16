@@ -550,7 +550,17 @@ export class Supervisor implements AdapterSupervisor {
       this.inbox.shift();
       return 0;
     }
-    const part = b.events.splice(0, EVENTS_STEP);
+    // Weight large member-roster events so a 10k-member server does not run 32x2000 upserts in one blocking transaction.
+    let take = 0;
+    let weight = 0;
+    while (take < b.events.length && take < EVENTS_STEP) {
+      const ev = b.events[take]!;
+      const cost = ev.t === 'members' ? Math.max(1, Math.ceil((ev.members?.length ?? 0) / 8)) : 1;
+      if (take > 0 && weight + cost > EVENTS_STEP) break;
+      weight += cost;
+      take++;
+    }
+    const part = b.events.splice(0, take);
     if (!b.events.length) this.inbox.shift();
     this.applyNow(b.account, part);
     return part.length;

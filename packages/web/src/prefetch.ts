@@ -120,6 +120,8 @@ export interface Deps {
   /** Keep it with the pages opened (keptpages.ts), so the next start has it too. */
   keep: (key: string) => void;
   glance: (key: string) => Promise<void>;
+  /** Optional batched prefetch for multiple timelines in one hub round trip. */
+  glanceBatch?: (keys: string[]) => Promise<void>;
   messages: (key: string) => P.MessageView[];
   avatar: (authorId: string) => string | null | undefined;
   onRows: (fn: () => void) => void;
@@ -137,26 +139,51 @@ export function startPrefetch(d: Deps) {
   const link = () => (navigator as Navigator & { connection?: Link }).connection;
   const may = () => document.visibilityState === 'visible' && d.loaded() && d.connected() && d.fresh() && linkAllows(link());
 
-  const pictures = async (key: string) => {
-    for (const url of picturesOf(d.messages(key), d.avatar)) {
-      if (!may()) return;
-      // Through the service worker, which keeps them (sw.js); the HTTP cache otherwise.
-      await fetch(url, { priority: 'low' } as RequestInit)
-        .then((r) => r.blob())
-        .then(
-          () => void aheadStats.pictures++,
-          () => {},
-        );
+  const pictures = async (keys: readonly string[]) => {
+    const urls: string[] = [];
+    const seen = new Set<string>();
+    for (const key of keys) {
+      for (const u of picturesOf(d.messages(key), d.avatar)) {
+        if (!seen.has(u)) {
+          seen.add(u);
+          urls.push(u);
+        }
+      }
     }
+    let idx = 0;
+    const worker = async () => {
+      while (idx < urls.length) {
+        if (!may()) return;
+        const url = urls[idx++]!;
+        // Through the service worker, which keeps them (sw.js); the HTTP cache otherwise.
+        await fetch(url, { priority: 'low' } as RequestInit)
+          .then((r) => r.blob())
+          .then(
+            () => void aheadStats.pictures++,
+            () => {},
+          );
+      }
+    };
+    if (urls.length) await Promise.all(Array.from({ length: Math.min(3, urls.length) }, worker));
   };
-  const fetchOne = async (key: string) => {
+  const trackKey = (key: string) => {
     fetchedAhead.add(key);
     // The oldest go, unless the app says not now (it tries again with the next).
     for (const old of [...fetchedAhead].slice(0, Math.max(0, fetchedAhead.size - HELD))) if (d.drop(old)) fetchedAhead.delete(old);
     aheadStats.pages.push(key);
+    if (aheadStats.pages.length > 500) aheadStats.pages.splice(0, aheadStats.pages.length - 500);
     d.keep(key);
+  };
+  const fetchOne = async (key: string) => {
+    trackKey(key);
     await d.glance(key).catch(() => {});
-    await pictures(key);
+    await pictures([key]);
+  };
+  const fetchMany = async (keys: string[]) => {
+    for (const k of keys) trackKey(k);
+    if (d.glanceBatch && keys.length > 1) await d.glanceBatch(keys).catch(() => {});
+    else for (const k of keys) await d.glance(k).catch(() => {});
+    await pictures(keys);
   };
 
   /** Until nothing was touched for QUIET and the page is idle. */
@@ -178,15 +205,20 @@ export function startPrefetch(d: Deps) {
       for (;;) {
         await quiet();
         if (!may()) return;
-        const key = wanted(d.rows(), (k) => held(k) || fetchedAhead.has(k))[0];
-        if (!key) return;
+        const todo = wanted(d.rows(), (k) => held(k) || fetchedAhead.has(k));
+        if (!todo.length) return;
         const now = Date.now();
-        if (!rows.take(now)) {
+        const batch: string[] = [];
+        for (const k of todo) {
+          if (!rows.take(now)) break;
+          batch.push(k);
+        }
+        if (!batch.length) {
           clearTimeout(timer);
           timer = setTimeout(soon, rows.nextAt(now) - now);
           return;
         }
-        await fetchOne(key);
+        await fetchMany(batch);
       }
     } finally {
       running = false;
@@ -197,8 +229,9 @@ export function startPrefetch(d: Deps) {
 
   // Once the hub's data is in (after a QUIET of its own: what the start asks for goes first), and whenever the order or
   // the page's sight changes.
-  new PerformanceObserver((l) => {
+  new PerformanceObserver((l, obs) => {
     if (!l.getEntriesByName('dither:fresh').length) return;
+    obs.disconnect();
     lastInput = Math.max(lastInput, Date.now());
     soon();
   }).observe({ type: 'mark', buffered: true });

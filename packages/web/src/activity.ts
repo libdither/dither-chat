@@ -151,6 +151,14 @@ export function arrivalOf(el: Element | null): Arrival {
  */
 function shadowRankAt(ids: readonly string[], index: number): number | null {
   if (index < 0) return null;
+  let anyShadow = false;
+  for (const a of db.attention.values()) {
+    if (a.shadow !== undefined) {
+      anyShadow = true;
+      break;
+    }
+  }
+  if (!anyShadow) return null;
   const byKey = new Map(inboxRows().map((r) => [r.key, r]));
   const scoreOf = (id: string) => db.attention.get(id);
   const rowOf = (id: string) => {
@@ -226,10 +234,19 @@ let events: P.NotificationEvent[] = [];
 let actions: P.InboxAction[] = [];
 const sentIds = new Set<string>();
 
-const save = () => {
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+const flushSave = () => {
+  if (saveTimer !== null) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
   try {
     localStorage.setItem(OUTBOX_KEY, JSON.stringify({ visits: [...outbox.values()], events, actions }));
   } catch {}
+};
+const save = (immediate = false) => {
+  if (immediate || typeof window === 'undefined') return flushSave();
+  if (saveTimer === null) saveTimer = setTimeout(flushSave, 250);
 };
 function load() {
   try {
@@ -508,11 +525,17 @@ export function startActivity() {
     if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/send$/))) {
       // A retry of the same send is not another message.
       if (body.clientId && sentIds.has(body.clientId)) return;
-      if (body.clientId) sentIds.add(body.clientId);
+      if (body.clientId) {
+        if (sentIds.size >= 2000) sentIds.delete(sentIds.values().next().value!);
+        sentIds.add(body.clientId);
+      }
       log.note('sent', m[1]);
     } else if (path === '/api/mail/send') {
       if (body.clientId && sentIds.has(body.clientId)) return;
-      if (body.clientId) sentIds.add(body.clientId);
+      if (body.clientId) {
+        if (sentIds.size >= 2000) sentIds.delete(sentIds.values().next().value!);
+        sentIds.add(body.clientId);
+      }
       if (typeof body.draftKey === 'string' && body.draftKey.startsWith('t:')) log.note('sent', body.draftKey.slice(2));
     } else if (/^\/api\/messages\/[\w-]+\/react$/.test(path)) {
       if (!body.remove) log.note('reactions');
@@ -533,6 +556,7 @@ export function startActivity() {
   // The in-app notification, shown instead of a system one while the app is open.
   eventHooks.add((ev) => {
     if (ev.t !== 'notify' || !ev.nid || !showsHere(ev)) return;
+    if (toastNid.size >= 500) toastNid.delete(toastNid.keys().next().value!);
     toastNid.set(ev.conversationId ?? '', ev.nid);
     // Where you saw it (docs/notifications.md): the app's own toast, in front.
     if (document.visibilityState === 'visible') event(ev.nid, 'inapp', { surface: 'toast', sound: 'silent', pageOpen: true });
@@ -563,6 +587,7 @@ export function startActivity() {
       hiddenAt = Date.now();
       log?.away('hidden');
       collect();
+      flushSave();
       void flush(true);
       return;
     }
@@ -577,6 +602,7 @@ export function startActivity() {
   window.addEventListener('pagehide', () => {
     log?.away('closed');
     collect();
+    flushSave();
     void flush(true);
   });
   setInterval(tick, 5000);

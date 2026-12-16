@@ -11,7 +11,7 @@ import { canRemovePreviews, canSaveOnNetwork, knowSaved, remindChoices, removePr
 import { askConfirm } from '../confirm.ts';
 import { db, isSelfIdentity, toast } from '../state.ts';
 import { openLink } from '../desk.ts';
-import type { MenuEntry } from './ContextMenu.tsx';
+import type { MenuEntry } from './menuState.tsx';
 import { sendPanel } from './SendExtras.tsx';
 
 const accountsOf = (m: P.MessageView) => m.seenVia.map((id) => db.accounts.get(id)).filter((a): a is P.AccountView => !!a);

@@ -3,6 +3,7 @@
  * <thread>", and a click opens a card to find another by name, send to the room itself ("No thread", where the
  * channel takes messages), or name a new topic where the channel starts them (a Zulip channel, a forum).
  */
+import './Pairs.css';
 import type * as P from '@dither-chat/protocol';
 import { threadNameProblem } from '@dither-chat/protocol';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';

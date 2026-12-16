@@ -18,7 +18,7 @@ import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirec
 import { LiveView } from './Accounts.tsx';
 import { Avatar, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { contextMenu, groups, openMenu, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { contextMenu, groups, openMenu, useMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { identityMenu, personMenu } from './menus.tsx';
 import { CheckFirst, ConfirmFirst } from './NewMessage.tsx';
 import { Action } from './ProfileShell.tsx';

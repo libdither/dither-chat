@@ -273,7 +273,11 @@ export function groupChats<T extends RoutePart>(rows: T[], chatOf: (r: T) => str
   for (const r of rows) {
     const p = chatOf(r);
     if (!p) plain.push(r);
-    else by.set(p, [...(by.get(p) ?? []), r]);
+    else {
+      const list = by.get(p);
+      if (list) list.push(r);
+      else by.set(p, [r]);
+    }
   }
   const chats = [...by].map(([personId, parts]): ChatRow<T> => ({ ...mergeRoutes(parts), key: chatKey(personId), personId, parts: [...parts].sort((a, b) => b.last - a.last) }));
   return { rows: plain, chats };

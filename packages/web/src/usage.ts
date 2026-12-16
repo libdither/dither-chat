@@ -164,13 +164,23 @@ async function flush(leaving = false) {
   }
 }
 
-function save() {
-  stamp++;
-  syncLocalVisitedSpaces();
+let usageSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function writeUsageStorage() {
+  if (usageSaveTimer !== null) {
+    clearTimeout(usageSaveTimer);
+    usageSaveTimer = null;
+  }
   try {
     localStorage.setItem(OUTBOX_KEY, JSON.stringify(outbox));
     localStorage.setItem(PENDING_KEY, JSON.stringify([...(tracker?.pending ?? [])]));
   } catch {}
+}
+
+function save(immediate = false) {
+  stamp++;
+  syncLocalVisitedSpaces();
+  if (immediate || typeof window === 'undefined') return writeUsageStorage();
+  if (usageSaveTimer === null) usageSaveTimer = setTimeout(writeUsageStorage, 250);
 }
 
 /** Forget everything measured, on every device. */
@@ -181,7 +191,7 @@ export async function resetUsage() {
     localVisitedSpaces.clear();
     localSpaceVisitRev.value++;
   }
-  save();
+  save(true);
   await api('/api/usage', { method: 'DELETE', body: {} });
   usageState.value = usageState.value ? { ...usageState.value, places: [] } : null;
 }
@@ -230,6 +240,7 @@ export function startUsage() {
     tick();
     if (document.visibilityState === 'hidden') {
       hiddenAt = Date.now();
+      writeUsageStorage();
       flush(true);
       return;
     }
@@ -240,7 +251,10 @@ export function startUsage() {
     // The totals come with the sync that follows coming back; only a device that never got them asks again.
     (usageState.value ? afterSync() : fetchUsage()).then(() => onForeground.forEach((f) => f()));
   });
-  window.addEventListener('pagehide', () => flush(true));
+  window.addEventListener('pagehide', () => {
+    writeUsageStorage();
+    flush(true);
+  });
   setInterval(tick, 5000);
   setInterval(() => flush(), 60_000);
   flush();

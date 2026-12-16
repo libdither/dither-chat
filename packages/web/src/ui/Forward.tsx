@@ -3,7 +3,8 @@
  * note, send. The hub decides per destination whether the network forwards it itself or the content goes again
  * (docs/menus.md#forwarding). Also the card a forward shows as in a timeline.
  */
-import { signal } from '@preact/signals';
+import './ChatTimeline.css';
+import './Forward.css';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, sendBlocker } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
@@ -18,7 +19,8 @@ import { openConv } from '../opening.ts';
 import { isQuietConv } from '../feed.ts';
 import { forwardSummary, nextForwardIndex, resolveForwardIndex } from '../forward.ts';
 
-export const forwarding = signal<P.MessageView | null>(null);
+import { forwarding } from './forwardState.ts';
+export { forwarding };
 
 const MAX = 5;
 const LIMIT = 80;

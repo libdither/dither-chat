@@ -2,6 +2,7 @@
  * What each thing's right-click menu (or long-press sheet) holds, in Discord's names and order where Discord has
  * the same action. The reasoning per surface is in docs/menus.md.
  */
+import './ContextMenu.css';
 import { useEffect, useMemo, useState } from 'preact/hooks';
 import { isLottie } from './Sticker.tsx';
 import type * as P from '@dither-chat/protocol';
@@ -26,9 +27,9 @@ import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
-import { closeMenu, copy, groups, menuPoint, openMenu, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './ContextMenu.tsx';
+import { closeMenu, copy, groups, menuPoint, openMenu, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
-import { forwarding } from './Forward.tsx';
+import { forwarding } from './forwardState.ts';
 import { appsFor, can } from '../apps.ts';
 import { Icon } from './icons.tsx';
 import { nicknameEntries } from './Nickname.tsx';
@@ -50,8 +51,6 @@ import { accountEntries } from './accountMenu.tsx';
 import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
 import { loadFrozenParts } from './FrozenPartsLazy.tsx';
 import { canReveal, revealInClient, revealLabel } from '../surfaces.ts';
-
-export { openAttachment };
 
 const appLink = (r: Parameters<typeof href>[0]) => `${location.origin}${location.pathname}${href(r)}`;
 
@@ -632,18 +631,6 @@ function deviceEntries(scope: 'conversation' | 'space', id: string): MenuEntry |
 }
 
 // ------------------------------------------------------------------ conversations
-
-/** Why a conversation sits where it does in the inbox: not an action, so the keys pass over it. */
-export function WhyHere({ reasons }: { reasons: string[] }) {
-  return (
-    <div class="cm-why">
-      <span class="cm-why-head">Why it's here</span>
-      {reasons.map((r) => (
-        <span class="cm-why-line">{r}</span>
-      ))}
-    </div>
-  );
-}
 
 /**
  * How a chat or a server shows pictures (docs/pictures.md): as the place it is in says, else as Settings say; or a

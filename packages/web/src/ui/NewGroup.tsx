@@ -4,6 +4,7 @@
  * could or not everyone fits; then a name, and make it. A group lives on one network: the pages find which. The rules
  * that need no browser are groups.ts.
  */
+import './Forward.css';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';

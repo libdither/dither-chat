@@ -19,6 +19,51 @@ export interface RollupSave<W = unknown, T = unknown> {
   data: T;
 }
 
+/** Pre-serialized and zstd-compressed rollup built inside a worker thread for zero-copy transfer to the hub thread. */
+export interface PackedRollup {
+  key: string;
+  version: number;
+  watermarkJson: string;
+  blob: Uint8Array<ArrayBuffer>;
+}
+
+/** Serialize and zstd-compress a rollup snapshot off the main thread so postMessage transfers only a compact buffer. */
+export function packRollup<W, T>(key: string, version: number, watermark: W, data: T): PackedRollup {
+  const raw = new TextEncoder().encode(JSON.stringify(data));
+  const compressed = Bun.zstdCompressSync(raw);
+  // Copy into a standalone ArrayBuffer if backed by a shared slab so transfer list detaches only this buffer.
+  let blob: Uint8Array<ArrayBuffer>;
+  if (compressed.byteOffset === 0 && compressed.byteLength === compressed.buffer.byteLength && compressed.buffer instanceof ArrayBuffer) {
+    blob = new Uint8Array(compressed.buffer);
+  } else {
+    blob = new Uint8Array(new ArrayBuffer(compressed.byteLength));
+    blob.set(compressed);
+  }
+  return { key, version, watermarkJson: JSON.stringify(watermark), blob };
+}
+
+/** Persist a pre-compressed rollup snapshot without blocking the main thread on JSON.stringify or zstd. */
+export function writePackedRollup(db: Database, packed: PackedRollup, now = Date.now()): void {
+  try {
+    db.query(
+      `INSERT INTO rollup_cache (key, version, watermark, data, updated_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET version = excluded.version, watermark = excluded.watermark, data = excluded.data, updated_at = excluded.updated_at`,
+    ).run(packed.key, packed.version, packed.watermarkJson, packed.blob, now);
+  } catch {
+    // Read-only DB or in-memory test without rollup_cache
+  }
+}
+
+/** Persist multiple pre-compressed rollup snapshots in one transaction. */
+export function writePackedRollups(db: Database, saves: PackedRollup[], now = Date.now()): void {
+  if (!saves.length) return;
+  try {
+    db.transaction(() => {
+      for (const s of saves) writePackedRollup(db, s, now);
+    })();
+  } catch {}
+}
+
 /** Current max rowids for message and reaction tables (O(log N) B-tree tail lookups). */
 export function tableWatermarks(db: Database): { maxMsgRowid: number; maxRxnRowid: number } {
   const maxMsgRowid = Number((db.query('SELECT COALESCE(MAX(rowid), 0) AS n FROM message').get() as { n: number } | null)?.n ?? 0);

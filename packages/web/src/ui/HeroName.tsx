@@ -7,7 +7,7 @@ import { Fragment } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { NameEntry, NameRow } from '../namechoices.ts';
 import { whereFrom } from '../namechoices.ts';
-import { copy } from './ContextMenu.tsx';
+import { copy } from './menuState.tsx';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 

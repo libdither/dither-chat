@@ -4,6 +4,7 @@
  * network allows (Discord only friends; Signal, Matrix and Telegram anyone the account knows), people you talked with
  * lately first. Pick a few, Add (Invite on Matrix); who could not be added stays listed with the network's reason.
  */
+import './Forward.css';
 import type * as P from '@dither-chat/protocol';
 import { ADD_MEMBERS_MAX } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';

@@ -18,16 +18,28 @@ const INVITE_RANK: Record<P.PlaceInviteSource, number> = {
   vanity: 5,
 };
 
-export function ensureVantage(host: StoreHost, accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): void {
-  host.db
-    .query(
-      `INSERT INTO vantage (account_id, target_kind, target_id, native_mute) VALUES (?, ?, ?, ?)
-       ON CONFLICT (account_id, target_kind, target_id) DO UPDATE SET native_mute = COALESCE(excluded.native_mute, native_mute)`,
-    )
-    .run(accountId, kind, id, nativeMute ? JSON.stringify(nativeMute) : null);
+export function ensureVantage(host: StoreHost, accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): boolean {
+  const nextMute = nativeMute ? JSON.stringify(nativeMute) : null;
+  const prev = host.db
+    .query('SELECT native_mute FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?')
+    .get(accountId, kind, id) as { native_mute: string | null } | null;
+  let changed = false;
+  if (!prev) {
+    host.db
+      .query(`INSERT INTO vantage (account_id, target_kind, target_id, native_mute) VALUES (?, ?, ?, ?)`)
+      .run(accountId, kind, id, nextMute);
+    changed = true;
+  } else if (nextMute !== null && prev.native_mute !== nextMute) {
+    host.db
+      .query(`UPDATE vantage SET native_mute = ? WHERE account_id = ? AND target_kind = ? AND target_id = ?`)
+      .run(nextMute, accountId, kind, id);
+    changed = true;
+  }
   if (host.db.query('DELETE FROM place_archive WHERE kind = ? AND id = ?').run(kind, id).changes) {
     (kind === 'space' ? host.dirty.spaces : host.dirty.conversations).add(id);
+    changed = true;
   }
+  return changed;
 }
 
 export function placeSig(host: StoreHost, kind: 'space' | 'conversation', id: string): string {
@@ -43,9 +55,7 @@ export function parentsOf(host: StoreHost, kind: 'space' | 'conversation', id: s
 
 export function ingestSpace(host: StoreHost, acc: AccountRow, f: P.SpaceFact): void {
   const id = hubId('spc', acc.network, f.nativeId);
-  const before = placeSig(host, 'space', id);
-  const parentsBefore = parentsOf(host, 'space', id);
-  const was = host.db.query('SELECT name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id) as Row | null;
+  const was = host.db.query('SELECT kind, name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id) as Row | null;
   const name: string = typeof f.name === 'string' ? f.name : (was?.name ?? '');
   if (was) {
     host.logChanges('space', id, acc.id, [
@@ -56,25 +66,50 @@ export function ingestSpace(host: StoreHost, acc: AccountRow, f: P.SpaceFact): v
   }
   const uploadLimits =
     f.uploadLimits === undefined ? (was?.upload_limits ?? null) : f.uploadLimits === null ? null : ((n) => (n ? JSON.stringify(n) : null))(normalizeUploadLimits(f.uploadLimits));
-  host.db
-    .query(
-      `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, upload_limits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT (network, native_id) DO UPDATE SET kind = excluded.kind, name = excluded.name,
-         topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url),
-         upload_limits = excluded.upload_limits, updated_at = excluded.updated_at`,
-    )
-    .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, uploadLimits, Date.now());
-  ensureVantage(host, acc.id, 'space', id, f.mute);
+  const nextTopic = f.topic ?? was?.topic ?? null;
+  const nextIcon = f.iconUrl ?? was?.icon_url ?? null;
+  const rowChanged =
+    !was ||
+    was.kind !== f.kind ||
+    was.name !== name ||
+    was.topic !== nextTopic ||
+    was.icon_url !== nextIcon ||
+    was.upload_limits !== uploadLimits;
+  if (rowChanged) {
+    host.db
+      .query(
+        `INSERT INTO space (id, network, native_id, kind, name, topic, icon_url, upload_limits, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (network, native_id) DO UPDATE SET kind = excluded.kind, name = excluded.name,
+           topic = COALESCE(excluded.topic, topic), icon_url = COALESCE(excluded.icon_url, icon_url),
+           upload_limits = excluded.upload_limits, updated_at = excluded.updated_at`,
+      )
+      .run(id, acc.network, f.nativeId, f.kind, name, f.topic ?? null, f.iconUrl ?? null, uploadLimits, Date.now());
+  }
+  const vantageChanged = ensureVantage(host, acc.id, 'space', id, f.mute);
+  let edgesChanged = false;
+  let parentsBefore: string[] = [];
+  let parentsAfter: string[] = [];
   if (f.parents) {
-    host.db.query(`DELETE FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).run(id);
-    for (const p of f.parents) {
-      const pid = hubId('spc', acc.network, p.nativeId);
-      host.db.query(`INSERT OR REPLACE INTO space_edge (parent_id, child_kind, child_id, position) VALUES (?, 'space', ?, ?)`).run(pid, id, p.position ?? null);
+    const prevEdges = host.db
+      .query(`SELECT parent_id, position FROM space_edge WHERE child_kind = 'space' AND child_id = ? ORDER BY parent_id`)
+      .all(id) as { parent_id: string; position: string | null }[];
+    const nextMap = new Map<string, string | null>();
+    for (const p of f.parents) nextMap.set(hubId('spc', acc.network, p.nativeId), p.position ?? null);
+    const sameEdges =
+      prevEdges.length === nextMap.size && prevEdges.every((e) => nextMap.has(e.parent_id) && nextMap.get(e.parent_id) === e.position);
+    if (!sameEdges) {
+      edgesChanged = true;
+      parentsBefore = prevEdges.map((e) => e.parent_id);
+      parentsAfter = [...nextMap.keys()];
+      host.db.query(`DELETE FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).run(id);
+      const ins = host.db.query(`INSERT OR REPLACE INTO space_edge (parent_id, child_kind, child_id, position) VALUES (?, 'space', ?, ?)`);
+      for (const [pid, pos] of nextMap) ins.run(pid, id, pos);
     }
   }
-  if (placeSig(host, 'space', id) === before) return;
+  if (!rowChanged && !vantageChanged && !edgesChanged) return;
   host.dirty.spaces.add(id);
-  for (const pid of new Set([...parentsBefore, ...parentsOf(host, 'space', id)])) host.dirty.spaces.add(pid);
+  const allParents = edgesChanged ? new Set([...parentsBefore, ...parentsAfter]) : new Set(parentsOf(host, 'space', id));
+  for (const pid of allParents) host.dirty.spaces.add(pid);
 }
 
 export function ensureConversation(host: StoreHost, acc: AccountRow, nativeId: string): string {
@@ -92,9 +127,9 @@ function selfNative(host: StoreHost, acc: AccountRow): string | null {
 export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.ConversationFact): void {
   const id = hubId('cnv', acc.network, f.nativeId);
   const parent = f.parentConversation ? hubId('cnv', acc.network, f.parentConversation) : null;
-  const before = placeSig(host, 'conversation', id);
-  const spacesBefore = parentsOf(host, 'conversation', id);
-  const was = host.db.query('SELECT name, topic, avatar_url, shape, archived FROM conversation WHERE id = ?').get(id) as Row | null;
+  const was = host.db
+    .query('SELECT shape, variant, parent_id, name, topic, avatar_url, encrypted, archived, last_message_at FROM conversation WHERE id = ?')
+    .get(id) as Row | null;
   if (was && (was.name || was.shape === 'direct')) {
     host.logChanges('conversation', id, acc.id, [
       ['name', was.name, f.name],
@@ -102,70 +137,118 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
       ['avatar', was.avatar_url, f.avatarUrl],
     ]);
   }
-  host.db
-    .query(
-      `INSERT INTO conversation (id, network, native_id, shape, variant, parent_id, name, topic, avatar_url, encrypted, archived, last_message_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?, ?)
-       ON CONFLICT (network, native_id) DO UPDATE SET
-         shape = excluded.shape, variant = excluded.variant,
-         parent_id = CASE WHEN excluded.shape = 'thread' THEN COALESCE(excluded.parent_id, parent_id) ELSE excluded.parent_id END,
-         name = COALESCE(excluded.name, name), topic = COALESCE(excluded.topic, topic),
-         avatar_url = COALESCE(excluded.avatar_url, avatar_url), encrypted = excluded.encrypted,
-         archived = CASE WHEN ? IS NULL THEN archived ELSE excluded.archived END,
-         last_message_at = CASE
-           WHEN excluded.last_message_at IS NULL THEN last_message_at
-           WHEN EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = conversation.id AND m.ts >= excluded.last_message_at) THEN last_message_at
-           ELSE MAX(COALESCE(last_message_at, 0), excluded.last_message_at)
-         END,
-         updated_at = excluded.updated_at`,
-    )
-    .run(
-      id,
-      acc.network,
-      f.nativeId,
-      f.shape,
-      f.variant ?? 'text',
-      parent,
-      f.name ?? null,
-      f.topic ?? null,
-      f.avatarUrl ?? null,
-      f.encrypted ? 1 : 0,
-      f.archived === undefined ? null : f.archived ? 1 : 0,
-      f.lastMessageAt ?? null,
-      Date.now(),
-      f.archived === undefined ? null : 1,
-    );
-  ensureVantage(host, acc.id, 'conversation', id, f.mute);
+  const variant = f.variant ?? 'text';
+  const nextParent = f.shape === 'thread' ? (parent ?? was?.parent_id ?? null) : parent;
+  const nextName = f.name ?? was?.name ?? null;
+  const nextTopic = f.topic ?? was?.topic ?? null;
+  const nextAvatar = f.avatarUrl ?? was?.avatar_url ?? null;
+  const nextEncrypted = f.encrypted ? 1 : 0;
+  const nextArchived = f.archived === undefined ? (was?.archived ?? 0) : f.archived ? 1 : 0;
+  const mayUpdateLast =
+    f.lastMessageAt != null && (was?.last_message_at == null || f.lastMessageAt > was.last_message_at);
+  let rowChanged =
+    !was ||
+    was.shape !== f.shape ||
+    was.variant !== variant ||
+    was.parent_id !== nextParent ||
+    was.name !== nextName ||
+    was.topic !== nextTopic ||
+    was.avatar_url !== nextAvatar ||
+    was.encrypted !== nextEncrypted ||
+    was.archived !== nextArchived ||
+    mayUpdateLast;
+  if (rowChanged) {
+    host.db
+      .query(
+        `INSERT INTO conversation (id, network, native_id, shape, variant, parent_id, name, topic, avatar_url, encrypted, archived, last_message_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 0), ?, ?)
+         ON CONFLICT (network, native_id) DO UPDATE SET
+           shape = excluded.shape, variant = excluded.variant,
+           parent_id = CASE WHEN excluded.shape = 'thread' THEN COALESCE(excluded.parent_id, parent_id) ELSE excluded.parent_id END,
+           name = COALESCE(excluded.name, name), topic = COALESCE(excluded.topic, topic),
+           avatar_url = COALESCE(excluded.avatar_url, avatar_url), encrypted = excluded.encrypted,
+           archived = CASE WHEN ? IS NULL THEN archived ELSE excluded.archived END,
+           last_message_at = CASE
+             WHEN excluded.last_message_at IS NULL THEN last_message_at
+             WHEN EXISTS (SELECT 1 FROM message m WHERE m.conversation_id = conversation.id AND m.ts >= excluded.last_message_at) THEN last_message_at
+             ELSE MAX(COALESCE(last_message_at, 0), excluded.last_message_at)
+           END,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        id,
+        acc.network,
+        f.nativeId,
+        f.shape,
+        variant,
+        parent,
+        f.name ?? null,
+        f.topic ?? null,
+        f.avatarUrl ?? null,
+        nextEncrypted,
+        f.archived === undefined ? null : f.archived ? 1 : 0,
+        f.lastMessageAt ?? null,
+        Date.now(),
+        f.archived === undefined ? null : 1,
+      );
+    // If only last_message_at triggered the write, verify whether the EXISTS guard actually let it move.
+    if (was && mayUpdateLast && was.shape === f.shape && was.variant === variant && was.parent_id === nextParent && was.name === nextName && was.topic === nextTopic && was.avatar_url === nextAvatar && was.encrypted === nextEncrypted && was.archived === nextArchived) {
+      const afterLast = (host.db.query('SELECT last_message_at FROM conversation WHERE id = ?').get(id) as Row | null)?.last_message_at ?? null;
+      rowChanged = afterLast !== was.last_message_at;
+    }
+  }
+  const vantageChanged = ensureVantage(host, acc.id, 'conversation', id, f.mute);
   const resolving = acc.network === 'zulip' && f.shape === 'thread';
   if (f.archived !== undefined && !!was?.archived !== f.archived && !resolving && followArchive(host)) {
     host.patchPlacePrefs([{ kind: 'conversation', id, hidden: f.archived }]);
   }
+  let edgesChanged = false;
+  let spacesBefore: string[] = [];
+  let spacesAfter: string[] = [];
   if (f.spaces) {
-    host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(id);
-    for (const s of f.spaces) {
-      const sid = hubId('spc', acc.network, s.nativeId);
-      host.db.query(`INSERT OR REPLACE INTO space_edge (parent_id, child_kind, child_id, position) VALUES (?, 'conversation', ?, ?)`).run(sid, id, s.position ?? null);
+    const prevEdges = host.db
+      .query(`SELECT parent_id, position FROM space_edge WHERE child_kind = 'conversation' AND child_id = ? ORDER BY parent_id`)
+      .all(id) as { parent_id: string; position: string | null }[];
+    const nextMap = new Map<string, string | null>();
+    for (const s of f.spaces) nextMap.set(hubId('spc', acc.network, s.nativeId), s.position ?? null);
+    const sameEdges =
+      prevEdges.length === nextMap.size && prevEdges.every((e) => nextMap.has(e.parent_id) && nextMap.get(e.parent_id) === e.position);
+    if (!sameEdges) {
+      edgesChanged = true;
+      spacesBefore = prevEdges.map((e) => e.parent_id);
+      spacesAfter = [...nextMap.keys()];
+      host.db.query(`DELETE FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).run(id);
+      const ins = host.db.query(`INSERT OR REPLACE INTO space_edge (parent_id, child_kind, child_id, position) VALUES (?, 'conversation', ?, ?)`);
+      for (const [sid, pos] of nextMap) ins.run(sid, id, pos);
     }
   }
+  let partsChanged = false;
   if (f.participants) {
     const members = new Set((host.db.query('SELECT identity_id FROM participant WHERE conversation_id = ?').all(id) as Row[]).map((r) => r.identity_id as string));
-    host.db.query('DELETE FROM participant WHERE conversation_id = ?').run(id);
+    const selfNat = f.shape === 'direct' ? selfNative(host, acc) : null;
     const now = new Set<string>();
     for (const n of f.participants) {
       const iid = host.ensureIdentity(acc, n);
       now.add(iid);
-      host.db.query('INSERT OR IGNORE INTO participant (conversation_id, identity_id) VALUES (?, ?)').run(id, iid);
       if (!members.has(iid)) host.dirty.identities.add(iid);
-      if (f.shape === 'direct' && !host.isSelf(iid) && n !== selfNative(host, acc)) host.ensurePerson(iid);
+      if (f.shape === 'direct' && !host.isSelf(iid) && n !== selfNat) host.ensurePerson(iid);
     }
-    if (members.size && f.shape === 'group' && host.retention().changes) {
-      for (const iid of now) if (!members.has(iid)) host.logChange('conversation', id, 'member', null, iid, acc.id);
-      for (const iid of members) if (!now.has(iid)) host.logChange('conversation', id, 'member', iid, null, acc.id);
+    const sameMembers = members.size === now.size && [...now].every((iid) => members.has(iid));
+    if (!sameMembers) {
+      partsChanged = true;
+      host.db.query('DELETE FROM participant WHERE conversation_id = ?').run(id);
+      const ins = host.db.query('INSERT OR IGNORE INTO participant (conversation_id, identity_id) VALUES (?, ?)');
+      for (const iid of now) ins.run(id, iid);
+      if (members.size && f.shape === 'group' && host.retention().changes) {
+        for (const iid of now) if (!members.has(iid)) host.logChange('conversation', id, 'member', null, iid, acc.id);
+        for (const iid of members) if (!now.has(iid)) host.logChange('conversation', id, 'member', iid, null, acc.id);
+      }
     }
   }
-  if (placeSig(host, 'conversation', id) === before) return;
+  if (!rowChanged && !vantageChanged && !edgesChanged && !partsChanged) return;
   host.dirty.conversations.add(id);
-  for (const sid of new Set([...spacesBefore, ...parentsOf(host, 'conversation', id)])) host.dirty.spaces.add(sid);
+  const allSpaces = edgesChanged ? new Set([...spacesBefore, ...spacesAfter]) : new Set(parentsOf(host, 'conversation', id));
+  for (const sid of allSpaces) host.dirty.spaces.add(sid);
 }
 
 export function touchConversation(host: StoreHost, id: string, now = Date.now()): void {
@@ -755,14 +838,30 @@ function preview(m: Row | null | undefined): P.MessagePreview | null {
   };
 }
 
-export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadParts & { firstRow?: Row | null }> {
-  const parts = threadParts(host as never, rows as never) as Map<string, ThreadParts & { firstRow?: Row | null }>;
+export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }> {
+  const parts = threadParts(host as never, rows as never) as Map<string, ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }>;
   const firsts = [...parts.values()].map((p) => p.firstId).filter((x): x is string => !!x);
   if (!firsts.length) return parts;
   const found = new Map((host.db.query('SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?)) AND deleted = 0').all(JSON.stringify(firsts)) as Row[]).map((m) => [m.id as string, m]));
+  // Batch cover image lookups in one query instead of N+1 attachment queries per thread inside bootstrap().
+  const firstRowIds: string[] = [];
   for (const [cid, p] of parts) {
     const m = p.firstId ? found.get(p.firstId) : undefined;
-    if (m && m.conversation_id === cid) p.firstRow = m;
+    if (m && m.conversation_id === cid) {
+      p.firstRow = m;
+      firstRowIds.push(m.id as string);
+    }
+  }
+  const covers = new Map<string, string>();
+  if (firstRowIds.length) {
+    for (const a of host.db
+      .query(`SELECT message_id, url FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) AND kind = 'image' ORDER BY message_id, position`)
+      .all(JSON.stringify(firstRowIds)) as Row[]) {
+      if (!covers.has(a.message_id as string)) covers.set(a.message_id as string, a.url as string);
+    }
+  }
+  for (const p of parts.values()) {
+    if (p.firstRow) p.coverUrl = covers.get(p.firstRow.id as string) ?? null;
   }
   return parts;
 }
@@ -789,7 +888,7 @@ export function postFollow(host: StoreHost, conversationId: string): P.PostFollo
   };
 }
 
-function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null }, via: string | null): P.ThreadView {
+function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }, via: string | null): P.ThreadView {
   const base = th.thread ?? {
     following: [],
     notFollowing: [],
@@ -806,8 +905,12 @@ function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null }
   };
   let cover: string | null = null;
   if (th.firstRow) {
-    const a = host.db.query(`SELECT url FROM attachment WHERE message_id = ? AND kind = 'image' ORDER BY position LIMIT 1`).get(th.firstRow.id) as Row | null;
-    cover = a ? host.media(a.url, via) : null;
+    if (th.coverUrl !== undefined) {
+      cover = th.coverUrl ? host.media(th.coverUrl, via) : null;
+    } else {
+      const a = host.db.query(`SELECT url FROM attachment WHERE message_id = ? AND kind = 'image' ORDER BY position LIMIT 1`).get(th.firstRow.id) as Row | null;
+      cover = a ? host.media(a.url, via) : null;
+    }
   }
   return { ...base, first: preview(th.firstRow ?? null), cover };
 }

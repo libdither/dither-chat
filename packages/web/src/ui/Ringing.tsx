@@ -3,10 +3,12 @@
  * account can join calls from here and Decline where it can stop the ringing; else where to answer it. It goes when
  * the call stops ringing for you, answered or declined on any device.
  */
+import './Call.css';
+import './Ringing.css';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { applyCalls, ringingCalls, voice } from '../ringing.ts';
-import { activeCall, startCall } from '../call.ts';
+import { activeCall } from '../callState.ts';
 import { phone } from '../phone.ts';
 import { api, db, go, metaRev, pref, rev, toast } from '../state.ts';
 import { convTitle, faceOf } from '../model.ts';
@@ -16,7 +18,7 @@ import { Icon } from './icons.tsx';
 
 /** Answer: join the call from this device (a click: the microphone needs it). */
 function answer(c: P.CallView) {
-  void startCall(c.conversationId, c.accountId, pref('callMode'), { answer: c.id });
+  void import('../call.ts').then((m) => m.startCall(c.conversationId, c.accountId, pref('callMode'), { answer: c.id }));
 }
 
 /** Decline: the network's own, through the hub; it stops ringing everywhere. Says why when the network refuses. */

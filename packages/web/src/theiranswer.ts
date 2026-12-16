@@ -26,6 +26,8 @@ export function useAnswer(ref: string | null, last: number | null): P.TheirAnswe
     const ask = () =>
       api<P.TheirAnswerView>(`/api/people/${ref}/answer`).then(
         (x) => {
+          if (kept.has(ref)) kept.delete(ref);
+          else if (kept.size >= 500) kept.delete(kept.keys().next().value!);
           kept.set(ref, { key, v: x });
           if (live) setV(x);
         },

@@ -5,6 +5,8 @@
  * while Preact renders all controls, mode tabs, zoom pills, quick settings, and the live taken-photos strip around it.
  * Lazy-loaded on first camera tap so web startup bundle size stays unchanged.
  */
+import './Attach.css';
+import './ChatTimeline.css';
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { android, onNativeCamera } from '../android.ts';

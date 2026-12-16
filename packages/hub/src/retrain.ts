@@ -48,6 +48,7 @@ const yieldTurn = () => new Promise<void>((r) => setImmediate(r));
 
 export class RetrainThread {
   private worker: Worker | null = null;
+  private workerIdle: Timer | null = null;
   private lastId = 0;
   private waiting = new Map<number, Job>();
   private broken: string | null = null;
@@ -165,13 +166,34 @@ export class RetrainThread {
 
   stop() {
     this.stopped = true;
+    if (this.workerIdle) {
+      clearTimeout(this.workerIdle);
+      this.workerIdle = null;
+    }
     this.worker?.terminate();
     this.worker = null;
     this.holding = null;
     this.failAll(new RetrainStopped());
   }
 
+  private scheduleWorkerIdle() {
+    if (this.workerIdle) clearTimeout(this.workerIdle);
+    if (!this.worker || this.stopped || this.waiting.size > 0 || this.holding) return;
+    this.workerIdle = setTimeout(() => {
+      this.workerIdle = null;
+      if (this.worker && this.waiting.size === 0 && !this.holding) {
+        this.worker.terminate();
+        this.worker = null;
+      }
+    }, 5_000);
+    (this.workerIdle as { unref?: () => void }).unref?.();
+  }
+
   private post(m: RetrainWorkerIn) {
+    if (this.workerIdle) {
+      clearTimeout(this.workerIdle);
+      this.workerIdle = null;
+    }
     this.worker ??= this.startWorker();
     this.worker.postMessage(m);
   }
@@ -206,6 +228,7 @@ export class RetrainThread {
     const job = this.waiting.get(m.id);
     if (!job) return;
     this.waiting.delete(m.id);
+    this.scheduleWorkerIdle();
     if (m.t === 'failed') return job.reject(new Error(m.error));
     if (m.t === 'gathered' && job.kind === 'gather') {
       this.gatherCount++;

@@ -5,6 +5,8 @@
  * once per chat while the app is open, so a timer the other side changed shows up. A pick goes through the chat's
  * About, as the About panel's does.
  */
+import './Pairs.css';
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_RULES, durationLabel } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
@@ -27,6 +29,8 @@ export function noteTimer(v: P.AboutView) {
   const f = v.fields.disappearing;
   if (!f || typeof f.value !== 'number') return;
   const next = new Map(timers.value);
+  if (next.has(v.target.id)) next.delete(v.target.id);
+  else if (next.size >= 500) next.delete(next.keys().next().value!);
   next.set(v.target.id, { value: f.value, canEdit: v.canConfigure && f.canEdit, ...(f.reason ? { reason: f.reason } : {}), accountId: v.accountId });
   timers.value = next;
 }
@@ -39,6 +43,7 @@ function load(convId: string, accountId?: string) {
   const sep = accountId ? '&' : '?';
   if (!timers.value.has(convId)) void api<P.AboutView | null>(`${path}${sep}kept=1`).then((v) => v && noteTimer(v)).catch(() => {});
   if (asked.has(convId)) return;
+  if (asked.size >= 500) asked.delete(asked.values().next().value!);
   asked.add(convId);
   void api<P.AboutView>(path)
     .then((v) => !v.stale && noteTimer(v))

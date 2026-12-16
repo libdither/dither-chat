@@ -6,59 +6,21 @@
  * The mark is a small sign on a chat row with a call going on: three small bars, green when it's your call. A person's
  * row (and a voice channel's) gets a small speaker while they are in a call or voice channel anywhere (VoiceNowMark).
  */
-import { computed, signal } from '@preact/signals';
+import './Call.css';
 import type { JSX } from 'preact';
 import type * as P from '@dither-chat/protocol';
-import { type ActiveCall, activeCall, callControls, callName, callStatus, featuredSpeaker, startCall } from '../call.ts';
+import { type ActiveCall, callControls, callName, callStatus, featuredSpeaker, startCall } from '../call.ts';
+import { callAway, callOpen } from '../callState.ts';
 import { android } from '../android.ts';
-import { barKinds, barShows, idleFaces, phoneKinds } from '../callbar.ts';
-import { communitiesOf, convTitle, faceOf, inboxKeyOf } from '../model.ts';
-import { convById } from '../mail/chats.ts';
-import { PANE_DEFAULT, paneWidths } from '../panes.ts';
+import { barKinds, idleFaces, phoneKinds } from '../callbar.ts';
+import { communitiesOf, convTitle, faceOf } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
-import { callIn, deviceCalls } from '../ringing.ts';
 import { db, go, metaRev } from '../state.ts';
-import { voiceNow } from '../voicenow.ts';
-import { placesOf } from '../voiceplaces.ts';
 import { Avatar } from './bits.tsx';
-import { Icon } from './icons.tsx';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
+import { Icon } from './icons.tsx';
 import './CallBar.css';
-
-/** The call expanded: the dock open, or (from the bar) the phone's sheet or a computer's dock over the bar. */
-export const callOpen = signal(false);
-/** While the lists are up, a chat peeking beside them must not open the video window. */
-export const callAway = signal(false);
-
-/** The call's conversation, while you're in one: what the layout reads, so a word or a mute does not draw it again. */
-const callConv = computed(() => {
-  const call = activeCall.value;
-  return phone.value && call?.phase === 'ended' ? null : call?.conversationId;
-});
-const listWidth = computed(() => paneWidths.value.sidebar ?? PANE_DEFAULT.sidebar);
-
-/** Is `personId` (a person's page on screen, e.g. #/people/<id>) the person this call is with? */
-export function isCallPerson(personId: string | null | undefined, conv: string): boolean {
-  if (!personId) return false;
-  const c = db.conversations.get(conv);
-  return c?.shape === 'direct' && c.peerPersonId === personId;
-}
-
-/** Is `shown` (the conversation on screen) the call's chat? Any route of the same chat counts (docs/chats.md). */
-export function isCallChat(shown: string | null, conv: string): boolean {
-  return !!shown && (shown === conv || inboxKeyOf(shown) === inboxKeyOf(conv) || isCallPerson(convById(shown)?.peerPersonId, conv));
-}
-
-/** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
-export function barShown(listHidden: boolean): boolean {
-  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, listHidden, listWidth: listWidth.value });
-}
-
-export function awayFromCall(shown: string | null, shownPerson: string | null): boolean {
-  const conv = callConv.value;
-  return !!conv && !isCallChat(shown, conv) && !isCallPerson(shownPerson, conv);
-}
 
 /** The call's own picture, as its row in the list shows it: the person, the group, or the server. */
 function ConvFace({ c, size }: { c: P.ConversationView; size: number }) {
@@ -67,12 +29,6 @@ function ConvFace({ c, size }: { c: P.ConversationView; size: number }) {
   const url = c.shape === 'direct' && c.peerPersonId ? (db.persons.get(c.peerPersonId)?.avatar ?? c.avatar) : c.avatar;
   return <Avatar id={c.peerPersonId ?? c.id} name={convTitle(c)} url={url} size={size} square={c.shape !== 'direct'} />;
 }
-
-/** A call elsewhere uses one row, including on a desktop with its list open. */
-export const remoteCall = computed(() => {
-  const call = activeCall.value;
-  return !call || call.phase === 'ended' ? deviceCalls.value[0] : undefined;
-});
 
 export function MoveCallBar({ call }: { call: P.DeviceCall }) {
   metaRev.value;
@@ -198,67 +154,5 @@ export function CallSheet({ call, Panel }: { call: ActiveCall; Panel: ((p: { cal
         {Panel ? <Panel call={call} /> : <div class="call-dock-body call-empty">Loading…</div>}
       </section>
     </>
-  );
-}
-
-/** What a row's mark shows: the call you're in there and whether anyone talks, or a call going on there you're not in. */
-const yourCall = computed(() => {
-  const call = activeCall.value;
-  if (!call || call.phase === 'ended') return null;
-  return { conv: call.conversationId, someone: call.participants.some((p) => p.speaking) };
-});
-
-/** A small sign on a chat row with a call going on: three small bars, green in your call and moving while anyone talks. */
-export function CallMark({ convIds }: { convIds: readonly string[] }) {
-  const mine = yourCall.value;
-  if (mine && convIds.includes(mine.conv)) {
-    const words = mine.someone ? 'Your call is here: someone is talking' : 'Your call is here';
-    return (
-      <span class={`call-mark mine ${mine.someone ? 'speaking' : ''}`} data-call-mark="mine" role="img" title={words} aria-label={words}>
-        <Bars />
-      </span>
-    );
-  }
-  // A call going on there that you're not in (the hub's calls; it doesn't say who talks).
-  const going: P.CallView | null = convIds.map((id) => callIn(id)).find((x) => !!x && !x.ringing) ?? null;
-  if (!going) return null;
-  return (
-    <span class="call-mark" data-call-mark="going" role="img" title="A call is going on" aria-label="A call is going on">
-      <Bars />
-    </span>
-  );
-}
-
-/**
- * A small speaker on a person's row while they are in a call or a voice channel now (voicenow.ts), its tooltip saying
- * where: "In voice in #hangout · Dither", "In a call with you". The row's own conversations are left out: CallMark shows
- * those. On a voice channel's own row (`channel`), who is in it, unless it is the call you're in.
- */
-export function VoiceNowMark({ person, identity, convIds = [], channel }: { person?: string | null; identity?: string | null; convIds?: readonly string[]; channel?: string }) {
-  const now = voiceNow.value;
-  let words = '';
-  if (channel) {
-    const ch = now.channels.get(channel);
-    if (ch && yourCall.value?.conv !== channel) words = ch.words;
-  } else if (person || identity) {
-    words = placesOf(now, { person, identity }, convIds)
-      .map((p) => p.words)
-      .join('\n');
-  }
-  if (!words) return null;
-  return (
-    <span class="voice-now-mark" data-voice-now={channel ? 'channel' : 'person'} role="img" title={words} aria-label={words}>
-      <Icon name="voice" size={12} />
-    </span>
-  );
-}
-
-function Bars() {
-  return (
-    <span class="call-mark-bars" aria-hidden="true">
-      <i />
-      <i />
-      <i />
-    </span>
   );
 }

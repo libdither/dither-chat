@@ -5,6 +5,7 @@
  */
 import { signal } from '@preact/signals';
 import { arrange } from './arrange.ts';
+import { placesDataVersion } from './versions.ts';
 import { activityOfSpace, spaceUnread } from './model.ts';
 import { db, route } from './state.ts';
 import { hasVisitedSpace } from './usage.ts';
@@ -43,20 +44,38 @@ export function toggleShelf(list: string) {
   openShelves.value = next;
 }
 
+type ShelveResult<T> = { shown: T[]; quiet: T[]; frozen: T[]; dim: ReadonlySet<T> };
+const shelveCache = new WeakMap<object, { key: string; out: ShelveResult<unknown> }>();
+
 /**
  * A list split into active shown items, quiet shelf items, frozen archive items (even a single one sits on the ❄ shelf
  * unless every item in the list is frozen), and `dim` (every quiet item, on the shelf or left in the list).
  */
-export function shelve<T>(items: T[], keyOf: (x: T) => string): { shown: T[]; quiet: T[]; frozen: T[]; dim: ReadonlySet<T> } {
+export function shelve<T>(items: T[], keyOf: (x: T) => string): ShelveResult<T> {
+  const quietOn = quietShelfOn();
+  const r = route.value;
+  const routeSpace = r.view === 'space' ? r.space : '';
+  const bucket = Math.floor(Date.now() / 60_000);
+  const cacheKey = `${placesDataVersion()}|${quietOn ? 1 : 0}|${routeSpace}|${bucket}`;
+  const hit = shelveCache.get(items);
+  if (hit && hit.key === cacheKey) return hit.out as ShelveResult<T>;
+
   const allFrozen = items.filter((x) => isFrozenKey(keyOf(x)));
   const frozenSet = new Set(allFrozen);
   const shelfFrozen = allFrozen.length > 0 && allFrozen.length < items.length ? allFrozen : [];
   const active = shelfFrozen.length ? items.filter((x) => !frozenSet.has(x)) : items;
-  if (!quietShelfOn()) return { shown: active, quiet: [], frozen: shelfFrozen, dim: new Set() };
-  const now = Date.now();
-  const quiet = active.filter((x) => isQuiet(keyOf(x), now));
-  const dim = new Set(quiet);
-  // Too few to be worth a shelf, or all of them: a list that is only a shelf hides everything it holds.
-  if (quiet.length < SHELF_MIN || quiet.length === active.length) return { shown: active, quiet: [], frozen: shelfFrozen, dim };
-  return { shown: active.filter((x) => !dim.has(x)), quiet, frozen: shelfFrozen, dim };
+  let out: ShelveResult<T>;
+  if (!quietOn) {
+    out = { shown: active, quiet: [], frozen: shelfFrozen, dim: new Set() };
+  } else {
+    const now = Date.now();
+    const quiet = active.filter((x) => isQuiet(keyOf(x), now));
+    const dim = new Set(quiet);
+    // Too few to be worth a shelf, or all of them: a list that is only a shelf hides everything it holds.
+    out = quiet.length < SHELF_MIN || quiet.length === active.length
+      ? { shown: active, quiet: [], frozen: shelfFrozen, dim }
+      : { shown: active.filter((x) => !dim.has(x)), quiet, frozen: shelfFrozen, dim };
+  }
+  shelveCache.set(items, { key: cacheKey, out });
+  return out;
 }

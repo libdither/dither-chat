@@ -600,8 +600,20 @@ export class HubServer {
     this.clicks = new ClickCounts(store.db);
     this.usage = new UsageStore(store.db, (changed, removed, all) => {
       const a = this.opts.attention;
-      const scores = a ? (all ? a.rescoreAll() : a.visited([...changed, ...removed])) : [];
-      this.broadcast([{ t: 'usage', places: this.usage.get(changed), removed, ...(all ? { replace: true as const } : {}) }, ...scores]);
+      if (all) {
+        this.broadcast([{ t: 'usage', places: this.usage.get(changed), removed, replace: true as const }]);
+        if (a) {
+          void a
+            .rescoreAllSliced()
+            .then((scores) => {
+              if (!this.stopped && scores.length) this.broadcast(scores);
+            })
+            .catch((e) => jobFailed('attention: usage rescore', e));
+        }
+        return;
+      }
+      const scores = a ? a.visited([...changed, ...removed]) : [];
+      this.broadcast([{ t: 'usage', places: this.usage.get(changed), removed }, ...scores]);
     });
   }
 

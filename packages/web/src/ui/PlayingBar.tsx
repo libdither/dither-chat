@@ -5,19 +5,10 @@
  * it has got, and Close. It stays while paused, until Close or the end, and while a video plays in its place (which
  * paused it): its buttons are the app's player's own (nowplaying.ts playerControl).
  */
-import { activeCall } from '../call.ts';
 import { held, playback, playerControl, playingKey } from '../nowplaying.ts';
 import { openMessage } from '../state.ts';
-import { isCallChat } from './CallBar.tsx';
 import { Icon } from './icons.tsx';
 import './PlayingBar.css';
-
-/** Does the bar show, with `shown` the conversation on screen? Not in a call: the call has the sound, and the bar's row. */
-export function playingBarShown(shown: string | null): boolean {
-  const id = held.value?.what.conversationId;
-  if (!id || activeCall.value) return false;
-  return !isCallChat(shown, id);
-}
 
 export function PlayingBar() {
   // Drawn from what changes at play and pause, not from the position (nowplaying.ts playingKey says why): that is the

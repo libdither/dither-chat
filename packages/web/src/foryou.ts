@@ -122,7 +122,17 @@ export class Impressions {
   set(id: string, on: boolean, now: number, active: boolean) {
     this.tick(now, active);
     let s = this.items.get(id);
-    if (!s) this.items.set(id, (s = { on, ms: 0, at: null, sent: -1 }));
+    if (!s) {
+      if (this.items.size >= 1000) {
+        for (const [k, v] of this.items) {
+          if (!v.on && (v.at === null || v.ms <= v.sent)) {
+            this.items.delete(k);
+            if (this.items.size < 800) break;
+          }
+        }
+      }
+      this.items.set(id, (s = { on, ms: 0, at: null, sent: -1 }));
+    }
     s.on = on;
     if (on && active && s.at === null) s.at = now;
   }

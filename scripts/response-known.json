@@ -1,27 +1,6 @@
 {
  "note": "bun scripts/verify-response.ts --update (docs/perf.md, \"Every click\"): lists that clicks draw again, page / control to the components. It should only shrink.",
  "known": {
-  "Accounts / seg-btn:Do not disturb": [
-   "Icon"
-  ],
-  "Accounts / seg-btn:Idle": [
-   "Icon"
-  ],
-  "Accounts / seg-btn:Invisible": [
-   "Icon"
-  ],
-  "Feed / feed-src:Activity": [
-   "Icon"
-  ],
-  "Feed / feed-src:Drafts": [
-   "Icon"
-  ],
-  "Feed / feed-src:Your posts": [
-   "Icon"
-  ],
-  "Feed / hub: a visit counted": [
-   "Icon"
-  ],
   "For you / held: the app's clocks": [
    "Age",
    "Ago",
@@ -40,30 +19,6 @@
   "People / held: the app's clocks": [
    "Ago"
   ],
-  "People / hub: a visit counted": [
-   "Icon"
-  ],
-  "People / people graph": [
-   "Icon"
-  ],
-  "People / row (person)": [
-   "Icon"
-  ],
-  "People / row (person, unread)": [
-   "Icon"
-  ],
-  "People / same person": [
-   "Icon"
-  ],
-  "Requests / Open your DM with Wren on Discord alt, without answering": [
-   "AccountDots",
-   "Avatar",
-   "CallMark",
-   "ConvRow",
-   "Icon",
-   "RowTyping",
-   "VoiceNowMark"
-  ],
   "Requests / held: the app's clocks": [
    "Age",
    "Ago",
@@ -74,28 +29,10 @@
    "Ago",
    "Owed"
   ],
-  "Search / search: tab (files)": [
-   "Line",
-   "Menuable",
-   "Snippet"
-  ],
-  "Search / search: tab (messages)": [
-   "Line",
-   "Menuable",
-   "Snippet"
-  ],
-  "a DM / # people": [
-   "AddButton",
-   "HoverReactions"
-  ],
   "a DM / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
-  ],
-  "a DM, details open / # people": [
-   "AddButton",
-   "HoverReactions"
   ],
   "a DM, details open / held: the app's clocks": [
    "Age",
@@ -106,9 +43,6 @@
    "Age",
    "Ago",
    "Owed"
-  ],
-  "a channel's About / input:on": [
-   "Icon"
   ],
   "a channel's stream / held: the app's clocks": [
    "Age",
@@ -125,52 +59,21 @@
    "Ago",
    "Owed"
   ],
-  "a folder / Discord announcement channel": [
-   "Icon"
-  ],
-  "a folder / Discord channel": [
-   "Icon"
-  ],
-  "a folder / Discord stage channel": [
-   "Icon"
-  ],
-  "a folder / Discord thread": [
-   "Icon"
-  ],
-  "a folder / row (channel, unread)": [
-   "Icon"
-  ],
-  "a group / # people": [
-   "AddButton",
-   "HoverReactions"
-  ],
   "a group / held: the app's clocks": [
    "Age",
    "Ago",
    "Owed"
   ],
-  "a person / # people": [
-   "AddButton",
-   "HoverReactions"
-  ],
   "a person / Profile of You": [
    "AccountDots",
-   "CallMark",
    "PersonRow",
-   "RowTyping",
-   "VoiceNowMark"
+   "RowTyping"
   ],
   "a person / held: the app's clocks": [
    "Ago"
   ],
-  "a person's profile / Message": [
-   "Icon"
-  ],
   "a person's profile / held: the app's clocks": [
    "Ago"
-  ],
-  "a person's profile / hub: a visit counted": [
-   "Icon"
   ]
  }
 }

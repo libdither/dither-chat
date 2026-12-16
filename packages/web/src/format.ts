@@ -15,7 +15,10 @@ export function ago(ts: number | null | undefined, now = Date.now()): string {
   if (d < 6 * DAY) return (weekdayLabels[at.getDay()] ??= (weekdayFmt ??= new Intl.DateTimeFormat(undefined, { weekday: 'short' })).format(ts));
   const key = at.getFullYear() * 512 + at.getMonth() * 32 + at.getDate();
   let s = dayLabels.get(key);
-  if (s === undefined) dayLabels.set(key, (s = (dayFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts)));
+  if (s === undefined) {
+    if (dayLabels.size >= 1000) dayLabels.delete(dayLabels.keys().next().value!);
+    dayLabels.set(key, (s = (dayFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts)));
+  }
   return s;
 }
 const weekdayLabels: string[] = [];
@@ -53,8 +56,15 @@ let shortWeekYearDateFmt: Intl.DateTimeFormat | undefined;
 
 const isoDate = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
+const clockCache = new Map<number, string>();
 export function clock(ts: number): string {
-  return (clockFmt ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(ts);
+  const minKey = Math.floor(ts / MIN);
+  let s = clockCache.get(minKey);
+  if (s === undefined) {
+    if (clockCache.size >= 2000) clockCache.delete(clockCache.keys().next().value!);
+    clockCache.set(minKey, (s = (clockFmt ??= new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' })).format(ts)));
+  }
+  return s;
 }
 
 /** A time to the minute that still says which day, as short as it can: "3:41 PM", "Yesterday 3:41 PM", "Tue 3:41 PM", "Nov 2, 3:41 PM", "Nov 2, 2025, 3:41 PM". */
@@ -82,10 +92,22 @@ export function stamp(ts: number, now = Date.now(), style: DayDividerStyle = 're
 }
 let yearDayFmt: Intl.DateTimeFormat | undefined;
 
+const zoneFmtCache = new Map<string, Intl.DateTimeFormat | null>();
 /** Minutes a time zone is ahead of UTC at that moment, or null for a zone this browser does not know. */
 export function zoneOffset(zone: string, ts: number): number | null {
+  let fmt = zoneFmtCache.get(zone);
+  if (fmt === undefined) {
+    if (zoneFmtCache.size >= 128) zoneFmtCache.delete(zoneFmtCache.keys().next().value!);
+    try {
+      fmt = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' });
+    } catch {
+      fmt = null;
+    }
+    zoneFmtCache.set(zone, fmt);
+  }
+  if (!fmt) return null;
   try {
-    const p = new Intl.DateTimeFormat('en-US', { timeZone: zone, hourCycle: 'h23', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric' }).formatToParts(ts);
+    const p = fmt.formatToParts(ts);
     const n = (t: string) => Number(p.find((x) => x.type === t)?.value);
     return Math.round((Date.UTC(n('year'), n('month') - 1, n('day'), n('hour'), n('minute')) - Math.floor(ts / 60_000) * 60_000) / 60_000);
   } catch {

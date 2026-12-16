@@ -11,7 +11,7 @@ import { cachedAvatarPath } from './match-vision.ts';
 import { type MatchRun, runWithRollups } from './matches.ts';
 import type { People } from './people.ts';
 import type { ReadingPace } from './readingpace.ts';
-import { deleteRollups, readRollup, writeRollup, writeRollups, type RollupSave } from './rollup-cache.ts';
+import { deleteRollups, readRollup, writePackedRollups, writeRollup, writeRollups, type PackedRollup, type RollupSave } from './rollup-cache.ts';
 import type { MergeSnapshot, Store } from './store.ts';
 import type { VisionWorkerReq, VisionWorkerRes } from './vision-worker.ts';
 
@@ -67,6 +67,7 @@ export class SameMatches {
   private next: Promise<void> | null = null;
   private settle: Timer | null = null;
   private worker: Worker | null = null;
+  private workerIdle: Timer | null = null;
   private visionWorker: Worker | null = null;
   private visionIdle: Timer | null = null;
   private embedding = false;
@@ -265,26 +266,50 @@ export class SameMatches {
   }
 
   private async once() {
-    const { run: r, saves } = await this.compute();
-    const now = Date.now();
+    const { run: r, saves, packed, at } = await this.compute();
+    const now = at ?? Date.now();
     this.last = r;
     this.at = now;
     this.viewRev++;
     this.cachedView = null;
-    if (saves.length) writeRollups(this.d.store.db, saves, now);
-    writeRollup(this.d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER, { at: now }, r, now);
+    if (packed?.length) {
+      writePackedRollups(this.d.store.db, packed, now);
+    } else {
+      if (saves.length) writeRollups(this.d.store.db, saves, now);
+      writeRollup(this.d.store.db, MATCHES_LAST_KEY, MATCHES_LAST_VER, { at: now }, r, now);
+    }
     this.d.log?.(`same person: ${r.suggestions.length} pairs, ${r.groups.length} groups in ${r.ms} ms; ${r.ask.length} for jev, ${r.pictures.length} pictures to hash`);
     if (r.ask.length) void this.askJev(r.ask);
     if (r.embedPictures.length) void this.embedAvatars(r.embedPictures);
   }
 
-  private compute(): Promise<{ run: MatchRun; saves: RollupSave[] }> {
+  private scheduleWorkerIdle() {
+    if (this.workerIdle) clearTimeout(this.workerIdle);
+    if (!this.worker || this.stopped) return;
+    this.workerIdle = setTimeout(() => {
+      this.workerIdle = null;
+      if (!this.running && !this.next && this.worker) {
+        this.worker.terminate();
+        this.worker = null;
+      }
+    }, 5_000);
+    (this.workerIdle as { unref?: () => void }).unref?.();
+  }
+
+  private compute(): Promise<{ run: MatchRun; saves: RollupSave[]; packed?: PackedRollup[]; at?: number }> {
     if (!this.d.file) return Promise.resolve(runWithRollups(this.d.store.db));
+    if (this.workerIdle) {
+      clearTimeout(this.workerIdle);
+      this.workerIdle = null;
+    }
     this.worker ??= this.startWorker();
     const w = this.worker;
     return new Promise((resolve, reject) => {
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun; saves?: RollupSave[] } | { t: 'failed'; error: string }>) =>
-        e.data.t === 'done' ? resolve({ run: e.data.run, saves: e.data.saves ?? [] }) : reject(new Error(e.data.error));
+      w.onmessage = (e: MessageEvent<{ t: 'done'; run: MatchRun; saves?: RollupSave[]; packed?: PackedRollup[]; at?: number } | { t: 'failed'; error: string }>) => {
+        this.scheduleWorkerIdle();
+        if (e.data.t === 'done') resolve({ run: e.data.run, saves: e.data.saves ?? [], packed: e.data.packed, at: e.data.at });
+        else reject(new Error(e.data.error));
+      };
       w.onerror = (e) => {
         this.worker = null;
         reject(new Error(e.message));
@@ -650,6 +675,7 @@ export class SameMatches {
   stop() {
     this.stopped = true;
     if (this.settle) clearTimeout(this.settle);
+    if (this.workerIdle) clearTimeout(this.workerIdle);
     if (this.visionIdle) clearTimeout(this.visionIdle);
     this.worker?.terminate();
     this.worker = null;

@@ -5,6 +5,7 @@
  * where its speakers go (CallRoom.tsx). No other page has one, so the window never docks onto Settings or another chat.
  * The window's choices are kept on this device.
  */
+import './Call.css';
 import { computed, signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useLayoutEffect, useRef } from 'preact/hooks';
@@ -13,8 +14,8 @@ import { activeCall, callMedia } from '../call.ts';
 import { type Place, placeFor, type SlotKind, type WindowChoices } from '../callLayout.ts';
 import { phone } from '../phone.ts';
 import { metaRev } from '../state.ts';
-import { callAway, isCallChat, isCallPerson } from './CallBar.tsx';
-import type { MenuEntry } from './ContextMenu.tsx';
+import { callAway, isCallChat, isCallPerson } from '../callState.ts';
+import type { MenuEntry } from './menuState.tsx';
 
 const KEY = 'dither-chat:call-window';
 function read(): WindowChoices {

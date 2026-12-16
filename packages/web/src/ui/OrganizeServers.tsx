@@ -15,7 +15,7 @@ import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
 import { api, db, go, patchPlaces, rev, saveFolders, toast } from '../state.ts';
 import { usageSummary } from '../usage.ts';
 import { Avatar, Modal } from './bits.tsx';
-import { copy, openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { copy, openMenu, type MenuEntry } from './menuState.tsx';
 import { loadFrozenParts } from './FrozenPartsLazy.tsx';
 import { Icon } from './icons.tsx';
 import { Segmented } from './kit/index.ts';

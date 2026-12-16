@@ -60,12 +60,15 @@ export async function sayHello(force = false) {
 }
 
 export function startDevices() {
+  let wasConnected = false;
   effect(() => {
-    // On every (re)connect, and when the Android app reports its push registration.
-    if (connected.value) void sayHello(true);
+    // On every (re)connect, and when the Android app reports its push registration (never fire twice on connect).
+    const isConn = connected.value;
     android?.push.value;
     android?.info.value;
-    void sayHello();
+    const justConnected = isConn && !wasConnected;
+    wasConnected = isConn;
+    if (isConn) void sayHello(justConnected);
   });
 }
 

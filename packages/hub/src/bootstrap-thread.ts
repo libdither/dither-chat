@@ -22,10 +22,54 @@ export interface BootstrapAsk {
   edgesInConversations: boolean;
 }
 
-export interface BootstrapDbResult {
-  boot: P.Bootstrap;
-  requests: P.RequestView[];
+interface BootstrapDbResult {
+  /** UTF-8 JSON object bytes for all DB-backed bootstrap fields with the trailing '}' omitted so overlays append cleanly. */
+  prefix: Uint8Array<ArrayBuffer>;
   sync: P.SyncPosition | null;
+  /** Lazy accessors for tests/callers inspecting the parsed DB snapshot; unused on the HTTP fast path. */
+  readonly boot: P.Bootstrap;
+  readonly requests: P.RequestView[];
+}
+
+/**
+ * Serialize the DB-backed fields of a bootstrap snapshot into UTF-8 JSON bytes without the closing '}'.
+ * Excludes live overlay fields (accounts, categoryProvider, accountsManager, presence, now) that the HTTP route
+ * appends directly on the main thread.
+ */
+export function encodeBootstrapPrefix(boot: P.Bootstrap, requests: P.RequestView[]): Uint8Array<ArrayBuffer> {
+  const { accounts: _a, categoryProvider: _cp, accountsManager: _am, presence: _pr, now: _n, ...dbFields } = boot;
+  const json = JSON.stringify({ ...dbFields, requests });
+  const buf = Buffer.from(json.slice(0, -1), 'utf8');
+  // Copy into a standalone ArrayBuffer when backed by Node/Bun's pooled slab so Transferable detaches only this slice.
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+    return new Uint8Array(buf.buffer as ArrayBuffer);
+  }
+  const copy = new Uint8Array(new ArrayBuffer(buf.byteLength));
+  copy.set(buf);
+  return copy;
+}
+
+function wrapPrefixResult(prefix: Uint8Array<ArrayBuffer>, sync: P.SyncPosition | null, cached?: { boot: P.Bootstrap; requests: P.RequestView[] }): BootstrapDbResult {
+  let parsed = cached ?? null;
+  const parse = () => {
+    if (!parsed) {
+      const text = new TextDecoder().decode(prefix) + '}';
+      const raw = JSON.parse(text) as Record<string, unknown>;
+      const { requests, ...rest } = raw;
+      parsed = { boot: { accounts: [], presence: [], now: 0, ...rest } as unknown as P.Bootstrap, requests: (requests as P.RequestView[]) ?? [] };
+    }
+    return parsed;
+  };
+  return {
+    prefix,
+    sync,
+    get boot() {
+      return parse().boot;
+    },
+    get requests() {
+      return parse().requests;
+    },
+  };
 }
 
 export type BootstrapWorkerIn =
@@ -38,7 +82,7 @@ export type BootstrapWorkerOut =
   | { t: 'opened' }
   | { t: 'broken'; error: string }
   | { t: 'holding' }
-  | { t: 'done'; id: number; result: BootstrapDbResult }
+  | { t: 'done'; id: number; prefix: Uint8Array<ArrayBuffer>; sync: P.SyncPosition | null }
   | { t: 'failed'; id: number; error: string }
   | { t: 'skipped'; id: number };
 
@@ -49,11 +93,16 @@ export class BootstrapCalledOff extends Error {
   }
 }
 
-interface Waiting {
-  ask: BootstrapAsk;
+interface Caller {
   resolve: (r: BootstrapDbResult) => void;
   reject: (e: Error) => void;
   done: () => void;
+}
+
+interface Waiting {
+  ask: BootstrapAsk;
+  cacheKey: string | null;
+  callers: Set<Caller>;
 }
 
 type MediaMode = { media: 'signed'; secret: string } | { media: 'null' } | null;
@@ -80,6 +129,10 @@ export class BootstrapThread {
   private readonly states = new Int32Array(new SharedArrayBuffer(4 * SLOTS));
   private lastId = 0;
   private waiting = new Map<number, Waiting>();
+  /** Coalesces concurrent requests for the exact same DB snapshot key. */
+  private inFlightByKey = new Map<string, number>();
+  /** Cached pre-serialized DB prefix per `edgesInConversations` mode, invalidated on any SQLite write. */
+  private cache = new Map<boolean, { key: string; result: BootstrapDbResult }>();
   private readonly mediaMode: MediaMode;
   /** Why the worker is not used (in-memory DB, custom media signer, or open error): builds on the main thread instead. */
   private broken: string | null = null;
@@ -109,17 +162,59 @@ export class BootstrapThread {
     return this.lastId;
   }
 
+  /** Fast O(1) SQLite change fingerprint: bumps on any INSERT/UPDATE/DELETE on this handle or another connection. */
+  private snapshotKey(edgesInConversations: boolean): string | null {
+    try {
+      const db = this.d.store.db;
+      const tc = (db.query('SELECT total_changes() AS n').get() as { n: number } | null)?.n ?? 0;
+      const dv = (db.query('PRAGMA data_version').get() as { data_version: number } | null)?.data_version ?? 0;
+      const pos = this.d.store.journal.position();
+      return `${edgesInConversations ? 1 : 0}:${tc}:${dv}:${pos.epoch}:${pos.seq}`;
+    } catch {
+      return null;
+    }
+  }
+
   run(ask: BootstrapAsk, o: { signal?: AbortSignal } = {}): Promise<BootstrapDbResult> {
     if (this.stopped) return Promise.reject(new Error('bootstrap stopped'));
     if (o.signal?.aborted) return Promise.reject(new BootstrapCalledOff());
     // Fall back to main thread for :memory: DBs, worker failure, or tests that stub `store.bootstrap`.
     if (this.broken || Object.hasOwn(this.d.store, 'bootstrap')) return Promise.resolve(this.here(ask));
+
+    const cacheKey = this.snapshotKey(ask.edgesInConversations);
+    if (cacheKey) {
+      const hit = this.cache.get(ask.edgesInConversations);
+      if (hit && hit.key === cacheKey) return Promise.resolve(hit.result);
+
+      // Coalesce onto an identical in-flight worker job so reconnect storms do one SQLite pass.
+      const existingId = this.inFlightByKey.get(cacheKey);
+      const existing = existingId !== undefined ? this.waiting.get(existingId) : undefined;
+      if (existing) {
+        return new Promise<BootstrapDbResult>((resolve, reject) => {
+          const caller: Caller = {
+            resolve,
+            reject,
+            done: () => o.signal?.removeEventListener('abort', gone),
+          };
+          const gone = () => this.callOffCaller(existingId!, caller);
+          o.signal?.addEventListener('abort', gone, { once: true });
+          existing.callers.add(caller);
+        });
+      }
+    }
+
     const id = this.nextId();
     if (id === null) return Promise.reject(new Error('too many bootstraps in flight'));
     return new Promise<BootstrapDbResult>((resolve, reject) => {
-      const gone = () => this.callOff(id);
+      const caller: Caller = {
+        resolve,
+        reject,
+        done: () => o.signal?.removeEventListener('abort', gone),
+      };
+      const gone = () => this.callOffCaller(id, caller);
       o.signal?.addEventListener('abort', gone, { once: true });
-      this.waiting.set(id, { ask, resolve, reject, done: () => o.signal?.removeEventListener('abort', gone) });
+      this.waiting.set(id, { ask, cacheKey, callers: new Set([caller]) });
+      if (cacheKey) this.inFlightByKey.set(cacheKey, id);
       Atomics.store(this.states, id % SLOTS, id);
       this.post({ t: 'bootstrap', id, ...ask });
     });
@@ -138,15 +233,24 @@ export class BootstrapThread {
 
   stop() {
     this.stopped = true;
+    this.cache.clear();
+    this.inFlightByKey.clear();
     this.worker?.terminate();
     this.worker = null;
     this.holding = null;
     this.failAll(new Error('bootstrap stopped'));
   }
 
-  private callOff(id: number) {
+  private callOffCaller(id: number, caller: Caller) {
+    const w = this.waiting.get(id);
+    if (!w || !w.callers.delete(caller)) return;
+    caller.done();
+    caller.reject(new BootstrapCalledOff());
+    // Only cancel the worker job when all coalesced callers have gone away.
+    if (w.callers.size > 0) return;
+    if (w.cacheKey && this.inFlightByKey.get(w.cacheKey) === id) this.inFlightByKey.delete(w.cacheKey);
     if (Atomics.compareExchange(this.states, id % SLOTS, id, 0) !== id) return;
-    this.settle(id)?.reject(new BootstrapCalledOff());
+    this.waiting.delete(id);
   }
 
   private nextId(): number | null {
@@ -161,7 +265,8 @@ export class BootstrapThread {
     const w = this.waiting.get(id);
     if (!w) return undefined;
     this.waiting.delete(id);
-    w.done();
+    if (w.cacheKey && this.inFlightByKey.get(w.cacheKey) === id) this.inFlightByKey.delete(w.cacheKey);
+    for (const c of w.callers) c.done();
     return w;
   }
 
@@ -201,9 +306,10 @@ export class BootstrapThread {
         Atomics.store(this.states, id % SLOTS, 0);
         this.settle(id);
         try {
-          w.resolve(this.here(w.ask));
+          const r = this.here(w.ask);
+          for (const c of w.callers) c.resolve(r);
         } catch (e) {
-          w.reject(e as Error);
+          for (const c of w.callers) c.reject(e as Error);
         }
       }
       return;
@@ -213,23 +319,29 @@ export class BootstrapThread {
     keep(this.ran, m.id);
     const w = this.settle(m.id);
     if (!w) return;
-    if (m.t === 'done') w.resolve(m.result);
-    else w.reject(new Error(m.error));
+    if (m.t === 'done') {
+      const result = wrapPrefixResult(m.prefix, m.sync);
+      if (w.cacheKey) this.cache.set(w.ask.edgesInConversations, { key: w.cacheKey, result });
+      for (const c of w.callers) c.resolve(result);
+    } else {
+      const err = new Error(m.error);
+      for (const c of w.callers) c.reject(err);
+    }
   }
 
   private here(ask: BootstrapAsk): BootstrapDbResult {
     const s = this.d.store;
-    return {
-      boot: s.bootstrap({ edgesInConversations: ask.edgesInConversations, skipLiveOverlays: true }),
-      requests: requestViews(s),
-      sync: readSyncPosition(s),
-    };
+    const boot = s.bootstrap({ edgesInConversations: ask.edgesInConversations, skipLiveOverlays: true });
+    const requests = requestViews(s);
+    const sync = readSyncPosition(s);
+    return wrapPrefixResult(encodeBootstrapPrefix(boot, requests), sync, { boot, requests });
   }
 
   private failAll(e: Error) {
     for (const id of [...this.waiting.keys()]) {
       Atomics.store(this.states, id % SLOTS, 0);
-      this.settle(id)?.reject(e);
+      const w = this.settle(id);
+      if (w) for (const c of w.callers) c.reject(e);
     }
   }
 }

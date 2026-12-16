@@ -50,6 +50,8 @@ export async function loadThread(id: string, o: { quiet?: boolean } = {}): Promi
   try {
     const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}${o.quiet ? '?quiet=1' : ''}`);
     absorbMailThreads([d.thread], { notify: false });
+    if (details.has(id)) details.delete(id);
+    else if (details.size >= 200) details.delete(details.keys().next().value!);
     details.set(id, d);
   } catch (e) {
     const prev = details.get(id);
@@ -65,6 +67,8 @@ export async function loadBody(messageId: string): Promise<void> {
   bodyState.set(messageId, { loading: true, error: null });
   mailChanged();
   try {
+    if (bodies.has(messageId)) bodies.delete(messageId);
+    else if (bodies.size >= 500) bodies.delete(bodies.keys().next().value!);
     bodies.set(messageId, await api<P.MailBodyView>(`/api/mail/messages/${encodeURIComponent(messageId)}/body`));
     bodyState.delete(messageId);
   } catch (e) {

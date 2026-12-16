@@ -7,7 +7,9 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 
 import { dirname, join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { canonicalReactionKey } from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
 import { pendingLinks } from '../add.ts';
+import { postAuthors } from '../feed.ts';
 import { syncSchemaColumns } from '../schemasync.ts';
 import { edgeView, isDeletedSql, json, refreshConversationLastMessage, shownName, writeTx, type Row, type StoreHost } from './shared.ts';
 
@@ -385,15 +387,20 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
   if (lastIds.length) {
     for (const m of db.query('SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(lastIds)) as Row[]) lasts.set(m.id as string, m);
   }
-  const group = <T>(xs: T[], key: (x: T) => string) => {
-    const m = new Map<string, T[]>();
-    for (const x of xs) (m.get(key(x)) ?? m.set(key(x), []).get(key(x))!).push(x);
-    return m;
-  };
-  const P_ = group(parts, (p) => p.conversation_id);
-  const V = group(vants.filter((v) => v.target_kind === 'conversation'), (v) => v.target_id);
-  const VS = group(vants.filter((v) => v.target_kind === 'space'), (v) => v.target_id);
-  const E = group(edges.filter((e) => e.childKind === 'conversation'), (e) => e.childId);
+  const P_ = new Map<string, Row[]>();
+  for (const p of parts) (P_.get(p.conversation_id) ?? P_.set(p.conversation_id, []).get(p.conversation_id)!).push(p);
+  const V = new Map<string, Row[]>();
+  const VS = new Map<string, Row[]>();
+  for (const v of vants) {
+    const map = v.target_kind === 'conversation' ? V : v.target_kind === 'space' ? VS : null;
+    if (map) (map.get(v.target_id) ?? map.set(v.target_id, []).get(v.target_id)!).push(v);
+  }
+  const E = new Map<string, P.SpaceEdgeView[]>();
+  const spaceEdges: P.SpaceEdgeView[] = [];
+  for (const e of edges) {
+    if (e.childKind === 'conversation') (E.get(e.childId) ?? E.set(e.childId, []).get(e.childId)!).push(e);
+    else if (e.childKind === 'space') spaceEdges.push(e);
+  }
 
   const identityIds = new Set<string>();
   for (const p of parts) identityIds.add(p.identity_id);
@@ -401,8 +408,26 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
   for (const r of db.query('SELECT id FROM identity WHERE person_id IS NOT NULL').all() as Row[]) identityIds.add(r.id);
   for (const r of db.query('SELECT from_id FROM add_request WHERE from_id IS NOT NULL AND resolved_at IS NULL').all() as Row[]) identityIds.add(r.from_id);
   for (const s of host.selfIdentities) identityIds.add(s);
-  const identities = host.identitiesByIds(identityIds);
-  const personOf = new Map(identities.map((i) => [i.id, i.personId]));
+
+  // Single identity table read yields views, personOf, idsByPerson, and vias (eliminates a 2nd scan over identity).
+  const validAccounts = new Set((db.query('SELECT id FROM account').all() as Row[]).map((a) => a.id as string));
+  const idList = [...identityIds].filter(Boolean);
+  const idRows = idList.length ? (db.query('SELECT * FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify(idList)) as Row[]) : [];
+  const identities: P.IdentityView[] = [];
+  const personOf = new Map<string, string | null>();
+  const idsByPerson = new Map<string, string[]>();
+  const vias = new Map<string, { via: string; url: string | null }[]>();
+  for (const r of idRows) {
+    const view = host.identityView(r);
+    identities.push(view);
+    personOf.set(view.id, view.personId);
+    if (view.personId) {
+      (idsByPerson.get(view.personId) ?? idsByPerson.set(view.personId, []).get(view.personId)!).push(view.id);
+      if (r.seen_via && validAccounts.has(r.seen_via as string)) {
+        (vias.get(view.personId) ?? vias.set(view.personId, []).get(view.personId)!).push({ via: r.seen_via as string, url: (r.avatar_url as string | null) ?? null });
+      }
+    }
+  }
 
   const links = pendingLinks(db);
   const threads = host.threadPartsOf(convRows);
@@ -427,12 +452,7 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
     );
   });
 
-  const idsByPerson = group(identities.filter((i) => i.personId), (i) => i.personId!);
-  const vias = new Map<string, { via: string; url: string | null }[]>();
-  for (const v of db.query(`SELECT i.person_id AS pid, i.seen_via AS via, i.avatar_url AS url FROM identity i JOIN account a ON a.id = i.seen_via WHERE i.person_id IS NOT NULL`).all() as Row[]) {
-    (vias.get(v.pid) ?? vias.set(v.pid, []).get(v.pid)!).push({ via: v.via, url: v.url });
-  }
-  const persons = (db.query('SELECT * FROM person').all() as Row[]).map((p) => host.personView(p, (idsByPerson.get(p.id) ?? []).map((i) => i.id), vias));
+  const persons = (db.query('SELECT * FROM person').all() as Row[]).map((p) => host.personView(p, idsByPerson.get(p.id) ?? [], vias));
   const spaces = (db.query('SELECT * FROM space').all() as Row[]).map((s) => {
     const vs = VS.get(s.id) ?? [];
     return host.spaceView(s, vs.map((v) => v.account_id as string), vs.find((v) => v.native_mute)?.native_mute ?? null, spaceArchives.get(s.id) ?? null);
@@ -444,7 +464,7 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
     persons,
     identities,
     spaces,
-    ...(opts.edgesInConversations ? { edges: edges.filter((e) => e.childKind === 'space'), conversationEdges } : { edges }),
+    ...(opts.edgesInConversations ? { edges: spaceEdges, conversationEdges } : { edges }),
     conversations,
     folders: host.folders(),
     placePrefs: host.placePrefs(),
@@ -459,6 +479,18 @@ export function bootstrap(host: StoreHost, opts: { edgesInConversations?: boolea
   };
 }
 
+/** Identity IDs referenced by one MessageView (matches store/messages.ts identitiesOf). */
+function identityIdsInMessage(m: P.MessageView): Set<string> {
+  const ids = new Set<string>();
+  if (m.authorId) ids.add(m.authorId);
+  for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
+  for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
+  if (m.body.includes('<@')) {
+    for (const mm of m.body.matchAll(/<@!?([^>\s]+)>/g)) ids.add(hubId('idn', m.network, mm[1]!));
+  }
+  return ids;
+}
+
 export function flush(host: StoreHost, all = false): P.ClientEvent[] {
   const d = host.dirty;
   const presence = host.presenceNow.take(all);
@@ -470,9 +502,13 @@ export function flush(host: StoreHost, all = false): P.ClientEvent[] {
     const a = host.account(id);
     if (a) out.push({ t: 'account', account: host.accountView(a) });
   }
-  for (const id of d.identities) {
-    const r = host.db.query('SELECT * FROM identity WHERE id = ?').get(id) as Row | null;
-    if (r) out.push({ t: 'identity', identity: host.identityView(r) });
+  if (d.identities.size) {
+    // Batch dirty identity lookups into one SQL query instead of N per-id queries during bursts/roster syncs.
+    const byId = new Map(host.identitiesByIds(d.identities).map((i) => [i.id, i]));
+    for (const id of d.identities) {
+      const identity = byId.get(id);
+      if (identity) out.push({ t: 'identity', identity });
+    }
   }
   for (const id of d.persons) {
     const r = host.db.query('SELECT * FROM person WHERE id = ?').get(id) as Row | null;
@@ -482,15 +518,38 @@ export function flush(host: StoreHost, all = false): P.ClientEvent[] {
     const r = host.db.query('SELECT * FROM space WHERE id = ?').get(id) as Row | null;
     if (r) out.push({ t: 'space', space: host.spaceView(r), edges: host.edgesOfSpace(id) });
   }
-  for (const id of d.conversations) {
-    const c = host.conversationView(id);
-    if (c) out.push({ t: 'conversation', conversation: c });
+  if (d.conversations.size === 1) {
+    for (const id of d.conversations) {
+      const c = host.conversationView(id);
+      if (c) out.push({ t: 'conversation', conversation: c });
+    }
+  } else if (d.conversations.size > 1) {
+    const byId = new Map(host.conversationViews([...d.conversations]).map((c) => [c.id, c]));
+    for (const id of d.conversations) {
+      const c = byId.get(id);
+      if (c) out.push({ t: 'conversation', conversation: c });
+    }
   }
   if (d.messages.size) {
     const ids = [...d.messages.keys()];
     const rows = host.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids)) as Row[];
     const views = host.messageViews(rows);
-    for (const m of views) out.push({ t: 'message', message: m, identities: host.identitiesOf([m]), live: d.messages.get(m.id) ?? false });
+    // Fetch all identities referenced across the flushed message batch in one SQL query instead of 1 query per message.
+    if (views.length === 1) {
+      const m = views[0]!;
+      out.push({ t: 'message', message: m, identities: host.identitiesOf([m]), live: d.messages.get(m.id) ?? false });
+    } else if (views.length > 1) {
+      const allIdns = new Map(host.identitiesOf(views).map((i) => [i.id, i]));
+      for (const m of views) {
+        const wanted = identityIdsInMessage(m);
+        const idns: P.IdentityView[] = [];
+        for (const iid of wanted) {
+          const v = allIdns.get(iid);
+          if (v) idns.push(v);
+        }
+        out.push({ t: 'message', message: m, identities: idns, live: d.messages.get(m.id) ?? false });
+      }
+    }
   }
   out.push(...d.removed, ...d.extra);
   if (presence) out.push(presence);

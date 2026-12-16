@@ -159,8 +159,14 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
   const applied = useRef<Rest | null>(null);
   const enterFromLeft = useRef(false);
 
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let pullResetTimer: ReturnType<typeof setTimeout> | undefined;
+
   // An attribute, not a class: the app's class list is the render's to set.
-  const under = (details: boolean) => app.current && (app.current.dataset.under = details ? 'details' : 'lists');
+  const under = (details: boolean) => {
+    if (app.current) app.current.dataset.under = details ? 'details' : 'lists';
+    if (detailsPeeking.peek() !== details) detailsPeeking.value = details;
+  };
   const place = (x: number | Rest, ms: number, done?: () => void, ease = 'cubic-bezier(.2,.8,.2,1)') => {
     const el = card.current;
     if (!el) return;
@@ -364,7 +370,8 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
           else cur.action!();
         } else place(target, ms, () => idle() && cur.from! >= 0 && under(false), ease);
         // Back at rest, the CSS takes over again (and a card at 0 drops its transform, so fixed children are not caught by it).
-        if (ms) setTimeout(() => idle() && applied.current && card.current?.style.transform.includes('px') && place(applied.current, 0), ms + 60);
+        clearTimeout(settleTimer);
+        if (ms) settleTimer = setTimeout(() => idle() && applied.current && card.current?.style.transform.includes('px') && place(applied.current, 0), ms + 60);
         else if (applied.current) place(applied.current, 0);
       } else if (cur.mode === 'reply') {
         const msg = cur.msg!;
@@ -389,7 +396,10 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
           el.style.transform = 'translate(-50%, 16px)';
           el.classList.add('busy');
           countKey('pager: pull to refresh');
-          m.current.onRefresh().finally(() => setTimeout(reset, 250));
+          m.current.onRefresh().finally(() => {
+            clearTimeout(pullResetTimer);
+            pullResetTimer = setTimeout(reset, 250);
+          });
         } else reset();
       }
     };
@@ -418,6 +428,8 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
       cancel: lost,
     };
     return () => {
+      clearTimeout(settleTimer);
+      clearTimeout(pullResetTimer);
       forwarded = null;
       root.removeEventListener('touchstart', start);
       root.removeEventListener('touchmove', move);
@@ -431,6 +443,8 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
 
 /** On a phone the details are a panel beside the page; on a desktop a column you keep open. */
 export const panel = signal<'main' | 'details'>('main');
+/** True while a phone swipe is actively revealing the details panel underneath the page card. */
+export const detailsPeeking = signal(false);
 export const detailsShown = () => (phone.value ? panel.value === 'details' : pref('details'));
 export function showDetails(open: boolean) {
   if (phone.value) panel.value = open ? 'details' : 'main';

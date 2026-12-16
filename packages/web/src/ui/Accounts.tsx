@@ -1,4 +1,3 @@
-import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { accountRows, kindName, type AccountRow } from '../accountrows.ts';
@@ -12,9 +11,6 @@ import { MailAccessNote } from './mail/MailAccounts.tsx';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 import { memo } from './memo.ts';
-
-/** The add-account dialog, opened from the accounts list or from settings. */
-export const addingAccount = signal(false);
 
 export const STATUS: Record<P.AccountStatus, string> = {
   online: 'Online',

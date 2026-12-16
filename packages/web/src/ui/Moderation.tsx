@@ -5,6 +5,7 @@
  * own member label, and leaving a Signal group as its only admin. Every action is one click and a
  * confirm; the hub checks a fresh About again and the network has the last word, shown as its sentence.
  */
+import './Profile.css';
 import type * as P from '@dither-chat/protocol';
 import { modVerb, spanLabel } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
@@ -12,7 +13,7 @@ import { fullTime } from '../format.ts';
 import { identityName, netName } from '../model.ts';
 import { askConfirm, askPrompt } from '../confirm.ts';
 import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
-import type { MenuEntry } from './ContextMenu.tsx';
+import type { MenuEntry } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Picker } from './kit/index.ts';
 import { Card } from './ProfileShell.tsx';
