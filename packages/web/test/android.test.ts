@@ -530,3 +530,13 @@ test('permalinks require the right chat and a live account in it, including Matr
     resetStateMock();
   }
 });
+
+test('resume and network messages from Android wake the live link immediately', () => {
+  const wakes: ('wake' | 'network')[] = [];
+  const { port, deliver } = fakePort();
+  const bridge = createAndroidBridge(port, { wakeLink: (r) => wakes.push(r) });
+  bridge.connect();
+  deliver({ t: 'resume' });
+  deliver({ t: 'network' });
+  expect(wakes).toEqual(['wake', 'network']);
+});

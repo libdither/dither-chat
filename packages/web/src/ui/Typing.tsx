@@ -5,11 +5,11 @@
 import { typingLine } from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { authorName, personOf } from '../model.ts';
-import { db, typing } from '../state.ts';
+import { db, pending, typing } from '../state.ts';
 import { typersIn, type Typer } from '../typers.ts';
 import { typingNow } from '../typing.ts';
 import { answerLine, ENOUGH_TURNS, useAnswer } from '../theiranswer.ts';
-import { offline, OfflineNote } from './Offline.tsx';
+import { linkUi, OfflineNote } from './Offline.tsx';
 import { OpenBar, OpenNote } from './OpenBar.tsx';
 import { dayCardProps } from './TheirTime.tsx';
 
@@ -66,7 +66,9 @@ function AnswerNote({ who, name, last }: Awaited) {
  */
 export function TypingBar({ convIds, lead, tkey, awaited }: { convIds: string[]; lead?: ComponentChildren; tkey?: string; awaited?: Awaited }) {
   const typers = useTypers(convIds);
-  const off = offline.value;
+  const phase = linkUi.value;
+  const notePhase = phase === 'offline' || phase === 'slow' ? phase : phase === 'connecting' && pending.value.some((x) => x.queued) ? 'connecting' : null;
+  const off = notePhase !== null;
   const line = off ? [] : typingLine(typers.map(typerName));
   const now = line.length > 0 && (
     <>
@@ -87,7 +89,7 @@ export function TypingBar({ convIds, lead, tkey, awaited }: { convIds: string[];
     return (
       <div class={`typing-bar ${cls}`}>
         {now || wait}
-        {off && <OfflineNote />}
+        {notePhase && <OfflineNote phase={notePhase} />}
         <OpenBar tkey={tkey} />
       </div>
     );
@@ -95,7 +97,7 @@ export function TypingBar({ convIds, lead, tkey, awaited }: { convIds: string[];
     <div class={`typing-bar with-lead ${cls}`}>
       <div class="typing-lead">{lead}</div>
       {(now || wait) && <div class="typing-now">{now || wait}</div>}
-      {off && <OfflineNote />}
+      {notePhase && <OfflineNote phase={notePhase} />}
       <OpenBar tkey={tkey} />
     </div>
   );

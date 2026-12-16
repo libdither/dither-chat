@@ -55,7 +55,7 @@ import { AccountChip, AccountDots, Avatar, Count, NetBadge, NetGlyph, SourceChip
 import { dragProps, dropClass } from './dnd.tsx';
 import { Icon } from './icons.tsx';
 import { InboxStatus } from './InboxStatus.tsx';
-import { offline } from './Offline.tsx';
+import { linkUi } from './Offline.tsx';
 import { FolderIcon } from './Rail.tsx';
 import { dropPlace, placeLabel } from './Organize.tsx';
 import { contextMenu, Menuable, onMenu, openMenu, useMenu, type MenuEntry } from './ContextMenu.tsx';
@@ -1043,8 +1043,9 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
     }
     return <InboxRowView key={r.key} {...common} conv={r.conv} chat={r.chat} active={r.chat ? r.key === activeKey : r.conv.id === activeConv} latest={needsTarget(r.conv)} {...(r.mailThreads ? { mailThreads: r.mailThreads } : {})} loud={loudOf(louds, ids)} />;
   };
+  const phase = linkUi.value;
   return (
-    <div class={`sidebar-inner inbox-side ${offline.value ? 'offline' : ''}`} data-track-area="inbox">
+    <div class={`sidebar-inner inbox-side ${phase === 'offline' ? 'offline' : phase === 'slow' ? 'slow' : ''}`} data-track-area="inbox">
       {/* What the app is doing with the hub goes in the room the title leaves (InboxStatus.tsx). */}
       <header class="side-head inbox-head">
         <h1>Inbox</h1>

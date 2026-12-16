@@ -83,11 +83,14 @@ export const editing = signal<P.MessageView | null>(null);
 export const savingIds = signal<ReadonlySet<string>>(new Set());
 export const deletingIds = signal<ReadonlySet<string>>(new Set());
 const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
+const linkPhase = signal<'quiet' | 'connecting' | 'slow' | 'offline'>('quiet');
 const unreachable = signal(false);
+const everLinked = signal(false);
 const restarting = signal<{ at: number; usualMs?: number; build?: string } | null>(null);
 const nextTry = signal<number | null>(null);
 const catchingUp = signal<number | null>(null);
-const caught = signal<{ at: number; took: number; fresh: number; after?: 'updated' | 'restarted' | 'app' } | null>(null);
+const caught = signal<{ at: number; took: number; fresh: number; after?: 'updated' | 'restarted' | 'app'; shown?: boolean } | null>(null);
+export const wokenLinks: ('wake' | 'network')[] = [];
 const firstLoad = signal<{ phase: 'reach' | 'download' | 'draw'; got: number; total: number | null }>({ phase: 'reach', got: 0, total: null });
 const translation = signal<{ settings: P.TranslateSettings; networks: P.Network[] } | null>(null);
 const eventHooks = new Set<(ev: P.ClientEvent) => void>();
@@ -128,11 +131,14 @@ export function resetStateMock() {
   savingIds.value = new Set();
   deletingIds.value = new Set();
   readProgress.value = { pending: 0, failed: 0 };
+  linkPhase.value = 'quiet';
   unreachable.value = false;
+  everLinked.value = false;
   restarting.value = null;
   nextTry.value = null;
   catchingUp.value = null;
   caught.value = null;
+  wokenLinks.length = 0;
   translation.value = null;
   editDrafts.clear();
   settings.value = { ...DEFAULT_PREFS };
@@ -274,7 +280,9 @@ export const stateMock = () => ({
   setRule: async () => {},
   saveFolders: async () => {},
   patchPlaces: async () => {},
+  linkPhase,
   unreachable,
+  everLinked,
   restarting,
   nextTry,
   catchingUp,
@@ -290,6 +298,9 @@ export const stateMock = () => ({
   sayLive: () => false,
   connect: () => {},
   tryNow: async () => false,
+  wakeLink: (reason: 'wake' | 'network') => {
+    wokenLinks.push(reason);
+  },
   translation,
   loadTranslation: async () => {},
   setTranslation: async () => {},

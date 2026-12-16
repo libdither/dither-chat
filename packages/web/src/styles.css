@@ -757,7 +757,7 @@
     font-size: 12px;
     line-height: 1.25;
     text-align: left;
-    animation: inbox-status-in 160ms ease-out;
+    animation: inbox-status-in 260ms ease-out;
   }
   button.inbox-status {
     cursor: pointer;
@@ -806,9 +806,13 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+    transition: color 600ms ease;
   }
   .inbox-status.amber .inbox-status-title {
     color: var(--warn);
+  }
+  .inbox-status.link-slow .inbox-status-title {
+    color: color-mix(in oklab, var(--warn) 78%, var(--text));
   }
   .inbox-status-more {
     font-size: 11px;
@@ -828,11 +832,15 @@
       opacity: 0;
     }
   }
-  /* Out of reach: the list stays as it was, a shade quieter (ui/InboxStatus.tsx). */
+  /* Out of reach: the list stays as it was, easing gradually quieter (ui/InboxStatus.tsx). */
   .inbox-side .side-scroll {
     transition:
-      opacity 400ms ease,
-      filter 400ms ease;
+      opacity 600ms ease,
+      filter 600ms ease;
+  }
+  .inbox-side.slow .side-scroll {
+    opacity: 0.95;
+    filter: saturate(0.9);
   }
   .inbox-side.offline .side-scroll {
     opacity: 0.9;
@@ -6268,14 +6276,28 @@
       opacity: 0;
     }
   }
-  /* ---- the hub out of reach (ui/Offline.tsx): the same orb, amber and slower (140 ms a frame), never a bar ---- */
+  /* ---- the hub connecting / out of reach (ui/Offline.tsx): the same orb, slower (140 ms a frame), warming from accent to amber ---- */
+  .link-orb {
+    color: var(--accent);
+    transition: color 600ms ease;
+    animation: inbox-status-in 280ms ease-out;
+  }
+  .link-orb.slow {
+    color: color-mix(in oklab, var(--warn) 75%, var(--accent));
+  }
+  .link-orb.offline,
   .offline-orb {
     color: var(--warn);
   }
+  .link-orb .orb-turn,
   .offline-orb .orb-turn {
     animation-duration: 5.04s;
   }
   /* Under a phone's page, or a page moved off the screen, it stays still. */
+  .app.phone.rest-open > .rail .link-orb .orb-turn,
+  .app.phone.rest-details > .rail .link-orb .orb-turn,
+  .app.phone.rest-away > .center .link-orb .orb-turn,
+  .app.phone.rest-peek > .center .link-orb .orb-turn,
   .app.phone.rest-open > .rail .offline-orb .orb-turn,
   .app.phone.rest-details > .rail .offline-orb .orb-turn,
   .app.phone.rest-away > .center .offline-orb .orb-turn,
@@ -6292,6 +6314,9 @@
     margin-left: auto;
     border-radius: 10px;
   }
+  .head-orb.link-head {
+    animation: inbox-status-in 260ms ease-out;
+  }
   .head-orb:hover,
   .head-orb[aria-expanded='true'] {
     background: var(--bg-hover);
@@ -6300,6 +6325,13 @@
     margin-top: -8px;
   }
   /* The rail stays dark in a light theme, where --warn is a dark amber for light backgrounds. */
+  .rail .link-orb {
+    color: #c4a8ff;
+  }
+  .rail .link-orb.slow {
+    color: color-mix(in oklab, #f2b84e 75%, #c4a8ff);
+  }
+  .rail .link-orb.offline,
   .rail .offline-orb {
     color: #f2b84e;
   }
@@ -6348,7 +6380,16 @@
     overflow: hidden;
     font-size: 12px;
     color: var(--warn);
+    transition: color 600ms ease;
+    animation: inbox-status-in 260ms ease-out;
   }
+  .typing-off.connecting {
+    color: var(--text-dim);
+  }
+  .typing-off.slow {
+    color: color-mix(in oklab, var(--warn) 80%, var(--text-dim));
+  }
+  .typing-off .link-orb,
   .typing-off .offline-orb {
     margin-right: 5px;
   }
@@ -12588,10 +12629,16 @@
     user-select: none !important;
   }
   @media (prefers-reduced-motion: reduce) {
-    .inbox-status {
+    .inbox-status,
+      .link-orb,
+      .head-orb.link-head,
+      .typing-off {
         animation: none;
       }
-    .inbox-side .side-scroll {
+    .inbox-side .side-scroll,
+      .inbox-status-title,
+      .link-orb,
+      .typing-off {
         transition: none;
       }
   }

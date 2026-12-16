@@ -7,11 +7,11 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import { updateUi } from '../pwa.ts';
-import { catchingUp, caught, connected, nextTry, offlineFrom, restarting, tryNow } from '../state.ts';
+import { catchingUp, caught, connected, everLinked, nextTry, offlineFrom, restarting, tryNow } from '../state.ts';
 import { statusLine, statusLive, type StatusInput, type StatusLine } from '../statusline.ts';
 import { Icon } from './icons.tsx';
 import { DitherOrb } from './Loader.tsx';
-import { offline, OfflineOrb, toggleUpdatePop } from './Offline.tsx';
+import { LinkOrb, linkUi, offline, toggleUpdatePop } from './Offline.tsx';
 
 export function InboxStatus() {
   const [now, setNow] = useState(Date.now);
@@ -20,6 +20,8 @@ export function InboxStatus() {
     now,
     connected: connected.value,
     offline: offline.value,
+    linkPhase: linkUi.value,
+    everConnected: everLinked.value,
     catching: catchingUp.value,
     caught: caught.value,
     restarting: restarting.value,
@@ -58,8 +60,8 @@ function Line({ line, trying, setTrying }: { line: StatusLine; trying: boolean; 
   const body = (
     <>
       <span class="inbox-status-icon" aria-hidden="true">
-        {line.icon === 'offline' ? (
-          <OfflineOrb size={14} />
+        {line.linkPhase ? (
+          <LinkOrb size={14} phase={line.linkPhase} />
         ) : line.icon === 'turn' ? (
           <DitherOrb size={14} class="status-orb" />
         ) : line.icon === 'update' ? (
@@ -84,7 +86,7 @@ function Line({ line, trying, setTrying }: { line: StatusLine; trying: boolean; 
       )}
     </>
   );
-  const cls = `inbox-status ${line.amber ? 'amber' : ''} ${line.accent ? 'accent' : ''} ${line.icon === 'done' ? 'done' : ''}`;
+  const cls = `inbox-status ${line.amber ? 'amber' : ''} ${line.accent ? 'accent' : ''} ${line.linkPhase ? `link-${line.linkPhase}` : ''} ${line.icon === 'done' ? 'done' : ''}`;
   if (!line.tap) return <span class={cls}>{body}</span>;
   if (line.action === 'update') {
     return (

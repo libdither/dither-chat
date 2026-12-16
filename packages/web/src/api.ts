@@ -7,6 +7,8 @@ import { isLoginRefusal, needLogin } from './login.ts';
 
 /** Told of every call before it goes out: the activity log counts sends, reactions and reads from these (activity.ts). */
 export const apiHooks = new Set<(path: string, init?: { method?: string; body?: unknown }) => void>();
+/** Told when an unaborted API call cannot reach the hub (TypeError): state.ts nudges the live socket immediately. */
+export const apiNetworkErrorHooks = new Set<() => void>();
 
 interface HubCall {
   method?: string;
@@ -157,8 +159,11 @@ export async function api<T = any>(path: string, init?: HubCall): Promise<T> {
     got = await hubFetch(path, { ...init, method, headers: init?.body !== undefined ? { 'content-type': 'application/json' } : undefined });
   } catch (e) {
     // The hub not reached (not an abort, not while offline, not given up with its socket): to traces/errors.ndjson
-    // (errors.ts).
-    if (!init?.signal?.aborted) reportApiFailure(method, path, e);
+    // (errors.ts), and nudge the live socket so dead links or long backoffs recover at once.
+    if (!init?.signal?.aborted) {
+      reportApiFailure(method, path, e);
+      if (e instanceof TypeError) for (const h of apiNetworkErrorHooks) h();
+    }
     throw e;
   }
   const { res, text } = got;

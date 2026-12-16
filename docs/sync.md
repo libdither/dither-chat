@@ -124,8 +124,9 @@ adapter announcing the same things again, and a send retried after a lost answer
   the same journal, and only if the answer is not older than the copy; anything else, or no answer within the wait
   after which a POST would be asked again (below, [A bad link](#a-bad-link)), and it asks by POST as before. Held
   timelines are not in it: they are asked for by POST beside it, and the frames that come meanwhile are held until
-  both are in. A relaunch over a slow link has the hub's data a round trip sooner (docs/perf.md). A spare socket racing
-  a late pong never asks: the old socket's frames could be newer than its answer.
+  both are in. A relaunch over a slow link has the hub's data a round trip sooner (docs/perf.md). Spare sockets racing
+  a dead open socket or a slow connect also ask from `db.sync`: any frame on the old socket cancels the race first, and
+  if the copy still moved ahead in between, `resync()` falls back to POST.
 - **Before the app's script**: `index.html` opens the live socket itself, so it is open by the time the app's script
   has come (seconds on a slow link), and `connect` takes it over with the frames it got meanwhile, which are held as
   any others. On a device that keeps no snapshot (it looks in IndexedDB for one, without making the database), it
@@ -135,21 +136,36 @@ adapter announcing the same things again, and a send retried after a lost answer
   answer was read, gives it up.
 - **Timelines**: held ones are caught up in the same request (beside the socket's answer, in a request of their own); a kept page ([below](#kept-pages)) catches up from its
   own position when opened. A pull to refresh still reloads everything.
-- **Heartbeat**: a `ping` text frame every 25 s while in sight, and at once on `visibilitychange`, `focus`, `online`
-  and `pageshow`. Without a `pong` within 3 s a new socket races it: if the new one opens first, the old one was dead
-  and the new one takes its place at once, with nothing shown, rather than waiting for TCP to notice a socket that
-  died while the phone slept; if the pong comes first, the link was only busy and the new one is closed. A new socket
-  refused, or neither within 5 s more, and the socket is dropped ([A bad link](#a-bad-link)).
-- **Quiet**: no banner for a drop. Only when the hub has not answered for 4 s, counted from the unanswered ping (or
-  later, once the race above is lost: up to 8 s on a link that swallows everything without a word), or at once when a
-  send is waiting, the rail's logo becomes the loader's sphere turning slowly in amber (on a phone page
-  that covers the rail, a small one at the start of the page header's buttons), the row over the message box ends
-  with "Offline · sends when the hub is back" ("Offline · sends later" on a phone, and only "Offline" where the route
-  beside it leaves no room for more), and the top of a timeline says "Older messages load when the hub is
-  back" instead of spinning; those pages are asked for once it is. A tap on the orb says since when, and its Try now
-  opens a new socket at once rather than at the end of the backoff (`ui/Offline.tsx`). Nothing covers anything, and
-  all of it goes the moment the hub answers. The inbox says it too ([below](#what-the-inbox-says)), and its list goes
-  a shade quieter. The loading screen is only for a first start with nothing kept.
+- **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
+  immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
+  Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a
+  chat, sending, pull-to-refresh, and unaborted network `TypeError`s in `api()`.
+  - **Unblocking hung `CONNECTING` sockets**: browsers serialize `CONNECTING` WebSockets per host (RFC 6455 §4.1),
+    so a lingering `CONNECTING` socket gets an HTTP `/api/health` probe after `clamp(4 × openMs, 1.8 s, 3.5 s)` (if HTTP
+    answers while the WebSocket stays stuck, it is closed and replaced immediately), a 7 s hard timeout, and
+    age/cooldown-gated replacement on wake (500 ms), network change (250 ms), or user interaction (2 s) so dead routes
+    never hang without livelocking slow handshakes. While visible, automatic backoff caps at 5 s (30 s while hidden)
+    and resets on return.
+  - **Fast wake races**: any frame on an `OPEN` socket (not only `pong`) proves it alive and cancels a race. Periodic
+    heartbeats wait 3 s (`PONG_WAIT`) before opening a spare; returning after 5 s+ away waits 600 ms, network switches
+    wait 400 ms, and returning after 110 s+ away (near the hub's 120 s idle timeout) races a spare immediately alongside
+    the ping. Passive interaction while `OPEN` sends a quiet ping only if nothing was heard for 10 s+.
+- **Quiet and gradual** (`reconnect.ts`, `ui/Offline.tsx`): no banner for a drop, and the visual escalation clock
+  tracks *visible* disconnect time (resetting on return to the app so a background drop never flashes "Offline" on the
+  first frame while it reconnects).
+  - **0–1.5 s**: silent (normal wakes and brief blips show nothing).
+  - **1.5–6 s (`connecting`)**: calm accent turning orb on the rail, phone header, and beside "Inbox" ("Reconnecting…",
+    or "Connecting…" before first connect, with `next try X s` when waiting); list stays at full brightness. A queued
+    send surfaces calm "Connecting · sends soon" after 500 ms instead of snapping straight to amber Offline.
+  - **6–12 s (`slow`)**: the same orb smoothly warms toward amber ("Still connecting…", since when, `next try X s`),
+    the inbox list eases slightly quieter, and the composer row notes "Reconnecting · sends later".
+  - **12 s+ (`offline`)**: full amber orb and "Offline" ("Can't reach the hub", since when, `next try X s`), composer
+    "Offline · sends when the hub is back" ("Offline · sends later" on a phone), and timeline top "Older messages load
+    when the hub is back". When `navigator.onLine` is `false`, escalation accelerates after a brief handoff grace
+    (`2 s` slow, `4 s` offline).
+  Tapping the orb or status line opens the popover / forces a fresh socket at once (`tryNow()`), and all of it clears
+  the moment the hub answers (with a brief "Up to date" confirmation if a connecting/offline indicator was shown). The
+  loading screen is only for a first start with nothing kept.
 - **Sends** go to the hub's queue for their chat ([The send queue](#the-send-queue)), which answers as soon as it
   has them. Until then a send is kept on the device (IndexedDB, with its files, `outbox.ts`), marked with a clock:
   without the hub it waits ("On this device: goes to the hub when it is back") and goes after the sync on
@@ -268,7 +284,7 @@ What the app is doing with the hub goes in the room the "Inbox" title leaves (`u
 | When | It says |
 |---|---|
 | A catch-up taking longer than 180 ms (on a relaunch it rarely does) | a small turning orb, "Catching up…", then "14 new · up to date" or "Up to date" for 1.6 s |
-| The hub out of reach (the notice above) | the logo's amber orb, "Offline", "since 6:01 PM · next try 3 s" (or "saved 6:01 PM" before this page ever reached the hub); a tap tries at once. Short of room (a phone's list beside a page) "since" goes, and the rail's orb still tells it |
+| Reconnecting / out of reach (gradual, above) | 1.5–6 s: calm accent orb, "Reconnecting…" (or "Connecting…") and `next try X s` when waiting; 6–12 s: warming orb, "Still connecting…", `since … · next try X s`; 12 s+ (4 s if OS offline): amber orb, "Offline", `since 6:01 PM · next try 3 s` (or `saved 6:01 PM` before first connect). A tap tries at once; short of room, `since` goes |
 | The hub restarting ([above](#the-client-packageswebsrcstatets)) | "Hub restarting", "back in about 9 s" (or the seconds so far, before it knows a usual time), then "Hub updated" or "Hub restarted · up to date" |
 | A new version of the app waiting or switching (`update.ts`, `Offline.tsx`) | "New version · ~3.2 s" (or "ready" before the first timed switch, tapping opens the update popover in the same slots as the offline indicator); while switching, a turning orb and thin progress line ("Switching version…", "Reloading…", "Finishing update…"), then "New version · 1.2 s · up to date" once caught up |
 

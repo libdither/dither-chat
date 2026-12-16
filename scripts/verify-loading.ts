@@ -131,8 +131,10 @@ try {
   // ------------------------------------------------------------------ the hub gone
 
   await hub.kill('SIGKILL');
+  await waitFor(p, `document.querySelector('.inbox-status-title')?.textContent === 'Reconnecting…'`, 'the hub gone: calm "Reconnecting…" beside "Inbox" first', 6000);
+  await waitFor(p, `document.querySelector('.inbox-status-title')?.textContent === 'Still connecting…'`, '…then warms to "Still connecting…"', 10_000);
   const OFF = `document.querySelector('.inbox-status-title')?.textContent === 'Offline'`;
-  await waitFor(p, OFF, 'the hub gone: "Offline" beside "Inbox"', 12_000);
+  await waitFor(p, OFF, '…then "Offline" beside "Inbox" once sustained', 12_000);
   check(/^since .+ · (next try \d+ s|trying…)$/.test((await p.eval<string>(`document.querySelector('.inbox-status-more')?.textContent ?? ''`)) ?? ''), '…since when, and the next try', await status(p));
   check(await p.eval<boolean>(`!!document.querySelector('.inbox-status .offline-orb') && !!document.querySelector('.rail .offline-orb')`), "…the logo's amber orb, there and on the rail");
   check(await p.eval<boolean>(`getComputedStyle(document.querySelector('.inbox-side .side-scroll')).opacity > 0.85`), '…the list only a shade quieter');

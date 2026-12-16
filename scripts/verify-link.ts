@@ -341,6 +341,36 @@ try {
     }
   }
 
+  // ------------------------------------------------------------------ 5. a hung CONNECTING socket unblocked on wake
+
+  console.log('5. a CONNECTING socket hangs on a dead route; returning to the app replaces it');
+  {
+    await settled();
+    const before = (await sockets()).length;
+    const connsBefore = link.conns.length;
+    const t0 = Date.now();
+    const orbSeen = watchOrb();
+    link.stall((c) => c.kind === 'ws', true);
+    link.cut();
+    await p.until(`__link.sockets.length > ${before}`, 10_000);
+    // Wait until the stuck WS upgrade reached the proxy and was silenced before allowing new sockets through.
+    for (let i = 0; i < 200 && !link.conns.slice(connsBefore).some((c) => c.kind === 'ws' && c.silent); i++) await Bun.sleep(10);
+    link.clear();
+    const away = `while connecting hung ${stamp()}`;
+    await hub(`/api/conversations/${conv.id}/send`, { body: away });
+    await p.until(`Date.now() - __link.sockets[${before}].at >= 550`, 5000);
+    const tWake = Date.now();
+    await probe();
+    const recovered = await p.until(`__link.sockets.length > ${before + 1} && __link.sockets.at(-1).open > 0`, 5000).then(() => true, () => false);
+    const s = await sockets();
+    const took = recovered ? s.at(-1)!.open - tWake : -1;
+    check(recovered && took < 2000, 'a wake closes and replaces the hung CONNECTING socket', { msAfterWake: took, stuckOpened: s[before].open });
+    check(await untilShown(away), 'the message sent meanwhile shows', `${Date.now() - tWake} ms after wake`);
+    await settled();
+    check(!(await fetches(t0, BOOT)).length, '…without a bootstrap');
+    check(!(await orbSeen()), '…and no offline orb');
+  }
+
   const errors = p.errors.filter((e) => !/ERR_CONNECTION|ERR_EMPTY_RESPONSE|WebSocket connection|net::ERR_|Failed to fetch|aborted/i.test(e));
   check(!errors.length, 'no script errors', errors);
 } catch (e) {

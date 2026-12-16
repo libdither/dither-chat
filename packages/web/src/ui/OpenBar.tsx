@@ -7,7 +7,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { restarting } from '../state.ts';
 import { barSpan, SAY_MS, waitLine, waits, type Wait } from '../waits.ts';
-import { offline } from './Offline.tsx';
+import { linkUi } from './Offline.tsx';
 
 /** A wait shorter than this shows no line (styles.css starts it then). */
 const QUIET_MS = 180;
@@ -15,7 +15,7 @@ const QUIET_MS = 180;
 /** The line over the message box: drawn while `tkey` opens, a moment after it begins. */
 export function OpenBar({ tkey }: { tkey?: string }) {
   const w = tkey ? waits.value.get(tkey) : undefined;
-  const off = offline.value;
+  const off = linkUi.value === 'slow' || linkUi.value === 'offline';
   const [last, setLast] = useState<Wait | null>(null);
   const el = useRef<HTMLDivElement>(null);
   const anim = useRef<Animation | null>(null);
@@ -75,7 +75,7 @@ export function OpenNote({ tkey }: { tkey?: string }) {
     }, wait);
     return () => (clearTimeout(t), clearInterval(iv));
   }, [w?.began]);
-  if (!w || offline.value) return null;
+  if (!w || linkUi.value === 'slow' || linkUi.value === 'offline') return null;
   void now;
   const line = waitLine(w, Date.now(), { restarting: !!restarting.value });
   if (!line) return null;

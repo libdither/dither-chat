@@ -322,13 +322,22 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }
 
-    /** A distributor may have been installed meanwhile, or access to photos and files given: the page hears again on every return to the app. */
+    /** A distributor may have been installed meanwhile, or access to photos and files given: the page hears again on every return to the app, and wakes its live socket. */
     fun resumed() {
-        if (channel.connected) send(info())
+        if (!channel.connected) return
+        send(info())
+        sendLive(JSONObject().put("t", "resume"))
     }
 
     /** After Android answered a permission request. */
-    fun refresh() = resumed()
+    fun refresh() {
+        if (channel.connected) send(info())
+    }
+
+    /** Active transport, VPN, or IP addresses changed while the app is visible: wake the live socket immediately. */
+    fun networkChanged() {
+        sendLive(JSONObject().put("t", "network"))
+    }
 
     /** Version, the UnifiedPush distributors and whether Android lets them run in the background, and what can be opened. */
     private fun info(): JSONObject {

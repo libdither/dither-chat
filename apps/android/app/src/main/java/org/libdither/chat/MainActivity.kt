@@ -96,6 +96,8 @@ class MainActivity : Activity() {
         private set
     var nativeCamera: NativeCamera? = null
         private set
+    private var networkWatch: NetworkWatch? = null
+    private var started = false
     private var systemCamCallback: ((Boolean) -> Unit)? = null
     internal val links by lazy { Links(this) }
     internal val incoming = IncomingShare(this)
@@ -137,6 +139,7 @@ class MainActivity : Activity() {
         holdSplash()
         hub = Hub.origin(this)
         nativeCamera = NativeCamera(this)
+        networkWatch = NetworkWatch(this) { if (started) bridge?.networkChanged() }
         fallbackHub = Hub.fallback(this)?.takeUnless { Hub.sameOrigin(it, hub) }
         usingFallback = false
         val h = hub
@@ -655,6 +658,12 @@ class MainActivity : Activity() {
 
     private fun hashFrom(i: Intent) = if (isShare(i) || i.data != null) null else i.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
 
+    override fun onStart() {
+        super.onStart()
+        started = true
+        networkWatch?.start()
+    }
+
     override fun onResume() {
         super.onResume()
         resumed = this
@@ -675,9 +684,16 @@ class MainActivity : Activity() {
         if (!callActive && !mediaPlaying) web?.onPause()
     }
 
+    override fun onStop() {
+        started = false
+        networkWatch?.stop()
+        super.onStop()
+    }
+
     override fun onDestroy() {
         links.clear()
         if (current == this) current = null
+        networkWatch?.stop()
         nativeCamera?.close()
         // The page that played or held a call is gone with this activity (swiped from Recents): so are their services.
         MediaService.stop(this)

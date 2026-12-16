@@ -20,16 +20,38 @@ describe('statusLine', () => {
     expect(at({ catching: T - 200 })).toMatchObject({ icon: 'turn', title: 'Catching up…' });
   });
 
-  test('a finished catch-up: how many came, for a moment, only if the wait showed', () => {
+  test('a finished catch-up: how many came, for a moment, if the wait or connecting state showed', () => {
     expect(at({ caught: { at: T - 500, took: 600, fresh: 14 } })).toMatchObject({ icon: 'done', title: '14 new', more: 'up to date' });
     expect(at({ caught: { at: T - 500, took: 600, fresh: 0 } })).toMatchObject({ title: 'Up to date' });
     expect(at({ caught: { at: T - 500, took: 90, fresh: 3 } })).toBeNull();
+    expect(at({ caught: { at: T - 500, took: 40, fresh: 2, shown: true } })).toMatchObject({ icon: 'done', title: '2 new', more: 'up to date' });
+    expect(at({ caught: { at: T - 500, took: 40, fresh: 0, shown: true } })).toMatchObject({ icon: 'done', title: 'Up to date' });
     expect(at({ caught: { at: T - 2000, took: 600, fresh: 3 } })).toBeNull();
+  });
+
+  test('gradual connecting phases: connecting (accent) -> slow (warm amber) -> offline', () => {
+    const conn = at({ connected: false, linkPhase: 'connecting', everConnected: true, nextTry: null })!;
+    expect(conn).toMatchObject({ icon: 'turn', linkPhase: 'connecting', title: 'Reconnecting…', tap: true, action: 'offline', accent: true });
+    expect(conn.amber).toBeUndefined();
+    expect(conn.more).toBeUndefined();
+    expect(statusLive({ ...base, connected: false, linkPhase: 'connecting' })).toBe(true);
+
+    const cold = at({ connected: false, linkPhase: 'connecting', everConnected: false, nextTry: T + 1800 })!;
+    expect(cold).toMatchObject({ icon: 'turn', linkPhase: 'connecting', title: 'Connecting…', more: 'next try 2 s', tap: true, accent: true });
+
+    const slow = at({ connected: false, linkPhase: 'slow', nextTry: T + 3400, from: { at: T - 60_000, saved: false } })!;
+    expect(slow).toMatchObject({ icon: 'turn', linkPhase: 'slow', title: 'Still connecting…', more: 'next try 3 s', tap: true, amber: true });
+    expect(slow.aside).toMatch(/^since \d/);
+    expect(statusLive({ ...base, connected: false, linkPhase: 'slow' })).toBe(true);
+
+    const slowTrying = at({ connected: false, linkPhase: 'slow', nextTry: null, from: { at: T - 60_000, saved: true } })!;
+    expect(slowTrying.aside).toMatch(/^saved \d/);
+    expect(slowTrying.more).toBe('trying…');
   });
 
   test('offline: since when, and the next try counted down; the copy kept says "saved"', () => {
     const l = at({ connected: false, offline: true, nextTry: T + 2400, from: { at: T - 60_000, saved: false } })!;
-    expect(l).toMatchObject({ icon: 'offline', title: 'Offline', tap: true, amber: true, more: 'next try 2 s' });
+    expect(l).toMatchObject({ icon: 'offline', linkPhase: 'offline', title: 'Offline', tap: true, amber: true, more: 'next try 2 s' });
     expect(l.aside).toMatch(/^since \d/);
     const saved = at({ connected: false, offline: true, nextTry: null, from: { at: T - 60_000, saved: true } })!;
     expect(saved.aside).toMatch(/^saved \d/);
