@@ -97,6 +97,7 @@ class MainActivity : Activity() {
     var nativeCamera: NativeCamera? = null
         private set
     private var systemCamCallback: ((Boolean) -> Unit)? = null
+    internal val incoming = IncomingShare(this)
     private var hub: Uri? = null
     private var fallbackHub: Uri? = null
     private var usingFallback = false
@@ -141,7 +142,9 @@ class MainActivity : Activity() {
         if (h == null) showSetup(null, null, null) else showWeb(h, hashFrom(intent))
         // Only a fresh tap answers: an activity brought back after Android stopped the app comes with the intent it
         // first started from, Answer and all, and answering that again called the other side anew.
-        if (savedInstanceState == null) answerFrom(intent)
+        if (savedInstanceState == null) {
+            if (isShare(intent)) incoming.receive(intent) else answerFrom(intent)
+        }
     }
 
     /**
@@ -629,6 +632,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (isShare(intent)) return incoming.receive(intent)
         val hash = hashFrom(intent)
         if (hash != null) {
             val b = bridge
@@ -637,7 +641,9 @@ class MainActivity : Activity() {
         answerFrom(intent)
     }
 
-    private fun hashFrom(i: Intent?) = i?.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
+    private fun isShare(i: Intent) = i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_SEND_MULTIPLE
+
+    private fun hashFrom(i: Intent) = if (isShare(i)) null else i.getStringExtra(EXTRA_HASH)?.takeIf { it.startsWith("/") }
 
     override fun onResume() {
         super.onResume()
@@ -721,7 +727,10 @@ class MainActivity : Activity() {
         web?.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, !(callActive || mediaPlaying))
     }
 
-    fun changeHub() = showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
+    fun changeHub() {
+        incoming.clear()
+        showSetup(Hub.origin(this)?.toString(), Hub.fallback(this)?.toString(), null)
+    }
 
     // ---------------------------------------------------------------- history uploads (Uploads.kt)
 

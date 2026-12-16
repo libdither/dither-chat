@@ -37,7 +37,8 @@ import { FindShortcut, SearchPane } from './SearchLazy.tsx';
 import { activeSettingsSection, visibleDeviceRules, visibleSections } from './settingsSections.ts';
 import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
-import { showSection } from './bits.tsx';
+import { Modal, showSection } from './bits.tsx';
+import { lazyChunk } from './lazy.ts';
 import { FolderSidebar, InboxSidebar, PeopleSidebar, SpaceSidebar, SpacesSidebar } from './Sidebar.tsx';
 import { homeRoute } from '../opening.ts';
 import { Toasts } from './Toasts.tsx';
@@ -67,6 +68,20 @@ import { calendarLink, calendarOn } from '../plans.ts';
 import { countKey } from '../clicklog.ts';
 import { FeedPaneLazy, FeedSidebarLazy, ThreadLazy } from './feed/lazy.tsx';
 import { isPostKey } from '../feed.ts';
+
+const sharePicker = lazyChunk(() => import('./ShareTo.tsx'));
+
+function ShareLayer() {
+  const share = android?.share.value;
+  const { mod, failed, retry } = sharePicker.use(!!share);
+  if (!share) return null;
+  if (mod) return <mod.ShareTo key={share.id} share={share} />;
+  return failed ? (
+    <Modal title="Could not load chats" onClose={() => android!.finishShare(share)}>
+      <button class="btn" onClick={retry}>Try again</button>
+    </Modal>
+  ) : null;
+}
 
 // Panes not on the first screen, each a chunk of its own (LazyPane.tsx). A conversation's loads as soon as the data is in.
 const ConversationPane = lazyPane(() => import('./Timeline.tsx').then((m) => m.ConversationPane), 'the conversation', { soon: true });
@@ -563,6 +578,7 @@ function AppInner() {
       <HoverKeys />
       <NextUnreadKey />
       <ForwardLayer />
+      {android && <ShareLayer />}
       <AppsHostLazy />
       <SendingLayer />
       <IndexLayer />

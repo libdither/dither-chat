@@ -277,7 +277,7 @@ object Device {
      * `<origin>/__device/<token>/media/<id>` (whole), `…/media/<id>/thumb`, `…/file?path=<path>`: for the hub's page
      * only, from the WebView's request interception. Anything else (or a wrong token) is not ours: null.
      */
-    fun serve(c: Context, origin: Uri?, url: Uri): WebResourceResponse? {
+    fun serve(c: MainActivity, origin: Uri?, url: Uri): WebResourceResponse? {
         if (origin == null || !Hub.sameOrigin(url, origin)) return null
         val p = url.path ?: return null
         if (!p.startsWith(PREFIX)) return null
@@ -298,6 +298,12 @@ object Device {
                         val size = c.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1
                         ok(mime, c.contentResolver.openInputStream(uri) ?: return deny(404, "Not found"), size)
                     }
+                }
+                "share" -> {
+                    val uri = c.incoming.uri(rest.getOrNull(2), rest.getOrNull(3)) ?: return deny(404, "Not found")
+                    val stream = runCatching { c.contentResolver.openInputStream(uri) }.getOrNull() ?: return deny(404, "Cannot read file")
+                    // Never interpret a shared document as a page on the hub origin.
+                    ok("application/octet-stream", stream, -1)
                 }
                 "capture" -> {
                     val cid = rest.getOrNull(2) ?: return deny(404, "Not found")

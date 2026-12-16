@@ -37,6 +37,11 @@ export function channelViews(c: P.ConversationView | null | undefined): ChannelV
  */
 const viewOnce = signal<{ channel: string; view: ChannelView } | null>(null);
 
+/** Sharing to the channel itself must not use a thread selected in its stream or reuse that thread's draft. */
+export function showOwnOnce(c: P.ConversationView) {
+  if (takesOwn(c) && channelViews(c)) viewOnce.value = { channel: c.id, view: 'own' };
+}
+
 /** Show a channel's cards for this visit, where it has them; false where it has none (a Discord text channel). */
 export function showCardsOnce(c: P.ConversationView): boolean {
   if (!channelViews(c)?.includes('cards')) return false;
@@ -55,10 +60,10 @@ effect(() => {
 /** The view a channel shows on this device: one shown for this visit, else the one picked here, else the one it opens on. */
 export function channelView(c: P.ConversationView | null | undefined): ChannelView {
   const vs = channelViews(c);
-  if (!vs) return c && posts(c) ? 'cards' : 'own';
+  if (!c || !vs) return c && posts(c) ? 'cards' : 'own';
   const once = viewOnce.value;
-  if (once?.channel === c!.id && vs.includes(once.view)) return once.view;
-  const v = pref('channelViews')?.[c!.id];
+  if (once?.channel === c.id && (vs.includes(once.view) || (once.view === 'own' && takesOwn(c)))) return once.view;
+  const v = pref('channelViews')?.[c.id];
   return v && vs.includes(v) ? v : vs[0];
 }
 

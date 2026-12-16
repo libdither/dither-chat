@@ -27,7 +27,8 @@ class BridgeTest {
         var crashFile: File? = null
         val cameraActions = ArrayList<String>()
 
-        override fun onHello(channel: BridgeChannel, crashAck: Boolean) {
+        override fun onHello(channel: BridgeChannel, crashAck: Boolean, shares: Boolean) {
+            if (shares) events.add("shares")
             lastHelloCrashAck = crashAck
             events.add("hello:$crashAck")
             channel.send(JSONObject().put("t", "info"))
@@ -81,6 +82,7 @@ class BridgeTest {
         override fun onDeviceMedia(query: Bridge.MediaQuery, channel: BridgeChannel) { lastMediaQuery = query; events.add("device.media") }
         override fun onDeviceFiles(query: Bridge.FilesQuery, channel: BridgeChannel) { lastFilesQuery = query; events.add("device.files") }
         override fun onDeviceMediaAccess() { events.add("device.mediaAccess") }
+        override fun onShareDone(id: Int) { events.add("share.done:$id") }
         override fun onDeviceFilesAccess() { events.add("device.filesAccess") }
         override fun onKeyboard(page: Boolean) { lastKeyboard = page; events.add("keyboard:$page") }
         override fun onFile(url: String, name: String?, mime: String?) { lastFile = Triple(url, name, mime); events.add("file") }
@@ -135,6 +137,18 @@ class BridgeTest {
         channel.sendLive(JSONObject().put("t", "keyboard").put("height", 280))
         assertEquals(4, posted.size)
         assertEquals("keyboard", JSONObject(posted[3]).getString("t"))
+    }
+
+    @Test
+    fun dispatch_acceptsSharesOnlyWhenAdvertisedAndAcknowledgesById() {
+        val channel = BridgeChannel()
+        val h = RecordingHandler()
+        Bridge.dispatch(JSONObject("""{"t":"hello"}"""), channel, {}, h, 34)
+        assertEquals(listOf("hello:false"), h.events)
+        h.events.clear()
+        Bridge.dispatch(JSONObject("""{"t":"hello","shares":true}"""), channel, {}, h, 34)
+        Bridge.dispatch(JSONObject("""{"t":"share.done","id":7}"""), channel, {}, h, 34)
+        assertEquals(listOf("shares", "hello:false", "share.done:7"), h.events)
     }
 
     @Test

@@ -54,6 +54,19 @@ the network takes; the words and the reply go with the first, silent with all of
 - Mail does not split: one letter carries its files. The hub's send still refuses more than a network takes in one
   request (413), which the app no longer asks for.
 
+## Sharing from another Android app
+
+In another app, select one or more files and choose **Share → dither**. Search by chat, network or account.
+The list shows recent conversations first and leaves out places that cannot take the share, including unaccepted
+message requests and read-only archives. Plain text works too. This requires the [Android app](android.md#receiving-a-share)
+and a hub with the share picker.
+
+- Close the picker or go back to cancel. No file uploads before you choose a chat.
+- Choosing a chat adds the files to its draft in order. Shared text goes after any text already there.
+  If a file cannot be read, the picker names it and leaves the whole draft alone.
+- Check the files and caption in the ordinary composer. The same upload limits, previews, and removal controls
+  apply as when picking files there. Press **Send** to send.
+
 ## On a phone
 
 The row is Signal's and Discord's: **+** on the left, the message box with a **camera** button inside it on the
