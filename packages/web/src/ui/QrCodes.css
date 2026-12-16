@@ -119,6 +119,43 @@
   .qr-picture {
     align-self: flex-start;
   }
+  .qr-guide {
+    border-top: 1px solid var(--border-soft);
+    color: var(--text-dim);
+    font-size: 13px;
+  }
+  .qr-guide summary {
+    padding: 12px 0;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .qr-guide dl {
+    margin: 0;
+  }
+  .qr-guide dl > div {
+    display: grid;
+    grid-template-columns: minmax(112px, 35%) 1fr;
+    gap: 12px;
+    padding-block: 5px;
+  }
+  .qr-guide dt {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    color: var(--text);
+  }
+  .qr-guide dd {
+    margin: 0;
+  }
+  .qr-guide .set-help {
+    margin-top: 10px;
+  }
+  @media (pointer: coarse) {
+    .qr-mine .btn,
+    .qr-scan .btn {
+      min-height: 42px;
+    }
+  }
   .qr-other-text {
     margin: 0;
     padding: 10px;

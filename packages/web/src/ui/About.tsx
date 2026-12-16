@@ -6,7 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, WHO_LABEL } from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
@@ -321,8 +321,12 @@ export function InviteSection({ inv, busy, onChange }: { inv: P.AboutInvite; bus
   const [copied, setCopied] = useState(false);
   // The same link as a code (docs/add.md, "QR codes"); it never makes or changes the link.
   const [qr, setQr] = useState(false);
+  const section = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (qr) section.current?.scrollIntoView({ block: 'nearest' });
+  }, [qr]);
   return (
-    <section class="about-section about-invite">
+    <section class="about-section about-invite" ref={section}>
       <h3>Invite link</h3>
       {inv.link ? (
         <>

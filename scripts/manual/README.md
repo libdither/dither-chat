@@ -57,6 +57,7 @@ On-demand browser checks against a fresh `--demo` hub (passing as of triage; run
 | `verify-place-keys.ts` | Keyboard shortcuts to places |
 | `verify-previews.ts` | Removing link preview embeds |
 | `verify-profile-relationships.ts` | Profile Connections across networks |
+| `verify-qr.ts` | Account and invite QR codes, image viewer, picture and simulated camera scans |
 | `verify-reactions.ts` | Reaction picker layout, emoji rendering, and one-per-person replacement |
 | `verify-reply.ts` | Replying from a notification in a real service worker |
 | `verify-scorecard.ts` | How it sorts scorecard view |
@@ -89,7 +90,6 @@ Active-UI probes kept here for manual debugging and incremental repair (not run 
 | `verify-phone.ts` | Phone layout, touch swipes, sheets, back navigation, keyboard, and image viewer | known failing (38/42 pass): reply-mark target width, Home badge, fast-flick velocity, and removed `.search-filters` |
 | `verify-picture.ts` | Profile/group picture viewer and crop editor | known failing (14/16 pass): save/undo picture check and `.pf-avatar-edit` timeout |
 | `verify-profile.ts` | Person profile pages, Between you mail, and merge search | known failing (48/48 pass then timeout): `.pf-asking` wait in `mailPeople` |
-| `verify-qr.ts` | QR code rendering, jsQR decoding, and scanning | known failing (33/34 pass): Signal username-code hint text changed |
 | `verify-reply-marks.ts` | Inbox row ↩ reply-mark gestures on desktop and phone | known failing (31/34 pass then timeout): menu/hover wording and mail chat lookup |
 | `verify-requests.ts` | Requests inbox row, grouped cards, and Accept/Decline | known failing (10/11 pass): demo now seeds 6 requests instead of 5 |
 | `verify-same-person.ts` | Same person? review modal, picture hashing, and merge flow (`--adversarial`) | known failing (18/18 pass then timeout): people-graph tail expects old `.pg-canvas`/`.pg-showing` |

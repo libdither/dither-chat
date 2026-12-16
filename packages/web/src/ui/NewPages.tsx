@@ -11,6 +11,7 @@ import { directNote, openers } from '../direct.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { newMenu, paletteStack, rankPeople, type Entry, type Reachable } from '../palette.ts';
 import { api, applyEvents, db, go, openDirect, pref, rev, route, setPrefs } from '../state.ts';
+import { hasMyCode } from '../qrApps.ts';
 import { phone } from '../phone.ts';
 import { addableGroups } from './AddMembers.tsx';
 import { AccountChip, Avatar, NetBadge } from './bits.tsx';
@@ -98,7 +99,7 @@ export function NewPage({ e }: { e: Entry & { kind: 'new' } }) {
   const here = needle ? undefined : groupHere();
   const dm = needle ? undefined : dmHere();
   const menu = needle ? [] : newMenu({ mode: e.mode, newGroup: !!NEW_GROUP, canAdd: addableGroups().length > 0, here: here ? here.title : null, groupWith: dm?.name, email: [...db.mail.accounts.values()].some(canSendFrom) });
-  const menuRows = menu.map(
+  const menuRows = menu.filter((m) => m.key !== 'n:mine' || accounts.some((a) => hasMyCode(a.network))).map(
     (m): Row => ({
       key: m.key,
       label: m.label,
@@ -363,7 +364,7 @@ export function ScanPage({ e }: { e: Entry & { kind: 'scan' } }) {
       class="new-message"
       body={
         <>
-          <ScanCode onLink={scanned} />
+          <ScanCode onLink={scanned} initial={e.other} />
           {qrBack(e)}
         </>
       }
@@ -379,7 +380,7 @@ export function MinePage({ e }: { e: Entry & { kind: 'mine' } }) {
       class="new-message"
       body={
         <>
-          <MyCodes />
+          <MyCodes accountId={e.accountId} />
           {qrBack(e)}
         </>
       }

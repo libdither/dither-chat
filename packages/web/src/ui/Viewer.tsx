@@ -34,7 +34,9 @@ import { asLabel, formatLine, formLabel, hubMedia, mediaFormat, type MediaFormat
 import { fileFacts, fileIcon, fileKind, fileMime, fileViewer, type FileSource } from '../files.ts';
 import { commits, lockAxis, settleMs, velocity } from '../gesture.ts';
 import { isTopLayer, reducedMotion, useLayer } from '../phone.ts';
-import { api } from '../state.ts';
+import { scanPicture } from '../qr.ts';
+import { api, toast } from '../state.ts';
+import { openPalette } from './Palette.tsx';
 import { openAttachment, openWith, save } from './fileopen.tsx';
 import { openMenu } from './ContextMenu.tsx';
 import { Icon } from './icons.tsx';
@@ -326,6 +328,21 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
   const close = () => (viewer.value = null);
   const layerId = useLayer(close, root);
   useDialogFocus(root, () => isTopLayer(layerId.current));
+
+  const [scanning, setScanning] = useState<HTMLImageElement | null>(null);
+  const scan = async () => {
+    const image = pic.current;
+    if (!image || image === scanning) return;
+    setScanning(image);
+    const result = await scanPicture(image);
+    setScanning((current) => (current === image ? null : current));
+    // Closing or paging to another picture cancels the handoff, even if decoding finishes later.
+    if (image !== pic.current || !isTopLayer(layerId.current)) return;
+    if (result.kind === 'error') return toast({ kind: 'info', title: result.message, body: '' });
+    close();
+    if (result.kind === 'reading') openPalette({ kind: 'new' }, result.text);
+    else openPalette({ kind: 'scan', other: result });
+  };
 
   const fitted = () => {
     const el = pic.current;
@@ -798,6 +815,11 @@ function ViewerBox({ images, start, choose }: { images: ViewerImage[]; start: nu
           {img.detail ? <small class="viewer-format">{img.detail}</small> : format && format.url === img.url && <small class="viewer-format">{formatLine(format.f)}</small>}
         </span>
         <ZoomControls zoom={zoomSignal} disabled={status !== 'loaded'} onOut={() => stepZoom(1 / 1.5)} onReset={resetZoom} onIn={() => stepZoom(1.5)} />
+        {!choose && status === 'loaded' && (
+          <button class="icon-btn viewer-scan" onClick={scan} disabled={scanning === pic.current} aria-label="Scan QR code" title="Scan QR code">
+            <Icon name="scan" size={20} />
+          </button>
+        )}
         <button class="icon-btn" onClick={() => save(img.url, img.name)} aria-label="Download" title={format?.url === img.url && formLabel(format.f.type) ? `Download the ${formLabel(format.f.type)} as it came` : 'Download'}>
           <Icon name="download" size={20} />
         </button>

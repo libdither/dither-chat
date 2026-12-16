@@ -19,7 +19,8 @@ import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identi
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
 import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
-import { messageFrom, messageSomeone } from './Palette.tsx';
+import { hasMyCode } from '../qrApps.ts';
+import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
 import { isQuietConv } from '../feed.ts';
 import { copy, groups, useMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
@@ -625,6 +626,8 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   // Networks with chats: mail is not one.
   const chatNets = nets.filter((n) => n !== 'email');
   const accounts = [...db.accounts.values()];
+  const codeAccounts = isSelf ? accounts.filter((a) => hasMyCode(a.network) && ids.some((i) => i.id === a.selfIdentityId)) : [];
+  const codeAccount = codeAccounts.find((a) => a.selfIdentityId === identityId) ?? codeAccounts[0];
   // One way in per network they are on and you have no DM on. A network whose adapter cannot do it shows nothing.
   const startable = isSelf ? [] : nets.filter((n) => !directs.some((d) => d.network === n)).map((n) => ids.find((i) => i.network === n)!).filter((i) => openers(accounts, i.network).length > 0);
   const rule = person ? db.rules.find((x) => x.scope === 'person' && x.target === person.id) : undefined;
@@ -1002,6 +1005,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       }
       actions={
         <>
+          {codeAccount && <Action icon="qr" label="My QR code" onClick={() => openPalette({ kind: 'mine', accountId: codeAccount.id })} />}
           {!isSelf && messageOptions > 0 && (messageOptions === 1 ? <Action primary icon="send" label="Message" onClick={message} /> : <Action primary icon="send" label="Message" menu={messageMenu} />)}
           {!isSelf && <Action icon="merge" label="Merge" title="Merge another identity in" onClick={focusMerge} />}
           {!isSelf && (

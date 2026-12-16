@@ -202,45 +202,54 @@ relationship }`) puts someone on its list, for a kind no demo network has (follo
 
 ## QR codes
 
-New has **Scan a code** and **My code** among its rows (each a page), and a place's invite link has **Show QR** beside it.
-The code is in packages/web/src/qr.ts (pure: the links, what a scan is, drawing) and ui/QrCodes.tsx.
+Use **New → Scan a code** or **New → My code**, or search for **QR** in Ctrl+K. Your own profile also has
+**My QR code**. The scanner's **Which codes work here?** lists the formats by app. For an invite you already
+have, see [A place's code](#a-places-code).
 
 ### Scan
 
-Scan opens the camera (packages/web/src/qrscan.ts: the browser's BarcodeDetector where it has one, else jsQR). Where
-there is no camera, as on most desktops, or it is not allowed, the page says so; a picture of the code works
-everywhere: choose one, paste one (Ctrl+V) or drop one on the page.
+Point the camera at a code, choose a picture, paste a screenshot or drop a picture on Scan. For a picture
+in a chat, open it and press **Scan QR code** in the viewer. It reads the image already on screen. A miss
+keeps the picture open. Switching pictures or closing the viewer discards a pending scan.
 
-- A code that holds a link or an address `parseAdd` reads goes into New exactly as a paste would: a link is
-  looked up at once and lands on its preview card; an `@name`, `+phone` or `#alias:server` shows its readings. So a
-  Signal group code, a WhatsApp group or contact link, a `t.me` link, a `matrix.to` link and a Discord invite code all
-  work, and so does every code in My code below.
-- **A scan never acts.** It only fills New: joining, asking, adding and messaging stay buttons on the card.
-- Anything else (a Wi-Fi code, a plain web page, a bare word) is shown as text with "This code isn't an invite or a
-  profile link". A Telegram sign-in code (`tg://login`) also says to approve sign-ins only from the Telegram account's
-  page (docs/accounts.md), never from here.
-- The camera runs only while Scan is open and the page is in view.
+Decoding happens on this device with BarcodeDetector or jsQR (packages/web/src/qrscan.ts). The camera runs
+only while Scan is visible and looking for a code. Scanning in the viewer never starts the camera.
+
+- A recognized address goes to New. A link can look up a preview through a connected account, as on paste.
+  Names and numbers offer a choice of accounts. Available actions depend on the account's capabilities.
+  **Scanning never joins, adds, follows, calls or sends.**
+- A single international number in an [SMS](https://www.rfc-editor.org/rfc/rfc5724#section-2.5) or
+  [telephone](https://www.rfc-editor.org/rfc/rfc3966#section-3) code goes to New as a number. Codes with
+  several recipients, a message body, an extension or other parameters stay as text.
+- Other codes show their text with **Copy text**. A WhatsApp contact code with an opaque `wa.me/qr/…` link
+  needs WhatsApp to read it. Telegram sign-in and Signal device-link URIs show instructions with the code hidden.
+  Use [Accounts](accounts.md) for sign-in and device pairing, and a person's [profile](profile.md) for
+  Signal safety numbers. These are separate from chat and invite codes.
 
 ### My code
 
-One code per account, picked by its chip, for the link that adds or messages you on that network. It is built from
-the account's own identity as the hub knows it (its native id and handle), without asking the network. Every link is
-kept only if `parseAdd` reads it back as you on that network, so our own Scan understands each one; a phone's camera
-opens it in the app, which is the point for networks with no QR codes of their own.
+Choose an account in the picker. Each code has its address below it, **Copy** and, where available, **Share**.
+The app builds the code from your own identity. Chat links must resolve to that exact handle, number or ID
+in `parseAdd`. Signal also checks the username link saved with your profile. If an account lacks the details
+needed for a code, the page explains what's missing.
 
-| Network | The code holds | Notes |
+| App | What you can show | What Scan can use in New |
 |---|---|---|
-| Matrix | `https://matrix.to/#/@you:server` | matrix.to hands it to their Matrix app |
-| Telegram | `https://t.me/<username>` | without a username: `https://t.me/+<number>`, hidden until tapped, which Telegram opens only for people your privacy settings let find you by number |
-| WhatsApp | `https://wa.me/<number>` | always a number: hidden until tapped. An account known only by its LID has none |
-| Discord | `https://discord.com/users/<id>` | opens your profile, where they can send a friend request |
-| Signal | `https://signal.me/#p/+<number>` | your username's link (`signal.me/#eu/…`) instead once you set the username from your profile, not hidden: Signal makes the link on its servers and signal-cli shows it only when it sets it, so a username set on the phone shows the number's code and says to set it here |
-| X | `https://x.com/<handle>` | |
-| Instagram | `https://instagram.com/<username>` | |
-| Messenger | `https://m.me/<username>`, else `https://www.facebook.com/profile.php?id=<id>` | |
-| Google Messages | none | people reach you by your phone number |
+| Discord | Profile by user ID | Profiles and server invites |
+| Matrix | Your Matrix ID on matrix.to | People, rooms and spaces, including Matrix addresses |
+| Signal | Username link saved when you set it here, otherwise a number | Username and phone links, group invites |
+| Telegram | Username, otherwise a number subject to Telegram's privacy settings | Usernames, phone links and invites |
+| WhatsApp | `wa.me` phone link when the account supplies a number | Phone links and group invites |
+| Google Messages | `sms:+…` when the account supplies an international number | International numbers, also offered on Signal, Telegram and WhatsApp |
+| Instagram, X | Public profile | Profile links |
+| Messenger | `m.me` username or Facebook profile by ID | Messenger and Facebook profiles |
+| Zulip | Organization profile | Channel links. Profile links can be copied |
+| Luma, Partiful, Patreon | The same profile link as Copy on your profile | Copy the link only |
+| Mastodon, Lemmy | Public profile from a full handle including the server | Copy the link only |
+| Bluesky, Reddit, Substack, LessWrong | Public profile by handle | Copy the link only |
 
-Each code has its link under it, Copy, and Share where the device has a share sheet (`navigator.share`).
+Calendar, T3 Code and email have no personal code or scan action here. Accounts
+without a personal code format stay out of the picker.
 
 **Privacy.** A phone number is never drawn or written until you tap "Show my number's code", under a warning that
 anyone who sees or scans the code gets your number. It is hidden again whenever My code opens or you pick another
@@ -259,10 +268,10 @@ Codes are always black on white with a four-module quiet zone and square edges (
 a white tile whatever the theme: phone scanners need the contrast. They are at most 264 px wide in the palette (220 px in
 About), and fit a phone's sheet.
 
-scripts/manual/verify-qr.ts checks all of it against a demo hub: every demo account's code decodes (from a screenshot, with
+scripts/manual/verify-qr.ts checks the demo hub. Each supported account's code decodes (from a screenshot, with
 jsQR) back to the link under it in a dark and a light theme, the numbers stay hidden until tapped, a picture of
 `discord.gg/pixelart` lands on its preview, a Wi-Fi code shows the plain line, the Signal climbing group's invite QR
-decodes to its link, and My code fits a phone.
+decodes to its link, and the phone viewer reads an SMS code into New.
 
 ## Invites in messages
 
