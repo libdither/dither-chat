@@ -54,9 +54,9 @@ const VERSIONS: Record<string, Set<string>> = {
     'reactionUsageRev',
   ]),
 };
-/** Called, these give a change signal: `timelineRev(key).value`, `convRev(id).value`, `reactionScopeRev(id).value`. */
+/** Called, these give a change signal: `timelineRev(key).value`, `convRev(id).value`, `reactionScopeRev(id).value`, `identityRev(id).value`, `personRev(id).value`. */
 const VERSION_FNS: Record<string, Set<string>> = {
-  'versions.ts': new Set(['timelineRev', 'convRev', 'reactionScopeRev']),
+  'versions.ts': new Set(['timelineRev', 'convRev', 'reactionScopeRev', 'identityRev', 'personRev']),
 };
 /**
  * Key `db.*` domains and the signals that move when they change. A skippable component reading one of these domains
@@ -66,7 +66,7 @@ const DOMAIN_SIGNALS: Record<string, ReadonlySet<string>> = {
   spaces: new Set(['spacesRev', 'placesRev', 'metaRev', 'rev']),
   rules: new Set(['rulesRev', 'globalRulesRev', 'placesRev', 'metaRev', 'rev']),
   accounts: new Set(['accountsRev', 'placesRev', 'metaRev', 'rev']),
-  identities: new Set(['identitiesRev', 'metaRev', 'rev']),
+  identities: new Set(['identitiesRev', 'identityRev', 'personRev', 'metaRev', 'rev']),
 };
 
 type Fn = ts.FunctionLikeDeclaration;

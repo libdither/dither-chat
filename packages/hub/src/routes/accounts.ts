@@ -7,6 +7,7 @@ import { ASK_LEVEL, isChatKind } from '../accounts-manager.ts';
 import { clientIp, COOKIE, fileTicket, sessionCookie } from '../auth.ts';
 import { BootstrapCalledOff } from '../bootstrap-thread.ts';
 import { markCalendarAdded } from '../calendar-account.ts';
+import { jsonBytesResponse } from '../compress.ts';
 import { Devices } from '../devices.ts';
 import { SAFE_HEADERS } from '../mediaheaders.ts';
 import type { Router } from '../router.ts';
@@ -35,7 +36,7 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
     return ok();
   });
 
-  router.get('/api/bootstrap', async ({ req, url, ctx, ok }) => {
+  router.get('/api/bootstrap', async ({ req, url, ctx }) => {
     if (req.signal?.aborted) return new Response(null, { status: 499 });
     const edgesInConversations = url.searchParams.get('edges') === 'spaces';
     ctx.flush();
@@ -51,8 +52,7 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
     const attention = ctx.opts.attention;
     const scores = attention && attention.hasScores ? attention.list() : undefined;
     const calendar = ctx.opts.calendar?.link();
-    return ok({
-      ...base.boot,
+    const overlay = {
       accounts: s.accounts().map((a) => s.accountView(a)),
       categoryProvider: s.categoryProvider,
       ...(s.accountsManager ? { accountsManager: s.accountsManager } : {}),
@@ -61,14 +61,19 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
       ...(scores ? { attention: scores } : {}),
       devices: ctx.opts.devices?.list(),
       ...(ctx.opts.mail ? { mail: ctx.opts.mail.bootstrap() } : {}),
-      requests: base.requests,
       sends: (({ t: _, ...q }) => q)(ctx.queue.event()),
       ...(calendar ? { calendar: calendar.view() } : {}),
       ...(ctx.opts.notices ? { notices: ctx.opts.notices.boot() } : {}),
       sync: base.sync ?? s.journal.position(),
       boot: ctx.boot,
       ...(ctx.build ? { build: ctx.build } : {}),
-    } satisfies P.Bootstrap);
+    };
+    const tail = Buffer.from(JSON.stringify(overlay).slice(1), 'utf8');
+    const out = new Uint8Array(new ArrayBuffer(base.prefix.byteLength + 1 + tail.byteLength));
+    out.set(base.prefix, 0);
+    out[base.prefix.byteLength] = 0x2c; // ','
+    out.set(tail, base.prefix.byteLength + 1);
+    return jsonBytesResponse(out);
   });
 
   router.get('/api/plans', ({ ctx, ok, bad }) => {

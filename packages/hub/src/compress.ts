@@ -13,6 +13,15 @@ import zlib from 'node:zlib';
 
 const TEXT = /^(application\/(json|javascript|manifest\+json|xml)|text\/|image\/svg\+xml)/;
 const MIN_BYTES = 1024;
+/** Pre-encoded UTF-8 payloads attached to Responses so compress() skips an extra arrayBuffer() copy. */
+const RAW_BYTES = new WeakMap<Response, Uint8Array<ArrayBuffer>>();
+
+/** Create a JSON Response directly from pre-encoded UTF-8 bytes without stringifying or double-copying in compress(). */
+export function jsonBytesResponse(bytes: Uint8Array<ArrayBuffer>, status = 200, extra?: Record<string, string>): Response {
+  const res = new Response(bytes, { status, headers: { 'content-type': 'application/json; charset=utf-8', ...extra } });
+  RAW_BYTES.set(res, bytes);
+  return res;
+}
 /**
  * zstd's window, at most 4 MB: browsers take up to 8 MB in a zstd response (RFC 9659). Its default at level 3 is
  * 2 MB, less than a bootstrap at full size (4.4 to 5.4 MB), so an id or a name repeated further back than that (a
@@ -58,7 +67,7 @@ export async function compress(req: Request, res: Response | undefined): Promise
   if (type.startsWith('text/event-stream') || !TEXT.test(type)) return res;
   const enc = pickEncoding(req.headers.get('accept-encoding'));
   if (!enc) return res;
-  const raw = new Uint8Array(await res.arrayBuffer());
+  const raw = RAW_BYTES.get(res) ?? new Uint8Array(await res.arrayBuffer());
   const headers = new Headers(res.headers);
   headers.append('vary', 'accept-encoding');
   // The client gave up waiting (a page that timed out asks again): nobody reads it, so it is not compressed either.

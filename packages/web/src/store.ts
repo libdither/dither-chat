@@ -72,17 +72,25 @@ export function absorbIdentitiesInto(target: Db, list: readonly P.IdentityView[]
   let any = false;
   let anyShown = false;
   let anyUnasked = false;
+  let changedIds: Set<string> | null = null;
+  let changedPersons: Set<string> | null = null;
   for (const i of list) {
     if (!overwrite && target.identities.has(i.id)) continue;
+    // Use `.peek()` so reading before `identityShown()` does not record unseen strangers as missed lookups.
+    const prevPersonId = target.identities.peek(i.id)?.personId;
     const shown = identityShown(target, i);
     if (putIdentity(target, i)) {
       any = true;
-      if (shown) anyShown = true;
-      else anyUnasked = true;
+      if (shown) {
+        anyShown = true;
+        (changedIds ??= new Set()).add(i.id);
+        if (i.personId) (changedPersons ??= new Set()).add(i.personId);
+        if (prevPersonId && prevPersonId !== i.personId) (changedPersons ??= new Set()).add(prevPersonId);
+      } else anyUnasked = true;
     }
   }
   if (!any || opts.quiet) return any;
-  if (anyShown) changed('identity', undefined, { identities: true });
+  if (anyShown) changed('identity', undefined, { identities: true, identityIds: changedIds ?? undefined, personIds: changedPersons ?? undefined });
   else if (anyUnasked && !opts.quietUnasked) changed('unasked', undefined, {});
   return true;
 }

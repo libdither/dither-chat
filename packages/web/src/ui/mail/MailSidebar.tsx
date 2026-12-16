@@ -8,7 +8,7 @@ import { MAIL_PLATFORM_NAMES, mailPlatform, platformScope, searchOfList, viewLis
 import { useEffect, useState } from 'preact/hooks';
 import { accountTrouble, inboxUnread } from '../../mail/model.ts';
 import { db, go, mailRev } from '../../state.ts';
-import { openMenu, type MenuEntry } from '../ContextMenu.tsx';
+import { openMenu, type MenuEntry } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
 import { DraftsLine } from './Composer.tsx';
 import { MailAccessNote } from './MailAccounts.tsx';

@@ -3,6 +3,7 @@
  * key goes. nextunread.ts decides where; this reads the page's channels and threads for it, in the order the rail and
  * the sidebar show them, and goes there. A chunk of its own, loaded by NextUnreadLazy.tsx.
  */
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { arrangedFolderItems, arrangedRail } from '../arrange.ts';

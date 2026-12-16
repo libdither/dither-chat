@@ -3,6 +3,7 @@
  * album, the camera first; a tap picks (numbered), again takes it back. Elsewhere, or before the gallery is allowed:
  * the camera, the system's photo picker, and the pictures your chats already hold.
  */
+import '../ChatTimeline.css';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { askMediaAccess, device, listMedia, mediaFile, thumbUrl, asFile, type DeviceAlbum, type DeviceMedia } from '../../device.ts';

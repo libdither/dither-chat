@@ -5,7 +5,7 @@
 import { expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { namedTags, postProblem, threadNameProblem } from '@dither-chat/protocol';
-import type { MenuEntry } from '../src/ui/ContextMenu.tsx';
+import type { MenuEntry } from '../src/ui/menuState.tsx';
 import { db, selfIds, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);

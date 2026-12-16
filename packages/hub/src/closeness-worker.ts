@@ -6,6 +6,7 @@
 import { Database } from 'bun:sqlite';
 import { attentionTimeIncremental } from './attention-time.ts';
 import { closenessIncremental } from './closeness.ts';
+import { packRollup } from './rollup-cache.ts';
 
 declare const self: Worker;
 
@@ -13,16 +14,30 @@ let db: Database | null = null;
 
 self.onmessage = (e: MessageEvent<{ file: string; kind?: 'closeness' | 'time' }>) => {
   try {
-    db ??= new Database(e.data.file, { readonly: true });
-    db.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16384;');
+    if (!db) {
+      db = new Database(e.data.file, { readonly: true });
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -4096;');
+    }
     if (e.data.kind === 'time') {
       const { run, save } = attentionTimeIncremental(db);
-      postMessage({ t: 'done', kind: 'time', run, save });
+      const packed = save ? packRollup(save.key, save.version, save.watermark, save.data) : null;
+      postMessage({ t: 'done', kind: 'time', run, packed }, packed ? [packed.blob.buffer] : []);
     } else {
       const { run, save } = closenessIncremental(db);
-      postMessage({ t: 'done', kind: 'closeness', run, save });
+      const packed = save ? packRollup(save.key, save.version, save.watermark, save.data) : null;
+      postMessage({ t: 'done', kind: 'closeness', run, packed }, packed ? [packed.blob.buffer] : []);
     }
+    try {
+      db.exec('PRAGMA shrink_memory;');
+    } catch {}
   } catch (err) {
     postMessage({ t: 'failed', kind: e.data.kind ?? 'closeness', error: String((err as Error)?.message ?? err) });
   }
 };
+
+self.addEventListener('close', () => {
+  try {
+    db?.close();
+  } catch {}
+  db = null;
+});

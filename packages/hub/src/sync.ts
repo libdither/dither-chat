@@ -15,6 +15,7 @@ import type { Devices } from './devices.ts';
 import type { MailHub } from './mail/index.ts';
 import type { SendQueue } from './sendqueue.ts';
 import { requestViews } from './add.ts';
+import { newestMessages } from './store/shared.ts';
 
 type Row = Record<string, any>;
 
@@ -220,7 +221,13 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   const extra = person || stream ? { conversationIds: convs } : {};
   const newest = Number(t.newest) || 0;
   const oldest = Number(t.oldest) || 0;
-  const latest = (n: number) => store.raw(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) AND ts > ? ORDER BY ts DESC LIMIT ?`, list, newest, n);
+  const latest = (n: number) => {
+    if (!convs.length) return [];
+    if (convs.length === 1) return store.raw(`SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT ?`, convs[0]!, newest, n);
+    // Walk message_conv_ts per conversation and merge the heads so SQLite never temp-B-tree sorts 100k+ history rows.
+    const q = store.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT ?`);
+    return newestMessages(convs, n, (cid) => q.all(cid, newest, n) as Row[]);
+  };
 
   let newer: Row[] = [];
   const regrouped =
@@ -228,14 +235,24 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
     // A stream whose copy spans a thread no longer under the channel (gone, or moved to another): a fresh page.
     (stream && Array.isArray(t.conversationIds) && ((under) => t.conversationIds!.some((c) => !under.has(c)))(new Set(convs)));
   // A message that moved out since (a Zulip topic renamed): a delta cannot take it away, a fresh page does.
-  const movedOut = () => !!store.one(`SELECT 1 FROM sync_change WHERE kind = 'movedOut' AND id IN (SELECT value FROM json_each(?)) AND seq > ? LIMIT 1`, list, t.seq);
+  const movedOut = () =>
+    convs.length === 1
+      ? !!store.one(`SELECT 1 FROM sync_change WHERE kind = 'movedOut' AND id = ? AND seq > ? LIMIT 1`, convs[0]!, t.seq)
+      : !!store.one(`SELECT 1 FROM sync_change WHERE kind = 'movedOut' AND id IN (SELECT value FROM json_each(?)) AND seq > ? LIMIT 1`, list, t.seq);
   let behind = typeof t.seq !== 'number' || t.seq < j.floor || t.seq > j.seq || regrouped || movedOut();
   if (!behind && t.newer !== false) {
     newer = latest(PAGE + 1);
     behind = newer.length > PAGE;
   }
   if (behind) {
-    const rows = convs.length ? store.raw(`SELECT * FROM message WHERE conversation_id IN (SELECT value FROM json_each(?)) ORDER BY ts DESC LIMIT ?`, list, PAGE + 1) : [];
+    const rows = !convs.length
+      ? []
+      : convs.length === 1
+        ? store.raw(`SELECT * FROM message WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?`, convs[0]!, PAGE + 1)
+        : (() => {
+            const q = store.db.query(`SELECT * FROM message WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?`);
+            return newestMessages(convs, PAGE + 1, (cid) => q.all(cid, PAGE + 1) as Row[]);
+          })();
     return { key: t.key, messages: store.messageViews(rows.slice(0, PAGE).reverse()), replace: true, hasMore: rows.length > PAGE, ...extra };
   }
   const changed = store.raw(

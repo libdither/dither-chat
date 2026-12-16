@@ -45,6 +45,8 @@ export const reactionUsageRev = signal(0);
 const timelineRevs = new Map<string, Signal<number>>();
 const convRevs = new Map<string, Signal<number>>();
 const reactionScopeRevs = new Map<string, Signal<number>>();
+const identityRevs = new Map<string, Signal<number>>();
+const personRevs = new Map<string, Signal<number>>();
 
 let version = 0;
 /** Moves on every change to `db` at once, before the signals do: memos keyed on it are never stale. */
@@ -64,9 +66,9 @@ export const placesDataVersion = () => placesVersion;
  * it (`placesMemo`'s update), not the counts and order of every place from all of them.
  */
 const placesLog = new Map<number, ReadonlySet<string> | null>();
-const LOG_KEPT = 64;
+const LOG_KEPT = 512;
 /** More conversations than this at once (a sync after a while away): worked out again whole. */
-const SCOPED_MAX = 64;
+const SCOPED_MAX = 512;
 const NONE: ReadonlySet<string> = new Set();
 /** The conversations changed since `placesDataVersion` was `v`, as above; null when anything may have. */
 export function convsChangedSince(v: number): ReadonlySet<string> | null {
@@ -114,10 +116,44 @@ export function reactionScopeRev(id: string): Signal<number> {
   return s;
 }
 
+/** Per-identity revision signal: moves when this identity changes (or on broad identity/self-display updates). */
+export function identityRev(id: string): Signal<number> {
+  let s = identityRevs.get(id);
+  if (!s) identityRevs.set(id, (s = signal(0)));
+  return s;
+}
+
+/** Per-person revision signal: moves when this person or one of their linked identities changes. */
+export function personRev(id: string): Signal<number> {
+  let s = personRevs.get(id);
+  if (!s) personRevs.set(id, (s = signal(0)));
+  return s;
+}
+
+/** Evict a timeline's scoped signal when the timeline is dropped from memory. */
+export function evictTimelineRev(key: string) {
+  timelineRevs.delete(key);
+}
+
+/** Remove scoped signals for timelines no longer held in memory. */
+export function pruneTimelineRevs(live: ReadonlyMap<string, unknown>) {
+  for (const key of timelineRevs.keys()) if (!live.has(key)) timelineRevs.delete(key);
+}
+
 /** Current count of live per-conversation revision signals (for verify-memory.ts and tests). */
 export const convRevsSize = () => convRevs.size;
 /** Current count of live per-conversation reaction-scope signals (for verify-memory.ts and tests). */
 export const reactionScopeRevsSize = () => reactionScopeRevs.size;
+
+const bootstrapListeners = new Set<() => void>();
+/** Register a cache-eviction callback invoked when `applyBootstrap` replaces `db`. */
+export function onBootstrapReset(fn: () => void) {
+  bootstrapListeners.add(fn);
+}
+/** Notify registered caches that `db` was replaced by a full bootstrap. */
+export function notifyBootstrapReset() {
+  for (const fn of bootstrapListeners) fn();
+}
 
 /** Remove scoped signals for conversations no longer present in `live` (called on full bootstrap). */
 export function pruneConvRevs(live: ReadonlyMap<string, unknown>) {
@@ -137,11 +173,31 @@ export function pruneConvRevs(live: ReadonlyMap<string, unknown>) {
   });
 }
 
+/** Remove scoped signals for identities and persons no longer present in `db` (called on full bootstrap). */
+export function pruneIdentityRevs(liveIdentities: ReadonlyMap<string, unknown>, livePersons: ReadonlyMap<string, unknown>) {
+  batch(() => {
+    for (const [id, s] of identityRevs) {
+      if (!liveIdentities.has(id)) {
+        s.value++;
+        identityRevs.delete(id);
+      }
+    }
+    for (const [id, s] of personRevs) {
+      if (!livePersons.has(id)) {
+        s.value++;
+        personRevs.delete(id);
+      }
+    }
+  });
+}
+
 /** Fine-grained domain/entity dirty flags accompanying a `changed()` call. */
 export interface ScopedChanges {
   convs?: ReadonlySet<string>;
   allConvs?: boolean;
   identities?: boolean;
+  identityIds?: ReadonlySet<string>;
+  personIds?: ReadonlySet<string>;
   accounts?: boolean;
   spaces?: boolean;
   rules?: boolean;
@@ -168,12 +224,16 @@ const dirty = {
   convNames: false,
   reactionUsage: false,
   allConvs: false,
+  allIdentities: false,
   keys: new Set<string>(),
   convs: new Set<string>(),
   evictConvs: new Set<string>(),
   reactionScopes: new Set<string>(),
+  identityIds: new Set<string>(),
+  personIds: new Set<string>(),
 };
 let scheduled = false;
+let flushTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Mark a removed conversation for eviction: notifies any current subscriber on the next flush, then deletes its
@@ -217,7 +277,19 @@ export function changed(
   if (kind === 'meta' || kind === 'open') metaVersion++;
 
   if (scope) {
-    if (scope.identities) dirty.identities = true;
+    if (scope.identities) {
+      dirty.identities = true;
+      if (scope.identityIds || scope.personIds) {
+        if (scope.identityIds) for (const id of scope.identityIds) dirty.identityIds.add(id);
+        if (scope.personIds) for (const id of scope.personIds) dirty.personIds.add(id);
+      } else {
+        dirty.allIdentities = true;
+      }
+    } else if (scope.identityIds || scope.personIds) {
+      dirty.identities = true;
+      if (scope.identityIds) for (const id of scope.identityIds) dirty.identityIds.add(id);
+      if (scope.personIds) for (const id of scope.personIds) dirty.personIds.add(id);
+    }
     if (scope.accounts) (dirty.accounts = true), accountsVersion++;
     if (scope.spaces) dirty.spaces = true;
     if (scope.rules) dirty.rules = true;
@@ -232,6 +304,7 @@ export function changed(
     }
   } else if (kind === 'meta') {
     dirty.identities = true;
+    dirty.allIdentities = true;
     dirty.accounts = true;
     accountsVersion++;
     dirty.spaces = true;
@@ -243,10 +316,12 @@ export function changed(
     dirty.allConvs = true;
   } else if (kind === 'shown') {
     dirty.identities = true;
+    dirty.allIdentities = true;
     dirty.accounts = true;
     accountsVersion++;
   } else if (kind === 'identity') {
     dirty.identities = true;
+    dirty.allIdentities = true;
   } else if (kind === 'list') {
     if (convs) for (const id of convs) dirty.convs.add(id);
     else dirty.allConvs = true;
@@ -280,8 +355,12 @@ export function reactionUsageChanged() {
   schedule();
 }
 
-/** Moves the signals now. A timer does this by itself; tests call it. */
+/** Moves the signals now. A timer does this by itself; tests and snapshot restore call it directly. */
 export function flush() {
+  if (flushTimer !== undefined) {
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+  }
   scheduled = false;
   if (
     !dirty.list &&
@@ -298,9 +377,12 @@ export function flush() {
     !dirty.convNames &&
     !dirty.reactionUsage &&
     !dirty.allConvs &&
+    !dirty.allIdentities &&
     !dirty.convs.size &&
     !dirty.evictConvs.size &&
-    !dirty.reactionScopes.size
+    !dirty.reactionScopes.size &&
+    !dirty.identityIds.size &&
+    !dirty.personIds.size
   )
     return;
   const {
@@ -318,10 +400,13 @@ export function flush() {
     convNames,
     reactionUsage,
     allConvs,
+    allIdentities,
     keys,
     convs,
     evictConvs,
     reactionScopes,
+    identityIds,
+    personIds,
   } = dirty;
   dirty.list =
     dirty.places =
@@ -337,17 +422,33 @@ export function flush() {
     dirty.convNames =
     dirty.reactionUsage =
     dirty.allConvs =
+    dirty.allIdentities =
       false;
   dirty.keys = new Set();
   dirty.convs = new Set();
   dirty.evictConvs = new Set();
   dirty.reactionScopes = new Set();
+  dirty.identityIds = new Set();
+  dirty.personIds = new Set();
   batch(() => {
     if (mail) mailRev.value++;
     if (list) rev.value = version;
     if (places) placesRev.value++;
     if (meta) metaRev.value++;
     if (identities) identitiesRev.value++;
+    if (allIdentities) {
+      for (const s of identityRevs.values()) s.value++;
+      for (const s of personRevs.values()) s.value++;
+    } else {
+      for (const id of identityIds) {
+        const s = identityRevs.get(id);
+        if (s) s.value++;
+      }
+      for (const id of personIds) {
+        const s = personRevs.get(id);
+        if (s) s.value++;
+      }
+    }
     if (accounts) accountsRev.value++;
     if (spaces) spacesRev.value++;
     if (rules) rulesRev.value++;
@@ -407,7 +508,7 @@ export function onceListed(ready: () => boolean, run: () => void, ms: number): v
 function schedule() {
   if (scheduled) return;
   scheduled = true;
-  setTimeout(flush, 0);
+  flushTimer = setTimeout(flush, 0);
 }
 
 /**

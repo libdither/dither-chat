@@ -1,13 +1,15 @@
-import { useEffect, useState } from 'preact/hooks';
+import './Call.css';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, activeCall, callOffline, callStatus, canCall, canRing, leaveCall, roomOnPage, startCall } from '../call.ts';
+import { callDockState, callOpen, isCallChat, remoteCall } from '../callState.ts';
 import { roomCall } from './CallRoomLazy.tsx';
 import { callIn, deviceCalls } from '../ringing.ts';
 import { db, metaRev, pref, rev, toast } from '../state.ts';
 import { communitiesOf, convTitle } from '../model.ts';
 import { CallControls } from './CallControls.tsx';
 import { Icon } from './icons.tsx';
-import { BarLayer, CallBar, CallSheet, callOpen, isCallChat, MoveCallBar, remoteCall } from './CallBar.tsx';
+import { BarLayer, CallBar, CallSheet, MoveCallBar } from './CallBar.tsx';
 import { phone } from '../phone.ts';
 import { callHasVideo, winPlace, winSlot } from './CallSlot.tsx';
 import { lazyChunk } from './lazy.ts';
@@ -127,6 +129,12 @@ export function CallDock({ bar }: { bar: boolean }) {
  */
 function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: number; open: boolean; Panel: PanelParts['CallPanel'] | null; overBar?: boolean }) {
   metaRev.value; // the chat's and people's names change without `call` changing
+  useLayoutEffect(() => {
+    callDockState.value = 'shown';
+    return () => {
+      callDockState.value = 'none';
+    };
+  }, []);
   const c = db.conversations.get(call.conversationId);
   const title = c ? convTitle(c) : 'Call';
   const space = c && c.shape !== 'direct' ? communitiesOf(c)[0]?.name : undefined;

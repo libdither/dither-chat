@@ -430,7 +430,20 @@ export class Clocks {
       const g = guessOffset(this.around(who.ids, this.now() - DAY_WINDOW * DAY).times, near);
       if (g && g.sure >= SHOW_SURE && g.days >= SHOW_DAYS) clock = { source: 'rhythm', offset: g.offset, sure: g.sure, days: g.days };
     }
-    if (!asking) this.kept.set(key, { at: this.now(), clock, ids: who.ids });
+    if (!asking) {
+      if (this.kept.size >= 1000) {
+        const cutoff = this.now() - 30 * MIN;
+        for (const [ck, cv] of this.kept) if (cv.at < cutoff) this.kept.delete(ck);
+        if (this.kept.size >= 1000) {
+          let drop = 200;
+          for (const ck of this.kept.keys()) {
+            this.kept.delete(ck);
+            if (--drop <= 0) break;
+          }
+        }
+      }
+      this.kept.set(key, { at: this.now(), clock, ids: who.ids });
+    }
     return { clock, asking };
   }
 

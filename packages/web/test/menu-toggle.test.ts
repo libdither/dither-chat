@@ -10,7 +10,7 @@ import { stateMock } from './fixtures/state.ts';
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 mock.module('../src/ui/longpress.ts', () => ({ useLongPress: () => ({}) }));
-const { closeMenu, contextMenu, openMenu } = await import('../src/ui/ContextMenu.tsx');
+const { closeMenu, contextMenu, openMenu } = await import('../src/ui/menuState.tsx');
 
 const spec = (label: string) => ({ label, items: [{ label: 'One', run: () => {} }] });
 const button = () => ({ contains: () => false }) as unknown as Element;

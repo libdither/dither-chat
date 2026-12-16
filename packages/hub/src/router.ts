@@ -220,18 +220,30 @@ function compilePattern(pattern: RoutePattern): CompiledPattern {
   };
 }
 
-type RouterEntry<Ctx> =
-  | { kind: 'route'; methods: readonly HttpMethod[]; compiled: CompiledPattern; handler: RouteHandler<Ctx> }
-  | { kind: 'mount'; predicate: (path: string) => boolean; handler: (req: Request, url: URL, ctx: Ctx) => Promise<Response | null> | Response | null };
+type RouteEntry<Ctx> = { kind: 'route'; order: number; methods: readonly HttpMethod[]; compiled: CompiledPattern; handler: RouteHandler<Ctx> };
+type MountEntry<Ctx> = { kind: 'mount'; order: number; predicate: (path: string) => boolean; handler: (req: Request, url: URL, ctx: Ctx) => Promise<Response | null> | Response | null };
+type RouterEntry<Ctx> = RouteEntry<Ctx> | MountEntry<Ctx>;
 
 export class Router<Ctx = undefined> {
-  private entries: RouterEntry<Ctx>[] = [];
+  /** Dynamic (regex/param) routes and mounts, in registration order. */
+  private dynamic: RouterEntry<Ctx>[] = [];
+  /** Exact-path static routes keyed by pathname for O(1) lookup, preserving registration order via `order`. */
+  private exact = new Map<string, RouteEntry<Ctx>[]>();
+  private nextOrder = 0;
 
   constructor(private readonly defaultMaxBytes = DEFAULT_JSON_MAX_BYTES) {}
 
   on(methods: HttpMethod | readonly HttpMethod[], pattern: RoutePattern, handler: RouteHandler<Ctx>): this {
     const list = typeof methods === 'string' ? [methods] : methods;
-    this.entries.push({ kind: 'route', methods: list, compiled: compilePattern(pattern), handler });
+    const order = this.nextOrder++;
+    const entry: RouteEntry<Ctx> = { kind: 'route', order, methods: list, compiled: compilePattern(pattern), handler };
+    if (typeof pattern === 'string' && !pattern.includes(':')) {
+      const bucket = this.exact.get(pattern);
+      if (bucket) bucket.push(entry);
+      else this.exact.set(pattern, [entry]);
+    } else {
+      this.dynamic.push(entry);
+    }
     return this;
   }
 
@@ -259,7 +271,7 @@ export class Router<Ctx = undefined> {
     predicate: (path: string) => boolean,
     handler: (req: Request, url: URL, ctx: Ctx) => Promise<Response | null> | Response | null,
   ): this {
-    this.entries.push({ kind: 'mount', predicate, handler });
+    this.dynamic.push({ kind: 'mount', order: this.nextOrder++, predicate, handler });
     return this;
   }
 
@@ -267,8 +279,18 @@ export class Router<Ctx = undefined> {
     const path = url.pathname;
     const method = req.method.toUpperCase() as HttpMethod;
     const allowed = new Set<HttpMethod>();
+    const exactList = this.exact.get(path);
 
-    for (const entry of this.entries) {
+    // Merge-walk exact matches for `path` and dynamic/mount entries strictly in registration `order`.
+    let ei = 0;
+    let di = 0;
+    const eLen = exactList?.length ?? 0;
+    const dLen = this.dynamic.length;
+    while (ei < eLen || di < dLen) {
+      const entry =
+        ei < eLen && (di >= dLen || exactList![ei]!.order < this.dynamic[di]!.order)
+          ? exactList![ei++]!
+          : this.dynamic[di++]!;
       if (entry.kind === 'mount') {
         if (!entry.predicate(path)) continue;
         try {

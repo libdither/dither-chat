@@ -288,6 +288,7 @@ export class Store {
       spaceView: (r, aids, mute, frozen) => self.spaceView(r, aids, mute, frozen),
       edgesOfSpace: (id) => self.edgesOfSpace(id),
       conversationView: (id) => self.conversationView(id),
+      conversationViews: (ids) => self.conversationViews(ids),
       threadPartsOf: (rows) => convsMod.threadPartsOf(self.host, rows),
       allArchives: (kind) => convsMod.allArchives(self.host, kind),
       assembleConversation: (r, sids, parts, vs, last, peer, links, th, frozen) =>

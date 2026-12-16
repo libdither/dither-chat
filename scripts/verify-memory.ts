@@ -319,9 +319,10 @@ async function openConv(c: Ctx, id: string) {
     const key = 'c:${id}';
     const t0 = performance.now();
     const seen = new Promise((res, rej) => {
-      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { o.disconnect(); res(0); } });
+      let timer;
+      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { clearTimeout(timer); o.disconnect(); res(0); } });
       o.observe({ type: 'mark' });
-      setTimeout(() => (o.disconnect(), rej(new Error('no dither:timeline mark for ' + key))), 30000);
+      timer = setTimeout(() => (o.disconnect(), rej(new Error('no dither:timeline mark for ' + key))), 30000);
     });
     location.hash = '#/inbox/c/${id}';
     return seen;

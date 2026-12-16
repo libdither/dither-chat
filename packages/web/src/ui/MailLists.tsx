@@ -8,7 +8,7 @@ import { holdsOnlyMailboxes, listName, MAIL_FOLDER_VIEWS, searchIn } from '../ma
 import { db, go, mailRev, previousRoute, route } from '../state.ts';
 import { Icon } from './icons.tsx';
 import './MailLists.css';
-import { contextMenu, openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { contextMenu, openMenu, type MenuEntry } from './menuState.tsx';
 
 // ------------------------------------------------------------------ mail lists
 

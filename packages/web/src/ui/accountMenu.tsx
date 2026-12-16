@@ -6,7 +6,7 @@
 import type * as P from '@dither-chat/protocol';
 import { netName } from '../model.ts';
 import { api, go, toast } from '../state.ts';
-import { copy, groups, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { copy, groups, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 export function accountEntries(a: P.AccountView): MenuEntry[] {
   const disabled = a.status === 'disabled';

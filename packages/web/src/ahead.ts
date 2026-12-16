@@ -10,7 +10,7 @@ import { channelKey } from './channelrows.ts';
 import { fromSnapshot, pages } from './snapshot.ts';
 import { channelView } from './stream.ts';
 import { updateReady } from './pwa.ts';
-import { connected, db, loaded, loadTimeline, openHooks, timelines } from './state.ts';
+import { connected, db, dropGlanceTimeline, glanceBatch, loaded, loadTimeline, openHooks, timelines } from './state.ts';
 
 /** The timeline a person's page opens: their one DM, or their chat of several routes (ui/Timeline.tsx PersonPane). */
 const personKey = (id: string) => {
@@ -45,24 +45,31 @@ const deps: Deps = {
   fresh: () => !fromSnapshot && performance.getEntriesByName('dither:fresh').length > 0,
   busy: () => updateReady.value || [...timelines.values()].some((t) => t.loading && !t.glance),
   // A chat of several routes is one row (docs/inbox.md), and opens the person's chat.
-  rows: () =>
-    shownInbox('all').flatMap((r) => {
-      if (r.kind !== 'conv') return [];
-      if (r.chat) return [`p:${r.chat.person.id}`];
-      if (r.channel) return [channelRowKey(r.conv.id) ?? `c:${r.channel.latest.id}`];
-      return [convKey(r.conv.id) ?? `c:${r.conv.id}`];
-    }),
+  rows: () => {
+    const out: string[] = [];
+    for (const r of shownInbox('all')) {
+      if (r.kind !== 'conv') continue;
+      if (r.chat) out.push(`p:${r.chat.person.id}`);
+      else if (r.channel) {
+        const c = r.conv;
+        if (c.variant !== 'forum' && c.variant !== 'media') out.push(`c:${c.id}`);
+        else {
+          const t = r.channel.latest;
+          out.push(t && t !== c ? `c:${t.id}` : `c:${r.channel.latest.id}`);
+        }
+      } else out.push(convKey(r.conv.id) ?? `c:${r.conv.id}`);
+      if (out.length >= 24) break;
+    }
+    return out;
+  },
   // A row's `data-row` (a conversation, `person:<id>` for a chat, `channel:<id>` for a channel's threads) or a person row's `data-person`.
   rowKey: (row) => (row.startsWith('person:') ? personKey(row.slice('person:'.length)) : row.startsWith('channel:') ? channelRowKey(row.slice('channel:'.length)) : convKey(row)),
   personKey,
   inMemory: (key) => timelines.has(key),
-  drop: (key) => {
-    const t = timelines.get(key);
-    if (t?.glance && !t.loading) timelines.delete(key);
-    return true;
-  },
+  drop: dropGlanceTimeline,
   keep: (key) => pages.touch(key),
   glance: (key) => loadTimeline(key, false, { glance: true }),
+  glanceBatch,
   messages: (key) => timelines.get(key)?.messages ?? [],
   avatar: (id) => {
     const i = db.identities.get(id);

@@ -73,12 +73,40 @@ export type Db = ReturnType<typeof emptyDb>;
 function indexEdges(db: Db, b: Pick<P.Bootstrap, 'edges' | 'conversations' | 'conversationEdges'>) {
   db.children.clear();
   db.parents.clear();
-  for (const e of b.edges) addEdge(db, e);
+  let hasConvEdge = false;
+  for (let i = 0; i < b.edges.length; i++) {
+    const e = b.edges[i]!;
+    if (e.childKind === 'conversation') hasConvEdge = true;
+    addEdge(db, e);
+  }
   const at = b.conversationEdges;
   if (!at) return;
-  b.conversations.forEach((c, i) => {
-    for (let k = 0; k < c.spaceIds.length; k++) addEdge(db, { parentId: c.spaceIds[k], childKind: 'conversation', childId: c.id, position: at[i]?.[k] ?? null });
-  });
+  if (!hasConvEdge) {
+    // Fast O(E) path: db.children/parents have no conversation edges yet, so push directly without O(deg^2) scans.
+    const convs = b.conversations;
+    for (let i = 0; i < convs.length; i++) {
+      const c = convs[i]!;
+      const sids = c.spaceIds;
+      const len = sids.length;
+      if (!len) continue;
+      const positions = at[i];
+      const pList: P.SpaceEdgeView[] = new Array(len);
+      for (let k = 0; k < len; k++) {
+        const sid = sids[k]!;
+        const e: P.SpaceEdgeView = { parentId: sid, childKind: 'conversation', childId: c.id, position: positions?.[k] ?? null };
+        pList[k] = e;
+        const ch = db.children.get(sid);
+        if (ch) ch.push(e);
+        else db.children.set(sid, [e]);
+      }
+      db.parents.set(c.id, pList);
+    }
+    return;
+  }
+  for (let i = 0; i < b.conversations.length; i++) {
+    const c = b.conversations[i]!;
+    for (let k = 0; k < c.spaceIds.length; k++) addEdge(db, { parentId: c.spaceIds[k]!, childKind: 'conversation', childId: c.id, position: at[i]?.[k] ?? null });
+  }
 }
 
 /**
@@ -132,11 +160,33 @@ let identityEdits = 0;
 /** How many times an identity was added or changed: events repeat identities, and an unchanged one is no change. */
 export const identityVersion = () => identityEdits;
 
+/** Structural equality for plain JSON-like values without JSON.stringify allocations. */
+export function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') return false;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameJson(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const oa = a as Record<string, unknown>;
+  const ob = b as Record<string, unknown>;
+  const ka = Object.keys(oa);
+  const kb = Object.keys(ob);
+  if (ka.length !== kb.length) return false;
+  for (let i = 0; i < ka.length; i++) {
+    const k = ka[i]!;
+    if (!Object.prototype.hasOwnProperty.call(ob, k) || !sameJson(oa[k], ob[k])) return false;
+  }
+  return true;
+}
+
 /** Keeps the object it has when nothing in it changed. Returns whether something did. */
 export function putIdentity(db: Db, i: P.IdentityView): boolean {
   db.identityByNative.set(`${i.network}:${i.nativeId}`, i.id);
   const old = db.identities.peek(i.id);
-  if (old && (old === i || JSON.stringify(old) === JSON.stringify(i))) return false;
+  if (old && sameJson(old, i)) return false;
   db.identities.set(i.id, i);
   identityEdits++;
   return true;
@@ -204,7 +254,7 @@ export function conversationMetaChanged(prev: P.ConversationView | undefined, ne
     }
     const a = prev[k];
     const b = next[k];
-    if (a !== b && JSON.stringify(a) !== JSON.stringify(b)) return true;
+    if (!sameJson(a, b)) return true;
   }
   return Object.keys(prev).length !== Object.keys(next).length;
 }
@@ -223,7 +273,12 @@ export function onlyOpens(db: Db, prefs: P.PlacePrefView[]): boolean {
 }
 
 function setPlacePrefs(db: Db, prefs: P.PlacePrefView[]) {
-  db.placePrefs = new Map(prefs.map((x) => [prefKey(x.kind, x.id), x]));
+  const m = new Map<string, P.PlacePrefView>();
+  for (let i = 0; i < prefs.length; i++) {
+    const x = prefs[i]!;
+    m.set(prefKey(x.kind, x.id), x);
+  }
+  db.placePrefs = m;
 }
 
 function setCategories(db: Db, cats: P.CategoryView[], place: P.PlaceCategoryView[]) {
@@ -240,13 +295,27 @@ function setCategories(db: Db, cats: P.CategoryView[], place: P.PlaceCategoryVie
 export function applyBootstrapTo(db: Db, b: P.Bootstrap) {
   db.selfPersonId = b.selfPersonId;
   db.reactionUsage = b.reactionUsage ?? [];
-  db.accounts = new Map(b.accounts.map((a) => [a.id, a]));
-  db.persons = new Map(b.persons.map((p) => [p.id, p]));
+  const accounts = new Map<string, P.AccountView>();
+  for (let i = 0; i < b.accounts.length; i++) accounts.set(b.accounts[i]!.id, b.accounts[i]!);
+  db.accounts = accounts;
+  const persons = new Map<string, P.PersonView>();
+  for (let i = 0; i < b.persons.length; i++) persons.set(b.persons[i]!.id, b.persons[i]!);
+  db.persons = persons;
   db.identities.clear();
+  db.identities.missed.clear();
   db.identityByNative.clear();
-  for (const i of b.identities) putIdentity(db, i);
-  db.spaces = new Map(b.spaces.map((s) => [s.id, s]));
-  db.conversations = new Map(b.conversations.map((c) => [c.id, c]));
+  for (let i = 0; i < b.identities.length; i++) {
+    const idn = b.identities[i]!;
+    db.identities.set(idn.id, idn);
+    db.identityByNative.set(`${idn.network}:${idn.nativeId}`, idn.id);
+  }
+  if (b.identities.length) identityEdits++;
+  const spaces = new Map<string, P.SpaceView>();
+  for (let i = 0; i < b.spaces.length; i++) spaces.set(b.spaces[i]!.id, b.spaces[i]!);
+  db.spaces = spaces;
+  const conversations = new Map<string, P.ConversationView>();
+  for (let i = 0; i < b.conversations.length; i++) conversations.set(b.conversations[i]!.id, b.conversations[i]!);
+  db.conversations = conversations;
   db.folders = b.folders;
   setPlacePrefs(db, b.placePrefs ?? []);
   setCategories(db, b.categories ?? [], b.placeCategories ?? []);
@@ -256,8 +325,15 @@ export function applyBootstrapTo(db: Db, b: P.Bootstrap) {
   db.devices = b.devices ?? [];
   // Absent just after the hub started, while it works the scores out: the ones held stay, and the whole list comes on
   // the socket (as a `replace`) once they are in.
-  if (b.attention) db.attention = new Map(b.attention.map((a) => [a.id, a]));
-  db.presence = new Map((b.presence ?? []).map((v) => [v.identityId, v]));
+  if (b.attention) {
+    const att = new Map<string, P.AttentionView>();
+    for (let i = 0; i < b.attention.length; i++) att.set(b.attention[i]!.id, b.attention[i]!);
+    db.attention = att;
+  }
+  const pres = new Map<string, P.PresenceNowView>();
+  const bPres = b.presence ?? [];
+  for (let i = 0; i < bPres.length; i++) pres.set(bPres[i]!.identityId, bPres[i]!);
+  db.presence = pres;
   db.sync = b.sync ?? null;
   db.requests = b.requests ?? [];
   applyMailBootstrap(db.mail, b.mail);
@@ -306,7 +382,7 @@ export function applyEventTo(db: Db, ev: P.ClientEvent): boolean {
       const prev = db.conversations.get(c.id);
       // The hub sends every conversation again when a rule changes, most of them as they were: those keep the object
       // the client has, so the rows memoised on it (memo.ts) are not drawn again.
-      if (prev && JSON.stringify(prev) === JSON.stringify(c)) return false;
+      if (prev && sameJson(prev, c)) return false;
       db.conversations.set(c.id, c);
       for (const e of [...(db.parents.get(c.id) ?? [])]) if (!c.spaceIds.includes(e.parentId)) removeEdge(db, e.parentId, c.id);
       for (const sid of c.spaceIds)
@@ -369,13 +445,21 @@ export function applySyncTo(db: Db, r: Extract<P.SyncResponse, { sync: unknown }
 
 /** Put a message in a list kept in time order, replacing an older copy of it. */
 export function upsertInto(list: P.MessageView[], m: P.MessageView) {
-  const i = list.findIndex((x) => x.id === m.id);
-  if (i >= 0) {
-    list[i] = m;
+  const n = list.length;
+  // Common case for live arrivals: strictly newer than the tail, cannot exist earlier in a time-sorted list.
+  if (n === 0 || m.ts > list[n - 1]!.ts) {
+    list.push(m);
     return;
   }
-  let j = list.length;
-  while (j > 0 && list[j - 1].ts > m.ts) j--;
+  // Scan backwards from the tail: edits and recent updates are almost always near the end.
+  for (let i = n - 1; i >= 0; i--) {
+    if (list[i]!.id === m.id) {
+      list[i] = m;
+      return;
+    }
+  }
+  let j = n;
+  while (j > 0 && list[j - 1]!.ts > m.ts) j--;
   list.splice(j, 0, m);
 }
 
@@ -455,9 +539,17 @@ export function leaveOtherTimelines(timelines: Iterable<{ key: string; messages:
   const left: string[] = [];
   for (const o of timelines) {
     if (o.key === here || o.key === stream || !(o.key.startsWith('c:') || (o.key.startsWith('k:') && channel !== undefined))) continue;
-    const i = o.messages.findIndex((x) => x.id === m.id);
-    if (i < 0) continue;
-    o.messages.splice(i, 1);
+    const ms = o.messages;
+    if (!ms.length || m.ts < ms[0]!.ts || m.ts > ms[ms.length - 1]!.ts) continue;
+    let found = -1;
+    for (let i = ms.length - 1; i >= 0; i--) {
+      if (ms[i]!.id === m.id) {
+        found = i;
+        break;
+      }
+    }
+    if (found < 0) continue;
+    ms.splice(found, 1);
     left.push(o.key);
   }
   return left;

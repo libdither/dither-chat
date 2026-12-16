@@ -1,0 +1,293 @@
+/* Multi-route person chat UI (ui/Pairs.tsx). */
+
+@layer components {
+  /* ---------------------------------------------------------------- a person on several accounts (ui/Pairs.tsx) */
+  /* The message box's line: where the message goes ("To Kit on Signal ⌄"), at the start of the typing line's row over the
+     box (ui/Typing.tsx), so it takes no room of its own; its names that switch are buttons with a hover tint and a hint
+     (⌄ opens a list, ⟳ swaps two). Not clipped: a list of routes opens up out of it. Who is typing goes to the row's end. */
+  .pair-token-hint {
+    opacity: 0.7;
+  }
+  /* The chat's disappearing timer at the end of the line above the box (ui/Disappearing.tsx TimerLabel): words, no icon. */
+  .timer-label {
+    display: inline;
+    padding: 0 3px;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    font: inherit;
+    color: var(--accent);
+    cursor: pointer;
+  }
+  .timer-label.fixed {
+    cursor: default;
+  }
+  button.timer-label:hover {
+    background: var(--bg-hover);
+  }
+  .pair-lead-line {
+    display: inline;
+  }
+  .pair-token {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 0;
+    color: var(--text-dim);
+    border-bottom: 1px dashed var(--text-faint);
+    border-radius: 0;
+    vertical-align: baseline;
+    line-height: inherit;
+    /* The text sits on the line's baseline; a picture beside it is centred, not stood on the baseline. */
+    align-items: baseline;
+  }
+  .pair-token > * {
+    align-self: center;
+  }
+  .pair-token:hover {
+    color: var(--text);
+    border-bottom-color: var(--text);
+  }
+  .pair-token.fixed {
+    border-bottom: none;
+  }
+  /* The route of the chat's latest message, when this one would go another way (Pairs.tsx LastRoute): out of the way. */
+  .pair-last {
+    pointer-events: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 8px;
+    padding: 0;
+    color: var(--text-faint);
+    font-size: 10.5px;
+    font-style: italic;
+    line-height: inherit;
+    vertical-align: baseline;
+  }
+  button.pair-last:hover {
+    color: var(--text);
+  }
+  .pair-token .avatar-net {
+    display: none;
+  }
+  /* Nickname (ui/Nickname.tsx): a one-route chat's name, with a pencil that shows on hover for your nickname for their
+     account. */
+  .pair-nick-edit {
+    margin-left: 4px;
+    padding: 0 4px;
+    color: var(--text-faint);
+    font-size: 13px;
+    opacity: 0;
+  }
+  .conv-head h2:hover .pair-nick-edit,
+  .pair-nick-edit:focus-visible {
+    opacity: 1;
+  }
+  .pair-nick-input {
+    font: inherit;
+    color: var(--text);
+    background: var(--bg-raised);
+    border: 1px solid var(--accent);
+    border-radius: 6px;
+    padding: 0 6px;
+    width: 12em;
+  }
+  /* Under a person's chat's name: the line any direct conversation has (where your message goes), which opens the list. */
+  .pair-dd {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    margin-left: -6px;
+  }
+  /* As tall as the line any conversation has there, so the header does not move between them. */
+  .pair-dd-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: 7px;
+    /* The line's words as a direct conversation's header has them. */
+    color: inherit;
+    touch-action: none;
+    user-select: none;
+  }
+  .pair-dd-btn:hover,
+  .pair-dd-btn.open {
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+  .pair-dd-caret {
+    font-size: 10px;
+    color: var(--text-faint);
+  }
+  /* After the line, the one control a person's chat adds: the other routes' networks and their number, or "only
+     this ✕" while one route is shown (which returns to all). */
+  .pair-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+    height: 16px;
+    margin-left: 6px;
+    padding: 0 6px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-raised);
+    color: var(--text-dim);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .pair-dd-btn:hover .pair-more,
+  .pair-dd-btn.open .pair-more {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .pair-more-nets {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-right: 1px;
+  }
+  /* A phone's line has room for the network's name or the other networks' icons, and the name says more. */
+  @media (max-width: 600px) {
+    .pair-more-nets {
+        display: none;
+      }
+  }
+  .pair-only {
+    align-self: center;
+    margin-left: 2px;
+    color: var(--accent);
+    border-color: color-mix(in oklab, var(--accent) 45%, var(--border));
+    background: color-mix(in oklab, var(--accent) 10%, transparent);
+  }
+  .pair-only:hover {
+    background: var(--accent-soft);
+  }
+  .pair-only-x {
+    font-size: 9px;
+    margin-left: 2px;
+  }
+  .pair-row {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 6px 8px;
+    border-radius: 8px;
+    text-align: left;
+    color: var(--text-dim);
+  }
+  .pair-row:hover,
+  .pair-row.hover,
+  .pair-row:focus-visible {
+    background: var(--bg-hover);
+    outline: none;
+  }
+  /* The route the page is showing alone. */
+  .pair-row.on,
+  .pair-row.on:hover {
+    background: var(--accent-soft);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .pair-row-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .pair-row-name {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .pair-row-sub {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  .pair-row-net {
+    font-weight: 600;
+    color: color-mix(in oklab, var(--net) var(--net-ink, 100%), var(--text));
+  }
+  .pair-row-handle {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .pair-row-via {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .pair-row-via .acc-dot {
+    width: 7px;
+    height: 7px;
+    box-shadow: none;
+  }
+  .pair-row-end {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+  }
+  .pair-row-ago {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  .pair-row-marks {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .pair-row .count {
+    min-width: 16px;
+    height: 16px;
+    font-size: 10.5px;
+  }
+  .pair-row-sending {
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  /* Where the route changes in the timeline: its label after the time, quietly. A click sends through it. */
+  .route-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-width: 0;
+    padding: 0 5px;
+    margin-left: -2px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    line-height: 16px;
+    color: var(--text-faint);
+    white-space: nowrap;
+  }
+  .route-tag:hover {
+    background: var(--bg-raised);
+    color: var(--text);
+  }
+  /* After an account's name in a person's chat, where another account on its side has the same name: its handle. */
+  .msg-ident {
+    margin-left: -3px;
+    max-width: 22ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+}

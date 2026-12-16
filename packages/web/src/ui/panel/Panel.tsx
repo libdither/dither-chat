@@ -8,6 +8,7 @@
  * What is picked is attached at once, into the row over the box, and uploads while you pick more or write the
  * caption; picking it again takes it back. It can open to the whole screen (a search, every photo).
  */
+import '../ChatTimeline.css';
 import { createPortal, type ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';

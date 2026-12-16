@@ -226,15 +226,19 @@ export function registerMessageRoutes(router: Router<HubRouteContext>): void {
     if (after !== null) return ok(s.messagesAfter(match[1]!, after, Math.min(num('limit') ?? 60, 200)));
     const before = num('before');
     const page: P.MessagePage = s.messages(match[1]!, before, Math.min(num('limit') ?? 60, 200));
-    const conv = s.conversationView(match[1]!);
-    if (conv?.shape === 'direct' && conv.peerPersonId && !s.one('SELECT 1 FROM person WHERE id = ? AND is_self = 1', conv.peerPersonId)) {
-      const lo = page.hasMore && page.messages.length ? page.messages[0]!.ts : 0;
-      const hi = before ?? Number.MAX_SAFE_INTEGER;
-      const places = mailPlaces(ctx.opts.mail);
-      const mail = places?.chat ? mailElsewhere(ctx.opts.mail!, places, s, conv.peerPersonId, lo, hi) : [];
-      const chat = chatElsewhere(s, conv.peerPersonId, lo, hi, { triage: ctx.triage });
-      const elsewhere = [...mail, ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
-      if (elsewhere.length) return ok({ ...page, elsewhere });
+    // Skip full 7-query conversationView() assembly on channels, groups, and threads: only direct chats show elsewhere.
+    const shape = s.one<{ shape: string }>('SELECT shape FROM conversation WHERE id = ?', match[1]!)?.shape;
+    if (shape === 'direct') {
+      const conv = s.conversationView(match[1]!);
+      if (conv?.peerPersonId && !s.one('SELECT 1 FROM person WHERE id = ? AND is_self = 1', conv.peerPersonId)) {
+        const lo = page.hasMore && page.messages.length ? page.messages[0]!.ts : 0;
+        const hi = before ?? Number.MAX_SAFE_INTEGER;
+        const places = mailPlaces(ctx.opts.mail);
+        const mail = places?.chat ? mailElsewhere(ctx.opts.mail!, places, s, conv.peerPersonId, lo, hi) : [];
+        const chat = chatElsewhere(s, conv.peerPersonId, lo, hi, { triage: ctx.triage });
+        const elsewhere = [...mail, ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+        if (elsewhere.length) return ok({ ...page, elsewhere });
+      }
     }
     return ok(page);
   });

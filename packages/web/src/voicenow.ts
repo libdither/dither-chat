@@ -7,7 +7,7 @@
  * `activeCall`). Names and people come from `db`, which `metaRev` says has changed. The builder is voiceplaces.ts.
  */
 import { computed } from '@preact/signals';
-import { activeCall } from './call.ts';
+import { activeCall } from './callState.ts';
 import { liveCalls, voice } from './ringing.ts';
 import { db, isSelfIdentity, metaRev } from './state.ts';
 import { communitiesOf, convTitle } from './model.ts';

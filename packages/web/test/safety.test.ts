@@ -104,7 +104,7 @@ test('applyTheme caches only theme tokens, never transient inline layout variabl
     const raw = store.get('dither-chat:theme-vars');
     expect(raw).toBeDefined();
     const cached = JSON.parse(raw!);
-    expect(cached).toEqual({ scheme: theme.scheme, vars: expectedVars });
+    expect(cached).toEqual({ id: theme.id, scheme: theme.scheme, vars: expectedVars });
     expect(cached.vars['--sidebar-w']).toBeUndefined();
     expect(cached.vars['--details-w']).toBeUndefined();
     expect(cached.vars['--app-h']).toBeUndefined();
@@ -112,7 +112,7 @@ test('applyTheme caches only theme tokens, never transient inline layout variabl
 
     // Previewing a theme (keep = false) must not overwrite the cached theme.
     applyTheme(themeById('dither-light'), false);
-    expect(JSON.parse(store.get('dither-chat:theme-vars')!)).toEqual({ scheme: theme.scheme, vars: expectedVars });
+    expect(JSON.parse(store.get('dither-chat:theme-vars')!)).toEqual({ id: theme.id, scheme: theme.scheme, vars: expectedVars });
 
     // Extract and run index.html's first inline <script> against both new ({ vars }) and legacy ({ css }) caches.
     const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
@@ -124,6 +124,7 @@ test('applyTheme caches only theme tokens, never transient inline layout variabl
     meta.content = '';
     new Function(bootScript!)();
     expect(root.dataset.theme).toBe('dark');
+    expect(root.dataset.themeId).toBe(theme.id);
     expect(styleProps.get('--bg')).toBe(expectedVars['--bg']);
     expect(styleProps.get('--titlebar')).toBe(expectedVars['--titlebar']);
     expect(meta.content).toBe(expectedVars['--titlebar']);

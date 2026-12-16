@@ -18,9 +18,11 @@ import type { Database } from 'bun:sqlite';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { decayed, SYNC_VERSION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ActivityStore } from '../src/activity.ts';
 import { Attention } from '../src/attention.ts';
+import { BootstrapThread } from '../src/bootstrap-thread.ts';
 import { chatElsewhere } from '../src/elsewhere.ts';
 import { Journal } from '../src/journal.ts';
 import { mailAttention } from '../src/mail/attention.ts';
@@ -28,8 +30,11 @@ import { FakeMailBackend } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
 import { mailPlaces } from '../src/mail/places.ts';
+import { createUsageTracker, type Stay } from '../src/rankhistory.ts';
 import { Store } from '../src/store.ts';
+import { syncResponse } from '../src/sync.ts';
 import { Triage } from '../src/triage.ts';
+import { UsageStore } from '../src/usage.ts';
 import { recordPlans, type RecordedQuery } from './fixtures/query-plans.ts';
 
 const MIN = 60_000;
@@ -71,6 +76,26 @@ function capturePlans<T>(db: Database, fn: () => T): { result: T; queries: Recor
     queries = finish();
   }
   return { result, queries };
+}
+
+function captureSql<T>(db: Database, fn: () => T): { result: T; sqls: string[] } {
+  const sqls: string[] = [];
+  const origQuery = db.query;
+  const origRun = db.run;
+  db.query = ((sql: string, ...args: unknown[]) => {
+    sqls.push(sql.trim());
+    return Reflect.apply(origQuery, db, [sql, ...args]);
+  }) as typeof db.query;
+  db.run = ((sql: string, ...args: unknown[]) => {
+    sqls.push(sql.trim());
+    return Reflect.apply(origRun, db, [sql, ...args]);
+  }) as typeof db.run;
+  try {
+    return { result: fn(), sqls };
+  } finally {
+    db.query = origQuery;
+    db.run = origRun;
+  }
 }
 
 describe('hub load & query-plan gate', () => {
@@ -471,8 +496,331 @@ describe('hub load & query-plan gate', () => {
 
     const slices: number[] = [];
     await attn.rescoreAllSliced(NOW, { clock: () => 0, budgetMs: 0, pause: async () => {}, onSlice: (n) => slices.push(n) });
-    // 150 threads with RESCORE_STEP=64 yields multiple slices beyond the 3 initial chat queries.
+    // 150 threads with RESCORE_STEP=32 yields multiple slices beyond the 3 initial chat queries.
     expect(slices.length).toBeGreaterThanOrEqual(7);
     mAttn.stop();
+  });
+
+  test('syncResponse() walks message_conv_ts without temp B-trees across single and merged multi-conversation timelines', () => {
+    const { store } = makeStore('sync-timelines');
+    const usage = new UsageStore(store.db);
+    const acc = store.createAccount({ network: 'discord', label: 'Sync Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'peer-1', handle: 'peer1', displayName: 'Peer One' } });
+    const peerId = hubId('idn', acc.network, 'peer-1');
+    const personId = store.ensurePerson(peerId);
+
+    const convIds: string[] = [];
+    store.db.transaction(() => {
+      for (let c = 0; c < 5; c++) {
+        const native = `dm-multi-${c}`;
+        store.ingest(acc, { t: 'conversation', conversation: { nativeId: native, shape: 'direct', name: `DM ${c}`, participants: ['peer-1'] } });
+        convIds.push(hubId('cnv', acc.network, native));
+        for (let i = 0; i < 200; i++) {
+          // Interleave timestamps across all 5 conversations.
+          const ts = NOW - 10_000_000 + (i * 5 + c) * 1000;
+          store.ingest(acc, { t: 'message', message: { nativeId: `m-${c}-${i}`, conversation: native, author: 'peer-1', ts, body: `msg ${c}:${i}` }, live: false });
+        }
+      }
+    })();
+
+    const pos = store.journal.position();
+    const { result: fullRes, queries: fullQueries } = capturePlans(store.db, () =>
+      syncResponse(
+        { store, usage, boot: 'test-boot' },
+        {
+          v: SYNC_VERSION,
+          epoch: pos.epoch,
+          since: pos.seq,
+          timelines: [
+            { key: `c:${convIds[0]}`, seq: -1, oldest: 0, newest: 0 },
+            { key: `p:${personId}`, seq: -1, oldest: 0, newest: 0 },
+          ],
+        },
+        NOW,
+      ),
+    );
+    expect('sync' in fullRes).toBe(true);
+    if (!('sync' in fullRes)) return;
+    expect(fullRes.timelines).toHaveLength(2);
+    const singleTl = fullRes.timelines[0]!;
+    const personTl = fullRes.timelines[1]!;
+    expect(singleTl.replace).toBe(true);
+    expect(singleTl.hasMore).toBe(true);
+    expect(singleTl.messages).toHaveLength(60);
+    expect(personTl.replace).toBe(true);
+    expect(personTl.hasMore).toBe(true);
+    expect(personTl.messages).toHaveLength(60);
+    // Ascending order within page, ending at the global newest timestamp across all 5 conversations.
+    for (let i = 1; i < personTl.messages.length; i++) {
+      expect(personTl.messages[i]!.ts).toBeGreaterThanOrEqual(personTl.messages[i - 1]!.ts);
+    }
+    expect(personTl.messages[personTl.messages.length - 1]!.ts).toBe(NOW - 10_000_000 + (199 * 5 + 4) * 1000);
+
+    // Incremental catch-up on merged 5-conv timeline also avoids temp B-tree sorting.
+    const cutoff = NOW - 10_000_000 + (195 * 5) * 1000;
+    const { result: incRes, queries: incQueries } = capturePlans(store.db, () =>
+      syncResponse(
+        { store, usage, boot: 'test-boot' },
+        {
+          v: SYNC_VERSION,
+          epoch: pos.epoch,
+          since: pos.seq,
+          timelines: [{ key: `p:${personId}`, seq: pos.seq, oldest: cutoff - 10_000, newest: cutoff, conversationIds: convIds }],
+        },
+        NOW,
+      ),
+    );
+    expect('sync' in incRes && incRes.timelines[0]!.replace).toBe(false);
+
+    const msgQueries = [...fullQueries, ...incQueries].filter((q) => /\bFROM\s+message\b/i.test(q.sql));
+    expect(msgQueries.length).toBeGreaterThan(0);
+    for (const q of msgQueries) {
+      const joined = q.plan.join('\n');
+      expect(joined).not.toMatch(/USE\s+TEMP\s+B-TREE/i);
+      expect(joined).not.toMatch(/\bSCAN\s+message\b/i);
+    }
+  });
+
+  test('Store.ingest() diffs unchanged and body-edited messages in O(1) without deleting attachments or reactions', () => {
+    const { store } = makeStore('ingest-diff');
+    const acc = store.createAccount({ network: 'discord', label: 'Diff Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'u1', handle: 'u1', displayName: 'User 1' } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'u2', handle: 'u2', displayName: 'User 2' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-diff', shape: 'channel', name: 'diff' } });
+
+    const baseFact = {
+      nativeId: 'msg-rich-1',
+      conversation: 'chan-diff',
+      author: 'u1',
+      ts: NOW - MIN,
+      body: 'original body',
+      attachments: [
+        { nativeId: 'a1', kind: 'image' as const, url: 'https://example.invalid/1.png', name: '1.png', width: 100, height: 100 },
+        { nativeId: 'a2', kind: 'file' as const, url: 'https://example.invalid/2.txt', name: '2.txt', size: 42 },
+      ],
+      reactions: [
+        { key: '🔥', authors: ['u1'] },
+        { key: '👍', authors: ['u2'] },
+      ],
+    };
+    store.ingest(acc, { t: 'message', message: baseFact, live: true });
+    store.flush();
+
+    // 1. Re-ingest identical message (history replay): zero message writes, zero attachment/reaction deletes, zero dirty flush.
+    const { sqls: sameQ } = captureSql(store.db, () => store.ingest(acc, { t: 'message', message: baseFact, live: false }));
+    expect(sameQ.some((sql) => /INSERT\s+INTO\s+message\b/i.test(sql))).toBe(false);
+    expect(sameQ.some((sql) => /DELETE\s+FROM\s+attachment\b/i.test(sql))).toBe(false);
+    expect(sameQ.some((sql) => /DELETE\s+FROM\s+reaction\b/i.test(sql))).toBe(false);
+    expect(store.flush().filter((e) => e.t === 'message')).toHaveLength(0);
+
+    // 2. Re-ingest with body edit only: updates message row once, skips attachment & reaction deletes.
+    const editedFact = { ...baseFact, body: 'edited body', editedTs: NOW };
+    const { sqls: editQ } = captureSql(store.db, () => store.ingest(acc, { t: 'message', message: editedFact, live: true }));
+    expect(editQ.filter((sql) => /INSERT\s+INTO\s+message\b/i.test(sql))).toHaveLength(1);
+    expect(editQ.some((sql) => /DELETE\s+FROM\s+attachment\b/i.test(sql))).toBe(false);
+    expect(editQ.some((sql) => /DELETE\s+FROM\s+reaction\b/i.test(sql))).toBe(false);
+
+    const flushed = store.flush().filter((e): e is Extract<typeof e, { t: 'message' }> => e.t === 'message');
+    expect(flushed).toHaveLength(1);
+    expect(flushed[0]!.message.body).toBe('edited body');
+    expect(flushed[0]!.message.attachments).toHaveLength(2);
+    expect(flushed[0]!.message.reactions).toHaveLength(2);
+  });
+
+  test('Triage.isNovelGroup() stops at LIMIT 3 via message_conv_ts index over 500 triaged messages', async () => {
+    const { store } = makeStore('novel-group');
+    const acc = store.createAccount({ network: 'discord', label: 'Group Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'me', handle: 'me', displayName: 'Me', isSelf: true } });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'author-1', handle: 'a1', displayName: 'Author 1' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'grp-500', shape: 'group', name: 'Small Group', participants: ['me', 'author-1'] } });
+
+    const convId = hubId('cnv', acc.network, 'grp-500');
+    const authorId = hubId('idn', acc.network, 'author-1');
+    const insMsg = store.db.query(`INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, kind, body) VALUES (?, ?, ?, ?, ?, ?, 'text', ?)`);
+    const insTriage = store.db.query(`INSERT INTO triage (message_id, decision, score, reasons, decided_by, created_at, message_ts) VALUES (?, 'digest', 0.4, '[]', 'rules', ?, ?)`);
+    store.db.transaction(() => {
+      for (let i = 0; i < 500; i++) {
+        const nid = `gm-${i}`;
+        const mid = hubId('msg', acc.network, nid);
+        const ts = NOW - 500_000 + i * 1000;
+        insMsg.run(mid, convId, acc.network, nid, authorId, ts, `hi ${i}`);
+        insTriage.run(mid, ts, ts);
+      }
+      store.ingest(acc, { t: 'message', message: { nativeId: 'gm-probe', conversation: 'grp-500', author: 'author-1', ts: NOW, body: 'probe' }, live: true });
+    })();
+
+    const triage = new Triage(store);
+    const probeId = hubId('msg', acc.network, 'gm-probe');
+    const finish = recordPlans(store.db);
+    let dec;
+    let queries: RecordedQuery[];
+    try {
+      dec = await triage.decide(probeId, NOW);
+    } finally {
+      queries = finish();
+    }
+    expect(dec).not.toBeNull();
+    expect(dec!.facts?.novel).toBeUndefined();
+
+    const novelQ = queries.find((q) => /FROM\s+triage\s+t\s+JOIN\s+message\s+m/i.test(q.sql) && /LIMIT\s+3/i.test(q.sql));
+    expect(novelQ).toBeDefined();
+    const joined = novelQ!.plan.join('\n');
+    expect(joined).not.toMatch(/\bSCAN\s+message\b/i);
+    expect(joined).toMatch(/message_conv_ts\b/);
+  });
+
+  test('createUsageTracker() matches linear recomputation bit-for-bit across 200 stays and 100 timestamps including out-of-order fallback', () => {
+    const stays: Stay[] = [];
+    for (let i = 0; i < 200; i++) {
+      const start = NOW - 20 * DAY + i * 2 * H;
+      // Mix short completed stays, long overlapping stays, and brief <3s glances.
+      const durMs = i % 7 === 0 ? 6 * H : i % 5 === 0 ? 2_000 : 120_000;
+      const active = i % 5 === 0 ? 2 : 30 + (i % 90);
+      stays.push({
+        id: `stay_${i}`,
+        start,
+        end: start + durMs,
+        active,
+        source: 'list',
+        rank: i % 10,
+        sent: i % 4 === 0 ? 1 : 0,
+        key: `k_${i % 15}`,
+        targets: [`cnv_${i % 15}`],
+      });
+    }
+
+    // Independent reference linear implementation matching rankhistory.ts usageAt().
+    const refUsageAt = (t: number) => {
+      const out = new Map<string, { score: number; visitScore: number; at: number; lastVisit: number | null }>();
+      for (const s of stays) {
+        if (s.start >= t) break;
+        const end = Math.min(s.end, t);
+        const seconds = Math.min(s.active, (end - s.start) / 1000 + 60);
+        const counted = s.active >= 3;
+        const u = out.get(s.key) ?? { score: 0, visitScore: 0, at: end, lastVisit: null };
+        const at = Math.max(u.at, end);
+        out.set(s.key, {
+          score: decayed(u.score, u.at, at) + decayed(seconds, end, at),
+          visitScore: decayed(u.visitScore, u.at, at) + (counted ? decayed(1, end, at) : 0),
+          at,
+          lastVisit: counted ? Math.max(u.lastVisit ?? 0, s.start + 3000) : u.lastVisit,
+        });
+      }
+      return out;
+    };
+
+    const tracker = createUsageTracker(stays);
+    const spanStart = NOW - 21 * DAY;
+    const spanEnd = NOW + DAY;
+    const timestamps = Array.from({ length: 100 }, (_, i) => Math.round(spanStart + ((spanEnd - spanStart) * i) / 99));
+
+    for (const t of timestamps) {
+      const got = tracker(t);
+      const want = refUsageAt(t);
+      expect(got.size).toBe(want.size);
+      for (const [k, w] of want) {
+        const g = got.get(k);
+        expect(g).toBeDefined();
+        expect(g!.score).toBe(w.score);
+        expect(g!.visitScore).toBe(w.visitScore);
+        expect(g!.at).toBe(w.at);
+        expect(g!.lastVisit).toBe(w.lastVisit);
+      }
+    }
+
+    // Out-of-order timestamp fallback returns the exact reference snapshot.
+    const rewindT = timestamps[25]!;
+    const gotRewind = tracker(rewindT);
+    const wantRewind = refUsageAt(rewindT);
+    expect(gotRewind.size).toBe(wantRewind.size);
+    for (const [k, w] of wantRewind) {
+      expect(gotRewind.get(k)).toEqual(w);
+    }
+  });
+
+  test('partial indexes cover feed post activity, unscored triage check, open add_request, and requested person_link', () => {
+    const { store } = makeStore('partial-indexes');
+    const acc = store.createAccount({ network: 'x', label: 'X Feed', color: '#000000', adapter: 'x' });
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'poster-1', handle: 'poster1', displayName: 'Poster' } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'feed-1', shape: 'channel', variant: 'feed', name: 'Feed' } });
+    store.ingest(acc, {
+      t: 'message',
+      message: {
+        nativeId: 'post-item-1',
+        conversation: 'feed-1',
+        author: 'poster-1',
+        ts: NOW - MIN,
+        body: 'hello post',
+        extra: { feed: { post: { id: 'p-12345' } } } as any,
+      },
+      live: false,
+    });
+
+    // 1. message_feed_post via Store.postActivity()
+    const { result: actPage, queries: postQ } = capturePlans(store.db, () => store.postActivity('x', 'p-12345', 10));
+    expect(actPage.messages).toHaveLength(1);
+    const feedPlan = postQ.find((q) => /feed\.post\.id/.test(q.sql))!.plan.join('\n');
+    expect(feedPlan).toMatch(/message_feed_post\b/);
+    expect(feedPlan).not.toMatch(/\bSCAN\s+message\b/i);
+
+    // 2. triage_tier_score covers unscored triage short-circuit in O(log N)
+    const planUnscored = (
+      store.db
+        .query(`EXPLAIN QUERY PLAN SELECT 1 FROM triage WHERE decision = ? AND score IS NULL AND (message_ts IS NULL OR message_ts >= ?) LIMIT 1`)
+        .all('push', NOW - 7 * DAY) as { detail: string }[]
+    )
+      .map((r) => r.detail)
+      .join('\n');
+    expect(planUnscored).toMatch(/triage_tier_score\b/);
+    expect(planUnscored).not.toMatch(/\bSCAN\s+triage\b/i);
+
+    // 3. add_request_open
+    const planAddOpen = (store.db.query(`EXPLAIN QUERY PLAN SELECT from_id FROM add_request WHERE from_id IS NOT NULL AND resolved_at IS NULL`).all() as { detail: string }[])
+      .map((r) => r.detail)
+      .join('\n');
+    expect(planAddOpen).toMatch(/add_request_open\b/);
+    expect(planAddOpen).not.toMatch(/\bSCAN\s+add_request\b/i);
+
+    // 4. person_link_requested
+    const planLinkReq = (store.db.query(`EXPLAIN QUERY PLAN SELECT account_id, identity_id FROM person_link WHERE relationship = 'requested'`).all() as { detail: string }[])
+      .map((r) => r.detail)
+      .join('\n');
+    expect(planLinkReq).toMatch(/person_link_requested\b/);
+    expect(planLinkReq).not.toMatch(/\bSCAN\s+person_link\b/i);
+  });
+
+  test('BootstrapThread coalesces concurrent runs, serves warm prefix cache hits, and invalidates on writes', async () => {
+    const dir = makeDir('bootstrap-cache');
+    const path = join(dir, 'hub.sqlite');
+    const store = new Store(path, () => null);
+    stores.push(store);
+
+    const acc = store.createAccount({ network: 'discord', label: 'Boot Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-boot-1', shape: 'channel', name: 'boot-1' } });
+    store.flush();
+
+    const bt = new BootstrapThread({ store, file: path });
+    expect(bt.usingWorker).toBe(true);
+    try {
+      // 1. 5 concurrent identical requests coalesce into a single worker execution.
+      const batch = await Promise.all(Array.from({ length: 5 }, () => bt.run({ edgesInConversations: false })));
+      expect(bt.ran).toHaveLength(1);
+      for (const r of batch) expect(r.prefix).toBe(batch[0]!.prefix);
+
+      // 2. Subsequent warm request hits the in-memory prefix cache with zero worker runs.
+      const warm = await bt.run({ edgesInConversations: false });
+      expect(bt.ran).toHaveLength(1);
+      expect(warm.prefix).toBe(batch[0]!.prefix);
+
+      // 3. Any DB write bumps total_changes/journal and invalidates the cache immediately.
+      store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chan-boot-2', shape: 'channel', name: 'boot-2' } });
+      store.flush();
+      const fresh = await bt.run({ edgesInConversations: false });
+      expect(bt.ran).toHaveLength(2);
+      expect(fresh.prefix).not.toBe(batch[0]!.prefix);
+      expect(fresh.boot.conversations.some((c) => c.name === 'boot-2')).toBe(true);
+    } finally {
+      bt.stop();
+    }
   });
 });

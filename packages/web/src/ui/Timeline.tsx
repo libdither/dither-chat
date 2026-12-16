@@ -1,3 +1,5 @@
+import './Pairs.css';
+import './ChatTimeline.css';
 import { isArrivedCopy } from '../arrived.ts';
 import { useFrozenParts } from './FrozenPartsLazy.tsx';
 import { lazyChunk } from './lazy.ts';
@@ -11,6 +13,7 @@ import { startableIdentities } from '../direct.ts';
 import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
 import { retention } from '../history.ts';
 import { isJumbo, renderMarkdown } from '../markdown.ts';
+import { activeCall } from '../callState.ts';
 import { inviteRef } from '../invites.ts';
 import { nextToolbarIndex } from '../menuKeys.ts';
 import {
@@ -88,7 +91,7 @@ import {
 } from '../state.ts';
 import { mailRev } from '../versions.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill, threadsFailed } from '../mail/chats.ts';
-import { messageSomeone, openPalette } from './Palette.tsx';
+import { openPaletteLazy as openPalette } from './paletteOpen.tsx';
 import { ElsewhereRows, QuietRunFold, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
@@ -106,8 +109,7 @@ import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { markChanged } from '../wordDiff.ts';
 import { detailsShown, showDetails, swipeReply } from './Pager.ts';
 import { openConv } from '../opening.ts';
-import { JoinCallButton } from './Call.tsx';
-import { canCall } from '../call.ts';
+import { openAttachment } from './fileopen.tsx';
 import { EmojiComplete, insertAtCaret } from './EmojiComplete.tsx';
 import { SlashCommandsLazy } from './apps/lazy.tsx';
 import { claimSend } from '../apps.ts';
@@ -136,7 +138,7 @@ import { WorthMenu } from './ChatWorth.tsx';
 import { contextParentsOf, messageInterest } from '../interest.ts';
 import { HeadOrb, offline } from './Offline.tsx';
 import { DisappearsMark, TimerLabel } from './Disappearing.tsx';
-import { useGrow } from './grow.ts';
+import { createGrowState, syncGrow, useGrow } from './grow.ts';
 import { CameraView, SendScreen } from './Attach.tsx';
 import type { PanelTab } from './panel/Panel.tsx';
 import { captureFile } from '../device.ts';
@@ -147,20 +149,18 @@ import { gifLinkOf, plainGifs } from '../gifs.ts';
 import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
 import { composerDone, composerTyped } from '../typing.ts';
 import { noteNewest, noteSeen } from '../activity.ts';
-import { onMenu, openMenu, type MenuSpec } from './ContextMenu.tsx';
-import { ForwardCard, forwarding } from './Forward.tsx';
-import { InviteCards } from './InviteCard.tsx';
+import { onMenu, openMenu, type MenuResult, type MenuSpec } from './menuState.tsx';
+import { forwarding } from './forwardState.ts';
 import { PollCardLazy, PollMakerLazy } from './PollLazy.tsx';
 import { pollMaker } from '../polls.ts';
 import { AttachmentNote, ContactCards, MissingFiles, played, QuoteFallback, ReplyQuote, SendFailures, StoryReplyLine, withoutCardLines } from './MessageExtras.tsx';
-import { attachmentMenu, conversationMenu, identityMenu, imageMenu, linkMenu, messageMenu, openAttachment, personMenu } from './menus.tsx';
+import { attachmentMenuLazy, conversationMenuLazy, identityMenuLazy, imageMenuLazy, linkMenuLazy, messageMenuLazy, personMenuLazy } from './menusLazy.ts';
 import { fileFacts, fileIcon, fileKind, openFileViewer, VIEWABLE } from '../files.ts';
 import { desk } from '../desk.ts';
 import { android, onNativeCamera } from '../android.ts';
 import { counting, markPainted, rendered } from '../perf.ts';
 import { memo } from './memo.ts';
-import { heldRequest } from '../requests.ts';
-import { LinkBanner, RequestBar, RequestSentMark, RequestSentNote } from './Requests.tsx';
+import { heldRequest } from '../requestsSummary.ts';
 import { ActivityStrip } from './ActivityStrip.tsx';
 import { countKey } from '../clicklog.ts';
 import { badgeShows, focusedPair, focusPair, headNames, loadChat, PairDropdown, PairLead, RouteTag, SendAsLead, SendLine, setView, viewOf } from './Pairs.tsx';
@@ -172,12 +172,10 @@ import { calendarOn } from '../plans.ts';
 import { PlanChipLazy } from './calendar/lazy.tsx';
 import { dayClick, TheirDayHost, TimeStamps } from './TheirTime.tsx';
 import { EmbedVideo, RichFoot, RichHead, RichMarks, Veil, Sound, veiled, Voice } from './rich/parts.tsx';
-import { VoicePeople } from './Ringing.tsx';
 import { ForumLazy } from './ThreadsLazy.tsx';
 import { channelView, channelViews, headBefore, setChannelView, viewLabel, type ChannelView } from '../stream.ts';
 import { NextUnreadBar, takeQuietOpen } from './NextUnreadLazy.tsx';
 import { CallRoomLazy, roomCall, roomHasChat, roomSide, RoomSwitch } from './CallRoomLazy.tsx';
-import { CallSlot, fillsPage } from './CallSlot.tsx';
 import { ScheduledStrip, useSendExtras } from './SendExtras.tsx';
 import { FeedViewLazy, FollowChatLazy, PostsListLazy, SharedPostsLazy, ThreadLazy } from './feed/lazy.tsx';
 import { postMessageKey } from '../feed.ts';
@@ -484,7 +482,7 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
   const peerPerson = peer && c.peerPersonId ? db.persons.get(c.peerPersonId) : undefined;
   const openWho = () => go(person && isDirect ? { view: 'profile', person: person.id } : { view: 'profile', conv: c.id });
   return (
-    <header class="conv-head" data-track-area="chat header" onContextMenu={onMenu(() => (all ? personMenu(chat!.person) : conversationMenu(c)))}>
+    <header class="conv-head" data-track-area="chat header" onContextMenu={onMenu(() => (all ? personMenuLazy(chat!.person) : conversationMenuLazy(c)))}>
       {onBack && (
         <button class="icon-btn back" data-track="pager: back button" onClick={onBack} aria-label="Back">
           <Icon name="back" />
@@ -539,12 +537,12 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
               {c.shape === 'group' && c.participantIds.length > 1 && <span class="head-count">{c.participantIds.length} people</span>}
             </>
           )}
-          {isDirect && <RequestSentMark convs={chat ? [c, ...chat.directs] : [c]} />}
+          {isDirect && <RequestSentMarkLazy convs={chat ? [c, ...chat.directs] : [c]} />}
         </div>
       </div>
       <div class="conv-head-actions">
         <HeadOrb />
-        <JoinCallButton c={c} />
+        <JoinCallButtonLazy c={c} />
         {/* A DM's profile is its picture and name, and the details panel's Profile. */}
         {!isDirect && (
           <button class="hdr-btn phone-hide" data-track="about" title="About and settings" aria-label="About and settings" onClick={() => openAbout('conversation', c.id)}>
@@ -687,7 +685,7 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
     // A sticker pack link opens its menu, where Install Sticker Pack is (ComposerMedia.tsx).
     else if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && stickerInstaller(a.href, m.seenVia)) {
       e.preventDefault();
-      openMenu({ x: e.clientX, y: e.clientY }, linkMenu(a.href, m));
+      openMenu({ x: e.clientX, y: e.clientY }, linkMenuLazy(a.href, m));
     }
   };
   const multi = !!(prevs && prevs.length > 1);
@@ -1099,6 +1097,99 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
+/**
+ * Per-message O(1) slot manager for `.msg-actions` so only the single hovered or focused message mounts
+ * the action toolbar (saving ~35 DOM nodes + HoverReactions + 6-7 Icons per visible message).
+ */
+type ActionSlots = Map<string, (on: boolean) => void>;
+const MsgActionsSlotContext = createContext<ActionSlots | null>(null);
+
+// redraws: subscribes only to its own local hover/focus toggle; message/prop changes come from memoized MessageItem.
+function MsgActionsSlot({
+  m,
+  mail,
+  saving,
+  deleting,
+  reply,
+  onReply,
+  onQuote,
+  referenced,
+  onUnshade,
+}: {
+  m: P.MessageView;
+  mail: P.MessageView['mail'];
+  saving?: boolean;
+  deleting?: boolean;
+  reply: () => void;
+  onReply: (m: P.MessageView) => void;
+  onQuote: (id: string) => void;
+  referenced?: boolean;
+  onUnshade?: (id: string) => void;
+}) {
+  const slots = useContext(MsgActionsSlotContext);
+  const [shown, setShown] = useState(!slots);
+  const barRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!slots) return;
+    slots.set(m.id, setShown);
+    return () => {
+      if (slots.get(m.id) === setShown) slots.delete(m.id);
+    };
+  }, [slots, m.id]);
+  useLayoutEffect(() => {
+    if (shown && barRef.current) syncActionBar(barRef.current);
+  }, [shown]);
+  if (!shown) return null;
+  return (
+    <div ref={barRef} class="msg-actions" role="toolbar" aria-label="Message actions" data-track-area="message">
+      {!mail && <HoverReactions m={m} />}
+      {canEdit(m) && (
+        <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
+          <Icon name="pencil" size={14} />
+        </button>
+      )}
+      {canDelete(m) && (
+        <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" aria-label="Delete" disabled={deleting} onClick={(e) => deleteMessage(m, e.shiftKey)}>
+          <Icon name="trash" size={14} />
+        </button>
+      )}
+      <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" aria-label="Reply" onClick={() => onReply(m)}>
+        <Icon name="reply" size={15} />
+      </button>
+      {!m.deleted && m.kind !== 'encrypted' && (
+        <button class="icon-btn small" data-track="forward" data-key="F" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
+          <Icon name="forward" size={15} />
+        </button>
+      )}
+      <button
+        class="icon-btn small"
+        data-track="more"
+        data-key="`"
+        title="More"
+        aria-label="More"
+        onClick={(e) => {
+          const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+          openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenuLazy(m, reply, onQuote), e.currentTarget);
+        }}
+      >
+        <Icon name="more" size={15} />
+      </button>
+      <TriageNote m={m} />
+      {referenced && onUnshade && (
+        <button
+          class="icon-btn small"
+          data-track="unshade message"
+          title="Unshade"
+          aria-label="Unshade"
+          onClick={() => onUnshade(m.id)}
+        >
+          <Icon name="x" size={14} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
@@ -1123,7 +1214,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const mail = m.mail;
   const reply = () => onReply(m);
   // Right-click or hold: the innermost thing that has a menu of its own (a file, a link, a person), else the message.
-  const menuAt = (target: EventTarget | null): MenuSpec | null => {
+  const menuAt = (target: EventTarget | null): MenuResult => {
     const el = target as HTMLElement | null;
     const att = el?.closest<HTMLElement>('[data-att]');
     if (att) {
@@ -1131,19 +1222,18 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       const owner = (att.dataset.msg && run?.find((x) => x.id === att.dataset.msg)) || m;
       const a = owner.attachments[Number(att.dataset.att)];
       const pics = (run ?? [m]).flatMap(picturesOf).map(({ a: x }) => ({ url: x.url, name: x.name, width: x.width, height: x.height }));
-      if (a) return attachmentMenu(a, owner, pics, owner === m ? reply : () => onReply(owner), onQuote);
+      if (a) return attachmentMenuLazy(a, owner, pics, owner === m ? reply : () => onReply(owner), onQuote);
     }
     const img = el?.closest<HTMLImageElement>('img.embed-image');
-    if (img) return imageMenu(img.src, null, m, reply, onQuote);
+    if (img) return imageMenuLazy(img.src, null, m, reply, onQuote);
     const user = el?.closest<HTMLElement>('[data-user], [data-identity]');
     if (user) {
       const id = user.dataset.identity ?? db.identityByNative.get(`${m.network}:${user.dataset.user}`);
-      const spec = identityMenu(id);
-      if (spec) return spec;
+      if (id && db.identities.get(id)) return identityMenuLazy(id);
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
-    if (link && /^https?:/i.test(link.href)) return linkMenu(link.href, m, reply, onQuote);
-    return mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote);
+    if (link && /^https?:/i.test(link.href)) return linkMenuLazy(link.href, m, reply, onQuote);
+    return mail ? mailMessageMenu(m, reply) : messageMenuLazy(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };
@@ -1271,15 +1361,15 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         {mail ? (
           <MailWords m={m} quoteAbove={quoteAbove} />
         ) : m.forward && !m.deleted ? (
-          <ForwardCard m={m}>
+          <ForwardCardLazy m={m}>
             <RichHead m={m} />
             <Body m={m.forward.text !== undefined ? { ...m, body: m.forward.text } : m} tail={ticks} />
             <Attachments m={m} layout={pictures} />
             <Embeds m={m} />
             <SharedPostsLazy m={m} />
-            <InviteCards m={m} body={m.forward.text ?? m.body} />
+            <InviteCardsLazy m={m} body={m.forward.text ?? m.body} />
             <RichFoot m={m} />
-          </ForwardCard>
+          </ForwardCardLazy>
         ) : (
           <>
             {/* An event host's blast to every guest (docs/events.md): an announcement, marked as one. */}
@@ -1302,7 +1392,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
               <Embeds m={m} collapsible />
             )}
             <SharedPostsLazy m={m} />
-            <InviteCards m={m} body={m.body} />
+            <InviteCardsLazy m={m} body={m.body} />
             <RichFoot m={m} />
           </>
         )}
@@ -1330,52 +1420,17 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
       </div>
       {hover && (
-        <div class="msg-actions" role="toolbar" aria-label="Message actions" data-track-area="message">
-          {!mail && <HoverReactions m={m} />}
-          {canEdit(m) && (
-            <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
-              <Icon name="pencil" size={14} />
-            </button>
-          )}
-          {canDelete(m) && (
-            <button class="icon-btn small" data-track="delete" data-key="D" title="Delete (Shift+click to force)" aria-label="Delete" disabled={deleting} onClick={(e) => deleteMessage(m, e.shiftKey)}>
-              <Icon name="trash" size={14} />
-            </button>
-          )}
-          <button class="icon-btn small" data-track="reply" data-key="R" title="Reply" aria-label="Reply" onClick={() => onReply(m)}>
-            <Icon name="reply" size={15} />
-          </button>
-          {!m.deleted && m.kind !== 'encrypted' && (
-            <button class="icon-btn small" data-track="forward" data-key="F" title="Forward" aria-label="Forward" onClick={() => (mail ? openCompose({ kind: 'forward', messageId: m.id, threadId: mail.threadId, accountId: mail.accountId }) : (forwarding.value = m))}>
-              <Icon name="forward" size={15} />
-            </button>
-          )}
-          <button
-            class="icon-btn small"
-            data-track="more"
-            data-key="`"
-            title="More"
-            aria-label="More"
-            onClick={(e) => {
-              const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              openMenu({ x: r.left, y: r.bottom + 4 }, mail ? mailMessageMenu(m, reply) : messageMenu(m, reply, onQuote), e.currentTarget);
-            }}
-          >
-            <Icon name="more" size={15} />
-          </button>
-          <TriageNote m={m} />
-          {referenced && onUnshade && (
-            <button
-              class="icon-btn small"
-              data-track="unshade message"
-              title="Unshade"
-              aria-label="Unshade"
-              onClick={() => onUnshade(m.id)}
-            >
-              <Icon name="x" size={14} />
-            </button>
-          )}
-        </div>
+        <MsgActionsSlot
+          m={m}
+          mail={mail}
+          saving={saving}
+          deleting={deleting}
+          reply={reply}
+          onReply={onReply}
+          onQuote={onQuote}
+          referenced={referenced}
+          onUnshade={onUnshade}
+        />
       )}
     </div>
   );
@@ -1385,6 +1440,8 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
 
 /** Messages drawn at the newest end of a timeline. The rest stay in memory and are drawn as the view nears them. */
 const WINDOW = 150;
+/** Extra arrivals buffered before trimming the top edge in a batch, avoiding per-arrival top-edge layout churn. */
+const WINDOW_TRIM_SLACK = 32;
 /** How many more are drawn each time the view nears an end of what is drawn. */
 const STEP = 100;
 
@@ -1420,16 +1477,21 @@ function bringToCenter(scroller: HTMLElement | null, el: HTMLElement, then: () =
   if (Math.abs(off) > box.height * 1.5) scroller.scrollTop += off - Math.sign(off) * box.height * 0.75;
   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
   let done = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const finish = () => {
     if (done) return;
     done = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
     scroller.removeEventListener('scrollend', onEnd);
     then();
   };
   // The jump most of the way ends a scroll of its own before the glide: only the one that ends there counts.
   const onEnd = () => there() && finish();
   scroller.addEventListener('scrollend', onEnd);
-  setTimeout(finish, 1200);
+  timer = setTimeout(finish, 1200);
 }
 
 /** What is drawn: from `from` (a message id; '^' the oldest held; null the newest WINDOW) to `to` (an id; null the newest). */
@@ -1492,6 +1554,82 @@ function findAnchorMsg(scroller: HTMLElement, avoidId: string | null): { id: str
     fallback ??= { id: el.id, bottom: r.bottom, boxTop: box.top, boxBottom: box.bottom };
   }
   return fallback;
+}
+
+const forwardChunk = lazyChunk(() => import('./Forward.tsx'));
+function ForwardCardLazy({ m, children }: { m: P.MessageView; children: ComponentChildren }) {
+  const Card = forwardChunk.use(true).mod?.ForwardCard;
+  return Card ? <Card m={m}>{children}</Card> : <>{children}</>;
+}
+
+const requestsChunk = lazyChunk(() => import('./Requests.tsx'));
+export function LinkBannerLazy({ c }: { c: P.ConversationView }) {
+  const C = requestsChunk.use(!!c.pending).mod?.LinkBanner;
+  return C ? <C c={c} /> : null;
+}
+function RequestBarLazy({ r }: { r: P.RequestView }) {
+  const C = requestsChunk.use(true).mod?.RequestBar;
+  return C ? <C r={r} /> : null;
+}
+function RequestSentMarkLazy({ convs }: { convs: P.ConversationView[] }) {
+  const need = convs.some((c) => !!c.pending && !c.pending.incoming);
+  const C = requestsChunk.use(need).mod?.RequestSentMark;
+  return C ? <C convs={convs} /> : null;
+}
+function RequestSentNoteLazy({ c }: { c: P.ConversationView | undefined }) {
+  const need = !!c?.pending && !c.pending.incoming;
+  const C = requestsChunk.use(need).mod?.RequestSentNote;
+  return C ? <C c={c} /> : null;
+}
+
+const callUiChunk = lazyChunk(() => import('./Call.tsx'));
+function canVoiceCall(c: P.ConversationView): string | null {
+  if (c.variant !== 'voice' && c.variant !== 'stage') return null;
+  const accounts = c.vantages
+    .map((v) => db.accounts.get(v.accountId))
+    .filter((a): a is P.AccountView => !!a && a.capabilities.includes('calls') && (c.variant !== 'stage' || a.capabilities.includes('stage')) && a.status === 'online');
+  return (accounts.find((a) => a.id === pref('sendAs')[c.id]) ?? accounts[0])?.id ?? null;
+}
+function mayShowCallButton(c: P.ConversationView): boolean {
+  if (c.variant === 'voice' || c.variant === 'stage') return true;
+  if (c.shape !== 'direct' && c.shape !== 'group') return false;
+  return c.vantages.some((v) => {
+    const a = db.accounts.get(v.accountId);
+    return !!a && a.capabilities.includes('calls') && a.capabilities.includes('ringCalls');
+  });
+}
+function JoinCallButtonLazy({ c }: { c: P.ConversationView }) {
+  accountsRev.value;
+  const need = mayShowCallButton(c);
+  const C = callUiChunk.use(need).mod?.JoinCallButton;
+  return C ? <C c={c} /> : null;
+}
+
+const inviteCardChunk = lazyChunk(() => import('./InviteCard.tsx'));
+function InviteCardsLazy({ m, body }: { m: P.MessageView; body: string }) {
+  const maybe = !!(body && (body.includes('://') || body.includes('discord.gg') || body.includes('t.me/') || body.includes('matrix.to')));
+  const C = inviteCardChunk.use(maybe).mod?.InviteCards;
+  return maybe && C ? <C m={m} body={body} /> : null;
+}
+
+const ringingChunk = lazyChunk(() => import('./Ringing.tsx'));
+function VoicePeopleLazy(props: { conversationId: string; size?: number; names?: boolean; class?: string }) {
+  const C = ringingChunk.use(true).mod?.VoicePeople;
+  return C ? <C {...props} /> : null;
+}
+
+const callSlotChunk = lazyChunk(() => import('./CallSlot.tsx'));
+// redraws: activeCall signal drives call state; fillsPage only runs during an active call.
+function CallSlotHost({ c, children }: { c: P.ConversationView; children: ComponentChildren }) {
+  const hasCall = !!activeCall.value;
+  const mod = callSlotChunk.use(hasCall).mod;
+  const fills = hasCall && !!mod?.fillsPage(c);
+  return (
+    <>
+      {hasCall && mod && <mod.CallSlot c={c} />}
+      {!fills && children}
+    </>
+  );
 }
 
 const TIMELINE_VIRTUAL_THRESHOLD = 400;
@@ -1810,12 +1948,29 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     redraw((n) => n + 1);
   };
   const around = (i: number): [string, string | null] => [all[Math.max(0, i - STEP / 2)].id, i + STEP / 2 >= all.length - 1 ? null : all[i + STEP / 2].id];
+  const winStartId = useRef<{ key: string; id: string | null }>({ key: tkey, id: null });
+  if (winStartId.current.key !== tkey) winStartId.current = { key: tkey, id: null };
   const bounds = () => {
     const d = drawn.current;
     const toAt = d.to ? at.get(d.to) : undefined;
     const end = toAt === undefined ? all.length : toAt + 1;
     const fromAt = d.from === '^' ? 0 : d.from ? at.get(d.from) : undefined;
-    return { start: fromAt === undefined || fromAt >= end ? Math.max(0, end - WINDOW) : fromAt, end };
+    if (fromAt !== undefined && fromAt < end) {
+      winStartId.current.id = null;
+      return { start: fromAt, end };
+    }
+    // Hysteresis at the newest window: hold the top message steady across live arrivals until slack is exceeded.
+    if (d.from === null && d.to === null && all.length > WINDOW) {
+      const heldId = winStartId.current.id;
+      const heldIdx = heldId ? at.get(heldId) : undefined;
+      if (heldIdx !== undefined && heldIdx < end && end - heldIdx <= WINDOW + WINDOW_TRIM_SLACK) {
+        return { start: heldIdx, end };
+      }
+      const nextStart = Math.max(0, end - WINDOW);
+      winStartId.current.id = all[nextStart]?.id ?? null;
+      return { start: nextStart, end };
+    }
+    return { start: Math.max(0, end - WINDOW), end };
   };
   // A message linked to (?m=) that is held but not drawn: draw what is around it.
   if (focus && scrolledTo.current !== focus) {
@@ -2132,6 +2287,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         const node = document.getElementById(`m-${all[i].id}`);
         const r = node?.getBoundingClientRect();
         if (r && r.bottom > top) {
+          if (streamSpots.has(tkey)) streamSpots.delete(tkey);
+          else if (streamSpots.size >= 100) streamSpots.delete(streamSpots.keys().next().value!);
           streamSpots.set(tkey, { id: all[i].id, y: r.top - top, at: Date.now(), thread: convId });
           break;
         }
@@ -2201,9 +2358,39 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     activeMsg.current = last;
   };
   useLayoutEffect(syncRoving);
+  const actionSlots = useRef<ActionSlots>(new Map());
+  const hoveredActionId = useRef<string | null>(null);
+  const focusedActionId = useRef<string | null>(null);
+  const syncActionSlots = (nextHover: string | null, nextFocus: string | null) => {
+    const prevHover = hoveredActionId.current;
+    const prevFocus = focusedActionId.current;
+    if (prevHover === nextHover && prevFocus === nextFocus) return;
+    hoveredActionId.current = nextHover;
+    focusedActionId.current = nextFocus;
+    const slots = actionSlots.current;
+    if (prevHover && prevHover !== nextHover && prevHover !== nextFocus) slots.get(prevHover)?.(false);
+    if (prevFocus && prevFocus !== nextHover && prevFocus !== nextFocus && prevFocus !== prevHover) slots.get(prevFocus)?.(false);
+    if (nextHover && nextHover !== prevHover && nextHover !== prevFocus) slots.get(nextHover)?.(true);
+    if (nextFocus && nextFocus !== prevHover && nextFocus !== prevFocus && nextFocus !== nextHover) slots.get(nextFocus)?.(true);
+  };
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    const onOver = (e: Event) => {
+      if (touchOnly.value) return;
+      // Use Element (not HTMLElement) so hovering an <svg>/<path> icon inside .msg-actions stays inside the message.
+      const target = e.target instanceof Element ? e.target : null;
+      const msg = target?.closest<HTMLElement>('.msg[id^="m-"]');
+      const nextId = msg ? msg.id.slice(2) : null;
+      if (nextId !== hoveredActionId.current) {
+        if (!nextId && el.querySelector('.quick-reacts.dragging')) return;
+        syncActionSlots(nextId, focusedActionId.current);
+      }
+    };
+    const onLeave = () => {
+      if (el.querySelector('.quick-reacts.dragging')) return;
+      syncActionSlots(null, focusedActionId.current);
+    };
     const onFocusIn = (e: FocusEvent) => {
       if (touchOnly.value) return;
       const target = e.target instanceof HTMLElement ? e.target : null;
@@ -2216,6 +2403,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       msg.tabIndex = 0;
       msg.dataset.msgFocus = '';
       activeMsg.current = msg;
+      syncActionSlots(hoveredActionId.current, msg.id.slice(2));
       const bar = actionBarOf(msg);
       if (bar) syncActionBar(bar, bar.contains(target) ? target : null);
     };
@@ -2226,6 +2414,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       const next = e.relatedTarget instanceof Node ? e.relatedTarget : null;
       if (next && msg.contains(next)) return;
       delete msg.dataset.msgFocus;
+      if (focusedActionId.current === msg.id.slice(2)) syncActionSlots(hoveredActionId.current, null);
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (touchOnly.value || e.isComposing || e.altKey || e.ctrlKey || e.metaKey) return;
@@ -2253,13 +2442,27 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         }
       }
     };
+    el.addEventListener('pointerover', onOver);
+    el.addEventListener('pointermove', onOver);
+    el.addEventListener('mouseover', onOver);
+    el.addEventListener('mousemove', onOver);
+    el.addEventListener('pointerleave', onLeave);
+    el.addEventListener('mouseleave', onLeave);
     el.addEventListener('focusin', onFocusIn);
     el.addEventListener('focusout', onFocusOut);
     el.addEventListener('keydown', onKeyDown);
     return () => {
+      el.removeEventListener('pointerover', onOver);
+      el.removeEventListener('pointermove', onOver);
+      el.removeEventListener('mouseover', onOver);
+      el.removeEventListener('mousemove', onOver);
+      el.removeEventListener('pointerleave', onLeave);
+      el.removeEventListener('mouseleave', onLeave);
       el.removeEventListener('focusin', onFocusIn);
       el.removeEventListener('focusout', onFocusOut);
       el.removeEventListener('keydown', onKeyDown);
+      hoveredActionId.current = null;
+      focusedActionId.current = null;
     };
   }, []);
   const onWindowChange = useRef(() => {});
@@ -2281,16 +2484,33 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     heightSeen.current = 0;
     clientHeightSeen.current = 0;
     topSeen.current = el.scrollTop;
-    const stick = () => {
+    const stick = (entries: ResizeObserverEntry[]) => {
       const prevH = heightSeen.current;
       const prevC = clientHeightSeen.current;
-      const liveH = el.scrollHeight;
-      const liveC = el.clientHeight;
+      let liveH = prevH;
+      let liveC = prevC;
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const sz = Math.round(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+        if (entry.target === box && sz > 0) liveH = sz;
+        else if (entry.target === el && sz > 0) liveC = sz;
+      }
       heightSeen.current = liveH;
       clientHeightSeen.current = liveC;
       if (prevC > 0 && liveC !== prevC) liveAnchor.current = null;
+      // Fast-path when already pinned at bottom (`scrollTop === 0`): skip forced `el.scrollHeight` read.
+      if (!following.current) return;
+      const curTop = el.scrollTop;
+      if (curTop === 0) {
+        topSeen.current = 0;
+        return;
+      }
       // A run of pictures changing its way holds itself under the finger (PictureSwitch.tsx keepStill).
-      if (following.current && el.scrollTop !== 0 && prevH > 0 && isAnchored(topSeen.current, el.scrollTop, prevH, liveH, prevC, liveC) && !heldByPictures(el)) {
+      const sh = el.scrollHeight;
+      const ch = el.clientHeight;
+      heightSeen.current = sh;
+      clientHeightSeen.current = ch;
+      if (prevH > 0 && isAnchored(topSeen.current, curTop, prevH, sh, prevC, ch) && !heldByPictures(el)) {
         el.scrollTop = 0;
         topSeen.current = 0;
       }
@@ -2579,7 +2799,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       flushQuiet();
       const span = setDaySpan(m.ts);
       pushItem(
-        <div key={`day-${span.key}`} class="day-sep">
+        <div key={`day-${span.key}`} class="day-sep" data-row-key={`day-${span.key}`}>
           <span title={fullTime(m.ts)}>{dayLabel(m.ts, undefined, dayStyle)}</span>
         </div>,
         `day-${span.key}`,
@@ -2588,7 +2808,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     }
     if (i === unreadFrom) {
       flushQuiet();
-      pushItem(<div key="new-sep" class="new-sep"><span>New</span></div>, 'new-sep', 28);
+      pushItem(<div key="new-sep" class="new-sep" data-row-key="new-sep"><span>New</span></div>, 'new-sep', 28);
     }
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.
     if (stream && headBefore(prev, m, newDay)) {
@@ -2685,7 +2905,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
             showOlderLoading && <Loading inline label="Loading older messages" />
           )}
           {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
-          <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
+          <MsgActionsSlotContext.Provider value={actionSlots.current}>
+            <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
+          </MsgActionsSlotContext.Provider>
           {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
           {/* Not yet sent: after the newest, so only while the newest is drawn. */}
           {end === all.length &&
@@ -2982,6 +3204,35 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   draftKeyNow.current = draftKey;
   const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '');
   const ta = useRef<HTMLTextAreaElement>(null);
+  const growState = useRef(createGrowState());
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraft = useRef<{ key: string; value: string } | null>(null);
+  const flushDraft = useCallback(() => {
+    if (draftTimer.current !== null) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    const p = pendingDraft.current;
+    if (!p) return;
+    pendingDraft.current = null;
+    try {
+      if (p.value) localStorage.setItem(p.key, p.value);
+      else localStorage.removeItem(p.key);
+    } catch {}
+  }, []);
+  const scheduleDraft = (key: string, v: string, immediate = false) => {
+    pendingDraft.current = { key, value: v };
+    if (immediate || typeof window === 'undefined') return flushDraft();
+    if (draftTimer.current === null) draftTimer.current = setTimeout(flushDraft, 250);
+  };
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.addEventListener('pagehide', flushDraft);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      flushDraft();
+    };
+  }, [flushDraft]);
   // The box is made again at times (a computer's window narrowed to a phone's, the poll maker closed). The @ and :
   // lists listen on it, and are drawn again only when their props change: they are given the box, so a new one draws
   // them again and they move their listeners to it.
@@ -2991,21 +3242,26 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     if (el) setTaEl(el);
   }, []);
   const textNow = useRef(text);
-  textNow.current = text;
+  const setTextBoth = (v: string) => {
+    textNow.current = v;
+    if (ta.current && ta.current.value !== v) ta.current.value = v;
+    setText(v);
+  };
   const edit = editing.value?.conversationId === targets.convId ? editing.value : null;
   // A half-written message waits for you in its own conversation. An edit of another one ends; an edit of this one
   // stays: Edit on a page that is not the message's own (a person's page, a folder) opens the message's chat, and its
   // box, new or moved there, takes the edit.
   useEffect(() => {
+    flushDraft();
     const draft = localStorage.getItem(draftKey) ?? '';
-    setText(draft);
+    setTextBoth(draft);
     if (editing.value?.conversationId !== targets.convId) editing.value = null;
     // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
     const el = ta.current;
     const busy = document.activeElement instanceof HTMLInputElement || (document.activeElement instanceof HTMLTextAreaElement && document.activeElement !== el);
     // Gone to by `n` or the next-unread bar: the caret stays out of the box, so `n` goes on (ui/NextUnreadLazy.tsx).
     const quiet = takeQuietOpen(targets.convId);
-    if (el && !busy && !quiet && !(typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches)) {
+    if (el && !busy && !quiet && !touchKeyboard()) {
       el.focus({ preventScroll: true });
       el.setSelectionRange(draft.length, draft.length);
     }
@@ -3016,9 +3272,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const editShown = useRef<string | null>(null);
   useEffect(() => {
     if (edit) {
+      flushDraft();
       // An edit the hub refused comes back with what you wrote.
       const initial = editDrafts.get(edit.id) ?? edit.body;
-      setText(initial);
+      setTextBoth(initial);
       editShown.current = edit.id;
       setReview(false);
       setCamera(false);
@@ -3036,14 +3293,26 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       }
     } else if (editShown.current) {
       editShown.current = null;
-      setText(localStorage.getItem(draftKey) ?? '');
+      setTextBoth(localStorage.getItem(draftKey) ?? '');
     }
   }, [edit]);
-  const type = (v: string) => {
-    setText(v);
+  const needsRenderForText = (prev: string, next: string) =>
+    !!edit ||
+    !!prev.trim() !== !!next.trim() ||
+    prev.startsWith('/') ||
+    next.startsWith('/') ||
+    prev.includes('@') ||
+    next.includes('@') ||
+    prev.includes('<') ||
+    next.includes('<');
+  const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean }) => {
+    const prev = textNow.current;
+    textNow.current = v;
+    if (!opts?.fromInput) setTextBoth(v);
+    else if (needsRenderForText(prev, v)) setText(v);
+    else syncGrow(ta.current, v, growState.current, true);
     if (edit) return;
-    if (v) localStorage.setItem(draftKey, v);
-    else localStorage.removeItem(draftKey);
+    scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
   // A mail sent from this box and undone comes back to it (mail/chats.ts refill), unless you have started another.
   const back = refill.value;
@@ -3063,6 +3332,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       return;
     }
     if (shared.text) {
+      flushDraft();
       const saved = localStorage.getItem(draftKey);
       type(saved ? `${saved}\n${shared.text}` : shared.text);
     }
@@ -3073,7 +3343,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     const drafted = textNow.current;
     if (m) editDrafts.delete(m.id);
     editing.value = null;
-    setText(localStorage.getItem(draftKey) ?? '');
+    flushDraft();
+    setTextBoth(localStorage.getItem(draftKey) ?? '');
     if (!saving && m && drafted !== m.body) {
       toast(
         {
@@ -3098,14 +3369,15 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       );
     }
   };
-  useGrow(ta, text);
+  const curText = textNow.current;
+  useGrow(ta, curText, growState);
   useEffect(() => {
     if (reply) ta.current?.focus();
   }, [reply]);
   const submit = () => {
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
-    const body = text.trim();
+    const body = textNow.current.trim();
     const hasContent = edit ? !!body : !!body || files.length > 0 || att.preparing;
     if (!hasContent || disabledReason || (att.blocker && !edit)) return;
     if (edit) {
@@ -3137,7 +3409,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
               try {
                 if ((localStorage.getItem(sentDraftKey) ?? '').trim() === body) localStorage.removeItem(sentDraftKey);
               } catch {}
-              if (mounted.current && draftKeyNow.current === sentDraftKey && textNow.current.trim() === body) setText('');
+              if (mounted.current && draftKeyNow.current === sentDraftKey && textNow.current.trim() === body) setTextBoth('');
               return;
             }
             composerDone();
@@ -3201,7 +3473,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
     }
   };
-  const canSend = !((edit ? !text.trim() : !text.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit) || posting);
+  const canSend = !((edit ? !curText.trim() : !curText.trim() && !files.length && !att.preparing) || !!disabledReason || (!!att.blocker && !edit) || posting);
   const sendTitle = posting ? 'Sending…' : !edit && att.blocker ? att.blocker : !edit && att.preparing ? 'Send when ready — sends automatically once files finish fitting' : undefined;
   // Reply without a ping, send silently, send later (SendExtras.tsx, docs/sending.md).
   const extras = useSendExtras({
@@ -3210,7 +3482,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     reply,
     canSend,
     blocked: !!edit || !!disabledReason || posting,
-    draft: async () => ({ body: text.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
+    draft: async () => ({ body: textNow.current.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {
       composerDone();
       type('');
@@ -3219,12 +3491,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     },
   });
   const onText = (v: string) => {
-    type(v);
+    type(v, { fromInput: true });
     // Editing a sent message is not typing a new one.
     if (!edit) composerTyped({ conversationId: targets.convId, accountId: sender?.id }, v);
   };
   // Mentions in the box are chips; the box holds their names, the body their tokens (ChipBox.tsx, docs/mentions.md).
-  const chips = useChipBox(ta, text, onText, conv?.network);
+  const chips = useChipBox(ta, curText, onText, conv?.network);
   const limit = attLimit && attLimit.bytes > 0 ? `up to ${formatLimitMb(attLimit.bytes)} each${attLimit.source ? ` (${attLimit.source})` : ''}` : '';
   const attaching = canAttach && !edit && !disabledReason;
   const paneDrop = useContext(PaneDropContext);
@@ -3353,6 +3625,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       onBlur={(e) => {
         // Where the caret was: the panel's emoji go there while the box is not focused.
         caret.current = (e.currentTarget as HTMLTextAreaElement).selectionEnd;
+        flushDraft();
         composerDone();
       }}
       onPaste={(e) => {
@@ -3379,7 +3652,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           countKey(`composer: cancel ${edit ? 'edit' : 'reply'} (Esc)`);
           if (edit) cancelEdit();
           else clearReply();
-        } else if (e.key === 'Escape' && !layerCount() && !extras.shelfOpen && !chips.shown && !files.length) {
+        } else if (e.key === 'Escape' && !layerCount() && !extras.shelfOpen && !textNow.current && !files.length) {
           e.preventDefault();
           countKey('composer: leave box (Esc)');
           (e.currentTarget as HTMLTextAreaElement).blur();
@@ -3397,7 +3670,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           !layerCount()
         ) {
           const el = e.currentTarget as HTMLTextAreaElement;
-          if (!text && el.value === '' && el.selectionStart === 0 && el.selectionEnd === 0 && !el.closest('.composer')?.querySelector('.ec-pop, [role="listbox"]')) {
+          if (!textNow.current && el.value === '' && el.selectionStart === 0 && el.selectionEnd === 0 && !el.closest('.composer')?.querySelector('.ec-pop, [role="listbox"]')) {
             const tl = timeline ?? timelineKey('c', targets.convId);
             const msgs = timelines.get(tl)?.messages ?? timelines.get(timelineKey('c', targets.convId))?.messages ?? [];
             const allowed = new Set([targets.convId, ...(also ?? [])]);
@@ -3429,7 +3702,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       title="Full editor: formatting, Cc and Bcc, files. What you wrote here goes with you."
       aria-label="Open the full editor"
       onClick={() => {
-        const body = text.trim();
+        const body = textNow.current.trim();
         setOpening(true);
         void full(body)
           .then((moved) => moved && textNow.current.trim() === body && type(''))
@@ -3455,7 +3728,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       <Icon name={onEmojiTab ? 'keyboard' : 'smile'} size={onPhone ? 20 : 18} />
     </button>
   );
-  const recording = attaching && offer.record && !text.trim() && !files.length && !extras.shelfOpen && !posting;
+  const recording = attaching && offer.record && !curText.trim() && !files.length && !extras.shelfOpen && !posting;
   // The chat's disappearing timer is on: a stopwatch on whatever sits in send's place (Disappearing.tsx).
   // Send never takes the focus from the box: on a phone that would drop the keyboard after every message.
   const keepFocus = (e: MouseEvent) => e.preventDefault();
@@ -3501,7 +3774,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         {...sendHold}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!matchMedia('(pointer: coarse)').matches) toggle();
+          if (!touchKeyboard()) toggle();
         }}
         aria-label={primaryLabel}
         aria-haspopup="menu"
@@ -3563,8 +3836,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       )}
       {viewOnceChip}
       <EmojiComplete ta={ta} el={taEl} convId={targets.convId} network={conv?.network} />
-      {!edit && <SlashCommandsLazy ta={ta} convId={targets.convId} accountId={sender?.id} text={text} />}
-      <MentionComplete ta={ta} el={taEl} text={text} convId={targets.convId} network={conv?.network} accountId={sender?.id} />
+      {!edit && <SlashCommandsLazy ta={ta} convId={targets.convId} accountId={sender?.id} text={curText} />}
+      <MentionComplete ta={ta} el={taEl} text={curText} convId={targets.convId} network={conv?.network} accountId={sender?.id} />
       {attaching && (
         <>
           <input
@@ -3772,7 +4045,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   );
 }
 
-const touchKeyboard = () => matchMedia('(pointer: coarse)').matches;
+let coarseMq: MediaQueryList | null | undefined;
+const touchKeyboard = () => {
+  if (coarseMq === undefined) coarseMq = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
+  return !!coarseMq?.matches;
+};
 
 /** Why the composer cannot send here, or null. */
 export function composerBlocker(c: P.ConversationView, accountId?: string): string | null {
@@ -4006,7 +4283,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   const body = chat && (
     <>
       <ViewSwitch c={c} shows={shows} />
-      {!held && c.pending && <LinkBanner c={c} />}
+      {!held && c.pending && <LinkBannerLazy c={c} />}
       {/* A forum's or media channel's messages are its posts (ui/Threads.tsx, docs/threads.md), as are a channel's
           threads when its switch says so. */}
       {shows === 'cards' ? (
@@ -4014,8 +4291,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
       ) : (
         <>
           {/* Only where no account of yours can join its voice: where one can, the header has Join, and the dock the call. */}
-          {voice && !room && !canCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
-          {voice && <VoicePeople conversationId={c.id} size={22} names class="voice-here" />}
+          {voice && !room && !canVoiceCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
+          {voice && <VoicePeopleLazy conversationId={c.id} size={22} names class="voice-here" />}
           <ActivityStrip conversationId={c.id} />
           {/* Opened from a row in someone's chat (ui/TheirGroups.tsx): back to them. */}
           <BackBar place={c.id} />
@@ -4023,7 +4300,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
         </>
       )}
-      {!held && !frozenPlace && shows !== 'cards' && <RequestSentNote c={c} />}
+      {!held && !frozenPlace && shows !== 'cards' && <RequestSentNoteLazy c={c} />}
       <TypingBar
         convIds={[c.id]}
         tkey={timelineKey('c', c.id)}
@@ -4042,7 +4319,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         }
       />
       {held ? (
-        <RequestBar r={held} />
+        <RequestBarLazy r={held} />
       ) : frozenPlace ? (
         fp && <fp.FrozenBar {...frozenPlace} />
       ) : shows === 'cards' ? null : (
@@ -4074,8 +4351,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   return (
     <DropPane>
       <ConvHeader c={c} onBack={onBack} />
-      <CallSlot c={c} />
-      {!fillsPage(c) && body}
+      <CallSlotHost c={c}>{body}</CallSlotHost>
     </DropPane>
   );
 }
@@ -4141,7 +4417,7 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
     const idents = person.isSelf ? [] : person.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i && !isSelfIdentity(i.id));
     const startable = startableIdentities(idents, db.accounts.values(), (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
     const startChat = () => {
-      if (startable.length === 1) messageSomeone(startable[0].id);
+      if (startable.length === 1) void import('./Palette.tsx').then((m) => m.messageSomeone(startable[0].id));
       else if (startable.length > 1) openPalette({ kind: 'reach', key: person.id });
     };
     return (
@@ -4214,7 +4490,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const fp = useFrozenParts(!!frozenPlace);
   const body = (
     <>
-      {!held && shown.filter((d) => d.pending).map((d) => <LinkBanner key={d.id} c={d} />)}
+      {!held && shown.filter((d) => d.pending).map((d) => <LinkBannerLazy key={d.id} c={d} />)}
       <NotStartedNote c={focus} />
       <Timeline
         key={view}
@@ -4226,7 +4502,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
         chat={{ badge: view === 'all' && badgeShows(directs), onFocus, onMissing }}
       />
       {/* Above the route line so switching to a pending route never moves the switcher. */}
-      {!held && !frozenPlace && <RequestSentNote c={focus} />}
+      {!held && !frozenPlace && <RequestSentNoteLazy c={focus} />}
       {/* The route line shares the typing line's row, over the box (docs/chats.md "The message box"). */}
       <TypingBar
         convIds={shown.map((d) => d.id)}
@@ -4247,7 +4523,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
         }
       />
       {held ? (
-        <RequestBar r={held} />
+        <RequestBarLazy r={held} />
       ) : frozenPlace ? (
         fp && <fp.FrozenBar {...frozenPlace} />
       ) : (
@@ -4270,8 +4546,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   return (
     <DropPane>
       <ConvHeader c={focus} onBack={onBack} chat={{ person, directs, all: view === 'all', onView }} />
-      <CallSlot c={focus} />
-      {!fillsPage(focus) && body}
+      <CallSlotHost c={focus}>{body}</CallSlotHost>
     </DropPane>
   );
 }

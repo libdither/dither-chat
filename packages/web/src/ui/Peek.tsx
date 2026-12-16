@@ -2,6 +2,7 @@
  * A photo or video attached in the composer, in a box over the chat (docs/uploads.md "Look before it goes"): a chunk
  * of its own, with its stylesheet, loaded the first time a tile is clicked (ComposerFiles.tsx).
  */
+import './ChatTimeline.css';
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../format.ts';

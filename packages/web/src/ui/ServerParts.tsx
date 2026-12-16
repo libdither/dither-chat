@@ -4,6 +4,7 @@
  * limit, and leaving it. Each write only where the network says your account may, with the reason where it may not,
  * and the network's own sentence when it refuses.
  */
+import './Profile.css';
 import type * as P from '@dither-chat/protocol';
 import { inviteAgeLabel, inviteUsesLabel } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';

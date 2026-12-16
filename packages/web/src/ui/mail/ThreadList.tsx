@@ -5,7 +5,8 @@
  * the sync is going.
  */
 import { parseMailList } from '@dither-chat/protocol';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useVirtualList } from '../virtual.ts';
 import { loadList } from '../../mail/api.ts';
 import { inboxSnap } from '../../inbox.ts';
 import { hasMore, listThreads, listTitle, rankable, rankedThreads, sortSections, syncLine, updatesFold, type UpdatesFold } from '../../mail/model.ts';
@@ -120,9 +121,32 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
         The rest, newest first
       </div>
     ));
+  const listRef = useRef<HTMLDivElement>(null);
+  const scrollerRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    scrollerRef.current = (listRef.current?.closest('.side-scroll') as HTMLElement | null) ?? listRef.current;
+  }, []);
+  const rowKeys = useMemo(() => rows.map((r, i) => (r && typeof r === 'object' && 'key' in r && r.key != null ? String(r.key) : String(i))), [rows]);
+  const virt = useVirtualList({
+    scrollerRef,
+    keys: rowKeys,
+    estimateHeight: 68,
+    threshold: 60,
+    overscanPx: 600,
+    overscanItems: 8,
+    hysteresisPx: 200,
+  });
   return (
-    <div class="mail-list" aria-label={listTitle(s, list)}>
-      {rows}
+    <div ref={listRef} class="mail-list" aria-label={listTitle(s, list)}>
+      {virt.active ? (
+        <>
+          <div key="__vtop" ref={virt.topSpacerRef} aria-hidden="true" style={{ height: `${virt.range.topSpacer}px`, flexShrink: 0 }} />
+          {rows.slice(virt.range.start, virt.range.end)}
+          <div key="__vbot" ref={virt.botSpacerRef} aria-hidden="true" style={{ height: `${virt.range.bottomSpacer}px`, flexShrink: 0 }} />
+        </>
+      ) : (
+        rows
+      )}
       {!threads.length && !fold && (l?.loading || l?.pending || (!l?.loaded && syncing) ? <Loading label="Loading mail…" /> : l?.loaded && <Empty icon="mail" title={list === 'v:inbox:*' ? 'Inbox is empty.' : `Nothing in ${listTitle(s, list)}.`} />)}
       {l?.error && (
         <div class="mail-list-note" role="alert">

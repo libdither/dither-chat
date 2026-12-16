@@ -13,10 +13,9 @@ import { calendarLink, calendarOn } from '../plans.ts';
 import { AccountDots, Avatar, Count, dotsLook, NetBadge } from './bits.tsx';
 import { dragProps, dropClass } from './dnd.tsx';
 import { DitherMark, Icon } from './icons.tsx';
-import { dropPlace, placeLabel } from './Organize.tsx';
-import { openPlaceMenu } from './menus.tsx';
-import { groups, useMenu, type MenuSpec } from './ContextMenu.tsx';
-import { accountsMenu } from './menus.tsx';
+import { dropPlace, placeLabel } from './placeDrop.ts';
+import { accountsMenuLazy as accountsMenu, openPlaceMenuLazy as openPlaceMenu } from './menusLazy.ts';
+import { groups, openMenu, useMenu, type MenuResult, type MenuSpec } from './menuState.tsx';
 import { useEffect, useRef } from 'preact/hooks';
 import { NETWORK_META, POST_NETWORKS } from '@dither-chat/protocol';
 import { tipProps } from './Tooltip.tsx';
@@ -24,7 +23,6 @@ import { placeKeys } from './PlaceKeys.tsx';
 import { arrangeDrop, arrangedFolderItems, arrangedRail, snapshot, sortOf, SORT_LABELS } from '../arrange.ts';
 import { OrganizeView, SortIcon, sortEntries, startOrganize, useFlip } from './Reorganize.tsx';
 import { startInbox } from '../inbox.ts';
-import { openMenu } from './ContextMenu.tsx';
 import { useShown } from './more.tsx';
 import { whenIdle } from '../slices.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
@@ -32,7 +30,7 @@ import { LinkOrb, linkUi, toggleOfflinePop, toggleUpdatePop, updateNotice, Updat
 import { useScrollFade } from './scrollFade.ts';
 
 /** `track`: its key for button counts (clicks.ts), never the title, which may be a name. */
-function RailItem({ active, unread, badge, title, sub, keys, onClick, children, dnd, menu, class: cls, track }: { active: boolean; unread?: boolean; badge?: number; title: string; sub?: string; keys?: string; onClick: (e: { currentTarget: HTMLElement }) => void; children: any; dnd?: Record<string, unknown>; menu?: () => MenuSpec | null; class?: string; track: string }) {
+function RailItem({ active, unread, badge, title, sub, keys, onClick, children, dnd, menu, class: cls, track }: { active: boolean; unread?: boolean; badge?: number; title: string; sub?: string; keys?: string; onClick: (e: { currentTarget: HTMLElement }) => void; children: any; dnd?: Record<string, unknown>; menu?: () => MenuResult; class?: string; track: string }) {
   const ctx = useMenu(menu ?? (() => null));
   const mode = pref('unreadBadges') ?? 'dots';
   return (
@@ -394,6 +392,7 @@ function RailCalendar({ active }: { active: boolean }) {
   );
 }
 
+// redraws: Rail only uses effectiveLevel().level (never its display source string) via sumUnread; RailItem reads identitiesRev for titles/avatars.
 export function Rail() {
   placesRev.value;
   useMailChunk();

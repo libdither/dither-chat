@@ -13,6 +13,7 @@
  * file of its own that the app loads at start. For the same reason it is drawn with `h`, not JSX: the JSX runtime
  * would be split out of the chunk it shares with the loader.
  */
+import './ChatTimeline.css';
 import { h, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type { Chip } from '../composerChips.ts';

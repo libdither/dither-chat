@@ -10,7 +10,7 @@ import { bytes } from '../format.ts';
 import { authorName, netName, plainBody } from '../model.ts';
 import { api, db, isSelfIdentity, openProfile } from '../state.ts';
 import { Icon } from './icons.tsx';
-import { messageSomeone, openPalette } from './Palette.tsx';
+import { openPaletteLazy as openPalette } from './paletteOpen.tsx';
 
 /** The quote a reply carries itself, for a quoted message this hub does not have (one from before a Signal link). */
 export function QuoteFallback({ m }: { m: P.MessageView }) {
@@ -121,7 +121,7 @@ export function ContactCards({ m }: { m: P.MessageView }) {
             ))}
             {known ? (
               <div class="contact-card-actions">
-                <button class="btn ghost small" onClick={() => messageSomeone(known)}>
+                <button class="btn ghost small" onClick={() => void import('./Palette.tsx').then((m) => m.messageSomeone(known))}>
                   <Icon name="send" size={13} /> Message
                 </button>
                 <button class="btn ghost small" onClick={() => openProfile(known)}>

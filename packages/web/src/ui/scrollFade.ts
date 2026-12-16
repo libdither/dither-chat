@@ -28,7 +28,8 @@ function attachScrollFade(el: HTMLElement, axis: 'x' | 'y'): () => void {
   const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
   ro?.observe(el);
   const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null;
-  mo?.observe(el, { childList: true, subtree: true, characterData: true });
+  // Direct childList only: text/badge mutations inside items never change container overflow.
+  mo?.observe(el, { childList: true });
   return () => {
     if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
     el.removeEventListener('scroll', schedule);

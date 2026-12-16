@@ -7,7 +7,7 @@
  * Messages are JSON both ways, `{ t: ... }`. Everywhere else `android` is null and nothing here runs.
  */
 import { effect, signal } from '@preact/signals';
-import { activeCall, callRole, leaveCall, setMuted, answerNotification } from './call.ts';
+import { activeCall, callRole } from './callState.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
@@ -281,13 +281,13 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         addArrived(Array.isArray(d.list) ? d.list : []);
         break;
       case 'call.answer':
-        void answerNotification(d);
+        void import('./call.ts').then((m) => m.answerNotification(d));
         break;
       case 'call.hangup':
-        if (activeCall.value) leaveCall();
+        if (activeCall.value) void import('./call.ts').then((m) => m.leaveCall());
         break;
       case 'call.mute':
-        if (activeCall.value) setMuted(!!d.muted);
+        if (activeCall.value) void import('./call.ts').then((m) => m.setMuted(!!d.muted));
         break;
       // The media notification's buttons, the lock screen's, a headset's (apps/android MediaService.kt).
       case 'media.do':

@@ -16,7 +16,7 @@ const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends } = await import('../src/mail/chats.ts');
-const { closeMenu, contextMenu } = await import('../src/ui/ContextMenu.tsx');
+const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
 const {
   BackBar,
   MailSends,

@@ -5,6 +5,8 @@
  * moderator's mute, deafen, move and disconnect (each after a confirm; the hub asks the network again first). A stage's
  * topic and your own hand, and the soundboard where the account may play sounds.
  */
+import './ContextMenu.css';
+import './Call.css';
 import type * as P from '@dither-chat/protocol';
 import { modVerb, NETWORK_META, stageMoveFits, VOLUME_MAX } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
@@ -15,7 +17,7 @@ import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, toast } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
-import { groups, type MenuEntry, openMenu } from './ContextMenu.tsx';
+import { groups, type MenuEntry, openMenu } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import './CallPanel.css';
 

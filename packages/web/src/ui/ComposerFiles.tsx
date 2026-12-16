@@ -10,6 +10,7 @@
  *      on networks with per-message payload caps (Discord) or choose Medium/Small
  *   3. Click any photo -> regular Peek / SendScreen viewer -> opt-in "Compare / Tune" loupe & continuous budget slider
  */
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { ATTACHMENT_LIMITS, formatLimitMb, MAX_RAW_UPLOAD, splitsFiles } from '@dither-chat/protocol';
 import { createPortal } from 'preact';

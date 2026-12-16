@@ -29,7 +29,7 @@ import type * as P from '@dither-chat/protocol';
 import { attentionTimeIncremental, hydrateAttentionTime, type AttentionTimeRun } from './attention-time.ts';
 import { buildGraphPriors, identityKeyMap, type GraphPriors } from './graph-priors.ts';
 import { communities } from './graph.ts';
-import { readRollup, tableWatermarks, writeRollup, type RollupSave } from './rollup-cache.ts';
+import { readRollup, tableWatermarks, writePackedRollup, writeRollup, type PackedRollup, type RollupSave } from './rollup-cache.ts';
 import type { Store } from './store.ts';
 import { together, voiceLogged, voiceStretches } from './voicetime.ts';
 
@@ -1441,8 +1441,10 @@ export class Closeness {
   private runningTime: Promise<AttentionTimeRun> | null = null;
   private lastPriors: GraphPriors | null = null;
   private priorsAt = 0;
-  private closenessWorker: Worker | null = null;
-  private timeWorker: Worker | null = null;
+  private worker: Worker | null = null;
+  private workerIdle: Timer | null = null;
+  private workerBusy = false;
+  private workerQueue: { kind: 'closeness' | 'time'; resolve: (r: { run: unknown; save: RollupSave | null; packed: PackedRollup | null }) => void; reject: (err: Error) => void }[] = [];
   private stopped = false;
   private pending = new Set<(err: Error) => void>();
 
@@ -1460,19 +1462,37 @@ export class Closeness {
     }
   }
 
-  /** Terminates background worker threads and rejects any in-flight worker requests. */
+  /** Terminates background worker thread and rejects any in-flight worker requests. */
   stop() {
     this.stopped = true;
-    for (const w of [this.closenessWorker, this.timeWorker]) {
-      if (!w) continue;
-      w.onmessage = null;
-      w.onerror = null;
-      w.terminate();
-    }
-    this.closenessWorker = null;
-    this.timeWorker = null;
+    this.dropWorker();
+    for (const q of this.workerQueue.splice(0)) q.reject(new Error('closeness stopped'));
     for (const reject of [...this.pending]) reject(new Error('closeness stopped'));
     this.pending.clear();
+  }
+
+  private dropWorker() {
+    if (this.workerIdle) {
+      clearTimeout(this.workerIdle);
+      this.workerIdle = null;
+    }
+    if (this.worker) {
+      this.worker.onmessage = null;
+      this.worker.onerror = null;
+      this.worker.terminate();
+      this.worker = null;
+    }
+    this.workerBusy = false;
+  }
+
+  private scheduleWorkerIdle() {
+    if (this.workerIdle) clearTimeout(this.workerIdle);
+    if (!this.worker || this.workerBusy || this.workerQueue.length) return;
+    this.workerIdle = setTimeout(() => {
+      this.workerIdle = null;
+      if (!this.workerBusy && !this.workerQueue.length) this.dropWorker();
+    }, 5_000);
+    (this.workerIdle as { unref?: () => void }).unref?.();
   }
 
   /** Non-blocking read of the latest cached run, kicking off a background compute if missing or stale. */
@@ -1485,9 +1505,10 @@ export class Closeness {
     if (this.last && (this.stopped || Date.now() - this.at < KEEP_MS)) return this.last;
     if (this.stopped) throw new Error('closeness stopped');
     this.running ??= this.runWorker<ClosenessRun>('closeness')
-      .then(({ run, save }) => {
+      .then(({ run, save, packed }) => {
         if (this.stopped) return run;
-        if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
+        if (packed) writePackedRollup(this.d.store.db, packed);
+        else if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
         this.last = run;
         this.at = Date.now();
         this.d.log?.(`closeness: ${Object.keys(run.byIdentity).length} people in ${run.ms} ms`);
@@ -1506,9 +1527,10 @@ export class Closeness {
     if (this.lastTime && (this.stopped || Date.now() - this.timeAt < KEEP_MS)) return { run: this.lastTime, at: this.timeAt };
     if (this.stopped) throw new Error('closeness stopped');
     this.runningTime ??= this.runWorker<AttentionTimeRun>('time')
-      .then(({ run, save }) => {
+      .then(({ run, save, packed }) => {
         if (this.stopped) return run;
-        if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
+        if (packed) writePackedRollup(this.d.store.db, packed);
+        else if (save) writeRollup(this.d.store.db, save.key, save.version, save.watermark, save.data);
         this.lastTime = run;
         this.timeAt = Date.now();
         this.lastPriors = null;
@@ -1533,35 +1555,49 @@ export class Closeness {
     return this.lastPriors;
   }
 
-  private runWorker<T>(kind: 'closeness' | 'time'): Promise<{ run: T; save: RollupSave | null }> {
+  private runWorker<T>(kind: 'closeness' | 'time'): Promise<{ run: T; save: RollupSave | null; packed: PackedRollup | null }> {
     if (this.stopped) return Promise.reject(new Error('closeness stopped'));
     if (!this.d.file) {
       const res = kind === 'time' ? attentionTimeIncremental(this.d.store.db) : closenessIncremental(this.d.store.db);
-      return Promise.resolve({ run: res.run as T, save: res.save });
+      return Promise.resolve({ run: res.run as T, save: res.save, packed: null });
     }
     return new Promise((resolve, reject) => {
-      const w =
-        kind === 'time'
-          ? (this.timeWorker ??= this.startWorker())
-          : (this.closenessWorker ??= this.startWorker());
-      const fail = (err: Error) => {
-        this.pending.delete(fail);
-        reject(err);
-      };
-      this.pending.add(fail);
-      w.onmessage = (e: MessageEvent<{ t: 'done'; run: T; save?: RollupSave | null } | { t: 'failed'; error: string }>) => {
-        this.pending.delete(fail);
-        if (e.data.t === 'done') resolve({ run: e.data.run, save: e.data.save ?? null });
-        else reject(new Error(e.data.error));
-      };
-      w.onerror = (e) => {
-        this.pending.delete(fail);
-        if (kind === 'time') this.timeWorker = null;
-        else this.closenessWorker = null;
-        reject(new Error(e.message));
-      };
-      w.postMessage({ file: this.d.file, kind });
+      this.workerQueue.push({ kind, resolve: resolve as (r: { run: unknown; save: RollupSave | null; packed: PackedRollup | null }) => void, reject });
+      this.pumpWorker();
     });
+  }
+
+  private pumpWorker() {
+    if (this.stopped || this.workerBusy || !this.workerQueue.length) {
+      if (!this.workerBusy && !this.workerQueue.length) this.scheduleWorkerIdle();
+      return;
+    }
+    if (this.workerIdle) {
+      clearTimeout(this.workerIdle);
+      this.workerIdle = null;
+    }
+    const job = this.workerQueue.shift()!;
+    this.workerBusy = true;
+    const w = (this.worker ??= this.startWorker());
+    const fail = (err: Error) => {
+      this.pending.delete(fail);
+      job.reject(err);
+    };
+    this.pending.add(fail);
+    w.onmessage = (e: MessageEvent<{ t: 'done'; run: unknown; save?: RollupSave | null; packed?: PackedRollup | null } | { t: 'failed'; error: string }>) => {
+      this.pending.delete(fail);
+      this.workerBusy = false;
+      if (e.data.t === 'done') job.resolve({ run: e.data.run, save: e.data.save ?? null, packed: e.data.packed ?? null });
+      else job.reject(new Error(e.data.error));
+      this.pumpWorker();
+    };
+    w.onerror = (e) => {
+      this.pending.delete(fail);
+      this.dropWorker();
+      job.reject(new Error(e.message));
+      this.pumpWorker();
+    };
+    w.postMessage({ file: this.d.file, kind: job.kind });
   }
 
   private startWorker(): Worker {

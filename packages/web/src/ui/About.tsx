@@ -11,7 +11,7 @@ import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import { Avatar } from './bits.tsx';
-import { groups, Menuable, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { groups, Menuable, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { noteTimer } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 import { Picker } from './kit/index.ts';

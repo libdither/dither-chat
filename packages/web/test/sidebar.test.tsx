@@ -13,7 +13,8 @@ mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
-const { InboxSidebar, PeopleSidebar } = await import('../src/ui/Sidebar.tsx');
+const { InboxSidebar } = await import('../src/ui/Sidebar.tsx');
+const { PeopleSidebar } = await import('../src/ui/Sidebars.tsx');
 const { inboxSnap } = await import('../src/inbox.ts');
 
 let dom: DomEnv;

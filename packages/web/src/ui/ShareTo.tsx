@@ -1,4 +1,5 @@
 /** An Android Sharesheet pick opens one editable draft. No reads of file contents until a chat is chosen. */
+import './Forward.css';
 import { sendBlocker, type ConversationView } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { android, type NativeShare } from '../android.ts';
@@ -6,7 +7,7 @@ import { sharedFile } from '../device.ts';
 import { isQuietConv } from '../feed.ts';
 import { chatPersonOf, communitiesOf, convLabel, convTitle, frozenPlaceOf, netName } from '../model.ts';
 import { picked } from '../pairpick.ts';
-import { heldRequest } from '../requests.ts';
+import { heldRequest } from '../requestsSummary.ts';
 import { db, editing, go, pref, rev } from '../state.ts';
 import { showOwnOnce, takesOwn } from '../stream.ts';
 import { Avatar, Modal } from './bits.tsx';

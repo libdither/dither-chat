@@ -317,7 +317,9 @@ export function sortSections(threads: P.MailThreadView[], now = Date.now()): { k
   const by = new Map<SortSection, P.MailThreadView[]>();
   for (const t of threads) {
     const k = sortSection(t, now);
-    by.set(k, [...(by.get(k) ?? []), t]);
+    const list = by.get(k);
+    if (list) list.push(t);
+    else by.set(k, [t]);
   }
   return SORT_SECTIONS.filter((x) => by.has(x.key)).map((x) => ({ key: x.key, label: x.label, threads: by.get(x.key)! }));
 }

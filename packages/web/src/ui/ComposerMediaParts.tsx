@@ -3,6 +3,7 @@
  * first time either is pressed. The picker asks the hub for one page of packs when it opens and the next only when
  * asked; the recorder asks for the microphone only when it opens.
  */
+import './ChatTimeline.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { VOICE_MAX_SECONDS, waveformBase64 } from '@dither-chat/protocol';

@@ -146,7 +146,9 @@ test('Timeline groups consecutive same-author messages, breaks grouping on autho
   expect(el4.className).not.toContain('grouped');
   expect(el4.querySelector('.reply-quote')?.textContent).toContain('Second quick follow-up');
 
-  // Clicking the hover Reply button calls onReply with that message.
+  // Hovering mounts the action toolbar, and clicking Reply calls onReply with that message.
+  el1.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await dom.flush();
   const replyBtn = el1.querySelector('button[title="Reply"]') as HTMLButtonElement | null;
   expect(replyBtn).not.toBeNull();
   replyBtn!.click();
@@ -200,6 +202,8 @@ test('Timeline displays Saving/Deleting inline indicators and disables actions a
 
   const elText = dom.container.querySelector('#m-m_save')!;
   expect(elText.querySelector('.msg-inflight')?.textContent).toBe('Saving…');
+  elText.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+  await dom.flush();
   expect((elText.querySelector('button[title="Edit"]') as HTMLButtonElement).disabled).toBe(true);
   expect((elText.querySelector('button[title^="Delete"]') as HTMLButtonElement).disabled).toBe(false);
 
@@ -334,10 +338,14 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
   const rows = [...dom.container.querySelectorAll<HTMLElement>('.msg[id^="m-"]')];
   expect(rows.length).toBe(3);
 
-  // Only one message row is in Tab order at a time (roving tabindex defaults to the newest message).
+  // Only one message row is in Tab order at a time (roving tabindex defaults to the newest message),
+  // and unfocused messages do not mount .msg-actions until hovered or focused.
   expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '-1', '0']);
+  expect(dom.container.querySelectorAll('.msg-actions').length).toBe(0);
 
-  // Edit, Delete, Reply, Forward, and More expose accessible labels inside role="toolbar".
+  // Focusing m1 mounts its .msg-actions toolbar with accessible labels for Edit, Delete, Reply, Forward, and More.
+  rows[0].focus();
+  await dom.flush();
   const ownBar = dom.container.querySelector('#m-m1 > .msg-actions') as HTMLElement;
   expect(ownBar.getAttribute('role')).toBe('toolbar');
   expect(ownBar.getAttribute('aria-label')).toBe('Message actions');
@@ -350,6 +358,7 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
   // ArrowUp from the active message moves focus and roving tabindex to the grouped message (m2) and then m1.
   rows[2].focus();
   rows[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+  await dom.flush();
   expect(dom.document.activeElement).toBe(rows[1]);
   expect(rows.map((r) => r.getAttribute('tabindex'))).toEqual(['-1', '0', '-1']);
 
@@ -385,12 +394,13 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
 
   // Stylesheet keeps .msg-actions display: none when unfocused (0 Tab stops across 300+ messages), preserves z-index token,
   // and reveals on hover, keyboard focus-visible, or focus-within.
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/ui/ChatTimeline.css', import.meta.url), 'utf8');
+  const globalCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
   const baseRule = css.match(/^\s*\.msg-actions\s*\{([^}]*)\}/m)?.[1] ?? '';
   expect(baseRule).toContain('display: none');
   expect(baseRule).toContain('z-index: calc(var(--z-base) + 1)');
   expect(css).toContain('.msg[data-msg-focus] > .msg-actions');
   expect(css).toContain('.msg:focus-visible > .msg-actions');
   expect(css).toContain('.msg:has(:focus-visible) > .msg-actions');
-  expect(css).toContain('.menu-item:focus-visible');
+  expect(globalCss).toContain('.menu-item:focus-visible');
 });

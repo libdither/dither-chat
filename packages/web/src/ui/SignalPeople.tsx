@@ -3,6 +3,7 @@
  * to compare and mark verified, blocking someone or a group, and your own name, emoji, picture and username. Each
  * shows only where an account's capabilities or its profile's `editable` say so.
  */
+import './Profile.css';
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { renderSVG } from 'uqr';
@@ -10,7 +11,7 @@ import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, db, metaRev, toast } from '../state.ts';
-import type { MenuEntry } from './ContextMenu.tsx';
+import type { MenuEntry } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Card, Tag } from './ProfileShell.tsx';
 import './QrCodes.css';

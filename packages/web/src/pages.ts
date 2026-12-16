@@ -9,7 +9,7 @@
  * data comes in as `Places`.
  */
 import { searchOp } from '@dither-chat/protocol';
-import { isPostKey } from './feed.ts';
+import { isPostKey } from './feedKeys.ts';
 import { href, type Route } from './routes.ts';
 
 /** What the pages need to know of the hub's data. */

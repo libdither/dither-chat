@@ -8,14 +8,47 @@
  * window: the browser's are always drawn in this mode, the web has no minimize or maximize, and window.close()
  * only works on windows a script opened.
  */
-import { useEffect } from 'preact/hooks';
+import { useEffect, useState } from 'preact/hooks';
+import { afterContent } from '../boot.ts';
 import { convTitle } from '../model.ts';
 import { routeTitle } from '../routes.ts';
-import { db, mailRev, rev, route, type Route } from '../state.ts';
+import { db, mailRev, pref, rev, route, type Route } from '../state.ts';
 import { variantIcon } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { openPalette } from './Palette.tsx';
-import { ThemeButton } from './Themes.tsx';
+import { lazyChunk } from './lazy.ts';
+import { openPaletteLazy as openPalette } from './paletteOpen.tsx';
+
+const themesChunk = lazyChunk(() => import('./Themes.tsx'));
+
+/** Lightweight startup stub for ThemeButton so the 20-theme catalog (themes.ts) stays out of the startup bundle. */
+function ThemeButtonLazy() {
+  const [clicked, setClicked] = useState(false);
+  const [ready, setReady] = useState(() => !!themesChunk.use(false).mod);
+  // Load Themes.tsx once after first paint when no theme cache exists yet or prefs change, keeping theme tokens synced.
+  const themePref = pref('theme');
+  const darkPref = pref('themeDark');
+  const lightPref = pref('themeLight');
+  useEffect(() => {
+    let hasCached = false;
+    try {
+      hasCached = !!localStorage.getItem('dither-chat:theme-vars');
+    } catch {}
+    if (!hasCached || themePref !== 'system' || darkPref || lightPref) {
+      return afterContent(() => {
+        void themesChunk.load().then(() => setReady(true)).catch(() => {});
+      });
+    }
+  }, [themePref, darkPref, lightPref]);
+  const { mod } = themesChunk.use(clicked || ready);
+  if (mod) return <mod.ThemeButton initialOpen={clicked} />;
+  return (
+    <div class="theme-anchor">
+      <button class="tb-btn" title="Theme" aria-label="Theme" aria-expanded={false} onClick={() => setClicked(true)}>
+        <Icon name="palette" size={16} />
+      </button>
+    </div>
+  );
+}
 
 function placeTitle(r: Route): { title: string; icon: string } {
   return routeTitle(r, {
@@ -49,7 +82,7 @@ export function TitleBar() {
             <Icon name="search" size={14} />
             <kbd class="tb-kbd" aria-hidden="true">Ctrl K</kbd>
           </button>
-          <ThemeButton />
+          <ThemeButtonLazy />
         </div>
       </div>
     </header>

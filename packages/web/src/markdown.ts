@@ -23,31 +23,34 @@ interface MdContext {
 /** Discord's links to a server's own pages (<id:guide> and the like), as its client names them. */
 const SERVER_PAGES: Record<string, string> = { guide: 'Server Guide', customize: 'Channels & Roles', browse: 'Browse Channels', 'linked-roles': 'Linked Roles', home: 'Server Guide' };
 
+const tsFmtCache: Partial<Record<string, Intl.DateTimeFormat>> = {};
+let tsRtf: Intl.RelativeTimeFormat | undefined;
+
 /** A <t:…> timestamp in one of Discord's styles: t T d D f F R (f when none is given). */
 function timestampText(sec: number, style: string, now = Date.now()): string {
   const d = new Date(sec * 1000);
   if (Number.isNaN(d.getTime())) return String(sec);
-  const fmt = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, o).format(d);
+  const fmt = (k: string, o: Intl.DateTimeFormatOptions) => (tsFmtCache[k] ??= new Intl.DateTimeFormat(undefined, o)).format(d);
   switch (style) {
     case 't':
-      return fmt({ hour: 'numeric', minute: '2-digit' });
+      return fmt('t', { hour: 'numeric', minute: '2-digit' });
     case 'T':
-      return fmt({ hour: 'numeric', minute: '2-digit', second: '2-digit' });
+      return fmt('T', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
     case 'd':
-      return fmt({ year: 'numeric', month: '2-digit', day: '2-digit' });
+      return fmt('d', { year: 'numeric', month: '2-digit', day: '2-digit' });
     case 'D':
-      return fmt({ year: 'numeric', month: 'long', day: 'numeric' });
+      return fmt('D', { year: 'numeric', month: 'long', day: 'numeric' });
     case 'F':
-      return fmt({ weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return fmt('F', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     case 'R': {
       const s = Math.round((d.getTime() - now) / 1000);
-      const rtf = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+      const rtf = (tsRtf ??= new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' }));
       const steps: [Intl.RelativeTimeFormatUnit, number][] = [['year', 31_536_000], ['month', 2_592_000], ['week', 604_800], ['day', 86_400], ['hour', 3600], ['minute', 60]];
       for (const [unit, n] of steps) if (Math.abs(s) >= n) return rtf.format(Math.trunc(s / n), unit);
       return rtf.format(s, 'second');
     }
     default:
-      return fmt({ year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+      return fmt('f', { year: 'numeric', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   }
 }
 
@@ -82,7 +85,18 @@ function listHtml(lines: ListLine[]): string {
 
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+const mdCache = new Map<string, string>();
+const MD_CACHE_MAX = 1500;
+
 export function renderMarkdown(src: string, ctx: MdContext): string {
+  // Pure bodies with no dynamic context tokens (`<@`, `<#`, `<t:`, `<id:`, `<a:`, `<:`) depend only on `(network, src)`
+  // and cache cleanly across re-renders, scroll re-mounts, and conversation switches.
+  const cacheable = src.length <= 4096 && !src.includes('<');
+  const cacheKey = cacheable ? `${ctx.network}\0${src}` : '';
+  if (cacheable) {
+    const hit = mdCache.get(cacheKey);
+    if (hit !== undefined) return hit;
+  }
   const slots: string[] = [];
   const slot = (html: string) => `\u0000${slots.push(html) - 1}\u0000`;
 
@@ -166,7 +180,12 @@ export function renderMarkdown(src: string, ctx: MdContext): string {
   const isBlock = (l: string | undefined) => !!l && /^<(blockquote|ul|ol)[ >]/.test(l);
   s = out.map((l, i) => (isBlock(l) || i === out.length - 1 || (l !== '' && isBlock(out[i + 1])) ? l : l + '<br>')).join('');
 
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[+i]);
+  const html = s.replace(/\u0000(\d+)\u0000/g, (_, i) => slots[+i]);
+  if (cacheable) {
+    if (mdCache.size >= MD_CACHE_MAX) mdCache.delete(mdCache.keys().next().value!);
+    mdCache.set(cacheKey, html);
+  }
+  return html;
 }
 
 /** True if the whole message is one to three emoji: rendered large. */

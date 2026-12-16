@@ -18,7 +18,7 @@ self.onmessage = (e: MessageEvent<RetrainWorkerIn>) => {
   if (m.t === 'open') {
     try {
       db = new Database(m.file, { readonly: true, strict: true });
-      db.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -16384;');
+      db.exec('PRAGMA busy_timeout = 5000; PRAGMA cache_size = -4096;');
       send({ t: 'opened' });
     } catch (err) {
       send({ t: 'broken', error: (err as Error).message });

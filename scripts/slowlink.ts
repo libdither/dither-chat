@@ -50,8 +50,8 @@ function kindOf(method: string, path: string, dest: string, upgrade: boolean): R
   const p = path.split('?')[0];
   if (upgrade) return 'socket';
   if (p === '/api/bootstrap') return 'bootstrap';
-  // A conversation's page, or a person's chat of several routes (prefetch.ts, Timeline.tsx).
-  if (/^\/api\/(conversations\/[^/]+\/(messages|history)|chats\/[^/]+\/messages)$/.test(p)) return 'pages';
+  // A conversation's page, a person's chat of several routes, or batched prefetch via /api/sync?ahead=1 (prefetch.ts, Timeline.tsx).
+  if (/^\/api\/(conversations\/[^/]+\/(messages|history)|chats\/[^/]+\/messages)$/.test(p) || (p === '/api/sync' && path.includes('ahead=1'))) return 'pages';
   if (p.startsWith('/api/')) return 'api';
   if (p.startsWith('/media/') || p.startsWith('/emoji/') || dest === 'image') return 'pictures';
   if (dest === 'document' || dest === 'iframe') return 'document';

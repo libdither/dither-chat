@@ -4,13 +4,15 @@
  * of theirs: it stands for that account's name wherever the account's name shows, set from the account's row on a
  * profile or the identity menu.
  */
+import './Pairs.css';
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import { accountName } from '../chatroutes.ts';
 import { netName } from '../model.ts';
 import { askPrompt } from '../confirm.ts';
 import { api, isSelfIdentity, toast } from '../state.ts';
-import type { MenuEntry } from './ContextMenu.tsx';
+import type { MenuEntry } from './menuState.tsx';
 
 /** What the account calls itself on its network, without your nickname. */
 export const ownName = (i: P.IdentityView) => accountName({ ...i, nickname: null });

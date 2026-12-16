@@ -4,6 +4,8 @@
  * in threads with others, and your sends still in the outbox. What needs the mail's body (its quote, its HTML, its
  * files) is in Mail's chunk (ui/mail/ChatMail.tsx), loaded when one opens.
  */
+import './Pairs.css';
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
@@ -24,7 +26,7 @@ import { MailTile } from './MailLists.tsx';
 import { ChatMailBodyLazy, MailSenderLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
-import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './ContextMenu.tsx';
+import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 /** Undo, Send now and Dismiss, from mail's chunk (mail/drafts.ts is in it). */
 const drafts = () => preloadMail();

@@ -4,6 +4,7 @@
  * helper, the phone) or downloads. The hub fetches a file from the server the first time it is opened, and looks at
  * its bytes, so a card says what the file really is. Pictures the HTML shows itself are not listed.
  */
+import '../ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { extOf, showsInline } from '@dither-chat/protocol';
 import { android } from '../../android.ts';

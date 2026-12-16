@@ -7,11 +7,12 @@
 import { effect, signal } from '@preact/signals';
 import { beforeOrderChange, isInteracting } from './arrange.ts';
 import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
-import { filterKeeps, inboxChanged, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
+import { filterKeeps, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
 import { approvalRev, loadApprovalChats } from './approvals.ts';
 import { sized } from './perf.ts';
 import { loadRequestSummary, requestFeedRev } from './requestfeed.ts';
 import { noticesPage } from './notices.ts';
+import { afterContent } from './boot.ts';
 import { loaded, mailRev, rev, route, type InboxFilter } from './state.ts';
 import { onForeground } from './usage.ts';
 
@@ -57,18 +58,34 @@ function resortInbox(reason: ResortReason) {
   const snap = inboxSnapshot(ranked(inboxRows()), hold());
   const prev = inboxSnap.value;
   const same = sameInbox(prev.snap, snap);
-  if (!same) for (const fn of beforeOrderChange) fn();
-  inboxSnap.value = { v: same ? prev.v : prev.v + 1, at: now, snap };
+  if (same) {
+    // Keep the exact signal object when nothing moved so subscribers (InboxSidebar, prefetch) skip redundant work,
+    // while recording `at` so timer throttling still sees the check.
+    if (prev.at === null) inboxSnap.value = { ...prev, at: now };
+    else prev.at = now;
+    return;
+  }
+  for (const fn of beforeOrderChange) fn();
+  inboxSnap.value = { v: prev.v + 1, at: now, snap };
   try {
     localStorage.setItem(KEY, JSON.stringify(snap));
   } catch {}
 }
 
+let shownCache: { rows: InboxRow[]; snap: InboxSnapshot | null; byFilter: Map<InboxFilter, InboxRow[]> } | null = null;
+
 /** The rows the filter shows, in order: one list, in the snapshot's order (docs/inbox.md). */
 export function shownInbox(filter: InboxFilter): InboxRow[] {
   const rows = inboxRows();
-  const byId = new Map(rows.map((r) => [r.key, r]));
   const snap = inboxSnap.value.snap;
+  if (shownCache && shownCache.rows === rows && shownCache.snap === snap) {
+    const hit = shownCache.byFilter.get(filter);
+    if (hit) return hit;
+  } else {
+    shownCache = { rows, snap, byFilter: new Map() };
+  }
+  const byId = new Map<string, InboxRow>();
+  for (let i = 0; i < rows.length; i++) byId.set(rows[i]!.key, rows[i]!);
   const keep = (id: string) => {
     const r = byId.get(id)!;
     return filterKeeps(filter, {
@@ -77,7 +94,9 @@ export function shownInbox(filter: InboxFilter): InboxRow[] {
       notice: r.kind === 'notice',
     });
   };
-  return inboxView(snap, ranked(rows), keep).map((k) => byId.get(k)!);
+  const out = inboxView(snap, ranked(rows), keep).map((k) => byId.get(k)!);
+  shownCache.byFilter.set(filter, out);
+  return out;
 }
 
 let started = false;
@@ -105,11 +124,11 @@ export function startInbox() {
     if (!loaded.value) return;
     if (!loadedApprovals) {
       loadedApprovals = true;
-      void loadApprovalChats();
+      afterContent(() => void loadApprovalChats());
     }
     if (!loadedRequests) {
       loadedRequests = true;
-      void loadRequestSummary();
+      afterContent(() => void loadRequestSummary());
     }
     if (apv > 0 && !sortedApprovals) {
       sortedApprovals = true;
@@ -124,16 +143,18 @@ export function startInbox() {
     clearTimeout(soon);
     soon = setTimeout(() => {
       soon = undefined;
-      if (inboxChanged(inboxSnap.value.snap, ranked(inboxRows()), hold())) resortInbox('activity');
+      resortInbox('activity');
     }, 600);
   });
   // Leaving a conversation lets it settle where it now belongs, once nothing is in use.
+  // Only re-sort when leaving a previously open conversation (`prev`), not on opening one.
   let open = openHere();
   effect(() => {
     const now = openHere();
     if (now === open) return;
+    const prev = open;
     open = now;
-    if (loaded.value) resortInbox('activity');
+    if (prev && loaded.value) resortInbox('activity');
   });
   setInterval(() => document.visibilityState === 'visible' && resortInbox('timer'), 60_000);
 }

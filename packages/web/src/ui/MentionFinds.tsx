@@ -11,8 +11,7 @@ import { db, patchPlaces } from '../state.ts';
 import { Card } from './ProfileShell.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 
-export const FINDS_LABEL: Record<P.MentionScope, string> = { here: 'People here', friends: 'Here and friends', everyone: 'Everyone you know' };
-const LABEL = FINDS_LABEL;
+const LABEL: Record<P.MentionScope, string> = { here: 'People here', friends: 'Here and friends', everyone: 'Everyone you know' };
 
 const placeName = (kind: P.PlaceKind, id: string) =>
   kind === 'folder' ? db.folders.find((f) => f.id === id)?.name : kind === 'space' ? db.spaces.get(id)?.name : convTitle(db.conversations.get(id));

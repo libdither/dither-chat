@@ -28,6 +28,10 @@ const HEAVY_OPTIONAL_EXCLUDES = [
   /jsQR/,
   /@emoji-mart[\\/]data/,
   /(?:^|[\\/])native-/,
+  // Non-critical modals, calls, menus, and account/request panes split out of startup; fill via __LAZY__ after activate.
+  /(?:^|[\\/])(?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallPanel|CallWindow|CallSlot|CallBar|CallAvatar|CallControls|Ringing|InviteCard|Palette|PalettePages|NewMessage|SendLists|AccountPane|AddAccount|Accounts|call)-/,
+  /[\\/]src[\\/]ui[\\/](?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallSlot|Ringing|InviteCard|Palette|SendLists)\.tsx$/,
+  /[\\/]src[\\/]call\.ts$/,
 ];
 
 type ChunkWithMeta = Rollup.OutputChunk & { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } };
@@ -217,6 +221,18 @@ export default defineConfig({
   build: {
     target: 'es2022',
     sourcemap: true,
-    rolldownOptions: { output: { codeSplitting: { groups: [{ name: 'startup', tags: ['$initial'], test: (id) => !/(\.html|[\\/]src[\\/]main\.tsx)$/.test(id) }] } } },
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'startup', tags: ['$initial'], test: (id) => !/(\.html|[\\/]src[\\/]main\.tsx)$/.test(id) },
+            {
+              name: 'chat-common',
+              test: /[\\/]src[\\/](?:(?:markdown|invites|send|direct|about|moderate|polls|camera|device|text|sending)|ui[\\/](?:Sticker|Ticks|Marks|fileopen|lazy|wheel|CallRoomLazy|SendExtras))\.(?:ts|tsx)$/,
+            },
+          ],
+        },
+      },
+    },
   },
 });

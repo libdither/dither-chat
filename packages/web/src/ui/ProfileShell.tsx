@@ -3,12 +3,14 @@
  * banner, the picture, the name and what it is; one row of actions with the rest under "More"; then cards in two
  * columns, what it is and what you share on the left, how you stand with it on the right. One column on a phone.
  */
+import './Profile.css';
+import './ChatTimeline.css';
 import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { Avatar } from './bits.tsx';
 import type { PresenceOf } from './PresenceDot.tsx';
-import { openMenu, type MenuSpec } from './ContextMenu.tsx';
+import { openMenu, type MenuSpec } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { viewer } from '../viewer.ts';

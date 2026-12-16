@@ -1,6 +1,6 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
-import { useState } from 'preact/hooks';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
 import { accountsRev, api, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
@@ -9,7 +9,7 @@ import { LazyPicker } from './kit/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { detailsShown, showDetails } from './Pager.ts';
 import { openConv } from '../opening.ts';
-import { Menuable } from './ContextMenu.tsx';
+import { Menuable } from './menuState.tsx';
 import { identityMenu } from './menus.tsx';
 import { openAbout } from '../opening.ts';
 import { ableAccount, threadDialog } from '../threads.ts';
@@ -25,6 +25,13 @@ function Section({ title, children }: { title: string; children: any }) {
 
 function Copyable({ text }: { text: string }) {
   const [done, setDone] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
+    },
+    [],
+  );
   return (
     <button
       class="native-id"
@@ -32,7 +39,11 @@ function Copyable({ text }: { text: string }) {
       onClick={() => {
         navigator.clipboard?.writeText(text);
         setDone(true);
-        setTimeout(() => setDone(false), 1200);
+        if (timerRef.current !== null) clearTimeout(timerRef.current);
+        timerRef.current = setTimeout(() => {
+          timerRef.current = null;
+          setDone(false);
+        }, 1200);
       }}
     >
       <code>{text}</code>
@@ -239,7 +250,7 @@ export function PersonDetails({ personId }: { personId: string }) {
   for (const d of directs) convRev(d.id).value;
   const ids = p.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i);
   const always = db.rules.some((r) => r.scope === 'person' && r.target === p.id && r.level === 'all');
-  const others = [...db.persons.values()].filter((x) => x.id !== p.id && !x.isSelf).sort((a, b) => a.name.localeCompare(b.name));
+  const others = merging ? [...db.persons.values()].filter((x) => x.id !== p.id && !x.isSelf).sort((a, b) => a.name.localeCompare(b.name)) : [];
   return (
     <aside class="details">
       <header class="det-head">

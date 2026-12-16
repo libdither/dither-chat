@@ -17,7 +17,7 @@ import { archivedInAll } from '../../mail/filing.ts';
 import { canWrite, clearSelected, destination, lastMove, markRead, move, moveKind, moveTargets, selected, star, starMessage, toggleSelected, waiting } from '../../mail/ops.ts';
 import { haptic, reducedMotion } from '../../phone.ts';
 import { connected, db, go, mailRev, route } from '../../state.ts';
-import { groups, onMenu, openMenu, type MenuEntry, type MenuSpec } from '../ContextMenu.tsx';
+import { groups, onMenu, openMenu, type MenuEntry, type MenuSpec } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
 import type { MessageAction, RowWrapper, ThreadAction } from './slots.tsx';
 import { personItems } from './Classify.tsx';

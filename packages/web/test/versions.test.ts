@@ -241,14 +241,61 @@ test('what a message or a read changed is kept by version, and anything else is 
   const v2 = placesDataVersion();
   changed('meta', new Set(['c']));
   expect(convsChangedSince(v2)).toBeNull();
-  // Too many at once, and too long ago: anything.
+  // Burst up to SCOPED_MAX (512) stays incremental; past SCOPED_MAX or LOG_KEPT (512) falls back to null.
+  const v3a = placesDataVersion();
+  changed('list', new Set(Array.from({ length: 100 }, (_, i) => `b${i}`)));
+  expect(convsChangedSince(v3a)?.size).toBe(100);
   const v3 = placesDataVersion();
-  changed('list', new Set(Array.from({ length: 100 }, (_, i) => `x${i}`)));
+  changed('list', new Set(Array.from({ length: 550 }, (_, i) => `x${i}`)));
   expect(convsChangedSince(v3)).toBeNull();
   const v4 = placesDataVersion();
-  for (let i = 0; i < 70; i++) changed('list', new Set(['d']));
+  for (let i = 0; i < 520; i++) changed('list', new Set(['d']));
   expect(convsChangedSince(v4)).toBeNull();
   expect(convsChangedSince(placesDataVersion() - 3)).toEqual(new Set(['d']));
   // The signals move now, not in the next test.
   flush();
+});
+
+test('scoped identityRev and personRev only wake subscribers for changed identities/persons', () => {
+  const { identityRev, personRev } = require('../src/versions.ts') as typeof import('../src/versions.ts');
+  const idA = identityRev('idn_scope_a');
+  const idB = identityRev('idn_scope_b');
+  const perA = personRev('per_scope_a');
+  const perB = personRev('per_scope_b');
+  const a0 = idA.value;
+  const b0 = idB.value;
+  const pa0 = perA.value;
+  const pb0 = perB.value;
+
+  changed('identity', undefined, { identities: true, identityIds: new Set(['idn_scope_a']), personIds: new Set(['per_scope_a']) });
+  flush();
+  expect(idA.value).toBe(a0 + 1);
+  expect(perA.value).toBe(pa0 + 1);
+  expect(idB.value).toBe(b0);
+  expect(perB.value).toBe(pb0);
+
+  // Broad identity invalidation (no specific IDs) wakes every subscriber.
+  changed('shown', undefined, { identities: true });
+  flush();
+  expect(idB.value).toBe(b0 + 1);
+  expect(perB.value).toBe(pb0 + 1);
+});
+
+test('absorbIdentitiesInto quietUnasked does not mark unseen strangers as missed or wake identitiesRev', () => {
+  const { absorbIdentitiesInto } = require('../src/store.ts') as typeof import('../src/store.ts');
+  const { emptyDb } = require('../src/syncmodel.ts') as typeof import('../src/syncmodel.ts');
+  const { identitiesRev } = require('../src/versions.ts') as typeof import('../src/versions.ts');
+  flush();
+  const target = emptyDb();
+  const rev0 = identitiesRev.value;
+  const changedAny = absorbIdentitiesInto(
+    target,
+    [{ id: 'idn_stranger_scroll', network: 'discord', nativeId: '999', displayName: 'Stranger', handle: 'stranger', avatar: null, isBot: false, personId: null }],
+    { quietUnasked: true },
+  );
+  flush();
+  expect(changedAny).toBe(true);
+  expect(target.identities.has('idn_stranger_scroll')).toBe(true);
+  expect(target.identities.missed.has('idn_stranger_scroll')).toBe(false);
+  expect(identitiesRev.value).toBe(rev0);
 });

@@ -12,7 +12,7 @@ import { SELF_NAME_OPTIONS } from '../selfdisplay.ts';
 import { api, db, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { selfOffers } from '../selfparts.ts';
-import type { MenuEntry } from './ContextMenu.tsx';
+import type { MenuEntry } from './menuState.tsx';
 import { Avatar, NetGlyph } from './bits.tsx';
 
 // The app's model and format modules stay out of this chunk (they would split from the startup chunk they sit in).

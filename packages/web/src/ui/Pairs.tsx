@@ -10,6 +10,7 @@
  * of the latest message. A pick, here or the hub's, gives way once a message comes on another route after it
  * (chatroutes.ts pickHolds), unless a draft waits in the picked route's box.
  */
+import './Pairs.css';
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';

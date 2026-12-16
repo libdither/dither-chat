@@ -85,7 +85,11 @@ export function groupChannels<T extends ChannelPart>(rows: T[], parentOf: (r: T)
   const by = new Map<string, T[]>();
   for (const r of rows) {
     const p = parentOf(r);
-    if (p) by.set(p, [...(by.get(p) ?? []), r]);
+    if (p) {
+      const list = by.get(p);
+      if (list) list.push(r);
+      else by.set(p, [r]);
+    }
   }
   const plain: T[] = [];
   for (const r of rows) {

@@ -4,14 +4,14 @@ import type { ComponentType } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { absorbIdentities, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
+import { absorbIdentities, accountsRev, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { DatePicker } from './kit/index.ts';
 import { HeadOrb } from './Offline.tsx';
 import { homeRoute } from '../opening.ts';
-import { Menuable } from './ContextMenu.tsx';
+import { Menuable } from './menuState.tsx';
 import { identityMenu, messageMenu, personMenu } from './menus.tsx';
 import { readableSearch, recentSearches, rememberSearch, SearchBox } from './SearchBox.tsx';
 import { preloadMail } from './mail/lazy.tsx';
@@ -22,10 +22,12 @@ import { phone, useOverlay } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
 import { useScrollFade } from './scrollFade.ts';
+import { memo } from './memo.ts';
 import './search.css';
 
 /** Split a snippet into text and matches. It is plain text, so it stays out of innerHTML. */
-function Snippet({ text, network }: { text: string; network: P.Network }) {
+// redraws: pure formatting from props; SearchPane already reads identitiesRev/convNamesRev for token names.
+const Snippet = memo(function Snippet({ text, network }: { text: string; network: P.Network }) {
   return (
     <>
       {plainMarkdown(resolveTokens(text, network))
@@ -33,7 +35,7 @@ function Snippet({ text, network }: { text: string; network: P.Network }) {
         .map((part) => (part.startsWith('\u0001') ? <mark>{part.slice(1, -1)}</mark> : part))}
     </>
   );
-}
+});
 
 
 
@@ -353,7 +355,9 @@ function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
 }
 
 /** A hit, or a line of what was said around it. */
-function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+  identitiesRev.value;
+  accountsRev.value;
   const c = db.conversations.get(m.conversationId)!;
   const open = () => openMessage(c.id, m.id);
   if (!hit)
@@ -380,10 +384,11 @@ function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snipp
       </span>
     </button>}</Menuable>
   );
-}
+});
 
 /** Hits in a row from one conversation share its heading, as in Discord; context already shown is not shown twice. */
-function Results({ hits, why }: { hits: P.SearchHit[]; why?: boolean }) {
+const Results = memo(function Results({ hits, why }: { hits: P.SearchHit[]; why?: boolean }) {
+  metaRev.value;
   const groups: { c: P.ConversationView; hits: P.SearchHit[] }[] = [];
   for (const h of hits) {
     const c = db.conversations.get(h.message.conversationId)!;
@@ -392,21 +397,21 @@ function Results({ hits, why }: { hits: P.SearchHit[]; why?: boolean }) {
   }
   return (
     <>
-      {groups.map(({ c, hits }) => {
+      {groups.map(({ c, hits }, gi) => {
         const com = communitiesOf(c)[0];
         const ids = new Set(hits.map((h) => h.message.id));
         const shown = new Set<string>();
-        const ctx = (ms: P.MessageView[] | undefined) => (ms ?? []).filter((m) => !ids.has(m.id) && !shown.has(m.id) && shown.add(m.id)).map((m) => <Line m={m} />);
+        const ctx = (ms: P.MessageView[] | undefined) => (ms ?? []).filter((m) => !ids.has(m.id) && !shown.has(m.id) && shown.add(m.id)).map((m) => <Line key={m.id} m={m} />);
         return (
-          <section class="search-group">
+          <section key={`${c.id}:${gi}`} class="search-group">
             <button class="search-group-head" tabIndex={-1} onClick={() => go(homeRoute(c))}>
               <NetGlyph network={c.network} size={12} /> {c.shape === 'direct' ? convTitle(c) : convLabel(c)}
               {com && <small>{com.name}</small>}
             </button>
             {hits.map((h) => (
-              <div class="search-block">
+              <div key={h.message.id} class="search-block">
                 {ctx(h.before)}
-                <Line m={h.message} hit snippet={h.snippet} why={why ? h.why : undefined} />
+                <Line key={h.message.id} m={h.message} hit snippet={h.snippet} why={why ? h.why : undefined} />
                 {ctx(h.after)}
               </div>
             ))}
@@ -415,7 +420,7 @@ function Results({ hits, why }: { hits: P.SearchHit[]; why?: boolean }) {
       })}
     </>
   );
-}
+});
 
 /**
  * Mail's own top hits beside the chats' (ui/mail/MailSearch.tsx, docs/mail.md), when the hub has mail and the query

@@ -209,10 +209,36 @@ export function bursts(incoming: FeatureInput['incoming']): { first: number; las
   return out;
 }
 
+/** Binary search: first index i in sorted array `xs` with `key(xs[i]) >= target`. */
+function lowerBound<T>(xs: T[], target: number, key: (x: T) => number): number {
+  let lo = 0;
+  let hi = xs.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (key(xs[mid]!) < target) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 /** The features of one place from its log (docs/activity.md). */
 export function placeFeatures(kind: P.PlaceActivity['kind'], id: string, x: FeatureInput): P.PlaceActivity {
   const visits = [...x.visits].sort((a, b) => a.start - b.start);
   const own = [...x.own].sort((a, b) => a - b);
+  // Precompute prefix max of visit end times + id map so present/open/reply lookups are O(log N) instead of O(N).
+  const visitMaxEnd = new Array<number>(visits.length);
+  const visitsById = new Map<string, FeatureInput['visits'][number]>();
+  let maxEnd = -Infinity;
+  for (let i = 0; i < visits.length; i++) {
+    const v = visits[i]!;
+    if (v.end > maxEnd) maxEnd = v.end;
+    visitMaxEnd[i] = maxEnd;
+    if (!visitsById.has(v.id)) visitsById.set(v.id, v);
+  }
+  const wasPresent = (t: number): boolean => {
+    const hi = lowerBound(visits, t + 1, (v) => v.start);
+    return hi > 0 && visitMaxEnd[hi - 1]! >= t;
+  };
   let pushes = 0;
   let tapped = 0;
   let opened = 0;
@@ -220,24 +246,33 @@ export function placeFeatures(kind: P.PlaceActivity['kind'], id: string, x: Feat
   const times: number[] = [];
   const dwells: number[] = [];
   for (const p of x.pushes) {
-    const o = pushOutcome(p, { visits, own });
-    if (!o) continue;
+    if (wasPresent(p.sentAt) && !p.tappedAt) continue;
     pushes++;
-    if (o.tapped) tapped++;
-    if (!o.opened) continue;
+    if (p.tappedAt) tapped++;
+    const linked = p.visitId ? visitsById.get(p.visitId) : undefined;
+    const vi = lowerBound(visits, p.sentAt, (v) => v.start);
+    const after = vi < visits.length && visits[vi]!.start <= p.sentAt + OPEN_WINDOW ? visits[vi] : undefined;
+    const visit = linked ?? after ?? null;
+    const openAt = Math.min(p.tappedAt ?? Infinity, visit?.start ?? Infinity);
+    if (!Number.isFinite(openAt)) continue;
     opened++;
-    times.push(o.timeToOpen!);
-    if (o.dwell != null) dwells.push(o.dwell);
-    if (o.replied) replied++;
+    times.push(Math.max(0, openAt - p.sentAt));
+    if (visit?.active != null) dwells.push(visit.active);
+    const oi = lowerBound(own, openAt, (t) => t);
+    if (oi < own.length && own[oi]! <= openAt + REPLY_AFTER) replied++;
   }
-  const pushTimes = x.pushes.map((p) => p.sentAt);
+  const pushTimes = x.pushes.map((p) => p.sentAt).sort((a, b) => a - b);
   let unpushed = 0;
   let openedAnyway = 0;
   for (const b of bursts(x.incoming)) {
-    if (present(visits, b.first)) continue;
-    const open = visits.find((v) => v.start >= b.first && v.start <= b.last + OPEN_WINDOW);
+    if (wasPresent(b.first)) continue;
+    const vi = lowerBound(visits, b.first, (v) => v.start);
+    const open = vi < visits.length && visits[vi]!.start <= b.last + OPEN_WINDOW ? visits[vi]! : undefined;
     // A push that came before the open had a hand in it: not a clean example either way.
-    if (open && pushTimes.some((t) => t >= b.first && t <= open.start)) continue;
+    if (open) {
+      const pi = lowerBound(pushTimes, b.first, (t) => t);
+      if (pi < pushTimes.length && pushTimes[pi]! <= open.start) continue;
+    }
     unpushed++;
     if (open) openedAnyway++;
   }

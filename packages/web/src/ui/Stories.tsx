@@ -3,6 +3,8 @@
  * day after they were posted, as on Signal. Opening one marks it seen here and tells its author only where the
  * account's rules allow (read receipts on); replying and reacting go to their 1:1, or the group of a group story.
  */
+import './ChatTimeline.css';
+import './Profile.css';
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';

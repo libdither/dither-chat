@@ -6,11 +6,10 @@ import type { SortMode, SortScope } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { arrange, beforeOrderChange, freezeOrder, organizing, resort, setInteracting, setQuietShelf, setSort, snapshot, SORT_LABELS, sortOf, startArrange } from '../arrange.ts';
 import { quietShelfOn } from '../quiet.ts';
-import { whenIdle } from '../slices.ts';
 import { askConfirm } from '../confirm.ts';
 import { rev, toast } from '../state.ts';
 import { resetUsage } from '../usage.ts';
-import { contextMenu, openMenu, type MenuEntry } from './ContextMenu.tsx';
+import { contextMenu, openMenu, type MenuEntry } from './menuState.tsx';
 import { drag } from './dnd.tsx';
 import { lazyPane } from './LazyPane.tsx';
 
@@ -67,26 +66,9 @@ export function useFlip(ref: { current: HTMLElement | null }, version: number, s
       for (const [k, { top }] of rowTops(box, selRef.current)) tops.set(k, top);
       lastTops.current = tops;
     };
-    let cancelIdle: (() => void) | null = null;
-    const schedule = () => {
-      cancelIdle?.();
-      cancelIdle = whenIdle(() => {
-        cancelIdle = null;
-        capture();
-      });
-    };
     beforeOrderChange.add(capture);
-    schedule();
-    const box = ref.current;
-    const ro = box && typeof ResizeObserver === 'function' ? new ResizeObserver(schedule) : null;
-    if (ro && box) ro.observe(box);
-    const onResize = () => schedule();
-    if (typeof window !== 'undefined') window.addEventListener('resize', onResize);
     return () => {
       beforeOrderChange.delete(capture);
-      cancelIdle?.();
-      ro?.disconnect();
-      if (typeof window !== 'undefined') window.removeEventListener('resize', onResize);
     };
   }, [sel]);
   useLayoutEffect(() => {

@@ -28,7 +28,7 @@ import type { NeedsModel } from './needsreply.ts';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
 import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
 import { drawZ, epochOf, EXAM_AT, EXPLORE_EPOCH, EXPLORE_FLOOR, EXPLORE_SCALE, FEATURES, FIT, fitRankSteps, GUESSED_CURVE, HORIZON, mailRankFeatures, predict, PRIOR, rankFeatures, Z_CLIP, type Features, type MailSide, type Moment, type Prediction, type RankModel } from './rank.ts';
-import { flagged, isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt, SELF_SQL } from './rankhistory.ts';
+import { createUsageTracker, flagged, isChoice, loadWorld, momentOf, mutedBy, Rebuild, seenAt, SELF_SQL } from './rankhistory.ts';
 import { noteWork } from './stalls.ts';
 import { BUSY_MS, type Store } from './store.ts';
 import type { Triage } from './triage.ts';
@@ -315,9 +315,10 @@ export class InboxRanker implements AttentionJudge {
       const moments: Moment[] = [];
       const withMail: Moment[] = [];
       let i = 0;
+      const usageAt = createUsageTracker(w.stays);
       rebuild = new Rebuild(db, w, opens.map((s) => s.start), (t, world) => {
         const stay = opens[i++];
-        const seen = seenAt(world, t);
+        const seen = seenAt(world, t, usageAt(t));
         const chats = mail ? seen.filter((s) => !s.mail) : seen;
         const m = chatsToo ? momentOf(world, stay, t, chats) : null;
         if (m) moments.push(m);

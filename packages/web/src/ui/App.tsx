@@ -3,31 +3,32 @@ import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
 import { chatPersonOf, convsUnder, firstChannel, liveRules, rootCommunity, totalUnread } from '../model.ts';
 import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { afterContent } from '../boot.ts';
 import { deviceId } from '../activity.ts';
 import { android } from '../android.ts';
 import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
 import { closeTopLayer, dropLayer, layerCount, phone, pushLayer, targetInTopLayer } from '../phone.ts';
-import { AccountPane, AccountsSidebar, AddAccount, addingAccount } from './Accounts.tsx';
-import { ConversationDetails, PersonDetails } from './Details.tsx';
+import { addingAccount } from './accountState.ts';
+import { activeCall, awayFromCall, barShown, callAway, callDockState, isCallChat, remoteCall } from '../callState.ts';
+import { held } from '../nowplaying.ts';
+import { ringingCalls } from '../ringing.ts';
 import { DragLayer } from './dnd.tsx';
 import { Icon } from './icons.tsx';
-import { ContextMenuLayer } from './ContextMenu.tsx';
+import { contextMenu } from './menuState.tsx';
+import { warmStartupMenus } from './menusLazy.ts';
 import { TooltipLayer } from './Tooltip.tsx';
 import { feedOn, PlaceKeys } from './PlaceKeys.tsx';
 import { HoverKeys } from './HoverKeys.tsx';
 import { NextUnreadKey } from './NextUnreadLazy.tsx';
-import { ForwardLayer } from './Forward.tsx';
+import { forwarding } from './forwardState.ts';
 import { AppsHostLazy } from './apps/lazy.tsx';
-import { SendingLayer } from './SendExtras.tsx';
+import { sendPanel } from './sendExtrasState.ts';
 import { indexing } from '../indexjobs.ts';
-import { ForYou, refreshForYou } from './ForYou.tsx';
-import { Palette } from './Palette.tsx';
+import { PaletteHost } from './paletteOpen.tsx';
 import { loadEmoji } from '../emoji.ts';
-import { pickerFor, reactorsFor } from '../reactions.ts';
-import { SamePane } from './SamePane.tsx';
-import { GraphPane } from './GraphPane.tsx';
+import { pickerFor, reactorsFor } from '../reactionState.ts';
 import { MessageHistoryLayer } from './MessageHistoryLazy.tsx';
 import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
 import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
@@ -39,19 +40,15 @@ import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
 import { Modal, showSection } from './bits.tsx';
 import { lazyChunk } from './lazy.ts';
-import { FolderSidebar, InboxSidebar, PeopleSidebar, SpaceSidebar, SpacesSidebar } from './Sidebar.tsx';
+import { InboxSidebar } from './Sidebar.tsx';
 import { homeRoute } from '../opening.ts';
 import { Toasts } from './Toasts.tsx';
 import { ConfirmLayerLazy } from './ConfirmLazy.tsx';
 import { OfflineLayer } from './Offline.tsx';
 import { PaneEdge, usePaneWidths } from './PaneEdge.tsx';
-import { CallDock } from './Call.tsx';
-import { awayFromCall, barShown, callAway } from './CallBar.tsx';
-import { PlayingBar, playingBarShown } from './PlayingBar.tsx';
-import { RingCards } from './Ringing.tsx';
 import { viewer } from '../viewer.ts';
 import { fileViewer } from '../files.ts';
-import { PEEK, panel, usePager, type Rest } from './Pager.ts';
+import { detailsPeeking, PEEK, panel, usePager, type Rest } from './Pager.ts';
 import { Boot } from './Loader.tsx';
 import { updateReady } from '../pwa.ts';
 import { schedulePreload } from '../link.ts';
@@ -63,11 +60,10 @@ import { toInboxChip } from './MailLists.tsx';
 import { convById, isMailPlace } from '../mail/chats.ts';
 import { NoticesPaneLazy } from './Notices.tsx';
 import { CalibrationPaneLazy } from './Calibration.tsx';
-import { CalendarPane } from './calendar/CalendarPane.tsx';
 import { calendarLink, calendarOn } from '../plans.ts';
 import { countKey } from '../clicklog.ts';
 import { FeedPaneLazy, FeedSidebarLazy, ThreadLazy } from './feed/lazy.tsx';
-import { isPostKey } from '../feed.ts';
+import { isPostKey } from '../feedKeys.ts';
 
 const sharePicker = lazyChunk(() => import('./ShareTo.tsx'));
 
@@ -94,6 +90,58 @@ const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowIt
 const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
 const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
 const RequestsPaneLazy = lazyPane(() => import('./RequestsPane.tsx').then((m) => m.RequestsPane), 'Requests');
+const ForYou = lazyPane(() => import('./ForYou.tsx').then((m) => m.ForYou), 'For you');
+const SamePane = lazyPane(() => import('./SamePane.tsx').then((m) => m.SamePane), 'Same person');
+const GraphPane = lazyPane(() => import('./GraphPane.tsx').then((m) => m.GraphPane), 'the people graph');
+const CalendarPane = lazyPane(() => import('./calendar/CalendarPane.tsx').then((m) => m.CalendarPane), 'Calendar');
+const AccountPane = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountPane), 'Accounts');
+const AccountsSidebar = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountsSidebar), 'Accounts');
+const AddAccountLazy = lazyPane(() => import('./Accounts.tsx').then((m) => m.AddAccount), 'Add account', { layer: true });
+const ConversationDetails = lazyPane(() => import('./Details.tsx').then((m) => m.ConversationDetails), 'details', { layer: true });
+const PersonDetails = lazyPane(() => import('./Details.tsx').then((m) => m.PersonDetails), 'details', { layer: true });
+const CallDockLazy = lazyPane(() => import('./Call.tsx').then((m) => m.CallDock), 'the call', { layer: true });
+const PlayingBarLazy = lazyPane(() => import('./PlayingBar.tsx').then((m) => m.PlayingBar), 'Playing', { layer: true });
+const RingCardsLazy = lazyPane(() => import('./Ringing.tsx').then((m) => m.RingCards), 'Calls', { layer: true });
+const ForwardLayerLazy = lazyPane(() => import('./Forward.tsx').then((m) => m.ForwardLayer), 'Forward', { layer: true });
+const SendingLayerLazy = lazyPane(() => import('./SendExtras.tsx').then((m) => m.SendingLayer), 'Scheduled sends', { layer: true });
+const ContextMenuLayerLazy = lazyPane(() => import('./ContextMenu.tsx').then((m) => m.ContextMenuLayer), 'the menu', { layer: true });
+const sidebarsChunk = lazyChunk(() => import('./Sidebars.tsx'));
+function PeopleSidebar(p: { activePerson?: string }) {
+  const { mod } = sidebarsChunk.use();
+  return mod ? <mod.PeopleSidebar {...p} /> : <div class="sidebar-inner" />;
+}
+function SpaceSidebar(p: { spaceId: string; activeConv?: string }) {
+  const { mod } = sidebarsChunk.use();
+  return mod ? <mod.SpaceSidebar {...p} /> : <div class="sidebar-inner" />;
+}
+function FolderSidebar(p: { folderId: string; activeConv?: string; activePerson?: string }) {
+  const { mod } = sidebarsChunk.use();
+  return mod ? <mod.FolderSidebar {...p} /> : <div class="sidebar-inner" />;
+}
+function SpacesSidebar() {
+  const { mod } = sidebarsChunk.use();
+  return mod ? <mod.SpacesSidebar /> : <div class="sidebar-inner" />;
+}
+
+function ContextMenuHost() {
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    const cancel = afterContent(() => {
+      stop = schedulePreload(() => warmStartupMenus(), 3000, () => !updateReady.value);
+    });
+    return () => {
+      cancel();
+      stop?.();
+    };
+  }, []);
+  return contextMenu.value ? <ContextMenuLayerLazy /> : null;
+}
+
+function playingBarShown(shown: string | null): boolean {
+  const id = held.value?.what.conversationId;
+  if (!id || activeCall.value) return false;
+  return !isCallChat(shown, id);
+}
 // Layers over the app that draw nothing until they are opened: the picture and file viewer, the index dialog.
 const Viewer = lazyPane(() => import('./Viewer.tsx').then((m) => m.Viewer), 'the viewer', { layer: true });
 const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexLayer), 'indexing', { layer: true });
@@ -445,17 +493,33 @@ function AppInner() {
   if (r.view === 'profile' || lastDetail?.view === 'profile') rev.value;
   const p = phone.value;
   // A mark-all-read can outlive the page that started it.
-  useEffect(() => {
-    api<{ pending: number }>('/api/read-all').then((p) => (readProgress.value = { pending: p.pending, failed: 0 })).catch(() => {});
-  }, []);
+  useEffect(
+    () =>
+      afterContent(() => {
+        api<{ pending: number }>('/api/read-all')
+          .then((p) => {
+            const cur = readProgress.peek();
+            if (cur.pending !== p.pending || cur.failed !== 0) readProgress.value = { pending: p.pending, failed: 0 };
+          })
+          .catch(() => {});
+      }),
+    [],
+  );
   useEffect(() => installEscape(escapeApp), []);
   // The entry the app opened on takes go()'s shape once there is data to say where its page lives (state.ts).
-  // The panes left out of the first load (LazyPane.tsx): a conversation's at once, the rest at idle a little later; a
-  // tap or key before the data is in starts a conversation's.
+  // The panes left out of the first load (LazyPane.tsx): a conversation's once first content painted, the rest at
+  // idle a little later; a tap or key before then starts a conversation's via `whenTouched`.
   useEffect(() => {
     if (!loaded.value) return;
     adoptOpened();
-    return preloadPanes();
+    let stop: (() => void) | undefined;
+    const cancel = afterContent(() => {
+      stop = preloadPanes();
+    });
+    return () => {
+      cancel();
+      stop?.();
+    };
   }, [loaded.value]);
   useEffect(whenTouched, []);
 
@@ -495,7 +559,7 @@ function AppInner() {
     onDetails: (open) => (countKey(open ? 'pager: swipe to details' : 'pager: swipe from details'), (panel.value = open ? 'details' : 'main')),
     onForward: () => (countKey('pager: swipe forward'), lastDetail && go(lastDetail)),
     // On For you's tab a pull takes a fresh snapshot too.
-    onRefresh: () => (route.value.view === 'foryou' ? Promise.all([refresh(), refreshForYou()]) : refresh()),
+    onRefresh: () => (route.value.view === 'foryou' ? Promise.all([refresh(), import('./ForYou.tsx').then((m) => m.refreshForYou())]) : refresh()),
   });
 
   usePaneWidths(!p, details);
@@ -518,10 +582,11 @@ function AppInner() {
   useLayoutEffect(() => void (callAway.value = away), [away]);
   // What the app's player plays, away from its chat, takes the same row (PlayingBar.tsx); a call's bar comes first.
   const playingBar = !bar && playingBarShown(onScreen);
+  const dockState = callDockState.value;
   return (
     <div
       ref={app}
-      class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''}`}
+      class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''} ${dockState === 'shown' ? 'has-call-dock' : ''}`}
       style={{ '--peek': `${PEEK}px` } as any}
     >
       {(readProgress.value.pending > 0 || readProgress.value.failed > 0) && (
@@ -539,7 +604,7 @@ function AppInner() {
       <aside class="sidebar">{sidebarFor(r, openAddAccount)}</aside>
       {!p && !full && <PaneEdge pane="sidebar" detailsOpen={details} />}
       <main class="center" ref={card} inert={rest === 'away'}>
-        <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary>
+        {!p || rest !== 'away' ? <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary> : <section class="pane" aria-hidden="true" />}
         {p && (rest === 'peek' || rest === 'details') && (
           <button
             class="card-shield"
@@ -549,7 +614,7 @@ function AppInner() {
           />
         )}
       </main>
-      {(p ? !!detail : details) && (
+      {(p ? !!detail && (panel.value === 'details' || detailsPeeking.value) : details) && (
         <PaneErrorBoundary resetKey={`${detail!.kind}:${detail!.id}`} scope="details">
           {detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}
         </PaneErrorBoundary>
@@ -562,9 +627,9 @@ function AppInner() {
         </div>
       )}
       <AddAccountLayer />
-      <CallDock bar={bar} />
-      {playingBar && <PlayingBar />}
-      <RingCards />
+      <CallDockHost bar={bar} />
+      {playingBar && <PlayingBarLazy />}
+      <RingCardsHost />
       <ReactionLayer />
       <MessageHistoryLayer />
       <ThreadsLayerLazy />
@@ -572,18 +637,18 @@ function AppInner() {
       {/* The hub out of reach: the rail's orb or a phone page's says so, and opens this (docs/sync.md). */}
       <OfflineLayer />
       <DragLayer />
-      <ContextMenuLayer />
+      <ContextMenuHost />
       <TooltipLayer />
       <PlaceKeys />
       <HoverKeys />
       <NextUnreadKey />
-      <ForwardLayer />
+      <ForwardLayerHost />
       {android && <ShareLayer />}
       <AppsHostLazy />
-      <SendingLayer />
+      <SendingLayerHost />
       <IndexLayer />
       <FrozenLayerLazy />
-      <Palette />
+      <PaletteHost />
       <FindShortcut />
       <MailComposerLazy />
       <WhyFollowUpLazy />
@@ -597,7 +662,19 @@ function AppInner() {
 const openAddAccount = () => (addingAccount.value = true);
 const closeAddAccount = () => (addingAccount.value = false);
 function AddAccountLayer() {
-  return addingAccount.value ? <AddAccount onClose={closeAddAccount} /> : null;
+  return addingAccount.value ? <AddAccountLazy onClose={closeAddAccount} /> : null;
+}
+function CallDockHost({ bar }: { bar: boolean }) {
+  return activeCall.value || remoteCall.value ? <CallDockLazy bar={bar} /> : null;
+}
+function RingCardsHost() {
+  return ringingCalls().length > 0 ? <RingCardsLazy /> : null;
+}
+function ForwardLayerHost() {
+  return forwarding.value ? <ForwardLayerLazy /> : null;
+}
+function SendingLayerHost() {
+  return sendPanel.value ? <SendingLayerLazy /> : null;
 }
 
 export function App() {

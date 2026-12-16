@@ -12,7 +12,6 @@ import { identityPeer, openersTo } from '../direct.ts';
 import { convTitle, identityName, netName } from '../model.ts';
 import { backTo, entry, paletteHeld, paletteStack, pop, push, toRoot, update, type Entry, type PageRef } from '../palette.ts';
 import { dropLayer, isTopLayer, phone, pushLayer, slideAway, useSheetDrag } from '../phone.ts';
-import { countKey } from '../clicklog.ts';
 import { db } from '../state.ts';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
@@ -165,30 +164,18 @@ export function scanned(text: string) {
 
 // ------------------------------------------------------------------ the box
 
+/** Toggle the palette's root Jump-to page (called by PaletteHost on Ctrl+K). */
+export function toggleRootPalette() {
+  const s = paletteStack.value;
+  if (!s) openPalette();
+  else if (s.length === 1 && s[0].kind === 'root') closePalette();
+  else rootPage();
+}
+
 export function Palette() {
   const stack = paletteStack.value;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        const s = paletteStack.value;
-        if (!s) {
-          countKey('keys: Ctrl+K (switcher)');
-          openPalette();
-        } else if (s.length === 1 && s[0].kind === 'root') closePalette();
-        else rootPage();
-      }
-    };
-    window.addEventListener('keydown', k);
-    // Ready before the first Ctrl+K, without slowing the start: once the browser has nothing else to do.
-    const idle = (globalThis as { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-    const later = () => void pagesChunk.load().catch(() => {});
-    const t = idle ? idle(later, { timeout: 4000 }) : setTimeout(later, 2000);
-    return () => {
-      window.removeEventListener('keydown', k);
-      if (idle) (globalThis as { cancelIdleCallback?: (id: number) => void }).cancelIdleCallback?.(t as number);
-      else clearTimeout(t);
-    };
+    void pagesChunk.load().catch(() => {});
   }, []);
   return stack ? <PaletteBox stack={stack} /> : null;
 }

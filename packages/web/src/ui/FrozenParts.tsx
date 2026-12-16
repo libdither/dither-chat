@@ -13,7 +13,7 @@ import { openEditInvite, rejoinAccounts, routeShowsPlace } from '../servers.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, db, go, patchPlaces, rev, route, toast } from '../state.ts';
 import { Avatar, Modal } from './bits.tsx';
-import { copy } from './ContextMenu.tsx';
+import { copy } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Segmented } from './kit/index.ts';
 import { Loading } from './Loader.tsx';

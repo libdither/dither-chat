@@ -128,24 +128,55 @@ export interface World {
   gaps?: Interval[];
 }
 
+type UsageEntry = NonNullable<ScoreInput['usage']>;
+
+function foldStayUsage(out: Map<string, UsageEntry>, s: Stay, t: number) {
+  const end = Math.min(s.end, t);
+  const seconds = Math.min(s.active, (end - s.start) / 1000 + 60);
+  const counted = s.active >= 3;
+  const u = out.get(s.key) ?? { score: 0, visitScore: 0, at: end, lastVisit: null };
+  const at = Math.max(u.at, end);
+  out.set(s.key, {
+    score: decayed(u.score, u.at, at) + decayed(seconds, end, at),
+    visitScore: decayed(u.visitScore, u.at, at) + (counted ? decayed(1, end, at) : 0),
+    at,
+    lastVisit: counted ? Math.max(u.lastVisit ?? 0, s.start + 3000) : u.lastVisit,
+  });
+}
+
 /** Where you had been by `t`: per usage key, decayed seconds and visits and when you were last there. */
-function usageAt(stays: Stay[], t: number): Map<string, NonNullable<ScoreInput['usage']>> {
-  const out = new Map<string, NonNullable<ScoreInput['usage']>>();
+function usageAt(stays: Stay[], t: number): Map<string, UsageEntry> {
+  const out = new Map<string, UsageEntry>();
   for (const s of stays) {
     if (s.start >= t) break;
-    const end = Math.min(s.end, t);
-    const seconds = Math.min(s.active, (end - s.start) / 1000 + 60);
-    const counted = s.active >= 3;
-    const u = out.get(s.key) ?? { score: 0, visitScore: 0, at: end, lastVisit: null };
-    const at = Math.max(u.at, end);
-    out.set(s.key, {
-      score: decayed(u.score, u.at, at) + decayed(seconds, end, at),
-      visitScore: decayed(u.visitScore, u.at, at) + (counted ? decayed(1, end, at) : 0),
-      at,
-      lastVisit: counted ? Math.max(u.lastVisit ?? 0, s.start + 3000) : u.lastVisit,
-    });
+    foldStayUsage(out, s, t);
   }
   return out;
+}
+
+/**
+ * Incremental `usageAt` for monotonically increasing timestamps `t`: folds each finished stay (`s.end <= t`) once
+ * into a persistent accumulator and overlays only the active tail (`committedCursor..`), keeping O(S) total work
+ * across all moments instead of O(S²). Falls back to `usageAt` if queried out of order.
+ */
+export function createUsageTracker(stays: Stay[]): (t: number) => Map<string, UsageEntry> {
+  const committed = new Map<string, UsageEntry>();
+  let committedCursor = 0;
+  let lastT = -Infinity;
+  return (t: number) => {
+    if (t < lastT) return usageAt(stays, t);
+    lastT = t;
+    while (committedCursor < stays.length) {
+      const s = stays[committedCursor];
+      if (s.start >= t || s.end > t) break;
+      foldStayUsage(committed, s, t);
+      committedCursor++;
+    }
+    if (committedCursor >= stays.length || stays[committedCursor].start >= t) return committed;
+    const out = new Map(committed);
+    for (let i = committedCursor; i < stays.length && stays[i].start < t; i++) foldStayUsage(out, stays[i], t);
+    return out;
+  };
 }
 
 /** One candidate at one moment: cheap to list; `input` folds in what scoring needs. */
@@ -663,9 +694,17 @@ export class Rebuild {
 /** What you opened within the horizon after `t`, each with how you first got there and how soon. */
 function openedAfter(stays: Stay[], t: number, horizon = HORIZON): Map<string, Opened> {
   const out = new Map<string, Opened>();
-  for (const s of stays) {
-    if (s.start < t) continue;
-    if (s.start > t + horizon) break;
+  let lo = 0;
+  let hi = stays.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (stays[mid].start < t) lo = mid + 1;
+    else hi = mid;
+  }
+  const end = t + horizon;
+  for (let i = lo; i < stays.length; i++) {
+    const s = stays[i];
+    if (s.start > end) break;
     if (!isChoice(s)) continue;
     for (const id of s.targets) if (!out.has(id)) out.set(id, { source: s.source, rank: s.rank, after: s.start - t });
   }

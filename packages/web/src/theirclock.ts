@@ -12,10 +12,13 @@ const KEEP_MS = 3 * 3_600_000;
 /** How long after a hub says it is asking a profile for a zone to ask the hub again. */
 const ASKING_AGAIN_MS = 8_000;
 
+const MAX_CLOCK_CACHE = 2000;
 const kept = new Map<string, { clock: P.TheirClock | null; at: number }>();
 const wanted = new Set<string>();
 const inFlight = new Set<string>();
 let timer: ReturnType<typeof setTimeout> | null = null;
+let askTimer: ReturnType<typeof setTimeout> | null = null;
+const askQueue = new Set<string>();
 
 /**
  * Each author's change signal, bumped only when their clock changes (comes in, or comes in different): what shows
@@ -25,7 +28,10 @@ let timer: ReturnType<typeof setTimeout> | null = null;
 const revs = new Map<string, Signal<number>>();
 export function clockRev(identityId: string): Signal<number> {
   let s = revs.get(identityId);
-  if (!s) revs.set(identityId, (s = signal(0)));
+  if (!s) {
+    if (revs.size >= MAX_CLOCK_CACHE) revs.delete(revs.keys().next().value!);
+    revs.set(identityId, (s = signal(0)));
+  }
   return s;
 }
 const bump = (ids: string[]) => batch(() => ids.forEach((id) => revs.get(id) && revs.get(id)!.value++));
@@ -60,10 +66,20 @@ async function flush() {
     for (const id of ids) {
       const clock = v.clocks[id] ?? null;
       if (JSON.stringify(kept.get(id)?.clock ?? null) !== JSON.stringify(clock)) moved.push(id);
+      if (kept.has(id)) kept.delete(id);
+      else if (kept.size >= MAX_CLOCK_CACHE) kept.delete(kept.keys().next().value!);
       kept.set(id, { clock, at: now });
     }
-    // A profile is being asked for a zone: ask again shortly, once it has come. What is kept shows meanwhile.
-    if (v.asking?.length) setTimeout(() => v.asking!.forEach(want), ASKING_AGAIN_MS);
+    // A profile is being asked for a zone: coalesce retry into one timer.
+    if (v.asking?.length) {
+      for (const id of v.asking) askQueue.add(id);
+      askTimer ??= setTimeout(() => {
+        askTimer = null;
+        const retry = [...askQueue];
+        askQueue.clear();
+        retry.forEach(want);
+      }, ASKING_AGAIN_MS);
+    }
     bump(moved);
   } catch {
     // Asked again the next time one is drawn.

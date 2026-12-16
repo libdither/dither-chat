@@ -4,6 +4,8 @@
  * threads, the forms to start a thread or a post, and the About page's thread and group cards. Every write goes
  * through the hub, which asks the network afresh whether this account may; a refusal comes back as its sentence.
  */
+import './Profile.css';
+import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, namedTags, POST_TAGS_MAX, postProblem, THREAD_NAME_MAX, THREAD_NOTIFY_LABEL, threadNameProblem } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';

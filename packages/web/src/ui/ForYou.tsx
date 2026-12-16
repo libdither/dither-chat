@@ -5,6 +5,7 @@
  * back comes here where you were. Seeing an item marks nothing read; what was on screen, for how long, and what you
  * did with it goes to the hub (ids and numbers only). Not the X notifications feed (ui/feed/, docs/feed.md).
  */
+import './ForYou.css';
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -20,7 +21,7 @@ import { setMarks } from '../triage.ts';
 import { inUse } from '../usage.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { Avatar } from './bits.tsx';
-import { openMenu } from './ContextMenu.tsx';
+import { openMenu } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { inboxMenu } from './Rail.tsx';

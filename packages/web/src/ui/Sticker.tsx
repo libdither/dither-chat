@@ -4,6 +4,7 @@
  * evaluated), loaded the first time one comes on screen. An animation moves only while it is in sight, and stays on its
  * first frame for anyone who asked for less motion.
  */
+import './ChatTimeline.css';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 

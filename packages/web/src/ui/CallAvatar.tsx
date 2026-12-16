@@ -4,6 +4,7 @@
  * state. `CallAvatar` draws only what it is given; `callMarks` works out what to give it, for someone in the call you're
  * in or in a voice channel you aren't in.
  */
+import './Call.css';
 import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, callLevels, callName, isCallSelf, mutedTalking } from '../call.ts';
 import { BADGE_WORDS, badgeSize, type CallBadge, callBadge } from '../callmarks.ts';

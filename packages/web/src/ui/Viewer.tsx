@@ -38,7 +38,7 @@ import { scanPicture } from '../qr.ts';
 import { api, toast } from '../state.ts';
 import { openPalette } from './Palette.tsx';
 import { openAttachment, openWith, save } from './fileopen.tsx';
-import { openMenu } from './ContextMenu.tsx';
+import { openMenu } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { Video } from './Video.tsx';

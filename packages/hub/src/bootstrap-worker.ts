@@ -1,11 +1,13 @@
 /**
  * GET /api/bootstrap on a thread of its own (bootstrap-thread.ts, docs/writer-thread.md): a read-only Store on the
  * hub's SQLite database builds the heavy snapshot tables (conversations, identities, persons, spaces, edges, folders,
- * prefs, categories, rules, reaction usage, requests, and the snapshot's journal position) inside one read transaction
- * and posts the result back for the main thread to merge live overlays onto.
+ * prefs, categories, rules, reaction usage, requests, and the snapshot's journal position) inside one read transaction,
+ * serializes them directly to UTF-8 JSON prefix bytes, and transfers the buffer zero-copy back to the main thread so
+ * the hub never structured-clones tens of thousands of objects or synchronously JSON.stringifies megabytes on the
+ * event loop.
  */
 import { requestViews } from './add.ts';
-import { readSyncPosition, type BootstrapWorkerIn, type BootstrapWorkerOut } from './bootstrap-thread.ts';
+import { encodeBootstrapPrefix, readSyncPosition, type BootstrapWorkerIn, type BootstrapWorkerOut } from './bootstrap-thread.ts';
 import { mediaSigner } from './mediasign.ts';
 import { Store } from './store.ts';
 
@@ -41,7 +43,7 @@ self.onmessage = (e: MessageEvent<BootstrapWorkerIn>) => {
   const s = store;
   try {
     // One read transaction: every table and the reported sync position see the exact same WAL snapshot.
-    const result = s.db.transaction(() => {
+    const { boot, requests, sync } = s.db.transaction(() => {
       s.beforeRead();
       return {
         boot: s.bootstrap({ edgesInConversations: m.edgesInConversations, skipLiveOverlays: true }),
@@ -49,7 +51,8 @@ self.onmessage = (e: MessageEvent<BootstrapWorkerIn>) => {
         sync: readSyncPosition(s),
       };
     })();
-    postMessage({ t: 'done', id: m.id, result } satisfies BootstrapWorkerOut);
+    const prefix = encodeBootstrapPrefix(boot, requests);
+    postMessage({ t: 'done', id: m.id, prefix, sync } satisfies BootstrapWorkerOut, [prefix.buffer]);
   } catch (err) {
     postMessage({ t: 'failed', id: m.id, error: String((err as Error)?.message ?? err) } satisfies BootstrapWorkerOut);
   }

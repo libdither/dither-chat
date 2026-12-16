@@ -226,8 +226,7 @@ test('Closeness.stop() terminates worker threads, rejects in-flight work, and Hu
     // Idempotent second stop, and peek() does not respawn workers after stop().
     c.stop();
     expect(c.peek()).toBe(run);
-    expect((c as unknown as { closenessWorker: Worker | null; timeWorker: Worker | null }).closenessWorker).toBeNull();
-    expect((c as unknown as { closenessWorker: Worker | null; timeWorker: Worker | null }).timeWorker).toBeNull();
+    expect((c as unknown as { worker: Worker | null }).worker).toBeNull();
 
     // Calling stop() while a fresh worker request is in flight rejects cleanly instead of hanging.
     s.db.exec('DELETE FROM rollup_cache');
@@ -249,10 +248,9 @@ test('Closeness.stop() terminates worker threads, rejects in-flight work, and Hu
     });
     hub.start();
     await hub.closeness.get();
-    expect((hub.closeness as unknown as { closenessWorker: Worker | null }).closenessWorker).not.toBeNull();
+    expect((hub.closeness as unknown as { worker: Worker | null }).worker).not.toBeNull();
     hub.stop();
-    expect((hub.closeness as unknown as { closenessWorker: Worker | null }).closenessWorker).toBeNull();
-    expect((hub.closeness as unknown as { timeWorker: Worker | null }).timeWorker).toBeNull();
+    expect((hub.closeness as unknown as { worker: Worker | null }).worker).toBeNull();
   } finally {
     s.db.close();
     rmSync(d3, { recursive: true, force: true });

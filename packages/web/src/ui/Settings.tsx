@@ -6,7 +6,8 @@ import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
 import { android } from '../android.ts';
 import { askConfirm } from '../confirm.ts';
 import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
-import { addingAccount, RowName } from './Accounts.tsx';
+import { addingAccount } from './accountState.ts';
+import { RowName } from './Accounts.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { accountRows } from '../accountrows.ts';
 import { NetBadge, showSection } from './bits.tsx';
@@ -189,7 +190,12 @@ export function SettingsPane() {
   // Every rule on a place or a person, and any wider one kept from before the tiers, so that it can be cleared.
   const scoped = rules.filter((r) => r.scope !== 'keyword');
 
+  const isPhone = phone.value;
   useEffect(() => {
+    if (isPhone) {
+      activeSettingsSection.value = null;
+      return;
+    }
     const el = scrollRef.current;
     if (!el) return;
     let raf = 0;
@@ -223,7 +229,7 @@ export function SettingsPane() {
       mo.disconnect();
       activeSettingsSection.value = null;
     };
-  }, []);
+  }, [isPhone]);
 
   return (
     <section class="pane settings">
@@ -645,13 +651,20 @@ function CallDevices() {
       ?.enumerateDevices()
       .then(setDevices)
       .catch(() => {});
+  const cleanupRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     void list();
     navigator.mediaDevices?.addEventListener?.('devicechange', list);
-    return () => navigator.mediaDevices?.removeEventListener?.('devicechange', list);
+    return () => {
+      navigator.mediaDevices?.removeEventListener?.('devicechange', list);
+      cleanupRef.current?.();
+      cleanupRef.current = null;
+    };
   }, []);
   // A few seconds of the chosen microphone's loudness, from a click (it asks for the microphone, and names the devices).
   const test = async () => {
+    cleanupRef.current?.();
+    cleanupRef.current = null;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getUserMedia({ audio: pref('callMicId') ? { deviceId: { exact: pref('callMicId') } } : true });
@@ -671,12 +684,19 @@ function CallDevices() {
       for (const v of buf) sum += v * v;
       setLevel(Math.max(0, Math.min(1, (20 * Math.log10(Math.sqrt(sum / buf.length) + 1e-9) + 60) / 60)));
     }, 80);
-    setTimeout(() => {
+    let stopped = false;
+    const stop = () => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(stopTimer);
       clearInterval(t);
       stream.getTracks().forEach((x) => x.stop());
       void ctx.close();
       setLevel(null);
-    }, 6000);
+      if (cleanupRef.current === stop) cleanupRef.current = null;
+    };
+    const stopTimer = setTimeout(stop, 6000);
+    cleanupRef.current = stop;
   };
   const pick = (kind: MediaDeviceKind, label: string, value: string | undefined, set: (id: string | undefined) => void) => {
     const of = devices.filter((d) => d.kind === kind && d.deviceId);

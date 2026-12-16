@@ -494,4 +494,65 @@ describe('useVirtualList hook in DOM', () => {
     await dom.rerender(<AnchorList activeKeys={keys20} />);
     expect(scroller.style.overflowAnchor).toBe('auto');
   });
+
+  test('seeds scrollTop and mounted heights synchronously on inactive -> active reverse transition without jumping to bottom', async () => {
+    const keysBelow = Array.from({ length: 180 }, (_, i) => `m:${i}`);
+    const keysAbove = Array.from({ length: 240 }, (_, i) => `m:${i}`);
+    const firstActiveRanges: { start: number; end: number; visibleStart: number; visibleEnd: number }[] = [];
+    const sharedCache = new VirtualCache();
+
+    function GrowingReverseList({ listKeys }: { listKeys: readonly string[] }) {
+      const scrollerRef = useRef<HTMLDivElement>(null);
+      const { active, range, topSpacerRef, botSpacerRef } = useVirtualList({
+        scrollerRef,
+        keys: listKeys,
+        estimateHeight: 60,
+        threshold: 200,
+        overscanPx: 180,
+        overscanItems: 2,
+        hysteresisPx: 50,
+        reverse: true,
+        cache: sharedCache,
+      });
+      if (active) firstActiveRanges.push({ start: range.start, end: range.end, visibleStart: range.visibleStart, visibleEnd: range.visibleEnd });
+      const items = [];
+      for (let i = range.start; i < range.end; i++) {
+        const raw = listKeys[i].slice(2);
+        items.push(
+          <div key={listKeys[i]} id={`m-${raw}`} class="v-row" data-idx={i}>
+            Msg {raw}
+          </div>,
+        );
+      }
+      return (
+        <div ref={scrollerRef} class="v-scroll" data-active={active ? '1' : '0'}>
+          <div class="v-inner">
+            {active && <div key="__vtop" ref={topSpacerRef} data-spacer="top" style={{ height: `${range.topSpacer}px` }} />}
+            {items}
+            {active && <div key="__vbot" ref={botSpacerRef} data-spacer="bot" style={{ height: `${range.bottomSpacer}px` }} />}
+          </div>
+        </div>
+      );
+    }
+
+    // Start below threshold (inactive): all 180 messages are mounted.
+    await dom.mount(<GrowingReverseList listKeys={keysBelow} />);
+    const scroller = dom.container.querySelector('.v-scroll') as HTMLDivElement;
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+    // Give each currently-mounted item a real non-estimate height (75px) and scroll far up into history.
+    for (const el of scroller.querySelectorAll('.v-row')) {
+      Object.defineProperty(el, 'offsetHeight', { value: 75, configurable: true });
+    }
+    scroller.scrollTop = -5000;
+
+    // Older history loads and pushes length past threshold (180 -> 240).
+    await dom.rerender(<GrowingReverseList listKeys={keysAbove} />);
+    expect(scroller.getAttribute('data-active')).toBe('1');
+    // On the VERY FIRST active render, the window must center around scrollTop = -5000 (NOT bottom index 239).
+    expect(firstActiveRanges.length).toBeGreaterThanOrEqual(1);
+    expect(firstActiveRanges[0]!.end).toBeLessThan(220);
+    expect(dom.container.querySelector('#m-239')).toBeNull();
+    // Previously mounted item heights must be seeded into VirtualCache synchronously during the transition.
+    expect(sharedCache.get('m:100')).toBe(75);
+  });
 });

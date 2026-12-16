@@ -54,8 +54,19 @@ async function sendNow(conv: string, text: string, tag: string) {
     const l = (await tagged(conv, tag)).filter((x) => x.body === text);
     return l.length && (await tagged(conv, tag)).length > before ? l : null;
   });
-  await p.until(`!!document.querySelector('#m-${m.id} [data-track="edit"]')`, 15_000);
+  await p.until(`!!document.querySelector('#m-${m.id}')`, 15_000);
   return m;
+}
+/** Hover the message to mount its lazy `.msg-actions` toolbar, then click Edit. */
+async function clickEdit(id: string) {
+  const sel = `#m-${id}`;
+  await p.until(`!!document.querySelector(${JSON.stringify(sel)})`, 20_000);
+  const pt = await p.eval<{ x: number; y: number } | null>(
+    `(() => { const el = document.querySelector(${JSON.stringify(sel)}); el?.scrollIntoView({ block: 'center' }); const r = el?.getBoundingClientRect(); return r && r.width > 0 ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null; })()`,
+  );
+  if (pt) await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
+  await p.until(`!!document.querySelector('${sel} [data-track="edit"]')`, 10_000);
+  await p.eval(`document.querySelector('${sel} [data-track="edit"]').click()`);
 }
 /** Wait for the box to show this. */
 const boxIs = async (want: string, what: string) => {
@@ -75,13 +86,13 @@ async function edit(name: string, o: { sendFrom: string; open: string; conv: str
   const m = await sendNow(o.conv, `${tag} see you tomorow`, tag);
   if (o.open !== o.sendFrom) {
     await p.goto(`${url}/${o.open}`);
-    await p.until(`!!document.querySelector('#m-${m.id} [data-track="edit"]')`, 20_000);
+    await p.until(`!!document.querySelector('#m-${m.id}')`, 20_000);
   }
   const draft = o.draft ? `${tag} half written` : '';
   if (draft) await typeIn(draft);
   await boxIs(draft, `the draft in the box (${name})`);
   const start = (await posts()).length;
-  await p.eval(`document.querySelector('#m-${m.id} [data-track="edit"]').click()`);
+  await clickEdit(m.id);
   const shown = await boxIs(m.body, `the message's words in the box (${name})`);
   check(shown === m.body, `${name}: Edit puts the message's words in the box`, shown);
   check((await p.eval<string>('location.hash')).includes(o.conv), `${name}: the message's chat is open`, await p.eval('location.hash'));
@@ -141,10 +152,10 @@ try {
     await p.until(`!!document.querySelector('.composer textarea')`, 20_000);
     const m = await sendNow(mom.conv, `${tag} sent as is`, tag);
     await p.goto(`${url}/#/people/${mom.person}`);
-    await p.until(`!!document.querySelector('#m-${m.id} [data-track="edit"]')`, 20_000);
+    await p.until(`!!document.querySelector('#m-${m.id}')`, 20_000);
     await typeIn(`${tag} kept`);
     const start = (await posts()).length;
-    await p.eval(`document.querySelector('#m-${m.id} [data-track="edit"]').click()`);
+    await clickEdit(m.id);
     await boxIs(m.body, 'the message in the box (esc)');
     await typeIn(' changed');
     await key('Escape');

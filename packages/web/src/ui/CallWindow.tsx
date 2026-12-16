@@ -7,6 +7,7 @@
  * moves with the page. The layout itself is callLayout.ts; every change moves the same tiles to their new rectangles,
  * so it morphs.
  */
+import './Call.css';
 import { createPortal, type JSX } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
@@ -20,7 +21,7 @@ import { db, metaRev } from '../state.ts';
 import { CallAvatar, CallBadgeMark, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
 import { chooseWin, liveDockH, roomTiles, winChoices, winIn, winSlot } from './CallSlot.tsx';
-import { openMenu } from './ContextMenu.tsx';
+import { openMenu } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import './CallWindow.css';
 

@@ -2,12 +2,14 @@ import { computed, effect, signal, type ReadonlySignal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { ATTACHMENT_LIMITS, fileBatches, LIVE_PROTOCOL, LIVE_RESUME, splitsFiles, SYNC_VERSION } from '@dither-chat/protocol';
 import { leaveLayerEntry, takeOverLayers } from './phone.ts';
-import { cachedTimeline, copyAt, freshFromHub, persistSoon, touchTimeline } from './snapshot.ts';
+import { afterContent } from './boot.ts';
+import { cachedTimeline, cachedTimelineAsync, copyAt, freshFromHub, pagesReady, persistSoon, touchTimeline } from './snapshot.ts';
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
 import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, restoreRule, streamChannelOf, prefKey, upsertInto, withRule } from './syncmodel.ts';
-import { changed, convRevsSize, evictConv, mailChanged, presenceRev, pruneConvRevs, reactionScopeRevsSize, reactionUsageChanged, timelineChanged, timelineRev, type ScopedChanges } from './versions.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, restoreRule, sameJson, streamChannelOf, prefKey, upsertInto, withRule } from './syncmodel.ts';
+import { applyPresence } from './presence.ts';
+import { changed, convRevsSize, evictConv, evictTimelineRev, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionScopeRevsSize, reactionUsageChanged, timelineChanged, timelineRev, type ScopedChanges } from './versions.ts';
 import { applyTyping, type TypingState } from './typers.ts';
 import { afterFailure, openOutbox, restoredState, type OutboxEntry, type OutboxFile, type SendMedia } from './outbox.ts';
 import { seenUpTo } from './sendrows.ts';
@@ -278,13 +280,25 @@ export { api, apiHooks } from './api.ts';
 
 // ------------------------------------------------------------------ applying hub data
 
+/** O(1) index from selfIdentityId -> AccountView, rebuilt whenever db.accounts changes. */
+let selfAccountByIdentity = new Map<string, P.AccountView>();
+function rebuildSelfAccounts() {
+  const m = new Map<string, P.AccountView>();
+  for (const a of db.accounts.values()) if (a.selfIdentityId) m.set(a.selfIdentityId, a);
+  selfAccountByIdentity = m;
+}
+
 export function applyBootstrap(b: P.Bootstrap) {
   applyBootstrapTo(db, b);
+  rebuildSelfAccounts();
   noteRulesFromHub();
   pruneConvRevs(db.conversations);
+  pruneIdentityRevs(db.identities, db.persons);
+  pruneTimelineRevs(timelines);
+  notifyBootstrapReset();
   presenceRev.value++;
   // A calendar account on the hub (plans.ts, docs/calendar.md): its plans once the socket is up (now, if it is).
-  if (calendarFromBootstrap(b) && ws?.readyState === WebSocket.OPEN) void loadPlans();
+  if (calendarFromBootstrap(b) && ws?.readyState === WebSocket.OPEN) afterContent(() => void loadPlans());
   noticesBoot.value = b.notices ?? null;
   if (b.sends) setHubSends(b.sends.rows, b.sends.now);
   loaded.value = true;
@@ -332,7 +346,7 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
   let unasked = false;
   for (const i of list) {
     const old = db.identities.peek(i.id);
-    if (old && (old === i || JSON.stringify(old) === JSON.stringify(i))) continue;
+    if (old && sameJson(old, i)) continue;
     if (identityShown(db, i)) shown = true;
     else unasked = true;
   }
@@ -341,6 +355,9 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
 
 export function applyEvents(events: P.ClientEvent[]) {
   let threadsDirty = false;
+  let accountsDirty = false;
+  let presenceChanged = false;
+  let inboxBatch: P.MessageView[] | null = null;
   /** Timelines a newer message may be missing from, and that message's id. */
   const behind = new Map<string, string>();
   const regrouped = new Set<string>();
@@ -377,7 +394,7 @@ export function applyEvents(events: P.ClientEvent[]) {
         case 'conversation': {
           const c = ev.conversation;
           const prev = db.conversations.get(c.id);
-          if (!prev || JSON.stringify(prev) !== JSON.stringify(c)) {
+          if (!prev || !sameJson(prev, c)) {
             list = true;
             if (conversationMetaChanged(prev, c)) meta = true;
             if (scoped) scoped.add(c.id);
@@ -410,7 +427,8 @@ export function applyEvents(events: P.ClientEvent[]) {
         }
         case 'account': {
           const prev = db.accounts.get(ev.account.id);
-          if (!prev || JSON.stringify(prev) !== JSON.stringify(ev.account)) {
+          if (!prev || !sameJson(prev, ev.account)) {
+            accountsDirty = true;
             list = true;
             scoped = null;
             scope.accounts = true;
@@ -420,6 +438,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           break;
         }
         case 'account.removed':
+          accountsDirty = true;
           list = true;
           meta = true;
           scoped = null;
@@ -427,7 +446,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           if (db.requests.some((r) => r.accountId === ev.id)) scope.requests = true;
           break;
         case 'accountsManager':
-          if (JSON.stringify(db.accountsManager ?? null) !== JSON.stringify(ev.manager ?? null)) {
+          if (!sameJson(db.accountsManager ?? null, ev.manager ?? null)) {
             list = true;
             scoped = null;
             scope.accounts = true;
@@ -467,7 +486,7 @@ export function applyEvents(events: P.ClientEvent[]) {
         }
         case 'message.deleted':
           list = true;
-          scoped = null;
+          scoped?.add(ev.conversationId);
           touchedConvs.add(ev.conversationId);
           break;
         case 'space': {
@@ -580,7 +599,11 @@ export function applyEvents(events: P.ClientEvent[]) {
           break;
       }
     }
-    threadsDirty = applyEventTo(db, ev) || threadsDirty;
+    if (ev.t === 'presence') {
+      if (applyPresence(db.presence, ev)) presenceChanged = true;
+    } else {
+      threadsDirty = applyEventTo(db, ev) || threadsDirty;
+    }
     if (spaceCheck) {
       const nextParents = (db.parents.get(spaceCheck.id) ?? []).map((e) => e.parentId);
       const parentsChanged =
@@ -615,7 +638,6 @@ export function applyEvents(events: P.ClientEvent[]) {
         readProgress.value = ev;
         break;
       case 'presence':
-        presenceRev.value++;
         break;
       case 'message': {
         const m = ev.message;
@@ -649,7 +671,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           quoted.set(m.id, m);
           timelineChanged();
         }
-        if (m.triage && m.triage.decision !== 'silent' && m.triage.decision !== 'drop') mergeInbox([m]);
+        if (m.triage && m.triage.decision !== 'silent' && m.triage.decision !== 'drop') (inboxBatch ??= []).push(m);
         break;
       }
       case 'notify':
@@ -709,6 +731,9 @@ export function applyEvents(events: P.ClientEvent[]) {
     }
     if (eventHooks.size) for (const h of eventHooks) h(ev);
   }
+  if (accountsDirty) rebuildSelfAccounts();
+  if (presenceChanged) presenceRev.value++;
+  if (inboxBatch) mergeInbox(inboxBatch);
   if (threadsDirty) indexThreads(db);
   for (const [key, last] of behind) {
     const t = timelines.get(key);
@@ -735,7 +760,7 @@ function mergeInbox(ms: P.MessageView[]) {
 
 export function isSelfIdentity(id: string | null | undefined): boolean {
   if (!id) return false;
-  for (const a of db.accounts.values()) if (a.selfIdentityId === id) return true;
+  if (selfAccountByIdentity.has(id)) return true;
   const i = db.identities.get(id);
   return !!i?.personId && i.personId === db.selfPersonId;
 }
@@ -908,19 +933,29 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // What this device kept from last time shows at once; the hub brings it up to date. Who wrote it and what it
     // quotes come along where the client holds no copies of its own, without moving `metaRev`: only this timeline
     // shows them, and it draws again below.
-    const c = cachedTimeline(key);
-    stale = c ? new Set(c.messages.map((m) => m.id)) : null;
-    if (c) {
-      absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
-      for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
+    let c = cachedTimeline(key);
+    if (!c && !pagesReady()) {
+      c = await cachedTimelineAsync(key);
+      // Another call may have created the timeline while we awaited single-key IDB lookup.
+      t = timelines.get(key);
+      if (t) {
+        if (t.loading || !older) return;
+      }
     }
-    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
-    timelines.set(key, t);
-    // What pushes brought since, while the hub has not answered (arrived.ts).
-    arrivedInto(t);
-    if (!o.glance && !older) servedFrom(key, c ? 'kept' : 'hub');
-    if (o.glance) t.glance = true;
-    else touchTimeline(key);
+    if (!t) {
+      stale = c ? new Set(c.messages.map((m) => m.id)) : null;
+      if (c) {
+        absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
+        for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
+      }
+      t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
+      timelines.set(key, t);
+      // What pushes brought since, while the hub has not answered (arrived.ts).
+      arrivedInto(t);
+      if (!o.glance && !older) servedFrom(key, c ? 'kept' : 'hub');
+      if (o.glance) t.glance = true;
+      else touchTimeline(key);
+    }
   }
   if (older && !t.hasMore) return;
   const silentPrefetch = older && !!o.prefetch;
@@ -1293,6 +1328,117 @@ async function syncTimelines(list: Timeline[], posOf: (t: Timeline) => P.SyncPos
   return 'ok';
 }
 
+/** Drop a timeline fetched ahead (and its scoped signal) when not currently loading. */
+export function dropGlanceTimeline(key: string): boolean {
+  const t = timelines.get(key);
+  if (!t) return true;
+  if (!t.glance || t.loading) return false;
+  timelines.delete(key);
+  evictTimelineRev(key);
+  return true;
+}
+
+/**
+ * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
+ * Kept pages with matching sync epoch send a delta cursor; cold timelines send `seq: -1` so the hub returns their
+ * newest page with deduplicated identities and quoted messages across the whole batch.
+ */
+export async function glanceBatch(keys: readonly string[]): Promise<void> {
+  const chatKeys: string[] = [];
+  const fallbackKeys: string[] = [];
+  for (const key of keys) {
+    if (timelines.has(key)) continue;
+    if (byPages(key)) fallbackKeys.push(key);
+    else chatKeys.push(key);
+  }
+  const syncPos = db.sync;
+  if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) {
+    for (const k of [...chatKeys, ...fallbackKeys]) await loadTimeline(k, false, { glance: true }).catch(() => {});
+    return;
+  }
+  const active: { key: string; t: Timeline; over: () => void; req: P.SyncTimelineRequest }[] = [];
+  for (const key of chatKeys) {
+    if (timelines.has(key)) continue;
+    let c = cachedTimeline(key);
+    if (!c && !pagesReady()) c = await cachedTimelineAsync(key);
+    if (timelines.has(key)) continue;
+    if (c) {
+      absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
+      for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
+    }
+    const t: Timeline = {
+      key,
+      messages: c?.messages ?? [],
+      ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}),
+      hasMore: true,
+      loading: true,
+      glance: true,
+      ...(c ? { kept: true } : {}),
+      conversationIds: c?.conversationIds,
+      from: c?.sync,
+    };
+    timelines.set(key, t);
+    arrivedInto(t);
+    const over = underWay.begin(key);
+    const canDelta = !!c?.sync && t.messages.length > 0 && c.sync.v === SYNC_VERSION && c.sync.epoch === syncPos.epoch;
+    const req: P.SyncTimelineRequest = canDelta ? timelineRequest(t, c!.sync!.seq) : { key, seq: -1, newest: 0, oldest: 0 };
+    active.push({ key, t, over, req });
+  }
+  if (active.length) {
+    let refused = false;
+    try {
+      await socketOpen();
+      const now = Date.now();
+      for (const a of active) a.t.fetchedAt = now;
+      const r = await api<P.SyncResponse>('/api/sync?ahead=1', {
+        body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
+      });
+      if (r.full) {
+        refused = true;
+      } else {
+        absorbIdentities(r.identities, { quietUnasked: true });
+        if (r.quoted.length) {
+          let updated = false;
+          for (const m of r.quoted) {
+            if (quoted.has(m.id)) updated = true;
+            quoted.set(m.id, m);
+          }
+          if (updated) timelineChanged();
+        }
+        const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
+        for (const a of active) {
+          const tl = byKey.get(a.key);
+          if (tl) {
+            applyTimelineDelta(a.t, tl);
+            stripArrived(a.t);
+            a.t.from = undefined;
+            if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
+            if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
+              for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
+            }
+          }
+        }
+      }
+    } catch (e) {
+      console.warn('glanceBatch failed', e);
+    } finally {
+      for (const a of active) {
+        a.t.loading = false;
+        a.over();
+        timelineChanged(a.key);
+      }
+      persistSoon();
+    }
+    if (refused) {
+      for (const a of active) {
+        timelines.delete(a.key);
+        await loadTimeline(a.key, false, { glance: true }).catch(() => {});
+      }
+    }
+  }
+  for (const k of fallbackKeys) await loadTimeline(k, false, { glance: true }).catch(() => {});
+}
+
 async function loadInbox() {
   const [page] = await Promise.all([api<P.InboxPage>('/api/inbox'), loadMailTriage()]);
   absorbIdentities(page.identities);
@@ -1400,6 +1546,10 @@ async function sendOne(conversationId: string, body: string, opts: SendOpts, ts:
 async function queueSend(conversationId: string, body: string, opts: SendOpts, ts: number, seen?: P.SeenUpTo): Promise<string | null> {
   const tempId = newTempId();
   sentHere.add(tempId);
+  if (sentHere.size > 500) {
+    const first = sentHere.values().next().value;
+    if (first !== undefined) sentHere.delete(first);
+  }
   const e: OutboxEntry = { tempId, conversationId, body, ts, accountId: opts.accountId, replyTo: opts.replyTo, files: opts.files?.map((f) => ({ name: f.name, type: f.type, blob: f })), ...(opts.media ? { media: opts.media } : {}), ...(opts.silent ? { silent: true } : {}), ...(opts.mentionReplied === false ? { mentionReplied: false } : {}), ...(seen ? { seenUpTo: seen } : {}) };
   // Sends that wait for the hub in this chat go first, when it is back: this one waits behind them.
   const behind = pending.value.some((p) => p.conversationId === conversationId && p.queued);
@@ -1713,7 +1863,7 @@ export function openProfile(identityId: string | null | undefined) {
 export const editing = signal<P.MessageView | null>(null);
 
 export function ownAccount(m: P.MessageView) {
-  return [...db.accounts.values()].find((a) => a.selfIdentityId === m.authorId);
+  return m.authorId ? selfAccountByIdentity.get(m.authorId) : undefined;
 }
 export const canEdit = (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit');
 export const canDelete = (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact');
@@ -1840,6 +1990,10 @@ export function markRead(conversationId: string) {
   const now = Date.now();
   if (now - (closedAt.get(conversationId) ?? 0) > 1000) {
     closedAt.set(conversationId, now);
+    if (closedAt.size > 500) {
+      const oldest = closedAt.keys().next().value;
+      if (oldest !== undefined) closedAt.delete(oldest);
+    }
     const closeIds = isMailPlace(conversationId)
       ? (isMailThread(conversationId) ? [conversationId] : (db.mail.chats.get(conversationId)?.threadIds ?? []))
       : [conversationId];
@@ -2159,8 +2313,10 @@ function bootstrap() {
       done = true;
       performance.mark('dither:fresh');
       for (const h of freshHooks) h();
-      loadInbox().catch(() => {});
-      void loadCalls();
+      afterContent(() => {
+        loadInbox().catch(() => {});
+        void loadCalls();
+      });
       // Timelines asked for before this socket may have missed anything: their newest pages again.
       for (const [key, t] of [...timelines]) if (!t.fetchedAt || t.fetchedAt < since) void reload(key);
       persistSoon(text);
@@ -2178,7 +2334,10 @@ function bootstrap() {
 }
 
 /** After the next frame is drawn, or a moment where none will be (a page out of sight draws none). */
-const painted = () => new Promise<void>((r) => (requestAnimationFrame(() => setTimeout(r)), setTimeout(r, 100)));
+const painted = () =>
+  typeof requestAnimationFrame === 'function'
+    ? new Promise<void>((r) => (requestAnimationFrame(() => setTimeout(r)), setTimeout(r, 100)))
+    : Promise.resolve();
 
 /**
  * The socket's catch-up (`Resume`), or null: not one (an older hub), or not come within `every` of the socket opening,
@@ -2199,7 +2358,13 @@ function resync() {
     catchingUp.value ??= Date.now();
     const gen = socketGen;
     // A cold start resumes from the snapshot, once it is read; IndexedDB can be slow, but not this slow.
-    await Promise.race([beforeSync.wait, new Promise((r) => setTimeout(r, 1500))]);
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      beforeSync.wait,
+      new Promise<void>((r) => {
+        waitTimer = setTimeout(r, 1500);
+      }),
+    ]).finally(() => clearTimeout(waitTimer));
     const pos = db.sync;
     // Nothing to catch up from: a bootstrap, which says what it is itself (the start screen, or a catch-up over a copy).
     if (!loaded.value || !pos || pos.v !== SYNC_VERSION) return void ((catchingUp.value = null), release(), bootstrap());
@@ -2354,8 +2519,11 @@ function socketOpen(): Promise<void> {
 
 /** A promise that settles once the hub has been caught up with (or a few seconds have passed). For usage.ts. */
 export function afterSync(): Promise<void> {
-  const settle = new Promise<void>((r) => setTimeout(r, 4000));
-  return Promise.race([settle, socketOpen().then(() => chain).then(() => {})]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settle = new Promise<void>((r) => {
+    timer = setTimeout(r, 4000);
+  });
+  return Promise.race([settle, socketOpen().then(() => chain).then(() => {})]).finally(() => clearTimeout(timer));
 }
 
 /** Called each time the live socket opens: what the hub held about this page went with the old one. */
@@ -2527,8 +2695,6 @@ export function connect() {
     use(sock, socketStartedAt, undefined, from);
     if (sock.readyState === WebSocket.CONNECTING) armConnectGuards(sock);
   }
-  // The socket gets its own connection; this one opens the HTTP connection the sync will use, at the same time.
-  fetch('/api/health', { cache: 'no-store' }).catch(() => {});
 }
 
 /**
@@ -2563,7 +2729,7 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
     opened = markOpen = null;
     held ??= [];
     void resync();
-    void loadPlans();
+    afterContent(() => void loadPlans());
     for (const h of socketOpenHooks) h();
   };
   sock.onmessage = (e) => {
@@ -2741,10 +2907,18 @@ export function tryNow(): Promise<boolean> {
   if (!sock) return Promise.resolve(false);
   if (sock.readyState === WebSocket.OPEN) return Promise.resolve(true);
   return new Promise((done) => {
-    sock.addEventListener('open', () => done(true), { once: true });
-    sock.addEventListener('close', () => done(false), { once: true });
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      done(ok);
+    };
+    sock.addEventListener('open', () => finish(true), { once: true });
+    sock.addEventListener('close', () => finish(false), { once: true });
     // A network that drops packets without a word can hold a socket half-open for a long while: no answer yet, after 5 s.
-    setTimeout(() => done(false), 5000);
+    timer = setTimeout(() => finish(false), 5000);
   });
 }
 

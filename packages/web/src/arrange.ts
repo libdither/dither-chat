@@ -10,7 +10,7 @@ import type { DropTarget } from './layout.ts';
 import { activityOfSpace, convTitle, directsOf, folderConvs, people, placePref, placesAbove, railEntries, spaceUnread, sumUnread, unreadOf, type RailEntry } from './model.ts';
 import { sameSnapshot, shouldResort, sortKeys, stabilize, type ResortReason, type Sortable } from './ordering.ts';
 import { syncSelfDisplay } from './selfdisplay.ts';
-import { api, changed, db, loaded, metaRev, patchPlaces, rev, saveFolders, toast } from './state.ts';
+import { api, changed, db, loaded, metaRev, patchPlaces, placesRev, saveFolders, toast } from './state.ts';
 import { fetchUsage, onForeground, startUsage, usageLoaded, usageOf, usageState } from './usage.ts';
 
 const ARRANGE_KEY = 'dither-chat:arrange';
@@ -172,15 +172,19 @@ function shown(list: string, items: Sortable[], mode: SortMode, live: boolean): 
  */
 const isLive = (scope: SortScope, mode: SortMode) => mode === 'manual' || (scope !== 'rail' && mode !== 'smart');
 
+let railMemo: { entries: RailEntry[]; mode: SortMode; snap: unknown; out: RailEntry[] } | null = null;
 /** Top-level rail entries in the order to show. */
 export function arrangedRail(): RailEntry[] {
-  rev.value;
-  snapshot.value;
+  placesRev.value;
+  const snap = snapshot.value;
   const entries = railEntries();
   const mode = sortOf('rail');
   if (mode === 'manual') return entries;
+  if (railMemo && railMemo.entries === entries && railMemo.mode === mode && railMemo.snap === snap) return railMemo.out;
   const byKey = new Map(entries.map((e) => [e.key, e]));
-  return shown('rail', entries.map(entrySortable), mode, false).map((k) => byKey.get(k)!);
+  const out = shown('rail', entries.map(entrySortable), mode, false).map((k) => byKey.get(k)!);
+  railMemo = { entries, mode, snap, out };
+  return out;
 }
 
 /** A folder's contents, sorted the same way as the rail. */

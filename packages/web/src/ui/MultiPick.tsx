@@ -4,6 +4,7 @@
  * on, Backspace in an empty input un-picks the last one (palette.ts). What is picked is kept on the page's entry, so it
  * is still there when a page pushed on top is backed out of. Nothing here assumes one account or one network.
  */
+import './Forward.css';
 import type { ComponentChildren } from 'preact';
 import { pickLine, togglePick, unpickLast, type Entry } from '../palette.ts';
 import { paletteStack } from '../palette.ts';

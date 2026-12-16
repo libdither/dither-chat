@@ -1371,3 +1371,26 @@ test('touchMedia avoids write amplification on read hits, debounces order-only f
   expect(bigMedia.m.has('https://hub.example/media/s/b0')).toBe(false);
   expect(bigMedia.m.has('https://hub.example/media/s/unindexed')).toBe(true);
 });
+
+test('precached manifest and icons serve cache-first while /build.json stays network-first', async () => {
+  const critical = ['/assets/entry-1.js', '/index.html', '/manifest.webmanifest', '/icon.svg', '/build.json'];
+  let buildRev = 1;
+  const w = lifecycle(
+    critical,
+    {},
+    (p) => new Response(p === '/build.json' ? `build-${buildRev++}` : `net ${p}`),
+    [],
+  );
+  await w.install();
+  await w.activate();
+  w.fetched.length = 0;
+
+  // Manifest and icon serve straight from CACHE with zero network requests.
+  expect(await (await w.get('/manifest.webmanifest'))!.text()).toBe('net /manifest.webmanifest');
+  expect(await (await w.get('/icon.svg'))!.text()).toBe('net /icon.svg');
+  expect(w.fetched).toEqual([]);
+
+  // /build.json stays network-first so deploy checks always observe new builds.
+  expect(await (await w.get('/build.json'))!.text()).toBe('build-2');
+  expect(w.fetched.map((f) => f.path)).toEqual(['/build.json']);
+});

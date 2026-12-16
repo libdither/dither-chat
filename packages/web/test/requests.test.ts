@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { accountLine, approverNotice, approverNoticeText, canRemove, peopleFilters, confirmNext, groupRequests, heldRequest, identityRef, isCollapsedRequest, linkRows, linkSinceLine, mergeRequestFeed, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestPastLine, requestsChatSummary, requestsRow, resolutionLabel, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
+import { accountLine, approverNotice, approverNoticeText, canRemove, peopleFilters, confirmNext, groupRequests, identityRef, isCollapsedRequest, linkRows, linkSinceLine, mergeRequestFeed, messageRequestNote, nameMatches, profileLinks, relation, removeQuestion, requestLine, requestPastLine, requestsChatSummary, requestsRow, resolutionLabel, sentence, sortLinkRows, talkedLine, targetMembers } from '../src/requests.ts';
+import { heldRequest } from '../src/requestsSummary.ts';
 import { identityPeer } from '../src/direct.ts';
 
 const req = (id: string, kind: P.RequestView['kind'], ts: number, x: Partial<P.RequestView> = {}): P.RequestView => ({

@@ -16,7 +16,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { details } from '../../mail/held.ts';
 import { canSendFrom, dismissSend, drafts, loadDrafts, loadOutbox, sendNow, undoSend } from '../../mail/drafts.ts';
 import { connected, db, go, mailRev, route, timelineKey, timelines } from '../../state.ts';
-import { openMenu } from '../ContextMenu.tsx';
+import { openMenu } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
 import { undoDiscard } from './discard.ts';
 import { type ComposeOpen, mailCompose, mailDiscarded, openCompose } from './lazy.tsx';

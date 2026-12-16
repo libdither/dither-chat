@@ -691,8 +691,9 @@ async function aheadRun(cpu: number): Promise<Metrics> {
           // A conversation's page, or a person's chat of several routes (docs/chats.md), and pictures.
           const ids = new Set(__ditherAhead.pages.map((k) => k.slice(2)));
           const mine = performance.getEntriesByType('resource').filter((r) => {
-            const p = new URL(r.name).pathname.split('/');
-            return (p[2] === 'conversations' && ids.has(p[3]) && /^(messages|history)$/.test(p[4])) || (p[2] === 'chats' && ids.has(p[3].replace(/^person:/, '')) && p[4] === 'messages') || p[1] === 'media';
+            const u = new URL(r.name);
+            const p = u.pathname.split('/');
+            return (p[2] === 'conversations' && ids.has(p[3]) && /^(messages|history)$/.test(p[4])) || (p[2] === 'chats' && ids.has(p[3].replace(/^person:/, '')) && p[4] === 'messages') || (p[2] === 'sync' && u.searchParams.get('ahead') === '1') || p[1] === 'media';
           });
           return { pages: __ditherAhead.pages.length, pictures: __ditherAhead.pictures, requests: mine.length, bytes: mine.reduce((s, r) => s + r.transferSize, 0) };
         })()`);
@@ -991,9 +992,10 @@ async function openRow(page: Page, row: string): Promise<number> {
     const key = '${rowTimeline(row)}';
     const t0 = performance.now();
     const seen = new Promise((res, rej) => {
-      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { o.disconnect(); res(e.startTime - t0); } });
+      let timer;
+      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { clearTimeout(timer); o.disconnect(); res(e.startTime - t0); } });
       o.observe({ type: 'mark' });
-      setTimeout(() => rej(new Error('no dither:timeline mark for ' + key)), 30000);
+      timer = setTimeout(() => (o.disconnect(), rej(new Error('no dither:timeline mark for ' + key))), 30000);
     });
     ${open};
     return seen;
@@ -1054,9 +1056,10 @@ async function open(page: Page, c: WorldConv, lastId: string) {
     const key = 'c:${c.id}';
     const t0 = performance.now();
     const seen = new Promise((res, rej) => {
-      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { o.disconnect(); res(e.startTime - t0); } });
+      let timer;
+      const o = new PerformanceObserver((l) => { for (const e of l.getEntries()) if (e.name === 'dither:timeline' && e.detail?.key === key && e.startTime >= t0) { clearTimeout(timer); o.disconnect(); res(e.startTime - t0); } });
       o.observe({ type: 'mark' });
-      setTimeout(() => rej(new Error('no dither:timeline mark for ' + key)), 30000);
+      timer = setTimeout(() => (o.disconnect(), rej(new Error('no dither:timeline mark for ' + key))), 30000);
     });
     location.hash = '#/inbox/c/${c.id}';
     return seen;
@@ -1077,13 +1080,20 @@ async function open(page: Page, c: WorldConv, lastId: string) {
 async function older(page: Page) {
   const r = await page.eval<{ ms: number; msgs: number }>(`(async () => {
     const el = document.querySelector('.timeline-scroll');
+    const msgReqs = () => performance.getEntriesByType('resource').filter((e) => e.name.includes('/messages?')).length;
+    const req0 = msgReqs();
     const n0 = el.querySelectorAll('.msg').length;
+    const h0 = el.scrollHeight;
+    const top0 = el.querySelector('.msg')?.id ?? '';
     const t0 = performance.now();
     el.scrollTop = -el.scrollHeight;
     const first = el.querySelector('.msg');
     window.__first = { id: first.id, top: first.getBoundingClientRect().top };
     el.dispatchEvent(new Event('scroll'));
     while (el.querySelectorAll('.msg').length <= n0) {
+      // Virtualized timelines keep DOM .msg count bounded as older pages load: detect growth via scrollHeight + new top/fetch.
+      const topNow = el.querySelector('.msg')?.id ?? '';
+      if (el.scrollHeight > h0 + 500 && (topNow !== top0 || msgReqs() > req0)) break;
       if (performance.now() - t0 > 30000) throw new Error('no older page');
       await new Promise((r) => requestAnimationFrame(r));
     }

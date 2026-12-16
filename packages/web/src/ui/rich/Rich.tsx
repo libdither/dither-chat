@@ -3,6 +3,7 @@
  * buttons and selects (pressed and chosen from here where the account can, docs/apps.md; link buttons open their link), an activity invite,
  * quotes of the stored messages a message links to, the voice-message and sound-file players and the embed video player.
  */
+import '../ChatTimeline.css';
 import { useComputed } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';

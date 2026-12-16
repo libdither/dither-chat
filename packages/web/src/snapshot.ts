@@ -15,10 +15,11 @@
  * added field the code reads as optional anyway (docs/sync.md "The snapshot's version").
  */
 import type * as P from '@dither-chat/protocol';
+import { afterContent } from './boot.ts';
 import { INDEX_KEY, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
 import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines } from './store.ts';
 import { calendarLink } from './plans.ts';
-import { changed, dataVersion, mailChanged, timelineChanged } from './versions.ts';
+import { changed, dataVersion, flush, mailChanged, mailDataVersion, timelineChanged } from './versions.ts';
 import { bodies as mailBodies, details as mailDetails } from './mail/held.ts';
 import { sized } from './perf.ts';
 
@@ -109,18 +110,29 @@ export function buildRest(input: {
   return JSON.stringify(out);
 }
 
+/** Cached JSON character length for immutable mail details/bodies so mailRest avoids double-serializing them. */
+const mailJsonLen = new WeakMap<object, number>();
+function jsonLen(v: object): number {
+  let n = mailJsonLen.get(v);
+  if (n === undefined) {
+    n = JSON.stringify(v).length;
+    mailJsonLen.set(v, n);
+  }
+  return n;
+}
+
 /** The newest of what the reader opened, within the caps: the most recent last in, first kept. */
 export function mailRest(m: { details: P.MailThreadDetail[]; bodies: P.MailBodyView[] }): { details: P.MailThreadDetail[]; bodies: P.MailBodyView[] } {
   const out = { details: [] as P.MailThreadDetail[], bodies: [] as P.MailBodyView[] };
   let size = 0;
   for (const d of m.details.slice(-MAX_MAIL_THREADS).reverse()) {
-    const n = JSON.stringify(d).length;
+    const n = jsonLen(d);
     if (size + n > MAX_MAIL_CHARS / 3) break;
     size += n;
     out.details.push(d);
   }
   for (const b of m.bodies.slice(-MAX_MAIL_BODIES).reverse()) {
-    const n = JSON.stringify(b).length;
+    const n = jsonLen(b);
     if (size + n > MAX_MAIL_CHARS) continue;
     size += n;
     out.bodies.push(b);
@@ -271,24 +283,80 @@ function forgetRemoved() {
   });
 }
 
-/** The snapshot, if one of this schema is kept; the kept pages go to `pages` either way. */
-export async function readSnapshot(): Promise<Snapshot | null> {
-  forgetRemoved();
-  if (typeof indexedDB === 'undefined') return null;
-  const [s, r, kept] = await idb()
+/** Whether all kept pages from IndexedDB have been adopted into `pages`. */
+let pagesHydrated = false;
+let pagesHydratePromise: Promise<void> | null = null;
+/** Keys already taken or read individually before the background `PAGES.getAll()` finishes. */
+const earlyTakenPages = new Set<string>();
+
+export const pagesReady = () => pagesHydrated;
+
+function hydratePages(): Promise<void> {
+  if (pagesHydrated) return Promise.resolve();
+  if (pagesHydratePromise) return pagesHydratePromise;
+  if (typeof indexedDB === 'undefined') {
+    pagesHydrated = true;
+    return Promise.resolve();
+  }
+  pagesHydratePromise = idb()
     .then(
       (d) =>
-        new Promise<[Snapshot | undefined, RestRecord | undefined, (PageRecord | IndexRecord)[]]>((resolve, reject) => {
-          const t = d.transaction([STORE, PAGES], 'readonly');
-          const a = t.objectStore(STORE).get(KEY);
-          const b = t.objectStore(STORE).get(REST_KEY);
+        new Promise<(PageRecord | IndexRecord)[]>((resolve, reject) => {
+          const t = d.transaction(PAGES, 'readonly');
           const c = t.objectStore(PAGES).getAll();
-          t.oncomplete = () => resolve([a.result, b.result, c.result]);
+          t.oncomplete = () => resolve(c.result);
           t.onerror = t.onabort = () => reject(t.error);
         }),
     )
-    .catch(() => [undefined, undefined, [] as (PageRecord | IndexRecord)[]] as const);
-  pages.adopt(kept);
+    .then(
+      (kept) => {
+        // Filter out any page already taken before bulk hydration finished so `take()` never hands it out twice.
+        const filtered = earlyTakenPages.size ? kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)) : kept;
+        pages.adopt(filtered);
+        pagesHydrated = true;
+      },
+      () => {
+        pagesHydrated = true;
+      },
+    );
+  return pagesHydratePromise;
+}
+
+/** The snapshot, if one of this schema is kept; kept pages hydrate in the background without blocking first paint. */
+export async function readSnapshot(): Promise<Snapshot | null> {
+  forgetRemoved();
+  if (typeof indexedDB === 'undefined') return null;
+  type EarlySnap = { s?: Snapshot; r?: RestRecord; page?: PageRecord };
+  const earlyHost = (globalThis as { __ditherEarly?: { snap?: Promise<EarlySnap | null> | null } }).__ditherEarly;
+  let s: Snapshot | undefined;
+  let r: RestRecord | undefined;
+  let earlyPage: PageRecord | undefined;
+  const earlySnap = earlyHost?.snap ?? null;
+  if (earlyHost) earlyHost.snap = null;
+  if (earlySnap) {
+    const got = await earlySnap.catch(() => null);
+    if (got) ({ s, r, page: earlyPage } = got);
+  }
+  if (!s && !earlySnap) {
+    const hm = typeof location !== 'undefined' ? location.hash.match(/(?:^|\/)(cnv_[^/?#]+|per_[^/?#]+)/) : null;
+    const pk = hm ? `${hm[1][0] === 'p' ? 'p' : 'c'}:${hm[1]}` : null;
+    [s, r, earlyPage] = await idb()
+      .then(
+        (d) =>
+          new Promise<[Snapshot | undefined, RestRecord | undefined, PageRecord | undefined]>((resolve, reject) => {
+            const t = d.transaction(pk ? [STORE, PAGES] : [STORE], 'readonly');
+            const a = t.objectStore(STORE).get(KEY);
+            const b = t.objectStore(STORE).get(REST_KEY);
+            const p = pk ? t.objectStore(PAGES).get(pk) : null;
+            t.oncomplete = () => resolve([a.result, b.result, p?.result]);
+            t.onerror = t.onabort = () => reject(t.error);
+          }),
+      )
+      .catch(() => [undefined, undefined, undefined] as const);
+  }
+  if (earlyPage && !('at' in earlyPage)) pages.adopt([earlyPage]);
+  // Hydrate all kept pages strictly after first content paint so relaunch paints without competing IDB getAll() traffic.
+  afterContent(() => void hydratePages());
   if (!s || s.schema !== SCHEMA) return null;
   // savedAt stays the bootstrap's; restAt says how recent the copy is.
   return r && r.schema === SCHEMA && r.savedAt > s.savedAt ? { ...s, rest: r.rest, restAt: r.savedAt } : s;
@@ -325,7 +393,31 @@ export let copyAt = 0;
 
 /** The kept end of a conversation, given once, to show while its first page loads. */
 export function cachedTimeline(key: string): KeptPage | undefined {
-  return pages.take(key);
+  const page = pages.take(key);
+  if (page && !pagesHydrated) earlyTakenPages.add(key);
+  return page;
+}
+
+/** Single-key IDB lookup when a conversation is opened before background `hydratePages()` finishes. */
+export async function cachedTimelineAsync(key: string): Promise<KeptPage | undefined> {
+  const already = cachedTimeline(key);
+  if (already || pagesHydrated || typeof indexedDB === 'undefined') return already;
+  const rec = await idb()
+    .then(
+      (d) =>
+        new Promise<PageRecord | undefined>((resolve, reject) => {
+          const t = d.transaction(PAGES, 'readonly');
+          const req = t.objectStore(PAGES).get(key);
+          t.oncomplete = () => resolve(req.result);
+          t.onerror = t.onabort = () => reject(t.error);
+        }),
+    )
+    .catch(() => undefined);
+  if (rec && !('at' in rec)) {
+    pages.adopt([rec]);
+    return cachedTimeline(key);
+  }
+  return undefined;
 }
 
 /** A timeline was opened: it goes first in what is kept. */
@@ -354,6 +446,8 @@ export function restore(s: Snapshot, apply: (b: P.Bootstrap) => void, putIdentit
   changed('meta');
   mailChanged();
   timelineChanged();
+  // Flush synchronously before the initial render so the first paint happens once with current signals (relaunch.renders = 1).
+  flush();
   return true;
 }
 
@@ -466,6 +560,13 @@ export function persistNow(full = true): Promise<void> {
   return run;
 }
 
+let lastRestKey = '';
+function currentRestKey(): string {
+  const inb = inbox.value;
+  const mt = mailTriage.value;
+  return `${inb.length}:${inb[0]?.id ?? ''}:${inb[0]?.ts ?? 0}:${mt.length}:${mt[0]?.id ?? ''}:${quoted.size}:${mailDetails.size}:${mailBodies.size}:${mailDataVersion()}`;
+}
+
 /**
  * `full`: the bootstrap is written again from `db` if anything changed since it was stored, as when the app goes out of
  * sight. Otherwise (the save after a conversation opens) the stored one stays unless it is old, and only the rest is
@@ -492,9 +593,18 @@ async function runPersist(full = true) {
   }
   // Both writes are on their way before anything is awaited: on pagehide the page can be gone before one finishes.
   const pagesSaved = savePages();
+  const restKey = currentRestKey();
+  const restChanged = text !== null || restKey !== lastRestKey;
+  if (text === null) {
+    if (!restChanged) return void (await pagesSaved);
+    const mail = { details: [...mailDetails.values()].filter((d) => !d.loading && !d.error && d.messages.length), bodies: [...mailBodies.values()] };
+    const rest = buildRest({ inbox: inbox.value, identities: db.identities, quoted, mail, mailTriage: mailTriage.value });
+    lastRestKey = restKey;
+    return void (await Promise.all([pagesSaved, patchRest(rest)]));
+  }
   const mail = { details: [...mailDetails.values()].filter((d) => !d.loading && !d.error && d.messages.length), bodies: [...mailBodies.values()] };
   const rest = buildRest({ inbox: inbox.value, identities: db.identities, quoted, mail, mailTriage: mailTriage.value });
-  if (text === null) return void (await Promise.all([pagesSaved, patchRest(rest)]));
+  lastRestKey = restKey;
   if (text.length > MAX_BOOTSTRAP_CHARS) {
     // The one stored stays, with the rest beside it: it is caught up from its own position like any older one.
     console.warn(`snapshot: the bootstrap is ${text.length} characters, over ${MAX_BOOTSTRAP_CHARS}; the stored one stays`);
@@ -517,6 +627,8 @@ async function runPersist(full = true) {
 let lastIndex = '';
 /** The kept pages that changed, and those that go (keptpages.ts). */
 async function savePages() {
+  // Ensure existing stored pages are adopted before saving so an early persist cannot evict unadopted records.
+  if (!pagesHydrated) await hydratePages();
   const w: PageWrites = pages.save({
     // What a timeline is current to: a kept copy not yet caught up, its own position; one loaded here, the client's.
     live: (k) => {
@@ -579,6 +691,10 @@ export async function resetSnapshotForTest(): Promise<void> {
   persistFull = false;
   rerunFull = false;
   lastIndex = '';
+  lastRestKey = '';
+  pagesHydrated = false;
+  pagesHydratePromise = null;
+  earlyTakenPages.clear();
   const openDb = dbp;
   dbp = null;
   if (openDb) {

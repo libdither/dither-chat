@@ -1,0 +1,394 @@
+/* Call dock, controls, and speaking rings (ui/Call.tsx). */
+
+@layer components {
+  /* ---------------------------------------------------------------- calls
+
+   The call in progress docks where Discord's voice panel sits: at the foot of the list on a desktop.
+   A phone keeps it above the tab bar, or at the top of an open page so it never covers the composer. */
+  .call-dock {
+    position: fixed;
+    left: var(--rail-w);
+    bottom: 0;
+    width: var(--sidebar-w);
+    z-index: var(--z-overlay);
+    background: var(--bg-raised);
+    border-top: 1px solid var(--bg-active);
+    box-shadow: 0 -6px 18px rgb(0 0 0 / 0.25);
+    color: var(--text);
+  }
+  /* Open over a floating or full-screen call window (var(--z-overlay) + 1). */
+  .call-dock.open {
+    z-index: calc(var(--z-overlay) + 3);
+  }
+  /* Expanded from the call bar on a computer: the dock stands on the bar, over the list or the page, until folded. */
+  .call-dock.over-bar {
+    bottom: var(--call-bar-h);
+    width: max(var(--sidebar-w), 340px);
+    border: 1px solid var(--bg-active);
+    border-bottom: 0;
+    border-radius: 12px 12px 0 0;
+    box-shadow: 0 -8px 24px rgb(0 0 0 / 0.3);
+  }
+  /* Like a call panel at the list's foot: what the call is and Leave on top, the buttons in a row of equal width under
+     it (ui/Call.tsx Dock). */
+  .call-dock-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 8px 4px 6px;
+  }
+  .call-dock-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    border: 0;
+    color: inherit;
+    text-align: left;
+    padding: 4px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .call-dock-title:hover {
+    background: var(--bg-hover);
+  }
+  .call-dock-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .call-dock-text b,
+  .call-dock-text small {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .call-dock-text b {
+    font-size: 14px;
+  }
+  .call-dock-text small {
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .call-dock-state {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13px !important;
+    color: var(--good);
+  }
+  .call-dock-state.connecting,
+  .call-dock-state.reaching {
+    color: var(--warn);
+  }
+  .call-dock-state.ended {
+    color: var(--text-faint);
+  }
+  .call-dock-state .call-dot {
+    width: 8px;
+    height: 8px;
+  }
+  .call-dock-time {
+    font-weight: 400;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .call-dock-time::before {
+    content: '·';
+    margin-right: 6px;
+  }
+  .call-dock-text small.call-dock-hint {
+    color: var(--warn);
+    white-space: normal;
+  }
+  /* Leave, at the top right: quiet until pointed at, as a panel's disconnect is. */
+  .call-dock-bar .call-btn.leave {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: none;
+    color: var(--danger);
+  }
+  .call-dock-bar .call-btn.leave:hover {
+    background: var(--danger-bg);
+  }
+  .call-dot {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--good);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--good) 25%, transparent);
+  }
+  .call-dot.connecting {
+    background: var(--warn);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--warn) 25%, transparent);
+    animation: call-pulse 1.2s ease-in-out infinite;
+  }
+  .call-dot.ended {
+    background: var(--text-faint);
+    box-shadow: none;
+  }
+  @keyframes call-pulse {
+    50% {
+      opacity: 0.35;
+    }
+  }
+  .call-dock-buttons {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 6px;
+    padding: 0 8px 8px;
+  }
+  .call-dock-buttons .call-btn {
+    width: 100%;
+    height: 32px;
+    border-radius: 8px;
+  }
+  .call-dock-buttons .call-btn:not(.off):not(.on):hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .call-btn {
+    width: 38px;
+    height: 38px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    border: 0;
+    background: var(--bg-active);
+    color: var(--text);
+    cursor: pointer;
+    transition:
+      background 0.15s,
+      transform 0.1s;
+  }
+  .call-btn:hover {
+    background: var(--bg-hover);
+  }
+  .call-btn:active {
+    transform: scale(0.92);
+  }
+  .call-btn.off {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+  .call-btn.leave {
+    background: var(--danger);
+    color: var(--on-danger);
+  }
+  .call-btn:disabled {
+    opacity: 0.4;
+  }
+  /* Camera and screen sending. */
+  .call-btn.on {
+    background: var(--accent);
+    color: var(--on-accent, #fff);
+  }
+  /* The microphone's loudness as a ring around its button. */
+  .call-btn.mic {
+    box-shadow: 0 0 0 calc(var(--mic-level, 0) * 4px) color-mix(in oklab, var(--good) 70%, transparent);
+    transition:
+      background 0.15s,
+      transform 0.1s,
+      box-shadow 0.08s linear;
+  }
+  /* Talking into a muted microphone (call.ts mutedTalking): an amber ring, and a note anchored to the button that moves
+     nothing else (CallControls.tsx). */
+  .call-mic {
+    position: relative;
+    display: grid;
+  }
+  .call-btn.mic.muted-talking {
+    box-shadow: 0 0 0 3px var(--warn);
+  }
+  .call-mic-note {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: calc(var(--z-base) + 1);
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--warn);
+    color: #000;
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    pointer-events: none;
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.3);
+  }
+  .call-mic-note::after {
+    content: '';
+    position: absolute;
+    top: 100%;
+    left: 50%;
+    margin-left: -5px;
+    border: 5px solid transparent;
+    border-top-color: var(--warn);
+  }
+  /* At a phone's top (an open page), there is no room above: the note hangs below. */
+  .app.phone:not(.tabs) .call-mic-note {
+    bottom: auto;
+    top: calc(100% + 8px);
+  }
+  .app.phone:not(.tabs) .call-mic-note::after {
+    top: auto;
+    bottom: 100%;
+    border-top-color: transparent;
+    border-bottom-color: var(--warn);
+  }
+  .call-btn.hand {
+    font-size: 17px;
+  }
+  .call-btn.hand.on {
+    background: color-mix(in srgb, var(--warn) 25%, transparent);
+    color: var(--warn);
+  }
+  .call-word {
+    align-self: center;
+  }
+  .call-word-under {
+    font-size: 11px;
+    font-weight: 500;
+    text-align: center;
+    line-height: 1.2;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* The call window is ui/CallWindow.css, loaded with its chunk. Its slot on the call's chat (ui/CallSlot.tsx) is here,
+     so the page makes room for it before the chunk comes: docked, a strip under the header; Fill, the whole page. */
+  .call-slot {
+    position: relative;
+    flex: none;
+  }
+  .call-slot.dock {
+    height: 280px;
+    max-height: calc(100% - 160px);
+    transition: height 0.28s cubic-bezier(0.3, 0.7, 0.3, 1);
+  }
+  .app.phone .call-slot.dock {
+    height: min(42vh, calc(100vw * 0.5625 + 24px));
+  }
+  .call-slot.dock.live {
+    transition: none;
+  }
+  .call-slot.fill {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .call-watch {
+    margin-top: 4px;
+    font-size: 12px;
+  }
+  .call-dock-body {
+    padding: 4px 12px 12px;
+    max-height: 50vh;
+    overflow-y: auto;
+  }
+  .call-people {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(76px, 1fr));
+    gap: 10px;
+  }
+  .call-people li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    position: relative;
+    font-size: 12px;
+  }
+  .call-name {
+    max-width: 76px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /*
+    The speaking ring, one for every surface that marks who talks (CallAvatar, video tiles, the call bar, a room): a
+    layer around its element, or inside it. On at once while .speaking; when that goes (after the 250 ms hold, call.ts)
+    it fades over 180 ms. Set on the element:
+    --ring-out how far outside (0 with --ring-inset: inset for inside an edge), --ring-w its width, --ring-c its colour,
+    --ring-r its corner radius, --ring-on its strength 0 to 1 (the person's level, where one is known). .warn: amber.
+  */
+  .speak-ring {
+    position: relative;
+  }
+  .speak-ring::after {
+    content: '';
+    position: absolute;
+    inset: calc(-1 * var(--ring-out, 4px));
+    border-radius: var(--ring-r, 50%);
+    box-shadow: var(--ring-inset, ) 0 0 0 var(--ring-w, 2px) var(--ring-c, var(--good));
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 180ms ease-out;
+  }
+  .speak-ring.speaking::after {
+    opacity: var(--ring-on, 1);
+    transition: none;
+  }
+  .speak-ring.warn {
+    --ring-c: var(--warn);
+  }
+  .call-video.speak-ring {
+    --ring-out: 0px;
+    --ring-inset: inset;
+    --ring-r: 8px;
+  }
+  .call-empty {
+    grid-column: 1 / -1;
+    color: var(--text-dim);
+    padding: 8px 0;
+  }
+  .call-stats {
+    margin: 10px 0 0;
+    font-size: 11px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .call-goto {
+    margin-top: 10px;
+    width: 100%;
+    padding: 8px;
+    border-radius: 8px;
+    border: 1px solid var(--bg-active);
+    background: none;
+    color: var(--text);
+    cursor: pointer;
+  }
+  .hdr-btn.call-join.on {
+    color: var(--danger);
+  }
+  /* Its account is not online: greyed, and a press says why (ui/Call.tsx JoinCallButton). */
+  .hdr-btn.call-join.unable {
+    opacity: 0.45;
+    cursor: help;
+  }
+  .live-tag {
+    font-size: 9px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 0 4px;
+    border-radius: 4px;
+    background: var(--danger);
+    color: #fff;
+    line-height: 14px;
+  }
+  @media (max-width: 820px) {
+    .call-btn {
+        width: 44px;
+        height: 44px;
+      }
+  }
+}

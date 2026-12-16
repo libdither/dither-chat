@@ -367,7 +367,7 @@ export interface StoreHost {
   personPicture(personId: string, url: string | null | undefined): string | null;
   identityLabel(identityId: string | null): string | null;
   findPeople(needle: string, limit?: number): P.PersonHit[];
-  ensureVantage(accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): void;
+  ensureVantage(accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): boolean;
   ensureConversation(acc: AccountRow, nativeId: string): string;
   ingestConversation(acc: AccountRow, f: P.ConversationFact): void;
   placeSig(kind: 'space' | 'conversation', id: string): string;
@@ -375,6 +375,7 @@ export interface StoreHost {
   spaceView(r: Row, accountIds?: string[], mute?: string | null, frozen?: P.FrozenPlaceView | null): P.SpaceView;
   edgesOfSpace(id: string): P.SpaceEdgeView[];
   conversationView(id: string): P.ConversationView | null;
+  conversationViews(ids: string[]): P.ConversationView[];
   threadPartsOf(rows: Row[]): Map<string, import('../threads.ts').ThreadParts & { firstRow?: Row | null }>;
   allArchives(kind: 'space' | 'conversation'): Map<string, P.FrozenPlaceView>;
   assembleConversation(

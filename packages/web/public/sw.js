@@ -13,7 +13,7 @@ const SHELL_SET = new Set(SHELL_URLS);
 const LAZY_URLS = LAZY.startsWith('[') ? JSON.parse(LAZY) : [];
 const LAZY_SET = new Set(LAZY_URLS);
 /** Bounded concurrency for best-effort background fill of __LAZY__ after activate. */
-const LAZY_CONCURRENCY = 4;
+const LAZY_CONCURRENCY = 2;
 
 // Pictures the hub serves (/media/, /emoji/), kept across builds in a cache of their own and served from it first. A
 // signed media path stands for one stored URL for good, and the hub keeps that URL's bytes (server.ts mediaSigner,
@@ -89,24 +89,38 @@ async function fillShell(urls) {
       .filter((k) => (k.startsWith('dither-shell-') && k !== CACHE) || (k.startsWith('dither-assets-') && k !== ASSETS))
       .map((k) => caches.open(k)),
   );
-  const done = await Promise.allSettled(
-    urls.map(async (u) => {
-      const hashed = u.startsWith('/assets/');
-      if (hashed) {
-        // An install tried before and stopped may have this one already.
-        if (await c.match(u)) return;
-        for (const o of older) {
-          const kept = await o.match(u);
-          if (kept) return c.put(u, kept);
+  // Bounded concurrency (4) so SW install does not flood slow links with 20+ simultaneous requests.
+  let idx = 0;
+  let firstError = null;
+  const worker = async () => {
+    while (idx < urls.length) {
+      const u = urls[idx++];
+      try {
+        const hashed = u.startsWith('/assets/');
+        if (hashed) {
+          // An install tried before and stopped may have this one already.
+          if (await c.match(u)) continue;
+          let carried = false;
+          for (const o of older) {
+            const kept = await o.match(u);
+            if (kept) {
+              await c.put(u, kept);
+              carried = true;
+              break;
+            }
+          }
+          if (carried) continue;
         }
+        const res = await fetch(new Request(u, { cache: hashed ? 'default' : 'reload', priority: 'low' }));
+        if (!res.ok) throw new Error(`${u}: ${res.status}`);
+        await c.put(u, res);
+      } catch (err) {
+        if (!firstError) firstError = err;
       }
-      const res = await fetch(new Request(u, { cache: hashed ? 'default' : 'reload' }));
-      if (!res.ok) throw new Error(`${u}: ${res.status}`);
-      await c.put(u, res);
-    }),
-  );
-  const failed = done.find((d) => d.status === 'rejected');
-  if (failed) throw failed.reason;
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(3, urls.length) }, worker));
+  if (firstError) throw firstError;
 }
 
 /**
@@ -171,7 +185,7 @@ function warmLazy() {
               cached++;
               continue;
             }
-            const res = await fetch(new Request(u, { cache: 'default' }));
+            const res = await fetch(new Request(u, { cache: 'default', priority: 'low' }));
             if (res.ok && res.status === 200) {
               await c.put(u, res);
               cached++;
@@ -261,10 +275,11 @@ self.addEventListener('fetch', (e) => {
     return;
   }
   if (hubOwn) return;
-  // Hashed files never change, so the cache is right whenever it has them. Critical shell assets live in CACHE (and
-  // self-heal there if evicted); on-demand lazy assets populate ASSETS on first fetch. Anything else: network first.
-  if (p.startsWith('/assets/')) {
-    const bucket = SHELL_SET.has(p) ? CACHE : ASSETS;
+  // Hashed assets and precached static shell entries (manifest, icons) belong to this build's immutable snapshot, so
+  // serve them cache-first (install refreshes unhashed shell entries with cache: 'reload'). /build.json and anything
+  // else stay network-first so version checks always see deploys.
+  if (p.startsWith('/assets/') || (SHELL_SET.has(p) && p !== '/build.json')) {
+    const bucket = p.startsWith('/assets/') && !SHELL_SET.has(p) ? ASSETS : CACHE;
     e.respondWith(
       caches.open(bucket).then(async (c) => {
         const hit = await c.match(e.request);

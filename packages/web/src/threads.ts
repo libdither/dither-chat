@@ -10,7 +10,7 @@ import { askConfirm } from './confirm.ts';
 import { MUTE_TIMERS, muteTimerLabel, THREAD_NOTIFY_LABEL } from '@dither-chat/protocol';
 import { netName, threadWords } from './model.ts';
 import { api, db, isSelfIdentity, toast } from './state.ts';
-import type { MenuEntry } from './ui/ContextMenu.tsx';
+import type { MenuEntry } from './ui/menuState.tsx';
 
 /** What the threads chunk shows over the page: a channel's thread browser, or the form to start a thread or a post. */
 /**

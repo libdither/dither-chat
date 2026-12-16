@@ -21,6 +21,7 @@
           if (t.vars) for (var k in t.vars) d.style.setProperty(k, t.vars[k]);
           else d.style.cssText = t.css;
           d.dataset.theme = t.scheme;
+          if (t.id) d.dataset.themeId = t.id;
           document.querySelector('meta[name="theme-color"]').content = getComputedStyle(d).getPropertyValue('--titlebar').trim() || '#0a0b0f';
         }
       } catch (e) {}
@@ -36,7 +37,9 @@
           try {
             f = self.DecompressionStream && JSON.parse(localStorage.getItem('dither-chat:sync-from'));
           } catch {}
-          const e = (window.__ditherEarly = { ws: null, from: f, at: Date.now(), openedAt: 0, frames: [], cold: null, boot: null, abort: null, taken: false });
+          let resSnap;
+          const snap = new Promise((r) => (resSnap = r));
+          const e = (window.__ditherEarly = { ws: null, from: f, at: Date.now(), openedAt: 0, frames: [], cold: null, boot: null, abort: null, taken: false, snap });
           const ask = () => {
             if (e.boot || e.taken || e.cold !== true || !e.openedAt) return;
             const c = new AbortController();
@@ -47,19 +50,25 @@
           const ws = (e.ws = f ? new WebSocket(u + '?v=' + f.v + '&epoch=' + encodeURIComponent(f.epoch) + '&since=' + f.seq, ['dither-live', 'dither-resume']) : new WebSocket(u));
           ws.onmessage = (m) => e.frames.push(m.data);
           ws.addEventListener('open', () => ((e.openedAt = Date.now()), ask()));
-          // Whether a snapshot is kept, without making the database: the app opens it at its own version (snapshot.ts).
+          // Read the kept snapshot (and current route's page if any) in parallel with startup JS/CSS download.
           const r = indexedDB.open('dither-chat');
           r.onupgradeneeded = () => r.transaction.abort();
-          r.onerror = () => ((e.cold = true), ask());
+          r.onerror = () => (resSnap(null), (e.cold = true), ask());
           r.onsuccess = () => {
             const d = r.result;
-            const kept = (n) => (d.close(), (e.cold = !n), ask());
+            const done = (v, cold) => (d.close(), resSnap(v), (e.cold = cold), ask());
             try {
-              const g = d.transaction('snapshot').objectStore('snapshot').count('last');
-              g.onsuccess = () => kept(g.result);
-              g.onerror = () => kept(1);
+              const hm = location.hash.match(/(?:^|\/)(cnv_[^/?#]+|per_[^/?#]+)/);
+              const pk = hm ? (hm[1][0] === 'p' ? 'p:' : 'c:') + hm[1] : null;
+              const stores = pk && d.objectStoreNames.contains('pages') ? ['snapshot', 'pages'] : ['snapshot'];
+              const t = d.transaction(stores);
+              const s = t.objectStore('snapshot').get('last');
+              const rs = t.objectStore('snapshot').get('rest');
+              const pg = stores.length > 1 ? t.objectStore('pages').get(pk) : null;
+              t.oncomplete = () => done({ s: s.result, r: rs.result, page: pg?.result }, !s.result);
+              t.onerror = t.onabort = () => done(null, false);
             } catch {
-              kept(0);
+              done(null, true);
             }
           };
         } catch {}
