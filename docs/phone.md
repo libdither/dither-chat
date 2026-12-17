@@ -18,9 +18,10 @@ slides in over them. A tab bar along the bottom shows whenever the lists do:
 | Search | Search with every filter; a search for a name also lists matching people, communities and channels |
 | You | Settings, with your accounts first and Add account |
 
-During a call the [call bar](calls.md#the-call-bar) stays above the chat, lists and docked video.
-Tap the name for more controls and participants. Back closes the panel. End stays on the right and
-returns the space to the current page immediately.
+An answerable incoming call opens full screen with large bottom Decline and Answer buttons. Answering or joining a call
+opens the [Main Call Page](calls.md#the-main-call-page) with big circular controls above a bottom End / Leave button.
+Pressing Back minimizes the call into the slim [call bar](calls.md#the-call-bar) above the lists, chats and docked video
+(never carrying Leave, so browsing stays safe); tapping the bar returns to the Main Call Page.
 
 The card and the panels are moved by `src/ui/Pager.ts`; `src/gesture.ts` holds the arithmetic (axis lock,
 release velocity, when a swipe commits, rubber banding, a settle that starts at the finger's speed) and is unit

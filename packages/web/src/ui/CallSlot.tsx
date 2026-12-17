@@ -14,7 +14,7 @@ import { activeCall, callMedia } from '../call.ts';
 import { type Place, placeFor, type SlotKind, type WindowChoices } from '../callLayout.ts';
 import { phone } from '../phone.ts';
 import { metaRev } from '../state.ts';
-import { callAway, isCallChat, isCallPerson } from '../callState.ts';
+import { callAway, callPageOpen, isCallChat, isCallPerson } from '../callState.ts';
 import type { MenuEntry } from './menuState.tsx';
 
 const KEY = 'dither-chat:call-window';
@@ -85,7 +85,7 @@ function useWinSlot(kind: SlotKind) {
  */
 function windowHere(c: P.ConversationView): boolean {
   const call = activeCall.value;
-  return !!call && call.phase !== 'ended' && (isCallChat(c.id, call.conversationId) || isCallPerson(c.peerPersonId, call.conversationId)) && callHasVideo.value && !(phone.value && callAway.value);
+  return !!call && call.phase !== 'ended' && !callPageOpen.value && (isCallChat(c.id, call.conversationId) || isCallPerson(c.peerPersonId, call.conversationId)) && callHasVideo.value && !(phone.value && callAway.value);
 }
 
 /** The window fills this chat's page (Fill): the page shows only its header and the window. */
@@ -116,4 +116,10 @@ export function RoomSlot({ fallback, label }: { fallback: ComponentChildren; lab
       {!inside && fallback}
     </div>
   );
+}
+
+/** The Main Call Page's full-stage video slot: always fills the call stage while video or screen share is active. */
+export function CallPageSlot() {
+  const ref = useWinSlot('callpage');
+  return <div ref={ref} class="call-page-slot" />;
 }

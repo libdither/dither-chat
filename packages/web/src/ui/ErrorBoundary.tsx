@@ -7,7 +7,19 @@ import { useEffect, useErrorBoundary } from 'preact/hooks';
 import { reportCaughtError } from '../errors.ts';
 import { dropPages, dropSnapshot, fromSnapshot } from '../snapshot.ts';
 
-function Boundary({ scope, resetKey, full, children }: { scope: string; resetKey?: string; full?: boolean; children: ComponentChildren }) {
+function Boundary({
+  scope,
+  resetKey,
+  full,
+  children,
+  render,
+}: {
+  scope: string;
+  resetKey?: string;
+  full?: boolean;
+  children?: ComponentChildren;
+  render?: () => ComponentChildren;
+}) {
   const [err, reset] = useErrorBoundary((e) => {
     console.error(`[dither] ${scope}`, e);
     reportCaughtError(e, { boundary: scope });
@@ -15,7 +27,7 @@ function Boundary({ scope, resetKey, full, children }: { scope: string; resetKey
   useEffect(() => {
     if (err) reset();
   }, [resetKey]);
-  if (!err) return <>{children}</>;
+  if (!err) return <>{render ? render() : children}</>;
   const msg = err instanceof Error && err.message ? err.message : typeof err === 'string' && err ? err : 'Unexpected error.';
   const reload = () => (fromSnapshot ? void Promise.all([dropSnapshot(), dropPages()]).finally(() => location.reload()) : location.reload());
   return (
@@ -36,7 +48,15 @@ function Boundary({ scope, resetKey, full, children }: { scope: string; resetKey
   );
 }
 
-export const AppErrorBoundary = ({ children }: { children: ComponentChildren }) => <Boundary scope="app" full>{children}</Boundary>;
+/**
+ * Pass `render` when the boundary itself never re-renders (e.g. App -> AppInner) so `props.children` does not pin
+ * the initial child VNode across subsequent signal-driven re-renders.
+ */
+export const AppErrorBoundary = ({ children, render }: { children?: ComponentChildren; render?: () => ComponentChildren }) => (
+  <Boundary scope="app" full render={render}>
+    {children}
+  </Boundary>
+);
 export const PaneErrorBoundary = ({ resetKey, scope = 'pane', children }: { resetKey?: string; scope?: string; children: ComponentChildren }) => (
   <Boundary scope={scope} resetKey={resetKey}>
     {children}

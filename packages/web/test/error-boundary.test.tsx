@@ -139,3 +139,38 @@ test('ErrorBoundary falls back cleanly for thrown strings and empty errors', asy
   );
   expect(dom.container.querySelector('[role="alert"] p')?.textContent).toBe('Unexpected error.');
 });
+
+test('AppErrorBoundary render prop catches throws, recovers on Try again, and does not pin the initial child VNode in props', async () => {
+  let shouldThrow = false;
+  let bump: (() => void) | null = null;
+  const { useState } = await import('preact/hooks');
+  function Inner() {
+    const [n, setN] = useState(0);
+    bump = () => setN((v) => v + 1);
+    if (shouldThrow) throw new Error('render prop boom');
+    return <main data-count={String(n)}>Count {n}</main>;
+  }
+  const renderInner = () => <Inner />;
+
+  await dom.mount(<AppErrorBoundary render={renderInner} />);
+  expect(dom.container.querySelector('main')?.getAttribute('data-count')).toBe('0');
+
+  // Re-rendering Inner directly replaces Boundary's child slot without any props.children retaining the first VNode.
+  bump!();
+  await dom.flush();
+  expect(dom.container.querySelector('main')?.getAttribute('data-count')).toBe('1');
+  const rootVNode = (dom.container as unknown as { __k?: { __k?: Array<{ props?: Record<string, unknown> }> } }).__k;
+  expect(rootVNode?.__k?.[0]?.props?.children).toBeUndefined();
+
+  shouldThrow = true;
+  bump!();
+  await dom.flush();
+  const alert = dom.container.querySelector('section[role="alert"]');
+  expect(alert?.textContent).toContain('render prop boom');
+
+  shouldThrow = false;
+  (alert?.querySelector('button.primary') as HTMLButtonElement | null)?.click();
+  await dom.flush();
+  expect(dom.container.querySelector('[role="alert"]')).toBeNull();
+  expect(dom.container.querySelector('main')?.getAttribute('data-count')).toBe('0');
+});

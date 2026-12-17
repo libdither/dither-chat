@@ -1,0 +1,384 @@
+/* The Main Call Page (ui/CallPage.tsx): foreground call view on phone (full screen) and desktop (center pane). */
+
+@layer overlays {
+  .call-page {
+    grid-row: 2;
+    grid-column: 3;
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+    z-index: calc(var(--z-overlay) + 2);
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-center);
+    color: var(--text);
+    overflow: hidden;
+  }
+  .app.with-bar:not(.phone):not(.full) > .call-page {
+    grid-row: 2 / 4;
+  }
+  .app.full:not(.phone) > .call-page {
+    grid-column: 2;
+  }
+
+  .call-page-head {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--border-soft);
+    background: var(--bg-raised);
+  }
+  .call-page-hbtn {
+    flex: none;
+    min-width: 38px;
+    height: 38px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--bg-active);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .call-page-hbtn:hover {
+    background: var(--bg-hover);
+  }
+  .call-page-hbtn.on {
+    background: var(--accent);
+    color: var(--on-accent, #fff);
+  }
+  .call-page-count {
+    font-variant-numeric: tabular-nums;
+  }
+  .call-page-title {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 1px;
+  }
+  .call-page-title b {
+    max-width: 100%;
+    font-size: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .call-page-sub {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    font-size: 12px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .call-page-sub.live {
+    color: var(--good);
+  }
+  .call-page-sub.connecting,
+  .call-page-sub.reaching {
+    color: var(--warn);
+  }
+  .call-page-sub .call-dot {
+    width: 8px;
+    height: 8px;
+  }
+  .call-page-sub-text {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .call-page-hint {
+    font-size: 11px;
+    color: var(--warn);
+  }
+  .call-page-head-actions {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  /* ---- Stage canvas ---- */
+  .call-page-stage {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    overflow: hidden;
+  }
+  .call-page-loading {
+    flex: 1;
+    display: grid;
+    place-items: center;
+    color: var(--text-dim);
+  }
+  .call-page-hero {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px 20px;
+    text-align: center;
+  }
+  .call-page-hero .call-av {
+    --ring-out: 8px;
+    --ring-w: 3px;
+  }
+  .call-page-hero-name {
+    margin: 6px 0 0;
+    font-size: 24px;
+    font-weight: 700;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .call-page-hero-state {
+    margin: 0;
+    font-size: 14px;
+    color: var(--text-dim);
+    font-variant-numeric: tabular-nums;
+  }
+  .call-page-watch {
+    margin-top: 4px;
+  }
+
+  /* ---- Participant grid (group / voice audio) ---- */
+  .call-page-grid-wrap {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    padding: 18px 16px;
+  }
+  .call-page-grid {
+    list-style: none;
+    margin: auto;
+    padding: 0;
+    width: 100%;
+    max-width: 680px;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+    gap: 12px;
+  }
+  .call-page-grid.few {
+    grid-template-columns: repeat(auto-fit, minmax(144px, 1fr));
+    max-width: 520px;
+  }
+  .call-page-tile {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 16px 10px 12px;
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+    border: 1.5px solid var(--border-soft);
+    transition: border-color 0.15s;
+  }
+  .call-page-tile.speaking {
+    border-color: var(--good);
+  }
+  .call-page-tile-btn {
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    border: 0;
+    padding: 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+  .call-page-tile-btn:disabled {
+    cursor: default;
+  }
+  .call-page-tile-name {
+    max-width: 100%;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .call-page-live {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+  }
+
+  /* ---- Spacious bottom control deck ---- */
+  .call-page-deck {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 14px 16px 20px;
+    border-top: 1px solid var(--border-soft);
+    background: var(--bg-raised);
+  }
+  .call-page-note {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+  .call-page-stage-words {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px;
+  }
+  .call-page-stage-words .call-word {
+    min-height: 44px;
+    padding: 0 18px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .call-page-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 12px 18px;
+    width: 100%;
+    max-width: 480px;
+  }
+  .call-page-controls .call-btn {
+    width: 54px;
+    height: 54px;
+  }
+  .call-page-controls .call-btn.hand {
+    font-size: 22px;
+  }
+  /* Keep the muted-and-talking note cleanly above the bottom deck's mic button. */
+  .call-page-deck .call-mic-note {
+    top: auto;
+    bottom: calc(100% + 10px);
+  }
+  .call-page-deck .call-mic-note::after {
+    top: 100%;
+    bottom: auto;
+    border-top-color: var(--warn);
+    border-bottom-color: transparent;
+  }
+
+  .call-page-end-row {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+  }
+  .call-page-end.call-btn.leave {
+    width: auto;
+    min-width: 176px;
+    height: 54px;
+    padding: 0 26px;
+    border-radius: 16px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    font-size: 15px;
+    font-weight: 700;
+  }
+  .call-page-end.call-btn.leave.quiet {
+    background: var(--danger-bg);
+    color: var(--danger);
+  }
+
+  /* ---- In-page drawer (People, Volume, Soundboard, Stats) ---- */
+  .call-page-drawer-back {
+    position: absolute;
+    inset: 0;
+    z-index: calc(var(--z-sticky) + 4);
+    background: rgb(0 0 0 / 0.45);
+  }
+  .call-page-drawer {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: calc(var(--z-sticky) + 5);
+    max-height: 75%;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg-raised);
+    border-top: 1px solid var(--bg-active);
+    border-radius: 18px 18px 0 0;
+    box-shadow: 0 -10px 28px rgb(0 0 0 / 0.4);
+    padding: 12px 14px calc(14px + env(safe-area-inset-bottom));
+    overflow-y: auto;
+  }
+  .call-page-drawer-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding-bottom: 8px;
+    margin-bottom: 6px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .call-page-drawer .call-dock-body {
+    padding: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .call-page-drawer .call-goto {
+    display: none;
+  }
+
+  @media (max-width: 820px) {
+    .call-page {
+      position: fixed;
+      inset: 0;
+      z-index: calc(var(--z-overlay) + 8);
+    }
+    .call-page-head {
+      padding: calc(env(safe-area-inset-top) + 10px) 12px 10px;
+    }
+    .call-page-hbtn {
+      min-width: 44px;
+      height: 44px;
+    }
+    .call-page-deck {
+      gap: 16px;
+      padding: 16px 16px calc(22px + env(safe-area-inset-bottom));
+    }
+    .call-page-controls {
+      gap: 14px 16px;
+    }
+    .call-page-controls .call-btn {
+      width: 62px;
+      height: 62px;
+    }
+    .call-page-controls .call-btn.hand {
+      font-size: 24px;
+    }
+    .call-page-end.call-btn.leave {
+      min-width: 204px;
+      height: 62px;
+      border-radius: 18px;
+      font-size: 16px;
+    }
+  }
+}

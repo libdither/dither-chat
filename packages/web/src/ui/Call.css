@@ -103,7 +103,20 @@
     color: var(--warn);
     white-space: normal;
   }
-  /* Leave, at the top right: quiet until pointed at, as a panel's disconnect is. */
+  /* People toggle and Leave at the dock's top right: quiet until pointed at. */
+  .call-dock-bar .call-dock-people {
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border-radius: 8px;
+    background: none;
+    color: var(--text-dim);
+  }
+  .call-dock-bar .call-dock-people:hover,
+  .call-dock-bar .call-dock-people[aria-expanded='true'] {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
   .call-dock-bar .call-btn.leave {
     flex: none;
     width: 34px;
@@ -252,15 +265,30 @@
   .call-word {
     align-self: center;
   }
+  .call-ctl-wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 64px;
+  }
   .call-word-under {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 500;
+    color: var(--text-dim);
     text-align: center;
     line-height: 1.2;
-    max-width: 100%;
+    max-width: 76px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .call-page-slot {
+    position: relative;
+    flex: 1 1 auto;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
   }
   /* The call window is ui/CallWindow.css, loaded with its chunk. Its slot on the call's chat (ui/CallSlot.tsx) is here,
      so the page makes room for it before the chunk comes: docked, a strip under the header; Fill, the whole page. */

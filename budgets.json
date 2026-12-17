@@ -72,7 +72,7 @@
     "js/@novnc/novnc/core/rfb.js.bytes": { "measured": 187418, "budget": 191167 },
     "js/@novnc/novnc/core/rfb.js.gzip": { "measured": 56562, "budget": 57694 },
     "js/entry.bytes": { "measured": 1970, "budget": 2482, "reason": "Notification click speedup (openFromNotification, openRouteHooks, reopenArrived) shifts mangled startup import aliases in js/entry by +5 B; apply standard 512 B web byte floor" },
-    "js/entry.gzip": { "measured": 1085, "budget": 1091, "reason": "Add minimum byte headroom floor (512 B raw / 256 B compressed), track total bundle size, and drop tiny < 8 KB lazy stubs" },
+    "js/entry.gzip": { "measured": 1089, "budget": 1345, "reason": "Main Call Page (CallPage), full-screen phone ring, voice channel lobby preview (VoiceLobby), and cold-boot themeSync guard" },
     "js/jsqr/dist/jsQR.js.bytes": { "measured": 130028, "budget": 132629 },
     "js/jsqr/dist/jsQR.js.gzip": { "measured": 47559, "budget": 48511 },
     "js/lottie-web/build/player/lottie_light.js.bytes": { "measured": 169025, "budget": 172406 },

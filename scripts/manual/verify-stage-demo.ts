@@ -12,8 +12,10 @@
  * - the listener asks to speak; the moderator invites; "You're invited to speak" is said; Speak opens the microphone;
  *   the moderator moves them back from their tile's menu, and the microphone closes;
  * - a simulated hand, invited, becomes a speaker;
- * - on a narrow pane: Room / Chat, one of them at a time, the requests' count on Room for a moderator, the requests
- *   above the audience, one Leave on screen either way; a call left from Chat opens as a room next time;
+ * - on a narrow desktop pane: Room / Chat, one of them at a time, the requests' count on Room for a moderator, the
+ *   requests above the audience, one Leave on screen either way;
+ * - on a phone: joining opens the stage inside the Main Call Page (big bottom controls + Leave quietly); Back/Chat
+ *   minimizes to the channel's text chat with the slim Call Bar (no Leave on the slim bar); tapping the bar returns;
  * - Leave quietly ends the call; no page errors.
  *
  *   bun packages/hub/src/main.ts --demo --host 127.0.0.1 --data /tmp/x --port 8579 --web packages/web/dist
@@ -190,37 +192,37 @@ try {
   check(await wait(a.page, `!!document.querySelector('.croom-stage [data-who="${odile}"]')`, 6000), 'invited from the list, they become a speaker');
   await press(a.page, '.croom-all-head .chip-btn');
 
-  // ------------------------------------------------------------ a narrow pane: the moderator
+  // ------------------------------------------------------------ a narrow desktop pane: the moderator
   await press(b.page, '[data-track="stage raise hand"]');
-  await a.page.size(390, 844, true);
-  check(await wait(a.page, `${shown('.room-switch')} && ${shown('.croom')} && !${shown('.room-chat')}`, 5000), 'narrow: Room / Chat, the room showing');
+  await a.page.size(1000, 800, false);
+  check(await wait(a.page, `${shown('.room-switch')} && ${shown('.croom')} && !${shown('.room-chat')}`, 5000), 'narrow desktop: Room / Chat, the room showing');
   check(await wait(a.page, `document.querySelector('.room-switch-count')?.textContent === '2'`, 5000), "the Room tab counts the requests", await text(a.page, '.room-switch-count'));
   check(await a.page.eval<boolean>(`(() => { const r = document.querySelector('.croom-requests'), au = document.querySelector('.croom-audience'); return !!r && !!au && !!(r.compareDocumentPosition(au) & Node.DOCUMENT_POSITION_FOLLOWING) && r.getBoundingClientRect().top < au.getBoundingClientRect().top; })()`), 'narrow: the requests sit above the audience');
   check((await a.page.eval<number>(LEAVES)) === 1, 'one Leave on screen (narrow, room)', await a.page.eval(LEAVES));
   await press(a.page, '[data-track="room switch chat"]');
   check(await wait(a.page, `!${shown('.croom')} && ${shown('.room-chat')}`, 5000), 'Chat shows the channel instead');
-  check(await wait(a.page, `${LEAVES} === 1 && !!document.querySelector('.call-bar .call-btn.leave')`, 3000), 'one Leave on screen (narrow, chat): the bar keeps it', await a.page.eval(LEAVES));
+  check(await wait(a.page, `${LEAVES} === 1 && !!document.querySelector('.call-dock .call-btn.leave')`, 3000), 'one Leave on screen (narrow, chat): the dock keeps it', await a.page.eval(LEAVES));
   await press(a.page, '[data-track="room switch room"]');
   check(await wait(a.page, `${shown('.croom')}`, 5000), 'Room brings the room back');
 
-  // ------------------------------------------------------------ the listener on a phone
-  await b.page.size(390, 844, true);
-  check(await wait(b.page, `${shown('.croom')} && (${LEAVES}) === 1`, 5000), 'phone: the room, one Leave');
-  await shot(b.page, 'phone');
-  await press(b.page, '[data-track="room switch chat"]');
-  check(await wait(b.page, `${shown('.room-chat')} && (${LEAVES}) === 1`, 5000), 'phone: the chat, one Leave');
-  await shot(b.page, 'phone-chat');
-  // Left from Chat, the next join opens as a room again.
-  await press(b.page, '.call-bar .call-btn.leave');
-  check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave on the bar ends the call');
+  // ------------------------------------------------------------ the listener on a phone (Main Call Page)
+  await press(b.page, '.croom-controls .call-btn.leave');
+  check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave quietly ends the desktop stage call');
   check(await wait(b.page, `window.__mics.open() === 0`, 3000), 'no microphone open after leaving');
-  await wait(b.page, `!!document.querySelector('.call-join')`, 8000);
-  await join_(b.page);
-  check(await wait(b.page, `${shown('.croom')} && document.querySelector('.room-split')?.dataset.show === 'room'`, 20_000), 'joining again opens the room, not the chat it was left on');
+  await b.page.size(390, 844, true);
+  await wait(b.page, `!!document.querySelector('.voice-lobby [data-track="voice lobby join"]')`, 8000);
+  await press(b.page, '.voice-lobby [data-track="voice lobby join"]');
+  check(await wait(b.page, `!!document.querySelector('.call-page[data-call-kind="stage"] .croom') && (${LEAVES}) === 1`, 20_000), 'phone: joining stage opens Main Call Page with embedded room and one Leave quietly');
+  await shot(b.page, 'phone');
+  await press(b.page, '[data-track="call page: chat"]');
+  check(await wait(b.page, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && !document.querySelector('.call-bar .call-btn.leave')`, 5000), 'phone: Chat minimizes stage to text chat with slim Call Bar (no Leave)');
+  await shot(b.page, 'phone-chat');
+  await press(b.page, '[data-track="call bar: open"]');
+  check(await wait(b.page, `!!document.querySelector('.call-page[data-call-kind="stage"] .croom')`, 5000), 'phone: tapping slim Call Bar returns to stage Main Call Page');
 
   // ------------------------------------------------------------ leaving
-  await press(b.page, '.call-bar .call-btn.leave');
-  check(await wait(b.page, `!document.querySelector('.croom') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave quietly ends the call and the room');
+  await press(b.page, '[data-track="call page: leave"]');
+  check(await wait(b.page, `!document.querySelector('.call-page') && (window.__activeCall.value === null || window.__activeCall.value.phase === 'ended')`, 8000), 'Leave quietly ends the phone stage call');
   await a.page.size(1280, 800);
   await wait(a.page, `${shown('.croom-controls .call-btn.leave')}`, 3000);
   await press(a.page, '.croom-controls .call-btn.leave');

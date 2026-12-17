@@ -173,9 +173,11 @@ async function calls() {
   })`);
   const output = audio?.routes.find(r => r.id === audio.current);
   const canSwitch = (audio?.routes.length ?? 0) > 1;
-  const shown = canSwitch ? `document.querySelector('.call-bar .speaker')?.innerText === ${JSON.stringify(output?.name)}` : `document.querySelector('.call-bar-text')?.textContent.includes(${JSON.stringify(output?.name)})`;
-  check(output && await until(shown, 5000), 'the call bar shows the Android output');
-  check(await until(`document.querySelector('.call-bar .leave') && document.querySelectorAll('.call-btn.leave, .call-join.on').length === 1`, 5000), 'one End button, even with incoming video');
+  const shown = canSwitch
+    ? `document.querySelector('.call-page .call-ctl-wrap:has(.speaker) .call-word-under')?.textContent === ${JSON.stringify(output?.name)}`
+    : `document.querySelector('.call-page-sub-text')?.textContent.includes(${JSON.stringify(output?.name)})`;
+  check(output && await until(shown, 5000), 'the Main Call Page shows the Android output');
+  check(await until(`document.querySelector('.call-page .call-page-end') && document.querySelectorAll('.call-btn.leave, .call-join.on').length === 1`, 5000), 'one End button, even with incoming video');
 
   // ------------------------------------------------------------ in the background, screen off
   sh('input keyevent KEYCODE_HOME');
@@ -193,7 +195,7 @@ async function calls() {
   // The call's notification and its buttons, from dumpsys: uiautomator cannot read the shade while the page animates.
   const note = sh(`dumpsys notification --noredact | grep -A60 'pkg=${PKG} .*id=2 ' || true`);
   check(/FOREGROUND_SERVICE/.test(note) && /"Hang up"/.test(note) && /"Mute"/.test(note) && /"Audio: /.test(note) === canSwitch && !!output && note.includes(output.name), 'the notification shows Hang up, Mute and the output, switchable when there is a choice', note.match(/\[\d\] "[^"]+"/g) ?? []);
-  await page(`(document.querySelector('.call-bar .call-btn.leave')?.click(), true)`);
+  await page(`(document.querySelector('.call-page .call-btn.leave')?.click(), true)`);
   check(await until(`!window.__activeCall?.value || window.__activeCall.value.phase === 'ended'`, 10_000), 'leaving ends the call', await callNow());
   check(await waitFor(() => !callService().running, 5000), 'the call service stops', callService());
   if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go', await roomCalls());
@@ -214,7 +216,7 @@ async function calls() {
 
   const note2 = sh(`dumpsys notification --noredact | grep -A60 'pkg=${PKG} .*id=2 ' || true`);
   check(/"Hang up"/.test(note2) && !/"(Unmute|Mute)"/.test(note2), 'the notification offers Hang up and no microphone controls', note2.match(/\[\d\] "[^"]+"/g) ?? []);
-  await page(`(document.querySelector('.call-bar .call-btn.leave')?.click(), true)`);
+  await page(`(document.querySelector('.call-page .call-btn.leave')?.click(), true)`);
   check(await until(`!window.__activeCall?.value || window.__activeCall.value.phase === 'ended'`, 10_000), 'leaving ends it', await callNow());
   check(await waitFor(() => !callService().running, 5000), 'the call service stops', callService());
   if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go', await roomCalls());
@@ -384,7 +386,7 @@ async function moveCall(dm: { id: string; nativeId: string }, caller: string) {
     await p.until(`!!${move} && !document.querySelector('.ring-card')`, 15_000);
     await p.until(`${showing}.then(n => n === 0)`);
     check((await hubCall(incoming))?.ringing === false, 'Android Answer closes both desktop alerts');
-    await page(`(document.querySelector('.call-bar .leave').click(), true)`);
+    await page(`(document.querySelector('.call-page .call-btn.leave')?.click(), true)`);
     check(await waitFor(async () => (await hubCall(incoming))?.state === 'ended', 8000), 'Android ends the answered call');
   } finally {
     await desktop.close();

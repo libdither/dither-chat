@@ -1583,13 +1583,6 @@ function RequestSentNoteLazy({ c }: { c: P.ConversationView | undefined }) {
 }
 
 const callUiChunk = lazyChunk(() => import('./Call.tsx'));
-function canVoiceCall(c: P.ConversationView): string | null {
-  if (c.variant !== 'voice' && c.variant !== 'stage') return null;
-  const accounts = c.vantages
-    .map((v) => db.accounts.get(v.accountId))
-    .filter((a): a is P.AccountView => !!a && a.capabilities.includes('calls') && (c.variant !== 'stage' || a.capabilities.includes('stage')) && a.status === 'online');
-  return (accounts.find((a) => a.id === pref('sendAs')[c.id]) ?? accounts[0])?.id ?? null;
-}
 function mayShowCallButton(c: P.ConversationView): boolean {
   if (c.variant === 'voice' || c.variant === 'stage') return true;
   if (c.shape !== 'direct' && c.shape !== 'group') return false;
@@ -1612,10 +1605,10 @@ function InviteCardsLazy({ m, body }: { m: P.MessageView; body: string }) {
   return maybe && C ? <C m={m} body={body} /> : null;
 }
 
-const ringingChunk = lazyChunk(() => import('./Ringing.tsx'));
-function VoicePeopleLazy(props: { conversationId: string; size?: number; names?: boolean; class?: string }) {
-  const C = ringingChunk.use(true).mod?.VoicePeople;
-  return C ? <C {...props} /> : null;
+const voiceLobbyChunk = lazyChunk(() => import('./VoiceLobby.tsx'));
+function VoiceLobbyLazy({ c }: { c: P.ConversationView }) {
+  const C = voiceLobbyChunk.use(true).mod?.VoiceLobby;
+  return C ? <C c={c} /> : null;
 }
 
 const callSlotChunk = lazyChunk(() => import('./CallSlot.tsx'));
@@ -4290,9 +4283,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
         <ForumLazy key={c.id} c={c} />
       ) : (
         <>
-          {/* Only where no account of yours can join its voice: where one can, the header has Join, and the dock the call. */}
-          {voice && !room && !canVoiceCall(c) && <div class="voice-note"><Icon name="voice" size={14} /> No account here can join its voice. This is the channel's text chat.</div>}
-          {voice && <VoicePeopleLazy conversationId={c.id} size={22} names class="voice-here" />}
+          {/* Voice and stage channels show a lobby preview with live participants and Join above their text chat. */}
+          {voice && !room && <VoiceLobbyLazy c={c} />}
           <ActivityStrip conversationId={c.id} />
           {/* Opened from a row in someone's chat (ui/TheirGroups.tsx): back to them. */}
           <BackBar place={c.id} />

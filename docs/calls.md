@@ -216,16 +216,16 @@ bun scripts/manual/verify-calls-demo.ts http://127.0.0.1:8579
 ```
 
 The script runs two devices as the two demo Discord accounts and the room, each in headless Chromium with fake
-devices, and checks joining (and how fast), hearing and being heard, the bot's speaking ring (round, with words a screen
-reader hears), the join, leave, mute and camera sounds, the mic button's note when talking while muted (moving
-nothing else), mute
-reaching the far end and the other device, the camera both ways, sharing a screen and watching it from the other
-device, watching the bot's Go Live, leaving, and a device with no microphone joining to listen. A last device, at
-phone size, checks the call bar (below): one bar at the top on every page, including the call's chat,
-with End on the right and buttons at least 44 px across, the row's mark, mute from the bar, a tap opening the sheet in
-place, back folding it, Go to chat; then at computer size with the list hidden, the bar under the page, the dock over it
-on a tap, Escape folding it, and leaving from there. Last, a ring on the main account's DM shows the ring card and
-rings aloud on the page in front, stops when the caller gives up, and with the chat muted shows the card quietly.
+devices, and checks joining (opening the Main Call Page, and how fast), hearing and being heard, the bot's speaking ring
+(round, with words a screen reader hears), the join, leave, mute and camera sounds, the mic button's note when talking
+while muted (moving nothing else), mute reaching the far end and the other device, the camera both ways, sharing a
+screen and watching it from the other device, watching the bot's Go Live, leaving, and a device with no microphone
+joining to listen. A last device, at phone size, checks the Main Call Page and slim call bar (below): joining opens the
+Main Call Page, Back minimizes to the slim bar at the top on every page (without Leave on the slim bar, buttons at least
+44 px across), the row's mark, mute from the bar, a tap reopening the Main Call Page (with its People drawer and Chat
+button); then at computer size with the list hidden, the bar under the page, the dock over it on a tap, Escape folding
+it, and leaving from there. Last, a ring on the main account's DM shows the ring card and rings aloud on the page in
+front, stops when the caller gives up, and with the chat muted shows the card quietly.
 
 The libdither server also has a stage, `office-hours` (`demostage.ts`), with the topic "Office hours: routing
 questions": the room's bot and two invented people speaking (their speaking takes turns), an audience of twenty
@@ -246,10 +246,11 @@ counts and the ranks, that a listener has no microphone open (the browser is nev
 camera or screen button, one Leave on screen at each width, "+N more" opening the whole audience (search, Esc, a
 moderator's Invite there), a moderator's Speak without Ask to speak, the requests oldest first, a hand going up, the
 invitation said aloud, Speak opening the microphone, the moderator moving the speaker back (the microphone closes), a
-simulated person accepting, and on a narrow pane the Room / Chat switch with the requests' count, the requests above
-the audience, a call left from Chat opening as a room next time, and Leave quietly. With a directory it saves the room
+simulated person accepting, on a narrow desktop pane the Room / Chat switch with the requests' count and the requests
+above the audience, and on a phone joining from the lobby into the Main Call Page (embedded stage room, Chat minimizing
+to the slim Call Bar without Leave, tapping the bar to return, and Leave quietly). With a directory it saves the room
 listening (beside the chat), with a hand up, invited, speaking, as the moderator with requests, the whole audience, and
-at phone width (the room and the chat).
+at phone width (the stage in the Main Call Page and the chat).
 
 `bun scripts/manual/verify-call-window.ts <hub>` checks the video window the same way ("The video window" below).
 
@@ -344,14 +345,17 @@ no answer) and how long it lasted where the network says.
 
 - **A ring alerts once.** A call that rings you is an alert on every device (the highest tier), titled "Ann is
   calling", with Answer where the account can join calls from here and Decline where it can stop the ringing. Open
-  pages show a ring card instead (`ui/Ringing.tsx`: the caller's picture pulsing, their name, "Incoming Discord call",
-  and round Decline and Answer buttons, at the top in the middle under the title bar, clear of the header's buttons): a computer's service worker closes the notification while a page
-  is in front, and the Android app skips it while it is on screen, so the page in sight rings aloud itself
-  (`ringtone.ts`, loaded with the first such call) while this device is in no call. A mute on the chat, the caller,
-  the account, the network or everything, and a device's own rules keep it off devices and keep the page
-  quiet (the call's `alerts`); the card shows either way. A page nobody has clicked yet may not be let make sound by
-  the browser: its card still shows (`ringGate`). Each ring sent is logged as a notification of kind `ring` (docs/activity.md), so the phones' delivered
-  and shown reports say whether it rang there; one that is held says so in the hub's log (`ring: <id> not sent`).
+  pages show the ring in place (`ui/Ringing.tsx`): on a phone, the first answerable call opens full screen with a large
+  pulsing caller avatar, an Open chat button that collapses the ring to a compact card so you can peek at messages, and
+  large circular Decline and Answer buttons in the bottom thumb zone (passive/external rings that cannot be answered
+  here stay compact top cards); on a computer, a centered card sits below the title bar, clear of the header's buttons.
+  A computer's service worker closes the notification while a page is in front, and the Android app skips it while it is
+  on screen, so the page in sight rings aloud itself (`ringtone.ts`, loaded with the first such call) while this device
+  is in no call. A mute on the chat, the caller, the account, the network or everything, and a device's own rules keep
+  it off devices and keep the page quiet (the call's `alerts`); the card shows either way. A page nobody has clicked yet
+  may not be let make sound by the browser: its card still shows (`ringGate`). Each ring sent is logged as a notification
+  of kind `ring` (docs/activity.md), so the phones' delivered and shown reports say whether it rang there; one that is
+  held says so in the hub's log (`ring: <id> not sent`).
 - **Answer from a notification.** Android and browsers with notification actions open the chat and pass the page
   the exact call id on Answer. Opening the notification body just opens the chat. The page checks that the invitation
   is still ringing for this account, waits for the account on a cold start, then sends its id with the join.
@@ -408,31 +412,61 @@ channel now, on the channel's row, its page and its chat, and each join and leav
 like presence (their newest 1000). A channel's status line ("playing chess", `VOICE_CHANNEL_STATUS_UPDATE` and the
 client's own `CHANNEL_INFO`) is the channel's, kept whatever the setting. `GET /api/voice`, the `voice` client event.
 
+Opening a voice or stage channel shows a **lobby preview** (`ui/VoiceLobby.tsx`) pinned above the channel's text chat:
+who is currently in the channel (with `LIVE` tags where streaming), the channel's status line, and a prominent **Join
+voice** or **Join stage** button (or **Move here** if another device carries that call, or a compact **Connected · Open
+call** banner while you are already in it with the Main Call Page minimized).
+
 Not built: voice history and hangouts (`/channels/{id}/voice-history`): a request of ours, not something the client is
 sent.
+
+## The main call page
+
+Answering an incoming call, starting a 1:1 or group call, or joining a server voice channel (and, on a phone, joining a
+stage) opens the **Main Call Page** (`ui/CallPage.tsx`, a lazy chunk) immediately—even while microphone permission is
+still pending and audio connects ahead of it:
+
+- **Foreground surface.** On a phone it fills the whole screen; on a computer it covers the center pane while leaving
+  the rail and sidebar clickable (desktop stages keep their side-by-side room view in `.room-pane` instead).
+- **Stage area.** Adapts to the call kind: a large centered avatar and speaking state for 1:1 audio calls, a participant
+  tile grid (with `LIVE` badges and **Watch**) for group calls and server voice channels, the embedded stage room on a
+  phone stage, or the live video window (`CallPageSlot`) whenever anyone's camera or screen share is on.
+- **Large thumb-zone controls & bottom Hang Up.** Big circular media toggles (`Mute`, `Deafen`, `Camera`, `Share`, and
+  Android's `Speaker` route button, with labels underneath) sit in a generous bottom deck above a large centered bottom
+  **End call** (1:1 DM), **Leave** (group / voice), or soft **Leave quietly** (stage audience) button.
+- **Back = background, never hang up.** The top-left Back button, Android/browser Back, swipe-back, or `Escape`
+  minimizes the Main Call Page into the background without hanging up. On a phone it collapses into the slim top Call
+  Bar; on a computer it returns to the sidebar dock (and floating/docked video). Navigating to a conversation—including
+  tapping the caller's row while in a call—opens their text chat with the call kept in the background.
+- **In-page details & chat.** The top-right buttons open the in-page People / volume / soundboard drawer (`CallPanel`,
+  whose own layer closes on Back before minimizing the call page) and jump straight to the call's text chat.
 
 ## The call bar
 
 ### On a phone
 
-The incoming call card puts Answer and Decline below the caller. Answer sits clear of where End will appear.
-From Connecting until hang-up the same row stays above the lists, the call's own chat, other chats and docked
-video. It shows the speaker or conversation, connection status and duration. Tap the name to see participants,
-additional controls and, away from the conversation, Go to chat. Back folds the sheet.
+While the Main Call Page is minimized, a slim **Call Bar** (`ui/CallBar.tsx`, choices in `callbar.ts` `phoneBarKinds`)
+stays above the lists, the call's own chat, other chats and docked video. It shows the featured speaker or conversation,
+connection status, duration (and pending stage requests count for moderators), and 1–2 thumb-safe quick controls—**never
+Leave**, so an accidental tap while browsing never hangs up:
 
-- **End** stays on the right, including during setup and with the sheet open. On a stage it says Leave.
-  The row, video and sheet close together. A remote end or failure appears briefly as a message.
-- **Mute and Camera** stay on the bar where supported. Listening without a microphone puts Deafen in place
-  of Mute. A running screen share can be stopped from the bar.
+- **Tap to return** anywhere on the bar's left side brings back the Main Call Page without leaving your current route.
+- **Quick controls by role.** A speaker gets **Mute**, plus **Camera** or **Share** while one is active (or Android's
+  **Speaker** route toggle when neither video nor share is on). Listening without a microphone shows **Deafen**; a
+  stage listener gets **Deafen** and **Raise hand** / **Speak**.
 - **Sound output** in the Android app shows the actual route. With two outputs, tap to switch. With more, tap
   to choose. A single output is named beside the time. See [Android audio routing](android.md#call-audio).
   Browsers leave output selection to the system.
+- Ending the call closes the Main Call Page, bar and video together; a remote end or failure appears as a toast.
 
 ### On a computer
 
 The dock (`CallDock` in `ui/Call.tsx`) sits at the list's foot. It shows the call's status, elapsed time,
-conversation and server. Leave sits at the top right, the other controls below. Tap the title for the people
-in the call. Where the list is hidden or 260 px or narrower, the slim bar replaces the dock.
+conversation and server. Clicking its header opens the Main Call Page (or toggles the inline panel when the Main Call
+Page or a stage room is already shown); the people button at top right toggles the inline participant, volume and
+soundboard panel (`CallPanel`). While the Main Call Page or a stage room is open, the dock omits its duplicate button
+row; when minimized, Leave sits at top right and the media buttons sit below. Where the list is hidden or 260 px or
+narrower, the slim bar replaces the dock.
 
 The bar (`ui/CallBar.tsx`, its choices in `callbar.ts`) is the call while you look at something else, like a music
 player: a slim row with whoever is talking (call.ts `featuredSpeaker`, drawn with `CallAvatar` and the shared speaking
@@ -440,11 +474,11 @@ ring), how long the call has gone (`callStatus`, so also Connecting to Discord�
 two buttons from `callControls`. Nobody talking, the face is a few of the others' pictures overlapping (the call's
 own picture when nobody else is in it), with the call's phase as a dot in the corner.
 
-- **Its buttons, by role.** Never Leave: that is in the expanded call, away from where a thumb rests. A speaker (or
-  anyone in a call without an audience) gets mute and deafen, or mute and the camera or the screen while one is on, so
-  it can be turned off from anywhere. With no microphone, deafen alone. A stage's audience gets deafen and its hand,
-  or Speak once invited. Mute and deafen keep one name with `aria-pressed`; their tooltips say what a press does.
-- **A row of the layout.** The bar sits below the list or, with the list hidden, below the page. The call's
+- **Its buttons, by role.** Never Leave: that is in the Main Call Page or expanded dock, away from where a thumb rests.
+  A speaker (or anyone in a call without an audience) gets mute and deafen, or mute and the camera or the screen while
+  one is on, so it can be turned off from anywhere. With no microphone, deafen alone. A stage's audience gets deafen and
+  its hand, or Speak once invited. Mute and deafen keep one name with `aria-pressed`; their tooltips say what a press does.
+- **A row of the layout.** On a computer the bar sits below the list or, with the list hidden, below the page. The call's
   video stands above it. Tap the bar to show the dock above it, and tap again or press Escape to fold it.
 
 ### On every device
@@ -628,9 +662,10 @@ sits beside it; on a narrow pane (a container query on the pane, not the screen)
 them, and Room carries a count of the requests for someone who may invite (`roomRequests`, call.ts, for a call bar
 too). A room with no chat has only the room. Opening a stage you are not in shows its chat, as before.
 
-On a computer the room carries the controls while it is visible. The dock takes them back on Chat.
-On a phone the call bar keeps the common actions, including Leave. The room also shows stage actions such as
-Raise hand and Speak. These are available from the bar's sheet on Chat.
+On a computer the room carries the controls while it is visible, and the dock takes them back on Chat. On a phone,
+joining a stage opens it inside the Main Call Page (`CallRoom` embedded above the big bottom controls and **Leave
+quietly**); pressing Back or the Chat button minimizes into the stage's text chat with the slim Call Bar at the top
+(carrying Deafen and Raise hand/Speak, never Leave), and tapping the bar returns to the stage.
 
 A stage is joined listening, without the microphone: the browser is not asked for one, and the call sends a silent
 track. Speak asks for it (from the click) and goes ahead once it is open; being made a speaker opens it too. Going back
@@ -709,14 +744,15 @@ has three rows of radios (one tab stop a row, the arrow keys move through it):
   tiles), with a shared screen big, the inset joins the strip instead of covering the screen.
 - **Place**: Floating over the app (it first opens at the top right under the page's header, over older messages and
   clear of the newest ones and the message box; drag it anywhere on it, its move button included; resize from its lower right corner, or by the
-  arrow keys on that corner; it stays on screen and never covers the call bar), Above chat, or Fill. Above chat and Fill apply on the
-  call's own chat only: there the page has a slot under its header (`ui/CallSlot.tsx`), and the window moves into it,
-  animating from where it was. Above chat is a strip in the chat's flow, the header and its buttons above it and the
-  messages below, with a divider at its foot (a separator in the tab order that takes the arrow keys) for its height.
-  Fill is the whole page under the header. On a stage the room is the window at full size: Above chat, Fill and Auto
-  put it in the room's speakers zone. On any other page (another chat, Settings) the window steps down: to the floating
-  window on a computer, to the call bar on a phone. Dragging the floating window to the top of the call's chat docks
-  it; dragging a docked or filling window down floats it.
+  arrow keys on that corner; it stays on screen and never covers the call bar), Above chat, or Fill. While the Main Call
+  Page is open, the video window fills its stage slot (`CallPageSlot`, hiding the Place radio row). Once minimized,
+  Above chat and Fill apply on the call's own chat only: there the page has a slot under its header (`ui/CallSlot.tsx`),
+  and the window moves into it, animating from where it was. Above chat is a strip in the chat's flow, the header and
+  its buttons above it and the messages below, with a divider at its foot (a separator in the tab order that takes the
+  arrow keys) for its height. Fill is the whole page under the header. On a desktop stage the room is the window at full
+  size: Above chat, Fill and Auto put it in the room's speakers zone. On any other page (another chat, Settings) the
+  window steps down: to the floating window on a computer, to the slim call bar on a phone. Dragging the floating window
+  to the top of the call's chat docks it; dragging a docked or filling window down floats it.
 
 A click on a tile (or Enter on it) shows it big, as Speaker, and another puts it back; the tile is marked with a pin
 and its name says "shown big". That is never kept as a choice: Arrange stays what you picked. F on a tile, or the
@@ -725,21 +761,25 @@ or a divider drag ends with the height that fits the tiles with no bars around t
 nearest). No picture is ever cropped: a tile is between 4:3 and 16:9, so a camera shown whole leaves at most a thin
 bar. A tile in Speaker's strip has a smaller name.
 
-On a phone the video starts in the Speaker layout, docked under the header with you in the corner.
-The bar above the chat keeps the controls. In full screen, the window itself carries them.
+On a phone, video fills the Main Call Page while it is open. Minimizing onto the call's chat docks the video under the
+header in the Speaker layout with you in the corner, beneath the slim call bar. In full screen, the window itself
+carries the call controls.
 
 Every change moves the same tile elements to their new places with a transition, so a switch morphs rather than
 redraws. The choices are kept on the device (`dither-chat:call-window` in localStorage, with the floating window's
 place and size and the docked height); each is absent until you pick it, and Auto takes it out again.
 
 `scripts/verify-call-phone.ts` runs in CI on a demo hub against `/demo/callroom.html` with two fake cameras at phone
-width. It answers a call in a multi-route DM (`PersonChat`) and waits for incoming audio before granting microphone
-access. It checks `#/people/<id>`, self-view and remote video, the layout menu (Grid/Tile/Fill and back), camera flip,
-page full-screen fallback and back, and dragging the corner inset without triggering swipe-back.
+width. It checks the full-screen incoming ring, answering straight into the Main Call Page (with big circular bottom
+controls and a bottom End call button while incoming audio starts ahead of mic permission), camera video + camera flip +
+page full-screen fallback inside the Main Call Page, People drawer Back stacking, Back minimizing to the slim Call Bar
+(without Leave), opening the caller's DM onto text chat (`PersonChat`) with docked video, layout menu (Grid/Tile/Fill
+and back), inset drag without swipe-back, `#/people/<id>` and sibling routes, returning via the slim bar, and opening a
+Discord voice channel's lobby preview (`VoiceLobby`) and joining into the voice Main Call Page.
 `scripts/manual/verify-call-window.ts` checks the desktop and phone layouts more broadly: tiles as people, the menu and its keys, each arrangement and
 camera choice moving the tiles, showing a tile big by click and by Enter without keeping it, full screen, moving,
 resizing (by pointer and keys), the menu opening upward, docking into the chat's slot under the header, the divider,
-another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked video, the bar on every page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
+another chat floating it, Fill, floating again, the choices kept, a call ending mid-drag, and a phone (docked video, the slim bar on every page, tapping to reopen the Main Call Page). `--shots <dir>` saves screenshots of each. `scripts/manual/verify-stage-demo.ts`
 checks the room's speakers as the window's tiles.
 
 ### Sounds

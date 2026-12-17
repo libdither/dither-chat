@@ -56,22 +56,23 @@ const a = await launch({ args: MEDIA });
 const ph = await launch({ args: MEDIA });
 const browsers = [room, a, ph];
 
-/** A device in the voice channel's chat, joined, its camera on, watching the bot's Go Live. */
+/** A device in the voice channel's chat, joined, its camera on, watching the bot's Go Live, then minimized to background. */
 async function join(p: Page, account: string) {
   await p.goto(hub);
   await p.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), callMode: 'bridge', sendAs: { ${JSON.stringify(voice.id)}: ${JSON.stringify(account)} } }))`);
   await p.goto(`${hub}/?calls=1#/inbox/c/${voice.id}`);
   await p.until(`!!document.querySelector('.call-join')`, 30_000);
   await p.eval(`document.querySelector('.call-join').click()`);
-  check(await wait(p, `!!document.querySelector('[data-call-connected]')`, 20_000), `${account}: joins`);
-  // The dock's buttons, or on a phone the bar's.
-  await p.eval(`document.querySelector('.call-btn.camera').click()`);
-  const details = `(document.querySelector('.call-dock-title') ?? document.querySelector('.call-bar-open')).click()`;
-  await p.eval(details);
+  check(await wait(p, `!!document.querySelector('[data-call-connected]') && !!document.querySelector('.call-page')`, 20_000), `${account}: joins onto Main Call Page`);
+  await p.eval(`document.querySelector('.call-page .call-btn.camera').click()`);
+  await p.eval(`document.querySelector('[data-track="call page: people"]').click()`);
   await wait(p, `!!document.querySelector('[data-track="watch stream"]')`, 10_000);
   await p.eval(`[...document.querySelectorAll('.call-people li')].find((li) => /Lev/.test(li.textContent))?.querySelector('[data-track="watch stream"]')?.click()`);
-  await p.eval(details);
+  await p.eval(`document.querySelector('[data-track="call page: people"]').click()`);
+  await p.eval(`document.querySelector('[data-track="call page: back"]').click()`);
+  await wait(p, `!document.querySelector('.call-page')`, 3000);
   check(await wait(p, `[...document.querySelectorAll('.call-video video')].filter((v) => v.videoWidth > 0).length >= 3`, 20_000), `${account}: three videos play (the bot's camera and Go Live, and your own)`, await p.eval(`[...document.querySelectorAll('.call-video')].map((f) => f.textContent)`));
+  await rects(p);
 }
 
 type R = { x: number; y: number; w: number; h: number };
@@ -377,19 +378,22 @@ try {
   const qh = (await rectOf(q, '.conv-head'))!;
   check(w.arrange === 'speaker' && w.me === 'corner' && w.place === 'dock' && w.parent.includes('call-slot') && w.w >= 380, 'a phone starts as Speaker, docked in the chat, you in the corner', w);
   check(w.y >= qh.y + qh.h - 1, 'under the header, its buttons free', { w, qh });
-  check(await q.eval(`!document.querySelector('.call-dock') && !!document.querySelector('.call-bar .call-btn.leave')`), "the call's buttons stay on the bar");
+  check(await q.eval(`!document.querySelector('.call-dock') && !!document.querySelector('.call-bar') && !document.querySelector('.call-bar .call-btn.leave')`), 'minimized on a phone: slim bar without Leave');
   check(qh.h + w.h <= 844 * 0.4, 'header and video leave most of the screen to the chat', { head: qh.h, video: w.h });
   check(await tilesInside(q), 'on the phone, every tile is inside the window');
   await shoot(q, 'phone');
   await q.eval(`document.querySelector('.call-bar-open').click()`);
-  check(await wait(q, `document.querySelector('.call-sheet')?.getClientRects().length > 0`, 3000), "the bar opens the call's details");
-  await q.eval(`document.querySelector('.call-bar-open').click()`);
+  check(await wait(q, `document.querySelector('.call-page')?.getClientRects().length > 0`, 3000), 'the bar reopens the Main Call Page');
+  await q.eval(`document.querySelector('[data-track="call page: back"]').click()`);
+  await wait(q, `!document.querySelector('.call-page')`, 3000);
   await go(q, '#/inbox');
   check(await wait(q, `!document.querySelector('.call-videos') && !!document.querySelector('.call-bar')`, 5000), 'on another page the call bar takes its place');
   await go(q, `#/inbox/c/${voice.id}`);
   check(await wait(q, `!!document.querySelector('.call-slot .call-videos')`, 5000), "back in the call's chat it is docked again");
   check(q.errors.length === 0, 'no page errors on the phone', q.errors.slice(0, 3));
-  await q.eval(`document.querySelector('.call-bar .call-btn.leave').click()`);
+  await q.eval(`document.querySelector('.call-bar-open').click()`);
+  await wait(q, `!!document.querySelector('.call-page-end')`, 3000);
+  await q.eval(`document.querySelector('.call-page-end').click()`);
 } finally {
   for (const x of browsers) await x.close().catch(() => {});
 }

@@ -12,12 +12,16 @@
   z-index: calc(var(--z-overlay) + 1);
 }
 .call-slot > .call-win-host,
-.croom-slot > .call-win-host {
+.croom-slot > .call-win-host,
+.call-page-slot > .call-win-host {
   position: absolute;
   inset: 0;
   width: auto;
   height: auto;
   z-index: var(--z-sticky);
+}
+.call-win-host.page-full {
+  z-index: calc(var(--z-overlay) + 12);
 }
 
 .call-videos {
@@ -47,7 +51,8 @@
   box-shadow: none;
   cursor: default;
 }
-.croom-slot .call-videos {
+.croom-slot .call-videos,
+.call-page-slot .call-videos {
   background: transparent;
   border: 0;
 }

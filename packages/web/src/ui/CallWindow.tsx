@@ -170,6 +170,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
       // Moved in the page, a video keeps playing; asked again in case a browser paused it.
       for (const v of host.querySelectorAll('video')) if (v.paused) v.play().catch(() => {});
     }
+    host.classList.toggle('page-full', full === 'page');
     winIn.value = target === slot?.el ? target : null;
     const el = winEl.current;
     if (!el) return;
@@ -543,8 +544,12 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             <div ref={menuEl} data-overlay="" class={`call-win-menu ${menuUp ? 'up' : ''}`} role="group" aria-label="Video layout">
               <Choices label="Arrange" value={saved.arrange ?? 'auto'} set={(v) => pick('arrange', v)} options={[['auto', 'Auto', AUTO], ['grid', 'Grid', GRID], ['speaker', 'Speaker', SPEAKER]]} />
               <Choices label="Your camera" value={me} set={(v) => pick('me', v)} options={[['tile', 'Tile', ME_TILE], ['corner', 'Corner', ME_CORNER], ['off', 'Hidden', ME_OFF]]} />
-              <Choices label="Place" value={chosen} set={(v) => pick('place', v)} options={[['float', 'Floating', FLOAT], ['dock', 'Above chat', DOCK], ['fill', 'Fill', FILL]]} />
-              <div class="call-win-tip">Click someone to see them big. Above chat and Fill show on the call's own chat.</div>
+              {slot?.kind !== 'callpage' && (
+                <Choices label="Place" value={chosen} set={(v) => pick('place', v)} options={[['float', 'Floating', FLOAT], ['dock', 'Above chat', DOCK], ['fill', 'Fill', FILL]]} />
+              )}
+              <div class="call-win-tip">
+                {slot?.kind === 'callpage' ? 'Click someone to see them big. Press Back to keep the call in the background.' : "Click someone to see them big. Above chat and Fill show on the call's own chat."}
+              </div>
             </div>
           )}
         </div>

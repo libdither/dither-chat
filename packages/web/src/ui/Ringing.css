@@ -82,15 +82,23 @@
         top: calc(env(safe-area-inset-top) + 8px);
         width: calc(100vw - 24px);
       }
-    /* Keep Answer below the incoming name, clear of the new call's End button. */
-    .ring-card {
+    .ring-cards.ring-has-full {
+      inset: 0;
+      top: 0;
+      left: 0;
+      transform: none;
+      width: auto;
+      z-index: calc(var(--z-overlay) + 25);
+    }
+    /* Keep Answer below the incoming name for compact cards (external rings, second calls). */
+    .ring-card:not(.ring-full) {
         flex-direction: column;
         align-items: stretch;
       }
-    .ring-buttons:empty {
+    .ring-card:not(.ring-full) .ring-buttons:empty {
         display: none;
       }
-    .ring-buttons .call-btn {
+    .ring-card:not(.ring-full) .ring-buttons .call-btn {
         flex: 1;
         height: 46px;
         display: flex;
@@ -100,6 +108,92 @@
         border-radius: var(--radius-sm);
         font-weight: 600;
       }
+    /* Full-screen incoming call screen on a phone: big pulsing caller in center, large Decline/Answer at bottom. */
+    .ring-card.ring-full {
+      position: fixed;
+      inset: 0;
+      border: 0;
+      border-radius: 0;
+      box-shadow: none;
+      padding: calc(env(safe-area-inset-top) + 16px) 24px calc(env(safe-area-inset-bottom) + 34px);
+      background: radial-gradient(circle at 50% 38%, color-mix(in oklab, var(--ring-answer) 14%, var(--bg-center)), var(--bg-center) 68%);
+      flex-direction: column;
+      align-items: stretch;
+      justify-content: space-between;
+      gap: 20px;
+      animation: none;
+    }
+    .ring-full-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .ring-full-kind {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--text-dim);
+    }
+    .ring-full-chat {
+      width: 44px;
+      height: 44px;
+      border: 0;
+      border-radius: var(--radius-sm);
+      background: var(--bg-active);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+    }
+    .ring-full-body {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      text-align: center;
+    }
+    .ring-face-full::after {
+      inset: -8px;
+      border-width: 3px;
+    }
+    .ring-full-name {
+      margin-top: 8px;
+      font-size: 28px;
+      font-weight: 700;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .ring-full-sub {
+      font-size: 15px;
+      color: var(--text-dim);
+    }
+    .ring-full-buttons {
+      display: flex;
+      justify-content: space-evenly;
+      align-items: flex-start;
+      gap: 24px;
+      padding-bottom: 8px;
+    }
+    .ring-full-action {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+    }
+    .ring-full-buttons .call-btn {
+      width: 74px;
+      height: 74px;
+      border-radius: 50%;
+    }
+    .ring-full-label {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text);
+    }
   }
 }
 

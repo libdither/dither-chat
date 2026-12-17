@@ -29,8 +29,8 @@ const HEAVY_OPTIONAL_EXCLUDES = [
   /@emoji-mart[\\/]data/,
   /(?:^|[\\/])native-/,
   // Non-critical modals, calls, menus, and account/request panes split out of startup; fill via __LAZY__ after activate.
-  /(?:^|[\\/])(?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallPanel|CallWindow|CallSlot|CallBar|CallAvatar|CallControls|Ringing|InviteCard|Palette|PalettePages|NewMessage|SendLists|AccountPane|AddAccount|Accounts|call)-/,
-  /[\\/]src[\\/]ui[\\/](?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallSlot|Ringing|InviteCard|Palette|SendLists)\.tsx$/,
+  /(?:^|[\\/])(?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallPanel|CallWindow|CallSlot|CallBar|CallAvatar|CallControls|CallPage|VoiceLobby|Ringing|InviteCard|Palette|PalettePages|NewMessage|SendLists|AccountPane|AddAccount|Accounts|call)-/,
+  /[\\/]src[\\/]ui[\\/](?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallSlot|CallPage|VoiceLobby|Ringing|InviteCard|Palette|SendLists)\.tsx$/,
   /[\\/]src[\\/]call\.ts$/,
 ];
 

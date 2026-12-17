@@ -5,6 +5,7 @@
  */
 import './Call.css';
 import './Ringing.css';
+import { useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { applyCalls, ringingCalls, voice } from '../ringing.ts';
@@ -42,12 +43,58 @@ function who(identityId: string | null): { name: string; avatar: string | null; 
   return { name: person?.name ?? i?.displayName ?? i?.handle ?? 'Someone', avatar: faceOf(identityId).url, personId: i?.personId ?? null };
 }
 
-function RingCard({ c }: { c: P.CallView }) {
+function RingCard({ c, full, onPeek }: { c: P.CallView; full: boolean; onPeek?: () => void }) {
   metaRev.value;
   const caller = who(c.callerId);
   const conv = db.conversations.get(c.conversationId);
   const where = conv && conv.shape === 'group' ? ` in ${convTitle(conv)}` : '';
   const net = NETWORK_META[c.network]?.name ?? c.network;
+  const kindText = `Incoming ${net} ${c.video ? 'video call' : 'call'}${where}`;
+  if (full) {
+    return (
+      <div class="ring-card ring-full" role="alertdialog" aria-modal="true" aria-label={`${caller.name} is calling`} data-overlay="" data-call={c.id}>
+        <div class="ring-full-top">
+          <span class="ring-full-kind">{c.video ? 'Incoming video call' : 'Incoming call'}</span>
+          <button
+            class="ring-full-chat"
+            onClick={() => {
+              onPeek?.();
+              go({ view: 'inbox', conv: c.conversationId });
+            }}
+            aria-label="Open chat"
+            title="Open the chat"
+          >
+            <Icon name="chat" size={18} />
+          </button>
+        </div>
+        <div class="ring-full-body">
+          <span class="ring-face ring-face-full">
+            <Avatar id={caller.personId ?? c.callerId ?? c.id} name={caller.name} url={caller.avatar} size={124} network={c.network} />
+          </span>
+          <b class="ring-full-name">{caller.name}</b>
+          <small class="ring-full-sub">{`${net}${where}`}</small>
+        </div>
+        <div class="ring-buttons ring-full-buttons">
+          {c.canDecline && (
+            <span class="ring-full-action">
+              <button class="call-btn leave" data-track="decline call" onClick={() => void decline(c)} aria-label="Decline" title="Decline">
+                <Icon name="phoneOff" size={28} />
+              </button>
+              <span class="ring-full-label" aria-hidden="true">Decline</span>
+            </span>
+          )}
+          {c.canAnswer && (
+            <span class="ring-full-action">
+              <button class="call-btn answer" data-track="answer call" onClick={() => answer(c)} aria-label="Answer" title="Answer">
+                <Icon name="phone" size={28} />
+              </button>
+              <span class="ring-full-label" aria-hidden="true">Answer</span>
+            </span>
+          )}
+        </div>
+      </div>
+    );
+  }
   return (
     <div class="ring-card" role="alertdialog" aria-label={`${caller.name} is calling`} data-call={c.id}>
       <button class="ring-who" onClick={() => go({ view: 'inbox', conv: c.conversationId })} title="Open the chat">
@@ -56,10 +103,7 @@ function RingCard({ c }: { c: P.CallView }) {
         </span>
         <span class="ring-text">
           <b>{caller.name}</b>
-          <small>
-            Incoming {net} {c.video ? 'video call' : 'call'}
-            {where}
-          </small>
+          <small>{kindText}</small>
           {!c.canAnswer && <small>{answerElsewhere(c)}</small>}
         </span>
       </button>
@@ -81,15 +125,18 @@ function RingCard({ c }: { c: P.CallView }) {
   );
 }
 
-/** Every call ringing you now. */
+/** Every call ringing you now. On a phone, the first answerable call takes full screen; external rings stay compact cards. */
 export function RingCards() {
   rev.value;
+  const [peeked, setPeeked] = useState<string | null>(null);
   const ringing = ringingCalls();
   if (!ringing.length) return null;
+  const activePeek = peeked && ringing.some((c) => c.id === peeked) ? peeked : null;
+  const fullId = phone.value ? ringing.find((c) => c.canAnswer && c.id !== activePeek)?.id : undefined;
   return (
-    <section class="ring-cards" aria-label="Calls ringing you">
+    <section class={`ring-cards ${fullId ? 'ring-has-full' : ''}`} aria-label="Calls ringing you">
       {ringing.map((c) => (
-        <RingCard key={c.id} c={c} />
+        <RingCard key={c.id} c={c} full={c.id === fullId} onPeek={() => setPeeked(c.id)} />
       ))}
     </section>
   );

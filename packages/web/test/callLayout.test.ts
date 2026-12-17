@@ -171,6 +171,11 @@ test("where the window is: Above chat and Fill only on the call's own chat; else
     expect(placeFor('dock', 'room', phone)).toBe('fill');
     expect(placeFor('fill', 'room', phone)).toBe('fill');
     expect(placeFor('float', 'room', phone)).toBe('float');
+    // The Main Call Page always fills its stage regardless of the saved chat-view place.
+    expect(placeFor(undefined, 'callpage', phone)).toBe('fill');
+    expect(placeFor('float', 'callpage', phone)).toBe('fill');
+    expect(placeFor('dock', 'callpage', phone)).toBe('fill');
+    expect(placeFor('fill', 'callpage', phone)).toBe('fill');
   }
   // Auto: docked on a phone's chat, floating on a computer's; a room's speakers either way.
   expect(placeFor(undefined, 'page', true)).toBe('dock');

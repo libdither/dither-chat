@@ -240,16 +240,18 @@ export function autoChoices(o: { people: number; share: boolean; phone: boolean 
   return { arrange: o.share ? 'speaker' : 'grid', me: o.people === 2 ? 'corner' : 'tile', place: 'float' };
 }
 
-/** Where the page on screen has room for the window (ui/CallSlot.tsx): the call's own chat, or its room. */
-export type SlotKind = 'page' | 'room';
+/** Where the page on screen has room for the window (ui/CallSlot.tsx): the call's own chat, its room, or the Main Call Page. */
+export type SlotKind = 'page' | 'room' | 'callpage';
 
 /**
- * Where the window is now, from where you put it (`chosen`, undefined for Auto). On the call's own chat (`slot` 'page')
- * where you chose, or Auto's: docked on a phone, floating on a computer. In its room (`slot` 'room'), Above chat, Fill
- * and Auto are the room's speakers. Anywhere else Above chat and Fill step down: to the floating window on a computer,
- * to the call bar on a phone (null: no window).
+ * Where the window is now, from where you put it (`chosen`, undefined for Auto). Inside the Main Call Page (`slot`
+ * 'callpage') the window always fills its stage. On the call's own chat (`slot` 'page') where you chose, or Auto's:
+ * docked on a phone, floating on a computer. In its room (`slot` 'room'), Above chat, Fill and Auto are the room's
+ * speakers. Anywhere else Above chat and Fill step down: to the floating window on a computer, to the call bar on a
+ * phone (null: no window).
  */
 export function placeFor(chosen: Place | undefined, slot: SlotKind | null, phone: boolean): Place | null {
+  if (slot === 'callpage') return 'fill';
   if (slot === 'room') return chosen === 'float' ? 'float' : 'fill';
   const want = chosen ?? autoChoices({ people: 0, share: false, phone }).place;
   if (want === 'float') return 'float';

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { BAR_UNDER, barKinds, barShows, idleFaces, phoneKinds } from '../src/callbar.ts';
+import { BAR_UNDER, barKinds, barShows, idleFaces, phoneBarKinds } from '../src/callbar.ts';
 import { controlsFor } from '../src/callmarks.ts';
 
 describe('barKinds', () => {
@@ -40,11 +40,34 @@ describe('barKinds', () => {
   });
 });
 
-describe('phoneKinds', () => {
-  test('mute, output, camera and end stay available from every page', () => {
-    expect(phoneKinds({ screen: false })).toEqual(['mute', 'speaker', 'camera', 'leave']);
-    expect(phoneKinds({ screen: true })).toEqual(['mute', 'speaker', 'share', 'leave']);
-    expect(phoneKinds({ screen: false, listenOnly: true })).toEqual(['deafen', 'speaker', 'camera', 'leave']);
+describe('phoneBarKinds', () => {
+  const call = { mode: 'bridge' as const, phase: 'live' as const, muted: false, deafened: false, since: 0, camera: false, screen: false };
+  const can = { role: null, video: true, share: true, stage: true } as const;
+  const pbar = (c: Parameters<typeof controlsFor>[0], a: Parameters<typeof controlsFor>[1], speaker = false) => {
+    const list = controlsFor(c, a);
+    if (speaker) list.push({ kind: 'speaker', label: 'Speaker', title: 'Speaker' });
+    return phoneBarKinds(list, !!c.listenOnly);
+  };
+
+  test('never includes leave on the slim background bar', () => {
+    for (const role of [null, 'speaker', 'audience', 'hand', 'invited'] as const) {
+      const stage: Parameters<typeof controlsFor>[0] = role ? { ...call, stage: { canOn: ['invite', 'audience'] } } : call;
+      expect(pbar(stage, { ...can, role }, true)).not.toContain('leave');
+    }
+  });
+
+  test('speaker gets mute alone on web, plus speaker on Android, or active camera/share', () => {
+    expect(pbar(call, can, false)).toEqual(['mute']);
+    expect(pbar(call, can, true)).toEqual(['mute', 'speaker']);
+    expect(pbar({ ...call, camera: true }, can, true)).toEqual(['mute', 'camera']);
+    expect(pbar({ ...call, screen: true }, can, true)).toEqual(['mute', 'share']);
+    expect(pbar({ ...call, muted: true, listenOnly: true }, can, true)).toEqual(['deafen']);
+  });
+
+  test('stage audience gets deafen and hand or speak', () => {
+    const stage = { ...call, stage: {} };
+    expect(pbar(stage, { ...can, role: 'audience' })).toEqual(['deafen', 'hand']);
+    expect(pbar(stage, { ...can, role: 'invited' })).toEqual(['deafen', 'speak']);
   });
 });
 
@@ -56,8 +79,10 @@ describe('barShows', () => {
     expect(barShows({ ...at, inCall: false, listHidden: true })).toBe(false);
   });
 
-  test("a phone keeps the bar throughout the call", () => {
+  test('a phone shows the bar only when the Main Call Page is minimized', () => {
+    expect(barShows({ ...at, phone: true, callPage: false })).toBe(true);
     expect(barShows({ ...at, phone: true })).toBe(true);
+    expect(barShows({ ...at, phone: true, callPage: true })).toBe(false);
   });
 
   test('a computer: only where the list is hidden or narrow', () => {

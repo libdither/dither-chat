@@ -119,9 +119,9 @@ function useCallControls(call: ActiveCall): CallControl[] {
 /**
  * The call's buttons: ones with an icon (mute, deafen, the speaker, camera, share, a hand, leave), and Speak or Move to
  * the audience as words. `only`: just these kinds, in the usual order; `except`: all but these. `track`: a prefix for
- * each button's data-track. `words`: a short caption in each button.
+ * each button's data-track. `words`: a short caption in each button. `iconSize`: override icon size for larger decks.
  */
-export function CallControls({ call, only, except, track, words }: { call: ActiveCall; only?: readonly CallControlKind[]; except?: readonly CallControlKind[]; track?: string; words?: boolean }) {
+export function CallControls({ call, only, except, track, words, iconSize = 18 }: { call: ActiveCall; only?: readonly CallControlKind[]; except?: readonly CallControlKind[]; track?: string; words?: boolean; iconSize?: number }) {
   const list = useCallControls(call).filter((c) => (!only || only.includes(c.kind)) && !except?.includes(c.kind) && !(words && c.disabled));
   return (
     <>
@@ -129,17 +129,17 @@ export function CallControls({ call, only, except, track, words }: { call: Activ
         const icon = ICON[c.kind]?.(c);
         const t = track ? `${track}: ${c.kind}` : TRACK[c.kind]?.(c);
         const word = words ? (c.kind === 'leave' && call.stage ? 'Leave' : WORD[c.kind]?.(c)) : undefined;
-        if (c.kind === 'mute') return <MicButton key={c.kind} call={call} c={c} track={t} word={word} />;
+        if (c.kind === 'mute') return <MicButton key={c.kind} call={call} c={c} track={t} word={word} iconSize={iconSize} />;
         if (!icon && c.kind !== 'hand')
           return (
-            <button class={`chip-btn call-word ${c.kind === 'speak' ? 'on' : ''}`} onClick={() => run(call, c)} disabled={c.disabled} data-track={t}>
+            <button key={c.kind} class={`chip-btn call-word ${c.kind === 'speak' ? 'on' : ''}`} onClick={() => run(call, c)} disabled={c.disabled} data-track={t}>
               {c.label}
             </button>
           );
         const sw = SWITCH[c.kind];
-        return (
+        const btn = (
           <button
-            key={c.kind}
+            key={word ? undefined : c.kind}
             class={`call-btn ${c.kind} ${c.off ? 'off' : ''} ${c.on ? 'on' : ''}`}
             onClick={(e) => run(call, c, e)}
             aria-haspopup={c.kind === 'speaker' && !c.audio?.next ? 'menu' : undefined}
@@ -149,9 +149,18 @@ export function CallControls({ call, only, except, track, words }: { call: Activ
             aria-pressed={sw ? sw.pressed(c) : c.kind === 'hand' ? !!c.on : undefined}
             data-track={t}
           >
-            {icon ? <Icon name={icon} size={18} /> : <span aria-hidden="true">✋</span>}
-            {word && <span class="call-word-under" aria-hidden="true">{word}</span>}
+            {icon ? <Icon name={icon} size={iconSize} /> : <span aria-hidden="true">✋</span>}
           </button>
+        );
+        return word ? (
+          <span key={c.kind} class="call-ctl-wrap">
+            {btn}
+            <span class="call-word-under" aria-hidden="true">
+              {word}
+            </span>
+          </span>
+        ) : (
+          btn
         );
       })}
     </>
@@ -159,9 +168,9 @@ export function CallControls({ call, only, except, track, words }: { call: Activ
 }
 
 /** The microphone: its level as a ring; muted and talking, an amber ring and a note anchored above it (below it at a phone's top). */
-function MicButton({ call, c, track, word }: { call: ActiveCall; c: CallControl; track?: string; word?: string }) {
+function MicButton({ call, c, track, word, iconSize }: { call: ActiveCall; c: CallControl; track?: string; word?: string; iconSize: number }) {
   const talking = call.muted && mutedTalking.value;
-  return (
+  const mic = (
     <span class="call-mic">
       <button
         class={`call-btn mic ${c.off ? 'off' : ''} ${talking ? 'muted-talking' : ''}`}
@@ -173,8 +182,7 @@ function MicButton({ call, c, track, word }: { call: ActiveCall; c: CallControl;
         data-track={track}
         style={{ '--mic-level': call.muted ? 0 : micLevel.value }}
       >
-        <Icon name={c.off ? 'micOff' : 'mic'} size={18} />
-        {word && <span class="call-word-under" aria-hidden="true">{word}</span>}
+        <Icon name={c.off ? 'micOff' : 'mic'} size={iconSize} />
       </button>
       {talking && (
         <span class="call-mic-note" aria-hidden="true">
@@ -186,5 +194,15 @@ function MicButton({ call, c, track, word }: { call: ActiveCall; c: CallControl;
         {talking ? "You're talking, but you're muted" : ''}
       </span>
     </span>
+  );
+  return word ? (
+    <span class="call-ctl-wrap">
+      {mic}
+      <span class="call-word-under" aria-hidden="true">
+        {word}
+      </span>
+    </span>
+  ) : (
+    mic
   );
 }
