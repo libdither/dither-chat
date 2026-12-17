@@ -16,7 +16,7 @@ import { startDevices } from './devices.ts';
 import { installDeskLinks } from './desk.ts';
 import { trackViewport } from './phone.ts';
 import { startAhead } from './ahead.ts';
-import { finishUpdateSwitch, initUpdateRecovery, registerServiceWorker } from './pwa.ts';
+import { finishUpdateSwitch, initUpdateRecovery, listenServiceWorkerOpen, registerServiceWorker } from './pwa.ts';
 import { noteVersion } from './buildhistory.ts';
 import { noteJxl } from './jxl.ts';
 import { dropPages, dropSnapshot, readSnapshot, restore } from './snapshot.ts';
@@ -47,8 +47,9 @@ afterContent(() => {
 
 let source = 'hub';
 let readMs = -1;
-// What pushes brought while the app was closed (arrived.ts): shown over the snapshot until the hub answers.
+// What pushes brought while the app was closed (arrived.ts), and clicks on notifications while open (pwa.ts).
 listenArrived();
+listenServiceWorkerOpen();
 const restored = readSnapshot()
   .then((s) => {
     readMs = performance.now() - scriptAt;

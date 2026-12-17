@@ -1492,3 +1492,19 @@ test('notificationclick posts open before focus or tapped outcome settle, and pi
   joinOutcome.resolve(Response.json({ ok: true }));
   await joinPromise;
 });
+
+test('a focused /calendar/ tab does not suppress a chat push notification', async () => {
+  const w = worker({
+    windows: [
+      { url: 'https://hub.example/calendar/', focused: true, visibilityState: 'visible' },
+      { url: 'https://hub.example/#/inbox', focused: false, visibilityState: 'hidden' },
+    ],
+  });
+  await w.push({ title: 'Ann', body: 'hi', conversationId: 'cnv_cal_tab', tier: 'push', alert: true, nid: 'n_cal', device: 'd1' });
+  expect(w.shown).toHaveLength(1);
+  expect(w.shown[0]!.o.silent).toBe(false);
+  expect(w.closed).toEqual([]);
+  const outcomes = w.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events);
+  expect(outcomes.map((e: any) => e.event)).toEqual(['delivered', 'shown']);
+  expect(outcomes[1].seen).toMatchObject({ surface: 'browser', sound: 'sound', pageOpen: true });
+});

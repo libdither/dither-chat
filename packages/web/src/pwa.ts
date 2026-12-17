@@ -398,8 +398,29 @@ function watch(reg: ServiceWorkerRegistration) {
     window.addEventListener(type, touch, { capture: true, passive: true });
 }
 
+let openListening = false;
+
+/**
+ * Listen for `{ t: 'open' }` messages from the service worker right at startup (main.tsx), before
+ * `afterContent()` + `registerServiceWorker()`. A hidden tab that just reloaded (e.g. an automatic update)
+ * pauses `requestAnimationFrame`, so deferring this listener behind `afterContent()` would drop notification
+ * clicks sent to that tab.
+ */
+export function listenServiceWorkerOpen() {
+  if (openListening || !import.meta.env.PROD || !serviceWorkerSupported()) return;
+  openListening = true;
+  navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data?.t === 'open') {
+      noteOpen(e.data.hash);
+      openFromNotification(e.data.hash);
+      if (e.data.call) void import('./call.ts').then((m) => m.answerNotification(e.data));
+    }
+  });
+}
+
 export function registerServiceWorker() {
   if (!import.meta.env.PROD || !serviceWorkerSupported()) return;
+  listenServiceWorkerOpen();
   let controlled = !!navigator.serviceWorker.controller;
   navigator.serviceWorker.addEventListener('controllerchange', () => {
     // The first install claims this page, and nothing about the page is stale; every later swap is a new build. This
@@ -420,13 +441,6 @@ export function registerServiceWorker() {
       action: applyUpdate,
       actionLabel: 'Switch now',
     });
-  });
-  navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data?.t === 'open') {
-      noteOpen(e.data.hash);
-      openFromNotification(e.data.hash);
-      if (e.data.call) void import('./call.ts').then((m) => m.answerNotification(e.data));
-    }
   });
   // Each time the hub's data is in, the worker hears which accounts there are: pictures kept for one that left go.
   new PerformanceObserver((list) => {
