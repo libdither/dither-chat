@@ -103,15 +103,15 @@ function run(call: ActiveCall, c: CallControl, e?: MouseEvent) {
  * Every button the call gives you now: callControls, and in the Android app the speaker button after Deafen (the app
  * reports the phone's sound outputs; it is asked once a call shows).
  */
-function useCallControls(call: ActiveCall): CallControl[] {
+function useCallControls(call: ActiveCall, withOutput: boolean): CallControl[] {
   metaRev.value; // the account's abilities and which identity is it change without `call` changing
-  const audio = android?.audio.value ?? null;
+  const audio = withOutput ? android?.audio.value : null;
   const live = call.phase !== 'ended';
   useEffect(() => {
-    if (android && live) android.send({ t: 'audio.get' });
-  }, [live]);
+    if (android && live && withOutput) android.send({ t: 'audio.get' });
+  }, [live, withOutput]);
   const list = callControls(call);
-  const speaker = android ? audioControl(audio, !live) : null;
+  const speaker = audio ? audioControl(audio, !live) : null;
   if (speaker) list.splice(list.findIndex((c) => c.kind === 'deafen') + 1, 0, speaker);
   return list;
 }
@@ -122,7 +122,8 @@ function useCallControls(call: ActiveCall): CallControl[] {
  * each button's data-track. `words`: a short caption in each button. `iconSize`: override icon size for larger decks.
  */
 export function CallControls({ call, only, except, track, words, iconSize = 18 }: { call: ActiveCall; only?: readonly CallControlKind[]; except?: readonly CallControlKind[]; track?: string; words?: boolean; iconSize?: number }) {
-  const list = useCallControls(call).filter((c) => (!only || only.includes(c.kind)) && !except?.includes(c.kind) && !(words && c.disabled));
+  const includes = (kind: CallControlKind) => (!only || only.includes(kind)) && !except?.includes(kind);
+  const list = useCallControls(call, includes('speaker')).filter((c) => includes(c.kind) && !(words && c.disabled));
   return (
     <>
       {list.map((c) => {

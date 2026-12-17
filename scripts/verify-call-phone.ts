@@ -5,6 +5,7 @@
  * - Incoming ring on a phone shows full screen (pulsing caller + big bottom Decline/Answer);
  * - Answering opens the Main Call Page immediately while mic permission is pending, with audio starting early,
  *   large circular bottom controls and a big bottom End call button that stays put when connecting finishes;
+ * - Deafen stays at the top of one-on-one calls, including expanded video, and in the bottom row for groups and voice;
  * - Turning the camera on fills the Main Call Page's stage with live mirrored self-view, supports camera flip without
  *   unmounting, and falls back to page full screen (Android WebView) where back returns to the Main Call Page;
  * - Pressing Back (or history.back()) minimizes the Main Call Page into the background slim top Call Bar (with no Leave
@@ -63,12 +64,12 @@ for (const [, list] of directsByPerson) {
 }
 if (!dm || !siblingRoute) throw new Error('no multi-route Discord DM in demo world');
 
+const group = boot.conversations.find((c: any) => c.shape === 'group' && c.network === 'discord' && c.vantages.some((v: any) => v.accountId === MAIN));
+if (!group) throw new Error('no Discord group in demo world');
 const voice = boot.conversations.find((c: any) => c.variant === 'voice' && c.vantages.some((v: any) => v.accountId === MAIN));
 if (!voice) throw new Error('no Discord voice channel in demo world');
 
 const selfId = boot.accounts.find((a: any) => a.id === MAIN)?.selfIdentityId as string;
-const peer = boot.identities.find((i: any) => i.id === dm.participantIds.find((id: string) => id !== selfId));
-if (!peer) throw new Error('no peer identity for multi-route Discord DM');
 
 let failures = 0;
 const check = (ok: unknown, what: string, detail: unknown = '') => {
@@ -98,6 +99,7 @@ const room = await launch({ args: MEDIA });
 const ph = await launch({ args: MEDIA });
 
 type R = { x: number; y: number; w: number; h: number };
+type DemoChat = { nativeId: string; participantIds: string[] };
 const rectOf = (p: Page, sel: string) =>
   p.eval<R | null>(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) }; })()`);
 
@@ -134,8 +136,13 @@ try {
   })()`);
 
   // 1. Full-screen incoming ring on phone.
-  const ring = () => fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: dm.nativeId, caller: peer.nativeId } }) });
-  await ring();
+  const ring = (chat: DemoChat) => {
+    const peerId = chat.participantIds.find((id) => id !== selfId);
+    const peer = boot.identities.find((i: any) => i.id === peerId);
+    if (!peer) throw new Error('no caller in demo chat');
+    return fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: chat.nativeId, caller: peer.nativeId } }) });
+  };
+  await ring(dm);
   check(await wait(q, `!!document.querySelector('.ring-card.ring-full [data-track="answer call"]')`, 10_000), 'incoming ring opens full screen on phone with Answer');
   const ringRect = await rectOf(q, '.ring-card.ring-full');
   const ansRect = await rectOf(q, '.ring-card.ring-full [data-track="answer call"]');
@@ -164,15 +171,22 @@ try {
   );
   check(JSON.stringify(await rectOf(q, endSel)) === JSON.stringify(startEnd), 'End call stays in place when the call connects');
   await shoot(q, '02-phone-dm-callpage-audio');
-  for (const off of [true, false]) {
-    const button = (await rectOf(q, '.call-page .call-btn.deafen'))!;
+  const headerDeafen = '.call-page-head .call-btn.deafen';
+  const tapDeafen = async (selector: string, off: boolean) => {
+    const button = (await rectOf(q, selector))!;
+    // The press animation scales the painted button, so measure its layout size.
+    const large = await q.eval(`(() => { const el = document.querySelector('${selector}'); return el.offsetWidth >= 44 && el.offsetHeight >= 44; })()`);
+    check(large && button.y < 64, 'Deafen has a full touch target at the top of the call', button);
     await q.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: button.x + button.w / 2, y: button.y + button.h / 2 }] });
     await q.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
     check(
-      await wait(q, `window.__activeCall.value?.self?.deafened === ${off} && window.__activeCall.value.self.muted === ${off}`),
+      await wait(q, `window.__activeCall.value?.self?.deafened === ${off} && window.__activeCall.value.self.muted === ${off} && document.querySelector('${selector}').getAttribute('aria-pressed') === '${off}'`),
       off ? 'Deafen turns off the microphone and sound' : 'Listen restores sound and the previously open microphone',
     );
-  }
+  };
+  check(await q.eval(`!document.querySelector('.call-page-controls .deafen')`), 'one-on-one call has no duplicate Deafen in the bottom row');
+  await tapDeafen(headerDeafen, true);
+  await tapDeafen(headerDeafen, false);
 
   // 3. Camera turns on inside Main Call Page's full-stage slot, with camera flip & page full-screen fallback.
   await q.eval(`document.querySelector('.call-page [data-track="call page: camera"]').click()`);
@@ -203,9 +217,12 @@ try {
   const fullR = (await rectOf(q, '.call-videos'))!;
   check(fullR.w >= 388 && fullR.h >= 840, 'page full screen covers the viewport', fullR);
   await shoot(q, '04-phone-page-fullscreen');
+  check(await q.eval(`!document.querySelector('.call-win-controls .deafen')`), 'expanded one-on-one video keeps Deafen out of the bottom row');
+  await tapDeafen('.call-videos.full > .call-btn.deafen', true);
   await q.eval(`history.back()`);
   check(await wait(q, `!document.querySelector('.call-videos')?.classList.contains('page-full') && !!document.querySelector('.call-page')`, 3000), 'back leaves page full screen back to Main Call Page');
   await settled(q);
+  await tapDeafen(headerDeafen, false);
 
   // In-page People drawer closes on Back before minimizing Main Call Page.
   await q.eval(`document.querySelector('[data-track="call page: people"]').click()`);
@@ -290,12 +307,16 @@ try {
   await q.eval(`document.querySelector('${endSel}').click()`);
   check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-videos,.call-bar,.call-dock')`, 5000), 'bottom End call ends the call and clears all call surfaces');
 
+  const answerAgain = async (chat: DemoChat) => {
+    await room.page.until('window.__room.calls.size === 0');
+    await ring(chat);
+    await q.until(`!!document.querySelector('.ring-card [data-track="answer call"]')`);
+    await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
+    await q.until(`window.__activeCall.value?.phase === 'live' && window.__activeCall.value.participants.length === 2`);
+  };
+
   // This time the caller leaves. Keep the demo voice connection up until the hub tells it to leave.
-  await room.page.until('window.__room.calls.size === 0');
-  await ring();
-  await q.until(`!!document.querySelector('.ring-card [data-track="answer call"]')`);
-  await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
-  await q.until(`window.__activeCall.value?.phase === 'live' && window.__activeCall.value.participants.length === 2`);
+  await answerAgain(dm);
   await room.page.eval(`(() => {
     const [c] = window.__room.calls.values();
     const state = stateOf(c);
@@ -315,6 +336,8 @@ try {
     await wait(q, `!!document.querySelector('.call-page[data-call-kind="voice"]') && !!document.querySelector('[data-call-connected]')`, 20_000),
     'joining from lobby opens voice channel Main Call Page',
   );
+  const inBottomRow = `!!document.querySelector('.call-page-controls .deafen') && !document.querySelector('.call-page-head .deafen')`;
+  check(await q.eval(inBottomRow), 'voice channels keep Deafen in the bottom row');
   await shoot(q, '08-phone-voice-callpage');
   await q.eval(`document.querySelector('[data-track="call page: back"]').click()`);
   check(await wait(q, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && !!document.querySelector('.voice-lobby-live')`, 5000), 'Back from voice Main Call Page returns to voice channel chat with Call Bar');
@@ -322,6 +345,12 @@ try {
   await wait(q, `!!document.querySelector('${endSel}')`, 5000);
   await q.eval(`document.querySelector('${endSel}').click()`);
   check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-bar')`, 5000), 'leaving voice call cleans up');
+
+  // 8. The group has only two people on the call, just like the one-on-one call above.
+  await answerAgain(group);
+  check(await q.eval(`!!document.querySelector('.call-page[data-call-kind="group"]') && ${inBottomRow}`), 'a group with two callers keeps Deafen in the bottom row');
+  await q.eval(`document.querySelector('${endSel}').click()`);
+  await q.until(`window.__activeCall.value?.phase === 'ended'`);
 
   check(q.errors.length === 0, 'no page errors on phone', q.errors.slice(0, 3));
 } finally {

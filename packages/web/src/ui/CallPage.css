@@ -109,6 +109,9 @@
     align-items: center;
     gap: 6px;
   }
+  .call-page-head-actions .call-btn {
+    border-radius: var(--radius-sm);
+  }
 
   /* ---- Stage canvas ---- */
   .call-page-stage {

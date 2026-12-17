@@ -442,6 +442,8 @@ still pending and audio connects ahead of it:
 - **Large thumb-zone controls & bottom Hang Up.** Big circular media toggles (`Mute`, `Deafen`, `Camera`, `Share`, and
   Android's `Speaker` route button, with labels underneath) sit in a generous bottom deck above a large centered bottom
   **End call** (1:1 DM), **Leave** (group / voice), or soft **Leave quietly** (stage audience) button.
+  In one-on-one calls on phones, **Deafen** moves next to Back in the header and stays at the top left when you
+  expand video. Groups, voice channels and stages keep it in the bottom row even when only two people are present.
 - **Back = background, never hang up.** The top-left Back button, Android/browser Back, swipe-back, or `Escape`
   minimizes the Main Call Page into the background without hanging up. On a phone it collapses into the slim top Call
   Bar; on a computer it returns to the sidebar dock (and floating/docked video). Navigating to a conversation—including

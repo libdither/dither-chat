@@ -68,6 +68,8 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
   const isPhone = phone.value;
   const c = db.conversations.get(call.conversationId);
   const kind = callKindOf(call, c);
+  // A group can have just two people. Keep its buttons in place as people come and go.
+  const deafenInHeader = isPhone && kind === 'dm';
   const hasVideo = callHasVideo.value;
   const status = callStatus(call, now);
   const net = NETWORK_META[callNetwork(call)]?.name ?? callNetwork(call);
@@ -127,9 +129,12 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
     >
       {call.phase === 'connecting' ? <ConnectingOverlay onClose={minimize} /> : <CallPageLayer onClose={minimize} />}
       <header class="call-page-head">
-        <button class="call-page-hbtn call-page-back" onClick={minimize} aria-label="Back to app (keep call in background)" title="Back (keep call in background)" data-track="call page: back">
-          <Icon name={isPhone ? 'chevronLeft' : 'back'} size={20} />
-        </button>
+        <div class="call-page-head-actions">
+          <button class="call-page-hbtn call-page-back" onClick={minimize} aria-label="Back to app (keep call in background)" title="Back (keep call in background)" data-track="call page: back">
+            <Icon name={isPhone ? 'chevronLeft' : 'back'} size={20} />
+          </button>
+          {deafenInHeader && <CallControls call={call} only={['deafen']} track="call page" iconSize={20} />}
+        </div>
         <div class="call-page-title">
           <b>{title}</b>
           <small class={`call-page-sub ${status.phase}`}>
@@ -232,7 +237,7 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
           </div>
         )}
         <div class="call-page-controls">
-          <CallControls call={call} except={DECK_EXCEPT} track="call page" words iconSize={isPhone ? 24 : 22} />
+          <CallControls call={call} except={deafenInHeader ? [...DECK_EXCEPT, 'deafen'] : DECK_EXCEPT} track="call page" words iconSize={isPhone ? 24 : 22} />
         </div>
         <div class="call-page-end-row">
           <button
