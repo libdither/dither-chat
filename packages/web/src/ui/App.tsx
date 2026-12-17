@@ -677,10 +677,8 @@ function SendingLayerHost() {
   return sendPanel.value ? <SendingLayerLazy /> : null;
 }
 
+const renderApp = () => <AppInner />;
+
 export function App() {
-  return (
-    <AppErrorBoundary>
-      <AppInner />
-    </AppErrorBoundary>
-  );
+  return <AppErrorBoundary render={renderApp} />;
 }

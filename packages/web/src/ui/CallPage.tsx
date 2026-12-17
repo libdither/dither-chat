@@ -14,7 +14,7 @@ import { type ActiveCall, callCan, callControls, callName, callNetwork, callRole
 import { callKindOf, callPageOpen, isCallChat, isCallPerson } from '../callState.ts';
 import { communitiesOf, convTitle, faceOf } from '../model.ts';
 import { homeRoute } from '../opening.ts';
-import { phone, useLayer } from '../phone.ts';
+import { phone, useLayer, useOverlay } from '../phone.ts';
 import { db, go, metaRev, route } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
 import { CallControls } from './CallControls.tsx';
@@ -27,6 +27,18 @@ const roomChunk = lazyChunk(() => import('./CallRoom.tsx'));
 
 /** Media toggles on the big bottom deck: Leave and Stage word actions sit in their own dedicated rows. */
 const DECK_EXCEPT = ['leave', 'speak', 'listen'] as const;
+
+/** Transient Escape/swipe-blocking overlay while connecting so no `history.pushState` cancels Android WebView's mic permission prompt. */
+function ConnectingOverlay({ onClose }: { onClose: () => void }) {
+  useOverlay(onClose);
+  return null;
+}
+
+/** Back/Escape layer for the Main Call Page once past 'connecting'. */
+function CallPageLayer({ onClose }: { onClose: () => void }) {
+  useLayer(onClose);
+  return null;
+}
 
 /** While the in-page People/Settings drawer is open, Back/Escape closes the drawer before minimizing the call page. */
 function DrawerLayer({ onClose }: { onClose: () => void }) {
@@ -68,8 +80,6 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
     setDrawer(false);
     callPageOpen.value = false;
   };
-  // Back, swipe back, or Escape minimizes into the background — never hangs up.
-  useLayer(minimize);
 
   // Close drawer if the call switches conversation or ends.
   useEffect(() => {
@@ -115,6 +125,7 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
       data-call-stats={call.stats ? JSON.stringify(call.stats) : undefined}
       data-call-timing={JSON.stringify(call.timing)}
     >
+      {call.phase === 'connecting' ? <ConnectingOverlay onClose={minimize} /> : <CallPageLayer onClose={minimize} />}
       <header class="call-page-head">
         <button class="call-page-hbtn call-page-back" onClick={minimize} aria-label="Back to app (keep call in background)" title="Back (keep call in background)" data-track="call page: back">
           <Icon name={isPhone ? 'chevronLeft' : 'back'} size={20} />
