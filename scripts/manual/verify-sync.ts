@@ -94,8 +94,8 @@ for (let i = 0; i < 5; i++) {
   await Bun.sleep(100);
 }
 check('a short drop shows nothing', !noticed);
-check('…and catches up with one delta', since(t0, /\/api\/sync/).length === 1 && !since(t0, /\/api\/(bootstrap|inbox)|\/messages/).length, done.filter((d) => d.at >= t0).map((d) => `${d.url.split('?')[0]} ${d.bytes} B`));
-console.log(`      the delta: ${bytes(since(t0, /\/api\/sync/))} B on the wire`);
+check('…and catches up with one delta', since(t0, /\/api\/sync(?!\?ahead=1)/).length === 1 && !since(t0, /\/api\/(bootstrap|inbox)|\/messages/).length, done.filter((d) => d.at >= t0).map((d) => `${d.url.split('?')[0]} ${d.bytes} B`));
+console.log(`      the delta: ${bytes(since(t0, /\/api\/sync(?!\?ahead=1)/))} B on the wire`);
 
 // ------------------------------------------------------------------ changes while away
 

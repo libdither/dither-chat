@@ -83,7 +83,9 @@ await p.send('Page.addScriptToEvaluateOnNewDocument', {
     const f = window.fetch;
     window.fetch = function (input, init) {
       const u = new URL(input instanceof Request ? input.url : String(input), location.href);
-      const r = { path: u.pathname, method: init?.method ?? 'GET', at: Date.now(), end: 0, status: 0, error: '' };
+      // Keep batched prefetch (/api/sync?ahead=1) distinct from real catch-up deltas (/api/sync).
+      const path = u.pathname === '/api/sync' && u.searchParams.get('ahead') === '1' ? '/api/sync?ahead=1' : u.pathname;
+      const r = { path, method: init?.method ?? 'GET', at: Date.now(), end: 0, status: 0, error: '' };
       L.fetches.push(r);
       return f.apply(this, arguments).then(
         (res) => ((r.status = res.status), res),
