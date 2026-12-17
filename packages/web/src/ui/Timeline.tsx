@@ -146,7 +146,7 @@ import { GifPicker, gifSend, mediaOffer, preloadStickers, StickerPicker, sticker
 import type { GifPick } from './ComposerMediaParts.tsx';
 import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../camera.ts';
 import { gifLinkOf, plainGifs } from '../gifs.ts';
-import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
+import { appKeyboard, closePanel, imeHeight, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
 import { composerDone, composerTyped } from '../typing.ts';
 import { noteNewest, noteSeen } from '../activity.ts';
 import { onMenu, openMenu, type MenuResult, type MenuSpec } from './menuState.tsx';
@@ -1723,6 +1723,11 @@ function JumpLatestPill({
       class={`jump-latest${!detached && n > 0 ? ' has-new' : ''}`}
       data-track="jump to latest"
       data-detached={detached ? '1' : undefined}
+      // Keep the keyboard up. After Android Back the box can still have focus, and keeping it
+      // through a tap would reopen the keyboard the user just dismissed.
+      onPointerDown={(e) => {
+        if (isEditingFocus() && (!appKeyboard.peek() || imeHeight.peek() > 0)) e.preventDefault();
+      }}
       onClick={onJump}
     >
       <Icon name="chevronDown" size={14} />
@@ -2059,6 +2064,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const watchKey = useRef({}).current;
   useEffect(() => () => noteNewest(watchKey, null), []);
   const onScroll = () => {
+    // The glide calls us at its final position, including when a gesture interrupts it.
+    if (cancelJumpGlide.current) return;
     const el = scroller.current;
     // Shown at the newest message (read as it comes): the hub sends the phones no push about it (activity.ts).
     noteNewest(watchKey, el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
@@ -2589,66 +2596,37 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       onScrollRef.current();
       return;
     }
-    const boxH = clientHeightSeen.current || el.clientHeight || 600;
-    if (Math.abs(el.scrollTop) > boxH * 2) el.scrollTop = -Math.round(boxH * 1.25);
+    // A snap followed by native smooth scrolling fires an early scrollend, bringing the button back
+    // mid-jump. Ease from the actual position to zero in one pass, even as rows change height.
+    const from = el.scrollTop;
+    const screens = Math.abs(from) / Math.max(1, el.clientHeight);
+    const duration = Math.min(320, 180 + 40 * screens);
+    const started = performance.now();
+    const input = new AbortController();
+    let frame: number;
+    following.current = false;
     jumping.current = true;
-    let done = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let closestTop = el.scrollTop;
-    const cleanup = () => {
-      done = true;
-      clearTimeout(timer);
-      el.removeEventListener('scrollend', onEnd);
-      el.removeEventListener('scroll', onGlideScroll);
-      el.removeEventListener('wheel', onCancel);
-      el.removeEventListener('touchstart', onCancel);
-      el.removeEventListener('pointerdown', onCancel);
-      if (cancelJumpGlide.current === abort) cancelJumpGlide.current = null;
+    const abort = () => {
+      cancelAnimationFrame(frame);
+      input.abort();
+      cancelJumpGlide.current = null;
       jumping.current = false;
     };
-    const abort = () => {
-      if (done) return;
-      cleanup();
-    };
-    const onCancel = () => {
-      if (done) return;
-      cleanup();
+    const stop = () => {
+      abort();
       onScrollRef.current();
     };
-    const finish = () => {
-      if (done) return;
-      cleanup();
-      following.current = true;
-      if (el.scrollTop !== 0) el.scrollTop = 0;
-      topSeen.current = 0;
-      away.value = false;
-      newCount.value = 0;
-      onScrollRef.current();
-    };
-    const onGlideScroll = () => {
-      if (done) return;
-      const top = el.scrollTop;
-      if (Math.abs(top) < 2) return finish();
-      if (top < closestTop - 4) return onCancel();
-      if (top > closestTop) closestTop = top;
-    };
-    const onEnd = () => {
-      if (done) return;
-      if (Math.abs(el.scrollTop) < 2) finish();
-      else onCancel();
+    const step = (now: number) => {
+      const t = Math.max(0, Math.min(1, (now - started) / duration));
+      el.scrollTop = from * (1 - t * t * (3 - 2 * t));
+      if (t < 1) frame = requestAnimationFrame(step);
+      else stop();
     };
     cancelJumpGlide.current = abort;
-    el.addEventListener('scrollend', onEnd);
-    el.addEventListener('scroll', onGlideScroll, { passive: true });
-    el.addEventListener('wheel', onCancel, { passive: true });
-    el.addEventListener('touchstart', onCancel, { passive: true });
-    el.addEventListener('pointerdown', onCancel, { passive: true });
-    timer = setTimeout(() => {
-      if (done) return;
-      if (Math.abs(el.scrollTop) < 20) finish();
-      else onCancel();
-    }, 900);
-    el.scrollTo({ top: 0, behavior: 'smooth' });
+    for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown']) {
+      el.addEventListener(event, stop, { passive: true, signal: input.signal });
+    }
+    frame = requestAnimationFrame(step);
   };
 
   // A switch is done once the newest message is on screen, or the hub has answered (docs/perf.md).

@@ -7,6 +7,7 @@
  * - Further up, what is being read stays where it is, to the pixel, as a message comes in below or a row above grows.
  * - The pointer on a reply's quote line lights up the message it points to; a click brings that one to the middle and
  *   lights it up for a moment, a drawn one too.
+ * - Tapping Jump to latest with a draft focused keeps the keyboard and selection in place through a long jump.
  * Sends only on the demo adapter, through its hub.
  */
 import { mkdirSync } from 'node:fs';
@@ -186,7 +187,7 @@ try {
   await p.eval(`${nearQuote}.click()`);
   const again = await p.until(`${nearTarget}?.classList.contains('flash')`, 3000).then(() => true, () => false);
   check(again, 'a quoted message already drawn is lit up too');
-  // A phone draws messages off screen lazily (content-visibility), which changes sizes as they come into view.
+  // Check following on the phone layout too.
   await p.size(390, 760, true);
   await p.goto(`${hub}/#/c/${encodeURIComponent(chat.id)}`);
   await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 5`, 15000);
@@ -195,6 +196,41 @@ try {
     check(r.below <= 1 && r.after === 0, `on a phone, ${-off}px above the newest end, a new message is shown`, r);
   }
   if (shots) await p.shot(join(shots, 'phone-newest.png'));
+
+  // A real touch generates the browser's focus change that button.click() misses. Shrink the
+  // viewport as a phone keyboard does, then jump from several screens up with a selection.
+  await p.eval(`document.querySelector('.composer textarea').focus()`);
+  await p.send('Input.insertText', { text: 'draft' });
+  await p.size(390, 480, true);
+  await p.until(`document.documentElement.classList.contains('kb-open') && document.activeElement.value === 'draft'`);
+  await p.eval(`(() => {
+    const box = document.activeElement;
+    box.setSelectionRange(1, 3);
+    box.addEventListener('blur', () => window.__lostFocus = true, { once: true });
+    const s = document.querySelector('.timeline-scroll');
+    s.scrollTop = -3 * s.clientHeight;
+  })()`);
+  await p.until(`!!document.querySelector('.jump-latest')`);
+  const point = await p.eval<{ x: number; y: number }>(`(() => {
+    const jump = document.querySelector('.jump-latest');
+    const s = document.querySelector('.timeline-scroll');
+    const r = jump.getBoundingClientRect();
+    let start;
+    jump.addEventListener('click', () => { start = s.scrollTop; }, { capture: true, once: true });
+    jump.addEventListener('click', () => {
+      window.__jumpFromHere = s.scrollTop === start;
+      // A scrollend from the preceding scroll must not bring the button back during the glide.
+      s.dispatchEvent(new Event('scrollend'));
+      s.addEventListener('scroll', () => { window.__jumpHidden = !document.querySelector('.jump-latest'); }, { once: true });
+    }, { once: true });
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+  })()`);
+  await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await p.until(`window.__jumpHidden !== undefined && document.querySelector('.timeline-scroll').scrollTop === 0 && !document.querySelector('.jump-latest')`);
+  check(await p.eval(`window.__jumpFromHere && window.__jumpHidden`), 'Jump to latest starts in place and stays hidden through an early scrollend');
+  check(await p.eval(`!window.__lostFocus && document.activeElement === document.querySelector('.composer textarea')
+    && document.activeElement.selectionStart === 1 && document.activeElement.selectionEnd === 3`), 'the tap keeps the draft focused with its selection intact');
   if (p.errors.length) check(false, 'no page errors', p.errors);
 } finally {
   await b.close();
