@@ -277,9 +277,12 @@ describe('marks in the hub', () => {
     store.ingest(a1, { t: 'conversation', conversation: { nativeId: 'bigdm', shape: 'direct', participants: ['me-a', 'big-a'] } });
     const big = cid(a1, 'bigdm');
     const base = clock + DAY;
-    for (let i = 0; i < 550; i++) {
-      say(a1, 'bigdm', i % 2 === 0 ? 'me-a' : 'big-a', base + i * 1000);
-    }
+    // Commit the history once so fixture setup doesn't depend on 550 separate disk writes.
+    store.db.transaction(() => {
+      for (let i = 0; i < 550; i++) {
+        say(a1, 'bigdm', i % 2 === 0 ? 'me-a' : 'big-a', base + i * 1000);
+      }
+    })();
     clock = base + 600_000;
     store.flush();
     while (att.pump() > 0);
