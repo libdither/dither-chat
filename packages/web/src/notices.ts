@@ -6,7 +6,7 @@
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { closeCleared, closeNotifications, noticeReadIn, shownTags } from './shade.ts';
-import { api, eventHooks, freshHooks, noticesBoot } from './state.ts';
+import { api, eventHooks, freshHooks, noticesBoot, openRouteHooks } from './state.ts';
 
 export const noticesPage = signal<P.NoticesPage | null>(null);
 
@@ -35,6 +35,9 @@ export function loadNotices(): Promise<void> {
 /** New notices come with a notification; quieter ones are seen when the list is next fetched. */
 eventHooks.add((ev) => {
   if (ev.t === 'notify' && ev.noticeId && noticesBoot.value) void loadNotices();
+});
+openRouteHooks.add((r) => {
+  if ((r.view === 'notices' || (r.view === 'inbox' && r.conv?.startsWith('ntg_'))) && noticesBoot.value) void loadNotices();
 });
 
 function patch(id: string, f: (n: P.NoticeView) => P.NoticeView) {

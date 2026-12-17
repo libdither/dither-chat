@@ -108,8 +108,15 @@ export class MailPlaces {
     if ('all' in among) cand = '';
     else if ('persons' in among) {
       if (!among.persons.length) return new Map();
-      cand = `AND p.thread_id IN (SELECT q.thread_id FROM identity j JOIN mail_party q ON q.address = j.native_id WHERE j.network = 'email' AND j.person_id IN (SELECT value FROM json_each(?2)))`;
-      arg = JSON.stringify(among.persons);
+      // Seek identity_person(person_id) first instead of letting SQLite scan every network='email' identity.
+      const addrs = (
+        db
+          .query(`SELECT native_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) AND +network = 'email'`)
+          .all(JSON.stringify(among.persons)) as Row[]
+      ).map((r) => r.native_id as string);
+      if (!addrs.length) return new Map();
+      cand = `AND p.thread_id IN (SELECT q.thread_id FROM mail_party q WHERE q.address IN (SELECT value FROM json_each(?2)))`;
+      arg = JSON.stringify(addrs);
     } else {
       if (!among.threads.length) return new Map();
       cand = 'AND p.thread_id IN (SELECT value FROM json_each(?2))';
@@ -153,10 +160,18 @@ export class MailPlaces {
     return p ? `person:${p.personId}` : threadId;
   }
 
+  /** Placed threads whose place is this person, keyed by thread id. */
+  personPlaced(personId: string): Map<string, Placed> {
+    const out = new Map<string, Placed>();
+    for (const [id, p] of this.placed({ persons: [personId] })) {
+      if (p.personId === personId) out.set(id, p);
+    }
+    return out;
+  }
+
   /** The threads whose place is this person, newest first. */
   personThreads(personId: string): string[] {
-    return [...this.placed({ persons: [personId] }).values()]
-      .filter((p) => p.personId === personId)
+    return [...this.personPlaced(personId).values()]
       .sort((a, b) => b.row.last_at - a.row.last_at)
       .map((p) => p.row.id);
   }

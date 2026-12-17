@@ -96,6 +96,7 @@ const translation = signal<{ settings: P.TranslateSettings; networks: P.Network[
 const eventHooks = new Set<(ev: P.ClientEvent) => void>();
 const apiHooks = new Set<unknown>();
 const listUnderHooks = new Set<unknown>();
+const openRouteHooks = new Set<(r: Route) => void>();
 const freshHooks = new Set<() => void>();
 const openHooks = new Set<unknown>();
 const socketOpenHooks = new Set<() => void>();
@@ -201,6 +202,15 @@ export const stateMock = () => ({
   setListUnder: () => {},
   setRouteFill: () => {},
   listUnderHooks,
+  openRouteHooks,
+  consumeInstantNav: () => false,
+  openFromNotification: (hash: string, o?: { wake?: boolean }) => {
+    if (o?.wake !== false) wokenLinks.push('wake');
+    const r = parseHash(hash);
+    navigated.push(r);
+    route.value = r;
+    for (const h of openRouteHooks) h(r);
+  },
   adoptOpened: () => {},
   back: () => {},
   previousRoute: () => null,

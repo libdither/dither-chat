@@ -31,31 +31,86 @@ const json = <T>(s: string | null | undefined, fallback: T): T => {
 const lc = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
 /** Newest first by (ts, id), as the chats' pages go. */
 const newer = (a: { ts: number; id: string }, b: { ts: number; id: string }) => b.ts - a.ts || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+/** Newest first for raw mail_message rows by (received_at, id). */
+const newerMailRow = (a: Row, b: Row) => b.received_at - a.received_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+
+/** Merge the head of each ordered index range so SQLite avoids temp-B-tree sorting the full history across an IN list. */
+function newestMailRows(keys: string[], limit: number, read: (key: string) => Row[]): Row[] {
+  let page: Row[] = [];
+  for (const key of new Set(keys)) {
+    const rows = read(key);
+    if (!rows.length) continue;
+    if (!page.length) page = rows;
+    else page = page.concat(rows).sort(newerMailRow).slice(0, limit);
+  }
+  return page;
+}
 
 /** A page of mail rows among these threads, newest first, before the cursor. Drafts are not shown. */
-function mailRows(hub: MailHub, threads: string[], before: Cursor | null, limit: number, collapse: boolean): { rows: Row[]; via: Map<string, string[]>; hasMore: boolean } {
+function mailRows(
+  hub: MailHub,
+  threads: string[],
+  before: Cursor | null,
+  limit: number,
+  collapse: boolean,
+  lastAtByThread?: Map<string, number>,
+): { rows: Row[]; via: Map<string, string[]>; hasMore: boolean } {
   const db = hub.store.db;
-  const set = JSON.stringify(threads);
   const via = new Map<string, string[]>();
   const rows: Row[] = [];
   if (!threads.length) return { rows, via, hasMore: false };
-  const copies = db.query(`SELECT id, account_id FROM mail_message WHERE message_id_hdr = ? AND draft = 0 AND thread_id IN (SELECT value FROM json_each(?)) ORDER BY received_at, id`);
+  const threadSet = new Set(threads);
+  const set = JSON.stringify(threads);
+  const copiesQ = collapse
+    ? db.query(`SELECT id, account_id, thread_id, message_id_hdr, received_at FROM mail_message WHERE message_id_hdr IN (SELECT value FROM json_each(?)) AND draft = 0`)
+    : null;
+  const ordered: { id: string; lastAt: number }[] =
+    threads.length === 1
+      ? [{ id: threads[0]!, lastAt: Number.MAX_SAFE_INTEGER }]
+      : lastAtByThread
+        ? [...threadSet].map((id) => ({ id, lastAt: lastAtByThread.get(id) ?? Number.MAX_SAFE_INTEGER })).sort((a, b) => b.lastAt - a.lastAt)
+        : (db.query(`SELECT id, last_at FROM mail_thread WHERE id IN (SELECT value FROM json_each(?)) ORDER BY last_at DESC`).all(set) as Row[]).map((r) => ({
+            id: r.id as string,
+            lastAt: (r.last_at as number) ?? Number.MAX_SAFE_INTEGER,
+          }));
+  const byCursor = db.query(`SELECT * FROM mail_message WHERE thread_id = ? AND draft = 0 AND (received_at, id) < (?, ?) ORDER BY received_at DESC, id DESC LIMIT ?`);
+  const byTs = db.query(`SELECT * FROM mail_message WHERE thread_id = ? AND draft = 0 AND received_at < ? ORDER BY received_at DESC, id DESC LIMIT ?`);
   let at = before;
   const batch = Math.max(limit + 1, 32);
   for (;;) {
-    const got = (
-      at?.id
-        ? db
-            .query(`SELECT * FROM mail_message WHERE thread_id IN (SELECT value FROM json_each(?)) AND draft = 0 AND (received_at < ? OR (received_at = ? AND id < ?)) ORDER BY received_at DESC, id DESC LIMIT ?`)
-            .all(set, at.ts, at.ts, at.id, batch)
-        : db.query(`SELECT * FROM mail_message WHERE thread_id IN (SELECT value FROM json_each(?)) AND draft = 0 AND received_at < ? ORDER BY received_at DESC, id DESC LIMIT ?`).all(set, at?.ts ?? Number.MAX_SAFE_INTEGER, batch)
-    ) as Row[];
+    let got: Row[];
+    if (ordered.length === 1) {
+      const tid = ordered[0]!.id;
+      got = (at?.id ? byCursor.all(tid, at.ts, at.id, batch) : byTs.all(tid, at?.ts ?? Number.MAX_SAFE_INTEGER, batch)) as Row[];
+    } else {
+      got = [];
+      for (const { id: tid, lastAt } of ordered) {
+        if (got.length >= batch && lastAt < got[batch - 1]!.received_at) break;
+        const part = (at?.id ? byCursor.all(tid, at.ts, at.id, batch) : byTs.all(tid, at?.ts ?? Number.MAX_SAFE_INTEGER, batch)) as Row[];
+        if (!part.length) continue;
+        if (!got.length) got = part;
+        else got = got.concat(part).sort(newerMailRow).slice(0, batch);
+      }
+    }
+    const copiesByHdr = new Map<string, Row[]>();
+    if (copiesQ && got.length) {
+      const hdrs = [...new Set(got.map((r) => r.message_id_hdr as string | null).filter((h): h is string => !!h))];
+      if (hdrs.length) {
+        for (const c of copiesQ.all(JSON.stringify(hdrs)) as Row[]) {
+          if (!threadSet.has(c.thread_id as string)) continue;
+          (copiesByHdr.get(c.message_id_hdr) ?? copiesByHdr.set(c.message_id_hdr, []).get(c.message_id_hdr)!).push(c);
+        }
+        for (const cs of copiesByHdr.values()) {
+          if (cs.length > 1) cs.sort((a, b) => a.received_at - b.received_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        }
+      }
+    }
     for (const r of got) {
-      if (collapse && r.message_id_hdr) {
+      if (copiesQ && r.message_id_hdr) {
         // Shown once, as its earliest copy: a later copy is passed over wherever the page falls.
-        const cs = copies.all(r.message_id_hdr, set) as Row[];
-        if (cs.length > 1) {
-          if (cs[0].id !== r.id) continue;
+        const cs = copiesByHdr.get(r.message_id_hdr);
+        if (cs && cs.length > 1) {
+          if (cs[0]!.id !== r.id) continue;
           via.set(r.id, [...new Set(cs.map((c) => c.account_id as string))]);
         }
       }
@@ -227,9 +282,11 @@ export function chatMailPage(hub: MailHub, places: MailPlaces, chat: Store, thre
  */
 export function personPage(hub: MailHub, places: MailPlaces, chat: Store, personId: string, before: Cursor | null, limit: number, now = Date.now()): P.MessagePage {
   const chats = chat.personTimeline(personId, before, limit);
-  const threads = places.personThreads(personId);
-  const page = mailRows(hub, threads, before, limit, true);
-  const placed = places.placed({ threads: [...new Set(page.rows.map((r) => r.thread_id as string))] });
+  const placed = places.personPlaced(personId);
+  const sortedPlaced = [...placed.values()].sort((a, b) => b.row.last_at - a.row.last_at);
+  const threads = sortedPlaced.map((p) => p.row.id as string);
+  const lastAtByThread = new Map(sortedPlaced.map((p) => [p.row.id as string, p.row.last_at as number]));
+  const page = mailRows(hub, threads, before, limit, true, lastAtByThread);
   const mail = mailViews(hub, places, chat, page.rows, placed, page.via);
   const all = [...chats.messages, ...mail.messages].sort(newer);
   const messages = all.slice(0, limit).reverse();
@@ -247,7 +304,9 @@ export function personPage(hub: MailHub, places: MailPlaces, chat: Store, person
 
 /** Multi-person mail threads this person wrote in over [lo, hi), scored on the unified elsewhere scale. */
 export function mailElsewhere(hub: MailHub, places: MailPlaces, chat: Store, personId: string, lo: number, hi: number, now = Date.now()): P.ElsewhereView[] {
-  return elsewhereIn(hub, places, chat, personId, new Set(places.personThreads(personId)), lo, hi, now).items;
+  const addrs = (chat.db.query(`SELECT native_id FROM identity WHERE person_id = ? AND +network = 'email'`).all(personId) as Row[]).map((r) => r.native_id as string);
+  if (!addrs.length) return [];
+  return elsewhereIn(hub, places, chat, personId, new Set(places.personThreads(personId)), lo, hi, now, addrs).items;
 }
 
 /** At most this many items of `elsewhere` in one page. */
@@ -259,21 +318,30 @@ const ELSEWHERE_MAX = 200;
  * excerpt. Threads you hid in their chat are sent too: the chat counts them ("1 hidden place · Show"); how each shows
  * is the chat's to draw (rungs.ts).
  */
-function elsewhereIn(hub: MailHub, places: MailPlaces, chat: Store, personId: string, personThreads: Set<string>, lo: number, hi: number, now: number): { items: P.ElsewhereView[]; identities: P.IdentityView[] } {
+function elsewhereIn(
+  hub: MailHub,
+  places: MailPlaces,
+  chat: Store,
+  personId: string,
+  personThreads: Set<string>,
+  lo: number,
+  hi: number,
+  now: number,
+  knownAddrs?: string[],
+): { items: P.ElsewhereView[]; identities: P.IdentityView[] } {
   const db = hub.store.db;
-  const addrs = (chat.db.query(`SELECT native_id FROM identity WHERE person_id = ? AND network = 'email'`).all(personId) as Row[]).map((r) => r.native_id as string);
+  const addrs = knownAddrs ?? (chat.db.query(`SELECT native_id FROM identity WHERE person_id = ? AND +network = 'email'`).all(personId) as Row[]).map((r) => r.native_id as string);
   if (!addrs.length) return { items: [], identities: [] };
   const hidden = new Set(hub.store.accounts().filter((a) => a.hidden).map((a) => a.id as string));
-  const rows = (
-    db
-      .query(
-        `SELECT m.*, t.subject AS t_subject, t.participants AS t_participants, t.opened_at AS t_opened, t.muted AS t_muted
-         FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
-         WHERE m.from_addr IN (SELECT value FROM json_each(?)) AND m.received_at >= ? AND m.received_at < ? AND m.draft = 0 AND m.addressed IN ('to', 'cc')
-         ORDER BY m.received_at DESC, m.id DESC LIMIT ?`,
-      )
-      .all(JSON.stringify(addrs), lo, hi, ELSEWHERE_MAX * 2) as Row[]
-  ).filter((r) => !personThreads.has(r.thread_id) && !hidden.has(r.account_id));
+  const byFrom = db.query(
+    `SELECT m.*, t.subject AS t_subject, t.participants AS t_participants, t.opened_at AS t_opened, t.muted AS t_muted
+     FROM mail_message m JOIN mail_thread t ON t.id = m.thread_id
+     WHERE m.from_addr = ? AND m.received_at >= ? AND m.received_at < ? AND m.draft = 0 AND m.addressed IN ('to', 'cc')
+     ORDER BY m.received_at DESC, m.id DESC LIMIT ?`,
+  );
+  const rows = newestMailRows(addrs, ELSEWHERE_MAX * 2, (addr) => byFrom.all(addr, lo, hi, ELSEWHERE_MAX * 2) as Row[]).filter(
+    (r) => !personThreads.has(r.thread_id) && !hidden.has(r.account_id),
+  );
   // One mail to two of your accounts: once, its earliest copy.
   const byHdr = new Map<string, Row>();
   const kept: Row[] = [];

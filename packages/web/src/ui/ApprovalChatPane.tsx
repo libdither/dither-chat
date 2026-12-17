@@ -6,19 +6,22 @@
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { api } from '../api.ts';
-import { approvalChatStyle, approvalRev, loadApprovalChats, markApprovalChatRead, type ApprovalActionDef, type ApprovalItem } from '../approvals.ts';
+import {
+  approvalChatStyle,
+  approvalRev,
+  cachedApprovalChat,
+  loadApprovalChat,
+  loadApprovalChats,
+  markApprovalChatRead,
+  type ApprovalActionDef,
+  type ApprovalChatPayload,
+  type ApprovalItem,
+} from '../approvals.ts';
 import { clock, dayLabel } from '../format.ts';
 import { Empty } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import './ApprovalChatPane.css';
-
-interface ChatPayload {
-  chat: { id: string; slug: string; name: string };
-  items: ApprovalItem[];
-  deskOnline: boolean;
-  deskPaired?: boolean;
-}
 
 const sameDay = (a: number, b: number) => {
   const da = new Date(a);
@@ -49,7 +52,7 @@ const KIND_TAG: Record<string, string> = {
 };
 
 export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () => void }) {
-  const [data, setData] = useState<ChatPayload | null>(null);
+  const [data, setData] = useState<ApprovalChatPayload | null>(() => cachedApprovalChat(slug));
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [actionErr, setActionErr] = useState<Record<string, string>>({});
@@ -60,10 +63,10 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
   const generation = useRef(0);
   const rev = approvalRev.value;
 
-  const refresh = async () => {
+  const refresh = async (force = false) => {
     const request = ++generation.current;
     try {
-      const r = await api<ChatPayload>(`/api/approvals/chats/${encodeURIComponent(slug)}`);
+      const r = await loadApprovalChat(slug, force);
       if (generation.current !== request) return;
       setData(r);
       setErr(null);
@@ -74,20 +77,22 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
 
   useEffect(() => {
     atBottom.current = true;
+    setData(cachedApprovalChat(slug));
+    setErr(null);
     setActionErr({});
     setDraft(null);
     void refresh().then(() => markApprovalChatRead(slug));
   }, [slug]);
 
   useEffect(() => {
-    if (rev > 0) void refresh();
+    if (rev > 0) void refresh(true);
   }, [rev, slug]);
 
   // Keep polling lightly while any item is waiting (e.g. signing on fingerprint reader or phone).
   const hasWaiting = !!data?.items.some((x) => x.state === 'waiting');
   useEffect(() => {
     if (!hasWaiting) return;
-    const t = setInterval(() => void refresh(), 5000);
+    const t = setInterval(() => void refresh(true), 5000);
     return () => clearInterval(t);
   }, [hasWaiting, slug]);
 
@@ -113,11 +118,11 @@ export function ApprovalChatPane({ slug, onBack }: { slug: string; onBack?: () =
         body: { action: act.id, message: text || undefined },
       });
       if (customMsg !== undefined) setDraft((d) => d?.id === item.id ? null : d);
-      await refresh();
+      await refresh(true);
       void loadApprovalChats();
     } catch (e: any) {
       setActionErr((prev) => ({ ...prev, [item.id]: String(e?.message ?? e) }));
-      await refresh();
+      await refresh(true);
     } finally {
       setBusy(null);
     }

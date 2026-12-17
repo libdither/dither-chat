@@ -11,7 +11,7 @@ import { activeCall, callRole } from './callState.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
-import { accountsRev, connected, convNamesRev, db, freshHooks, go, parseHash, pref, rev, route, spacesRev, unreachable, wakeLink } from './state.ts';
+import { accountsRev, connected, convNamesRev, db, freshHooks, openFromNotification, pref, rev, route, spacesRev, unreachable, wakeLink } from './state.ts';
 import { login } from './login.ts';
 import type { AudioRoute } from './callmarks.ts';
 import type * as P from '@dither-chat/protocol';
@@ -267,7 +267,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         break;
       case 'open':
         noteOpen(d.hash);
-        go(parseHash(d.hash), false);
+        onWakeLink('wake');
+        openFromNotification(d.hash, { wake: false });
         break;
       case 'crashes':
         if (!ridEntry) {

@@ -6,7 +6,7 @@ import { afterContent } from './boot.ts';
 import { cachedTimeline, cachedTimelineAsync, copyAt, freshFromHub, pagesReady, persistSoon, touchTimeline } from './snapshot.ts';
 import { waitDone, waitOn } from './waits.ts';
 import { LoadsUnderWay } from './underway.ts';
-import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, stripArrived } from './arrived.ts';
+import { arrivedInto, carryArrived, doneArrived, dropArrived, heldEnds, isArrivedCopy, reopenArrived, stripArrived } from './arrived.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, applyTimelineDelta, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, mergeMessages, NOT_DB, restoreRule, sameJson, streamChannelOf, prefKey, upsertInto, withRule } from './syncmodel.ts';
 import { applyPresence } from './presence.ts';
 import { changed, convRevsSize, evictConv, evictTimelineRev, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionScopeRevsSize, reactionUsageChanged, timelineChanged, timelineRev, type ScopedChanges } from './versions.ts';
@@ -222,6 +222,29 @@ let fill: (r: Route) => Route = (r) => r;
 export const setRouteFill = (f: (r: Route) => Route) => void (fill = f);
 /** Told of a list entry put under page `page`, which no route change announces (activity.ts keeps a trail of entries). */
 export const listUnderHooks = new Set<(list: string, page: string) => void>();
+/** Called synchronously on notification open so panes and timelines begin warming before Preact renders. */
+export const openRouteHooks = new Set<(r: Route) => void>();
+
+/** One-shot timestamp for snapping the phone pager without a 280 ms slide when opened from an OS notification. */
+let instantNavAt = 0;
+export function consumeInstantNav(): boolean {
+  if (!instantNavAt) return false;
+  const fresh = performance.now() - instantNavAt < 500;
+  instantNavAt = 0;
+  return fresh;
+}
+
+/**
+ * Open a route from an external notification click (SW postMessage or Android bridge): wake the live socket,
+ * snap the phone pager immediately, navigate, and let registered warmers kick off data/chunk loads before render.
+ */
+export function openFromNotification(hash: string, o: { wake?: boolean } = {}) {
+  if (o.wake !== false) wakeLink('wake');
+  const r = parseHash(hash);
+  instantNavAt = performance.now();
+  go(r, false);
+  for (const h of openRouteHooks) h(r);
+}
 
 /** Writes an entry for `h`, over the current one or after it, with the list it keeps under it first if it needs one. */
 function write(h: string, prev: string | null, replace: boolean, from: Route | null) {
@@ -856,7 +879,16 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
       if (reg) reg.showNotification(ev.title, opts);
       else {
         const n = new Notification(ev.title, opts);
-        n.onclick = open ?? (() => go({ view: 'inbox', conv: ev.conversationId }));
+        n.onclick = () => {
+          window.focus();
+          if (open) {
+            instantNavAt = performance.now();
+            open();
+            for (const h of openRouteHooks) h(route.peek());
+          } else {
+            openFromNotification(href({ view: 'inbox', conv: ev.conversationId }));
+          }
+        };
         trackNotification(tag, n, data);
       }
     };
@@ -970,9 +1002,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   // The network's step ends on its own, after this open's page is shown.
   let behind = false;
   let finished = false;
+  // Opening on an already-open page whose socket is reconnecting online: fetch over HTTP in parallel with the
+  // socket instead of serializing behind the handshake, then let resync/catchUp close any gap once the socket opens.
+  const parallelHttp = !older && opening && everConnected && !isNavOffline() && !unreachable.peek();
+  const hadSocket = ws?.readyState === WebSocket.OPEN;
+  let needPostSocketCatchUp = false;
   if (opening) {
     const network = kind === 'c' && !isMailPlace(id) ? db.conversations.get(id)?.network : kind === 'k' && ownMessages(id) ? db.conversations.get(id)?.network : undefined;
-    const linked = ws?.readyState === WebSocket.OPEN;
+    const linked = hadSocket || parallelHttp;
     waitOn(key, linked ? 'hub' : 'link', { network, steps: [...(linked ? [] : ['link' as const]), 'hub', ...(network ? ['network' as const] : [])] });
   }
   if (!silentPrefetch) timelineChanged(key);
@@ -983,21 +1020,12 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   const mail = kind === 'c' && isMailPlace(id);
   const before = oldest ? (kind !== 'c' || mail ? `${oldest.ts}:${encodeURIComponent(oldest.id)}` : oldest.ts) : undefined;
   const url = mail ? mailPageUrl(id) : kind === 'c' ? `/api/conversations/${id}/messages` : kind === 'k' ? `/api/conversations/${id}/stream` : `/api/chats/person:${id}/messages`;
-  try {
-    // After the socket, so nothing can fall between this page and the live events.
-    if (!older) {
-      if (!connected.peek()) nudge('action');
-      await socketOpen();
-      if (opening) waitOn(key, 'hub');
-      t.fetchedAt = Date.now();
-    }
+  const fetchOnce = async (): Promise<{ status: 'ok' | 'failed'; got: number }> => {
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
     // The hub's sync of timelines knows chat only: one with mail or their groups is asked for again.
     const caught = !older && !!from && t.messages.length > 0 && !byPages(key) ? await syncTimelines([t], () => from) : 'refused';
-    // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
-    // own when the socket outlived the blip.
-    if (caught === 'failed') return void retryKept(key);
+    if (caught === 'failed') return { status: 'failed', got: t.messages.length };
     if (!older) t.from = undefined;
     let got = t.messages.length;
     if (caught === 'refused') {
@@ -1016,9 +1044,9 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       }
       if (stale) {
         // Kept messages the hub no longer has in this range were deleted meanwhile.
-        const got = new Set(page.messages.map((m) => m.id));
-        const from = page.hasMore ? (page.messages[0]?.ts ?? Infinity) : -Infinity;
-        t.messages = t.messages.filter((m) => !stale!.has(m.id) || got.has(m.id) || m.ts < from);
+        const gotIds = new Set(page.messages.map((m) => m.id));
+        const cutoff = page.hasMore ? (page.messages[0]?.ts ?? Infinity) : -Infinity;
+        t.messages = t.messages.filter((m) => !stale!.has(m.id) || gotIds.has(m.id) || m.ts < cutoff);
       }
       mergeMessages(t.messages, page.messages);
       if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
@@ -1026,6 +1054,37 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       got = page.messages.length;
       if (page.conversationIds) t.conversationIds = page.conversationIds;
     }
+    return { status: 'ok', got };
+  };
+  try {
+    // After the socket (unless fetching in parallel while reconnecting), so nothing falls between page and live events.
+    if (!older) {
+      if (!connected.peek()) nudge('action');
+      if (!parallelHttp) await socketOpen();
+      if (opening) waitOn(key, 'hub');
+      t.fetchedAt = Date.now();
+    }
+    let result: { status: 'ok' | 'failed'; got: number };
+    try {
+      result = await fetchOnce();
+    } catch (e) {
+      if (!(parallelHttp && !hadSocket && e instanceof TypeError)) throw e;
+      result = { status: 'failed', got: t.messages.length };
+    }
+    if (result.status === 'failed' && parallelHttp && !hadSocket) {
+      // Hub unreachable while disconnected: fall back to waiting on socketOpen(), then load once connected.
+      if (opening) waitOn(key, 'link');
+      await socketOpen();
+      if (opening) waitOn(key, 'hub');
+      t.fetchedAt = Date.now();
+      result = await fetchOnce();
+    } else if (result.status === 'ok' && parallelHttp && !hadSocket) {
+      needPostSocketCatchUp = true;
+    }
+    // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
+    // own when the socket outlived the blip.
+    if (result.status === 'failed') return void retryKept(key);
+    const got = result.got;
     // The hub's page came: pushes' copies left here while it loaded go, if the hub has caught up (arrived.ts).
     stripArrived(t);
     if (mail) {
@@ -1067,6 +1126,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     timelineChanged(key);
     // Kept pages store only the newest messages, so paging older history needs no snapshot write mid-scroll.
     if (!older) persistSoon();
+    // Fetched over HTTP before the socket finished opening: if resync() did not already cover it, catch up once live.
+    if (finished && needPostSocketCatchUp) {
+      void socketOpen()
+        .then(() => chain)
+        .then(() => {
+          if (timelines.get(key) === t && !t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
+        });
+    }
   }
 }
 
@@ -2417,7 +2484,11 @@ function resync() {
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
     dropArrived();
     applyTimelines(r);
-    for (const t of tls) t.from = undefined;
+    const syncedAt = Date.now();
+    for (const t of tls) {
+      t.from = undefined;
+      t.fetchedAt = syncedAt;
+    }
     for (const t of mine) if (!tls.includes(t)) void reload(t.key);
     const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
     applySyncTo(db, { ...r, events: [], identities: [] });
@@ -2791,6 +2862,7 @@ function dropped(since = Date.now()) {
   resume?.settle(null);
   endRace();
   setConnected(false, since);
+  if (loaded.peek()) reopenArrived();
   catchingUp.value = null;
   clearTimeout(retry);
   // A hub restarting is back in seconds; while visible, keep backoff short (<= 5 s) so recovery feels automatic.

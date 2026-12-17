@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.util.concurrent.Executors
 
 /**
  * Message notifications, from the hub's push payload (webpush.ts pushPayload), as the web app's sw.js shows them.
@@ -271,7 +272,17 @@ object Notifications {
 
     fun marked(c: Context, tag: String, mark: Mark) = NotificationRender.marked(c, tag, mark)
 
+    private val clearWork = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "dither-notif-clear").apply { isDaemon = true }
+    }
+
     fun clear(c: Context, chat: String, upTo: Long? = null) = NotificationRender.clear(c, chat, upTo)
+
+    /** Off-main-thread clear for WebView navigation and JS bridge calls, preserving FIFO clear order. */
+    fun clearAsync(c: Context, chat: String, upTo: Long? = null) {
+        val app = c.applicationContext
+        clearWork.execute { runCatching { NotificationRender.clear(app, chat, upTo) } }
+    }
 
     fun cancel(c: Context, tag: String) = NotificationRender.cancel(c, tag)
 

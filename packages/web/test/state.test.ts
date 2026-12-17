@@ -13,7 +13,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
-import { pages, resetSnapshotForTest } from '../src/snapshot.ts';
+import { dropPages, pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
@@ -987,4 +987,58 @@ test('savingIds and deletingIds track in-flight edits/deletes and block startEdi
   await editP;
   expect(state.savingIds.value.has(m.id)).toBe(false);
   hub!.routeHandler = null;
+});
+
+test('opening a timeline on an already-open reconnecting page fetches over HTTP in parallel instead of waiting for socketOpen', async () => {
+  pages.forget('c:cnv_1');
+  await dropPages();
+  state.connect();
+  const ws1 = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  // Disconnect and hold the next WebSocket upgrade so the page stays disconnected while HTTP stays reachable.
+  hub!.allowWs = false;
+  ws1.close();
+  await waitUntil(() => !state.connected.value);
+
+  const msg = makeMsg('m_fast_open', 'cnv_1', 'idn_alice', 'arrived right before tap', 1_700_000_005_000);
+  const pageReq = Promise.withResolvers<void>();
+  hub!.routeHandler = (method, path) => {
+    if (method === 'GET' && path === '/api/conversations/cnv_1/messages') {
+      pageReq.resolve();
+      return Response.json({ messages: [msg], identities: [], hasMore: false } satisfies P.MessagePage);
+    }
+    return null;
+  };
+
+  // Load timeline while WS is still down: HTTP fetch completes immediately without awaiting socketOpen().
+  const loadP = state.loadTimeline('c:cnv_1');
+  await pageReq.promise;
+  await loadP;
+  expect(state.connected.value).toBe(false);
+  expect(state.timelines.get('c:cnv_1')?.messages.map((m) => m.id)).toEqual(['m_fast_open']);
+
+  // Once the socket reconnects, resync covers the timeline cleanly.
+  hub!.routeHandler = null;
+  hub!.allowWs = true;
+  state.wakeLink('wake');
+  await waitUntil(() => state.connected.value);
+});
+
+test('openFromNotification wakes the link, sets one-shot instant pager snap, navigates, and invokes openRouteHooks synchronously', async () => {
+  const seen: string[] = [];
+  const hook = (r: Parameters<typeof state.href>[0]) => seen.push(state.href(r));
+  state.openRouteHooks.add(hook);
+  try {
+    state.openFromNotification('#/inbox/c/cnv_1?n=nid_99');
+    expect(state.route.value).toEqual({ view: 'inbox', conv: 'cnv_1', msg: undefined });
+    expect(seen).toEqual(['#/inbox/c/cnv_1']);
+    expect(state.consumeInstantNav()).toBe(true);
+    expect(state.consumeInstantNav()).toBe(false);
+    // Waking the link opens the live socket cleanly before teardown.
+    await hub!.waitWs(1);
+    await waitUntil(() => state.connected.value);
+  } finally {
+    state.openRouteHooks.delete(hook);
+  }
 });

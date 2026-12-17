@@ -927,9 +927,11 @@ which can be hours old, and the message showed only once the catch-up came back.
   (`Arrived.kt`, read and written off the main thread) and hands them to each page that says hello. Both also hand
   each new one to a page that is open. At most 300, none older than three days, here or when shown. Signing out, or
   a 401 asking to sign in, deletes them, in the app too.
-- **Shown as a layer** (`packages/web/src/arrived.ts`): a start from the snapshot lays them over it. A message no
-  newer than the snapshot's last one in its conversation is left out; a conversation's row takes the newest push's
-  state; a read elsewhere after that push, up to its last message, leaves it read. The copies go in the timelines and
+- **Shown as a layer** (`packages/web/src/arrived.ts`): a start from the snapshot lays them over it, and an
+  already-open page whose live socket dropped accepts new push copies again until the next catch-up replaces them. A
+  message no newer than the snapshot's (or page's) last one in its conversation is left out; a conversation's row takes
+  the newest push's state; a read elsewhere after that push, up to its last message, leaves it read. The copies go in
+  the timelines and
   the inbox, marked, under a line that says earlier messages may be missing until the hub is back: only messages that
   notify are pushed, so the ones between may not be here yet, and a reply typed then is typed without them. A copy
   changed in place (a reaction, a mark) stays one. A row the hub's own data replaced while the layer shows (frames

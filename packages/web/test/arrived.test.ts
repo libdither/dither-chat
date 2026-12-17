@@ -1,7 +1,7 @@
 /** src/arrived.ts: pushes' copies laid over the snapshot until the hub answers. The hub's side: packages/hub/test/arrived.test.ts. */
 import { beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { addArrived, carryArrived, dropArrived, heldEnds, isArrivedCopy, openArrived, planOverlay, resetArrived, stripArrived, type ArrivedRecord } from '../src/arrived.ts';
+import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, type ArrivedRecord } from '../src/arrived.ts';
 import { db, inbox, timelines } from '../src/store.ts';
 import { upsertInto } from '../src/syncmodel.ts';
 
@@ -190,4 +190,33 @@ test('a chat still loading its page keeps its copies when the layer goes, until 
   t.loading = false;
   stripArrived(t);
   expect(t.messages).toEqual([]);
+});
+
+test('reopenArrived re-enables push overlays after a disconnect and tracks active overlay state for snapshot guards', () => {
+  db.conversations.set('cnv_a', conv('cnv_a', 1000, 0));
+  timelines.set('c:cnv_a', { key: 'c:cnv_a', messages: [msg('m_0', 1000)], hasMore: true, loading: false });
+
+  // Normal initial boot closes the startup overlay.
+  openArrived(false);
+  expect(hasArrivedOverlay()).toBe(false);
+  addArrived([pushed(msg('m_ignored', 1100), 1, 1)]);
+  expect(timelines.get('c:cnv_a')!.messages.map((m) => m.id)).toEqual(['m_0']);
+
+  // Live socket drops on an already-open page: overlay reopens, still empty until a push arrives.
+  reopenArrived();
+  expect(hasArrivedOverlay()).toBe(false);
+
+  // Push arrives while disconnected: shows immediately in the timeline and marks overlay active.
+  addArrived([pushed(msg('m_push', 1200), 2, 1)]);
+  expect(hasArrivedOverlay()).toBe(true);
+  const t = timelines.get('c:cnv_a')!;
+  expect(t.messages.map((m) => m.id)).toEqual(['m_0', 'm_push']);
+  expect(isArrivedCopy(t.messages[1]!)).toBe(true);
+  expect(db.conversations.get('cnv_a')!.vantages[0].unread).toBe(1);
+
+  // Reconnect resync calls dropArrived(): restores conversation and strips temporary push copy cleanly.
+  dropArrived();
+  expect(hasArrivedOverlay()).toBe(false);
+  expect(t.messages.map((m) => m.id)).toEqual(['m_0']);
+  expect(db.conversations.get('cnv_a')!.vantages[0].unread).toBe(0);
 });

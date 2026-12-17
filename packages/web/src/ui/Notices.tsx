@@ -71,3 +71,4 @@ export function NoticesPaneLazy(p: { focus?: string; onBack?: () => void }) {
     </section>
   );
 }
+NoticesPaneLazy.preload = () => void noticesChunk.load().catch(() => {});
