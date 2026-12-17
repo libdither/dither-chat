@@ -92,6 +92,7 @@ class MainActivity : Activity() {
 
     private lateinit var root: FrameLayout
     private var web: WebView? = null
+    private var webPaused = false
     var bridge: Bridge? = null
         private set
     var nativeCamera: NativeCamera? = null
@@ -359,6 +360,7 @@ class MainActivity : Activity() {
     private fun dropWeb() {
         val w = web ?: return
         web = null
+        webPaused = false
         bridge = null
         root.removeView(w)
         w.destroy()
@@ -401,11 +403,11 @@ class MainActivity : Activity() {
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-            // Opening a conversation clears its notification, as the service worker does in a browser.
+            // Opening a conversation clears its notification, as the service worker does in a browser (off the UI thread).
             val conv = Regex("""#/.*?/?c/([\w-]+)""").find(url ?: "")?.groupValues?.get(1)
-            conv?.let { Notifications.clear(this@MainActivity, it) }
+            conv?.let { Notifications.clearAsync(this@MainActivity, it) }
             // A request opened: its row on the list goes the same way.
-            Regex("""#/requests/([\w-]+)""").find(url ?: "")?.groupValues?.get(1)?.let { Notifications.clear(this@MainActivity, "request:$it") }
+            Regex("""#/requests/([\w-]+)""").find(url ?: "")?.groupValues?.get(1)?.let { Notifications.clearAsync(this@MainActivity, "request:$it") }
             // And tells the system which conversation is on screen, the one its shortcut and notification name.
             onLocus(conv)
         }
@@ -649,7 +651,13 @@ class MainActivity : Activity() {
         if (hash != null) {
             links.clear()
             val b = bridge
-            if (b != null) b.send(JSONObject().put("t", "open").put("hash", hash)) else hub?.let { showWeb(it, hash) }
+            if (b != null) {
+                if (webPaused) {
+                    web?.onResume()
+                    webPaused = false
+                }
+                b.send(JSONObject().put("t", "open").put("hash", hash))
+            } else hub?.let { showWeb(it, hash) }
         }
         answerFrom(intent)
     }
@@ -668,6 +676,7 @@ class MainActivity : Activity() {
         super.onResume()
         resumed = this
         web?.onResume()
+        webPaused = false
         nativeCamera?.onHostResume()
         bridge?.resumed()
         UploadService.resumeIfStopped(this)
@@ -681,7 +690,10 @@ class MainActivity : Activity() {
         runCatching { CookieManager.getInstance().flush() }
         // A call, or something playing, keeps the page running. Otherwise pause what can be (animations, sensors); JS
         // and the socket go on.
-        if (!callActive && !mediaPlaying) web?.onPause()
+        if (!callActive && !mediaPlaying) {
+            web?.onPause()
+            webPaused = true
+        }
     }
 
     override fun onStop() {

@@ -531,12 +531,16 @@ test('permalinks require the right chat and a live account in it, including Matr
   }
 });
 
-test('resume and network messages from Android wake the live link immediately', () => {
+test('resume, network, and open messages from Android wake the live link immediately', () => {
+  resetStateMock();
   const wakes: ('wake' | 'network')[] = [];
   const { port, deliver } = fakePort();
   const bridge = createAndroidBridge(port, { wakeLink: (r) => wakes.push(r) });
   bridge.connect();
   deliver({ t: 'resume' });
   deliver({ t: 'network' });
-  expect(wakes).toEqual(['wake', 'network']);
+  deliver({ t: 'open', hash: '#/inbox/c/cnv_tap?n=nid_7' });
+  expect(wakes).toEqual(['wake', 'network', 'wake']);
+  expect(navigated).toEqual([{ view: 'inbox', conv: 'cnv_tap', msg: undefined }]);
+  resetStateMock();
 });

@@ -106,6 +106,9 @@ let bumped: P.MessageView[] = [];
 /** A message on screen that is a push's copy, not yet the hub's. */
 export const isArrivedCopy = (m: P.MessageView) => copies.has(m);
 
+/** Whether push copies are currently laid over local state (snapshot.ts skips persisting while true). */
+export const hasArrivedOverlay = () => phase === 'open' && (swapped.size > 0 || shown.length > 0);
+
 /** A copy changed in place (a reaction, a mark: state.ts patchMessage) is still a copy. */
 export function carryArrived(from: P.MessageView, to: P.MessageView) {
   if (copies.has(from)) copies.add(to);
@@ -124,6 +127,17 @@ export function openArrived(fromSnapshot: boolean) {
   if (!fromSnapshot) return void close();
   phase = 'open';
   apply();
+}
+
+/**
+ * The live socket dropped on an already-open page (state.ts dropped): accept push copies again while disconnected so
+ * tapping a notification shows the pushed message immediately before reconnect finishes. Taken away whole on the next
+ * resync/bootstrap (`dropArrived`).
+ */
+export function reopenArrived() {
+  if (phase !== 'closed') return;
+  phase = 'open';
+  records = [];
 }
 
 function apply() {
@@ -196,7 +210,7 @@ export function dropArrived() {
   for (const [id, { before, put }] of swapped) if (db.conversations.get(id) === put) (setConversationLocal(id, before), restored.add(id));
   swapped.clear();
   yielded.clear();
-  if (shown.length) {
+  if (shown.length || restored.size) {
     for (const t of timelines.values()) if (!t.loading) stripArrived(t);
     if (inbox.value.some((m) => copies.has(m)) || bumped.length) inbox.value = mergeInbox(inbox.value.filter((m) => !copies.has(m)), bumped);
     changed('list', restored.size ? restored : undefined);

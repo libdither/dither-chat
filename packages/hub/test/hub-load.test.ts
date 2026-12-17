@@ -26,6 +26,7 @@ import { BootstrapThread } from '../src/bootstrap-thread.ts';
 import { chatElsewhere } from '../src/elsewhere.ts';
 import { Journal } from '../src/journal.ts';
 import { mailAttention } from '../src/mail/attention.ts';
+import { mailElsewhere, personPage } from '../src/mail/chatpage.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople } from '../src/mail/people.ts';
@@ -822,5 +823,95 @@ describe('hub load & query-plan gate', () => {
     } finally {
       bt.stop();
     }
+  });
+
+  test('personPage and mailElsewhere seek identity_person (never full network=email scans) and avoid multi-key temp B-tree sorts', async () => {
+    const { store } = makeStore('person-mail-page');
+    const fake = new FakeMailBackend();
+    const accId = 'acc_mailFast01';
+    fake.addAccount(accId, { email: 'me@example.com', name: 'Robin Vale' });
+    // Seed a direct email exchange with Alice and a multi-person thread (elsewhere) with Alice + Bob.
+    for (let i = 0; i < 6; i++) {
+      fake.put(accId, {
+        mailboxId: 'Sent',
+        messageId: `<sent-alice-${i}@example.com>`,
+        from: [{ name: 'Robin Vale', email: 'me@example.com' }],
+        to: [{ name: 'Alice Chen', email: 'alice@example.org' }],
+        subject: `Topic ${i}`,
+        receivedAt: NOW - (10 - i) * DAY,
+        flags: { seen: true },
+      });
+      fake.put(accId, {
+        mailboxId: 'INBOX',
+        messageId: `<got-alice-${i}@example.org>`,
+        inReplyTo: `<sent-alice-${i}@example.com>`,
+        from: [{ name: 'Alice Chen', email: 'alice@example.org' }],
+        to: [{ name: 'Robin Vale', email: 'me@example.com' }],
+        subject: `Re: Topic ${i}`,
+        receivedAt: NOW - (10 - i) * DAY + H,
+        flags: { seen: true },
+      });
+    }
+    fake.put(accId, {
+      mailboxId: 'INBOX',
+      messageId: '<group-mail-1@example.org>',
+      from: [{ name: 'Alice Chen', email: 'alice@example.org' }],
+      to: [
+        { name: 'Robin Vale', email: 'me@example.com' },
+        { name: 'Bob Patel', email: 'bob@example.org' },
+      ],
+      subject: 'Group note',
+      receivedAt: NOW - H,
+      flags: { seen: false },
+    });
+
+    const hub = new MailHub({ db: store.db, backend: fake, log: () => {}, now: () => NOW });
+    hubs.push(hub);
+    const people = mailPeople(hub)!;
+    const places = mailPlaces(hub)!;
+    people.connect(store);
+    hub.start();
+    await hub.sync(accId)!.whenSynced();
+    people.settle();
+
+    // Add 1,000 unrelated email identities plus a chat-only person with no email identities.
+    const insIdent = store.db.query(`INSERT INTO identity (id, network, native_id, handle, display_name, updated_at) VALUES (?, 'email', ?, ?, ?, ?)`);
+    store.db.transaction(() => {
+      for (let i = 0; i < 1000; i++) insIdent.run(`idn_noise_${i}`, `noise${i}@example.net`, `noise${i}@example.net`, `Noise ${i}`, NOW);
+    })();
+    const chatAcc = store.createAccount({ network: 'discord', label: 'Chat Discord', color: '#5865f2', adapter: 'discord' });
+    store.ingest(chatAcc, { t: 'identity', identity: { nativeId: 'chatonly-1', handle: 'chatonly', displayName: 'Chat Only' } });
+    const chatOnlyPerson = store.ensurePerson(hubId('idn', 'discord', 'chatonly-1'));
+    const alicePerson = (store.db.query(`SELECT person_id FROM identity WHERE network = 'email' AND native_id = 'alice@example.org'`).get() as { person_id: string }).person_id;
+
+    // 1. Chat-only person with no email identities: mailElsewhere short-circuits without touching mail_party/mail_message.
+    const { result: emptyEls, queries: chatOnlyQ } = capturePlans(store.db, () => mailElsewhere(hub, places, store, chatOnlyPerson, 0, NOW + DAY, NOW));
+    expect(emptyEls).toEqual([]);
+    expect(chatOnlyQ.some((q) => /\bmail_party\b|\bmail_message\b/i.test(q.sql))).toBe(false);
+    expect(chatOnlyQ.some((q) => q.plan.some((line) => /USING\s+(?:COVERING\s+)?INDEX\s+identity_person\b/i.test(line)))).toBe(true);
+
+    // 2. personPage for Alice: calls placed() once, uses identity_person (never network='email' scan), and avoids full ORDER BY temp B-trees on mail_message.
+    let placedCalls = 0;
+    const origPlaced = places.placed.bind(places);
+    places.placed = ((among: Parameters<typeof places.placed>[0]) => {
+      placedCalls++;
+      return origPlaced(among);
+    }) as typeof places.placed;
+    const { result: page, queries: pageQ } = capturePlans(store.db, () => personPage(hub, places, store, alicePerson, null, 6, NOW));
+    expect(placedCalls).toBe(1);
+    expect(page.messages).toHaveLength(6);
+    expect(page.hasMore).toBe(true);
+    expect(page.elsewhere?.length).toBe(1);
+
+    for (const q of pageQ) {
+      const joined = q.plan.join('\n');
+      // Never scan all network='email' identities when looking up one person.
+      expect(joined).not.toMatch(/sqlite_autoindex_identity_2\s*\(network=\?\)/i);
+      // Never build a full-history temp B-tree ORDER BY on mail_message (only LAST TERM OF ORDER BY for ts ties is allowed).
+      if (/\bFROM\s+mail_message\b/i.test(q.sql)) {
+        expect(joined).not.toMatch(/USE TEMP B-TREE FOR ORDER BY\b/i);
+      }
+    }
+    people.stop();
   });
 });

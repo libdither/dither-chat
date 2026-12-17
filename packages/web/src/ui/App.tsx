@@ -1,8 +1,34 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
-import { chatPersonOf, convsUnder, firstChannel, liveRules, rootCommunity, totalUnread } from '../model.ts';
-import { adoptOpened, api, back, connected, db, firstLoad, go, href, loaded, pref, previousRoute, readProgress, refresh, rev, route, setListUnder, setRouteFill, type Route } from '../state.ts';
+import { chatPersonOf, convsUnder, directsOf, firstChannel, liveRules, personRouteOf, rootCommunity, totalUnread } from '../model.ts';
+import {
+  adoptOpened,
+  api,
+  back,
+  connected,
+  db,
+  eventHooks,
+  firstLoad,
+  go,
+  href,
+  jumpInChat,
+  jumpTo,
+  loaded,
+  loadTimeline,
+  openRouteHooks,
+  pref,
+  previousRoute,
+  readProgress,
+  refresh,
+  rev,
+  route,
+  setListUnder,
+  setRouteFill,
+  showsHere,
+  timelines,
+  type Route,
+} from '../state.ts';
 import { afterContent } from '../boot.ts';
 import { deviceId } from '../activity.ts';
 import { android } from '../android.ts';
@@ -51,13 +77,14 @@ import { fileViewer } from '../files.ts';
 import { detailsPeeking, PEEK, panel, usePager, type Rest } from './Pager.ts';
 import { Boot } from './Loader.tsx';
 import { updateReady } from '../pwa.ts';
-import { schedulePreload } from '../link.ts';
+import { connectionAllows, schedulePreload } from '../link.ts';
 import { noteChannel, readLastChannels, saveLastChannels, withLastChannel } from '../lastchannel.ts';
 import { counting, rendered } from '../perf.ts';
 import { MailComposerLazy } from './mail/lazy.tsx';
 import { WhyFollowUpLazy } from './LoudnessLazy.tsx';
 import { toInboxChip } from './MailLists.tsx';
-import { convById, isMailPlace } from '../mail/chats.ts';
+import { convById, isMailPlace, isMailThread, loadMailThread, mailThread } from '../mail/chats.ts';
+import { channelView } from '../stream.ts';
 import { NoticesPaneLazy } from './Notices.tsx';
 import { CalibrationPaneLazy } from './Calibration.tsx';
 import { calendarLink, calendarOn } from '../plans.ts';
@@ -661,6 +688,86 @@ function AppInner() {
 
 const openAddAccount = () => (addingAccount.value = true);
 const closeAddAccount = () => (addingAccount.value = false);
+
+// ------------------------------------------------------------------ notification warming & immediate open
+
+function resolveConvTimelineKey(convId: string): string | null {
+  if (isMailThread(convId)) {
+    const mt = mailThread(convId);
+    const pr = mt ? personRouteOf(mt) : null;
+    const via = pr ? chatPersonOf(pr) : null;
+    return via ? `p:${via.id}` : `c:${convId}`;
+  }
+  const c = convById(convId);
+  if (!c) return `c:${convId}`;
+  if (c.variant === 'feed' || c.variant === 'posts' || c.variant === 'forum' || c.variant === 'media') return null;
+  const person = chatPersonOf(c);
+  if (person) return `p:${person.id}`;
+  const view = channelView(c);
+  return view === 'stream' ? `k:${c.id}` : view === 'cards' ? null : `c:${c.id}`;
+}
+
+function resolvePersonTimelineKey(personId: string): string | null {
+  const ds = directsOf(personId);
+  return ds.length === 1 ? `c:${ds[0]!.id}` : ds.length ? `p:${personId}` : null;
+}
+
+/** Kick off lazy chunk and timeline/pane loads synchronously on notification open, before Preact renders. */
+openRouteHooks.add((r) => {
+  if (!loaded.peek()) return;
+  if ('conv' in r && r.conv && r.view !== 'profile') {
+    const conv = r.conv;
+    if (conv.startsWith('apv_chat:')) return void ApprovalChatPaneLazy.preload();
+    if (conv.startsWith('ntg_')) return void NoticesPaneLazy.preload();
+    if (isPostKey(conv)) return;
+    ConversationPane.preload();
+    if (isMailThread(conv) && !convById(conv)) void loadMailThread(conv);
+    const key = resolveConvTimelineKey(conv);
+    if (!key) return;
+    if ('msg' in r && r.msg) {
+      void (key.startsWith('p:') || key.startsWith('k:') ? jumpInChat(key, r.msg) : jumpTo(conv, r.msg));
+    } else {
+      const t = timelines.get(key);
+      if (!t || t.glance) void loadTimeline(key);
+    }
+    return;
+  }
+  if ((r.view === 'people' || r.view === 'folder') && r.person) {
+    PersonPane.preload();
+    const key = resolvePersonTimelineKey(r.person);
+    if (key) {
+      const t = timelines.get(key);
+      if (!t || t.glance) void loadTimeline(key);
+    }
+    return;
+  }
+  if (r.view === 'notices') NoticesPaneLazy.preload();
+  else if (r.view === 'requests') RequestsPaneLazy.preload();
+  else if (r.view === 'calendar') CalendarPane.preload();
+});
+
+const notifyWarmAt: number[] = [];
+/** Warm cold notification targets in the background while open so clicking the alert renders from memory. */
+eventHooks.add((ev) => {
+  if (ev.t !== 'notify' || !showsHere(ev)) return;
+  if (!loaded.peek() || !connected.peek() || updateReady.peek()) return;
+  if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('ahead') === '0') return;
+  if (!connectionAllows()) return;
+  if (ev.approvalChat) return void ApprovalChatPaneLazy.preload();
+  if (ev.noticeId) return void NoticesPaneLazy.preload();
+  if (ev.calendar) return void CalendarPane.preload();
+  const targetId = ev.mailThreadId ?? ev.conversationId;
+  if (!targetId || targetId.startsWith('ntg_')) return;
+  if (timelines.size >= 40) return;
+  const key = resolveConvTimelineKey(targetId);
+  if (!key || timelines.has(key)) return;
+  const now = Date.now();
+  while (notifyWarmAt.length && now - notifyWarmAt[0]! >= 60_000) notifyWarmAt.shift();
+  if (notifyWarmAt.length >= 6) return;
+  notifyWarmAt.push(now);
+  ConversationPane.preload();
+  void loadTimeline(key, false, { glance: true });
+});
 function AddAccountLayer() {
   return addingAccount.value ? <AddAccountLazy onClose={closeAddAccount} /> : null;
 }
