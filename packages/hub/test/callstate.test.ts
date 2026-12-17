@@ -13,6 +13,7 @@ import { callLine, DEFAULT_RETENTION, RING } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { answerRing, callRoute, currentCalls, endedOutcome, ingestCall, markDeclined, onRing, ringGate, ringMuted, ringStep, ringWords, sweepCalls, voiceChannels, type RingNotice } from '../src/callstate.ts';
 import { Store, type AccountRow } from '../src/store.ts';
+import { Calls } from '../src/calls.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'dither-callstate-'));
 let store: Store;
@@ -68,6 +69,36 @@ describe('the ring rule by itself', () => {
 });
 
 describe('ringing', () => {
+  test('only the answered Discord invitation can end a DM before the first voice roster', async () => {
+    hear(fact({ nativeId: 'early-end', ringsSelf: true }));
+    const id = rings[0].call.id;
+    const commands: string[] = [];
+    const calls = new Calls(store, {
+      online: () => true,
+      command: async (_account: string, cmd: { op: string }) => { commands.push(cmd.op); return {}; },
+    } as any, { pickAccount: () => dc.id });
+    const joined = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    const ws = {
+      data: { kind: 'call' }, readyState: WebSocket.OPEN, close() {},
+      send(raw: string) {
+        const { t } = JSON.parse(raw);
+        sent.push(t);
+        if (t === 'joined') joined.resolve();
+      },
+    };
+    calls.message(ws as any, JSON.stringify({ op: 'join', account: dc.id, conversation: cid, mode: 'bridge', answer: id }));
+    await joined.promise;
+    calls.onInvitationEnded(dc.id, 'older');
+    calls.onInvitationEnded('other', id);
+    expect(calls.active()).toHaveLength(1);
+    hear(fact({ nativeId: 'early-end', state: 'ended' }));
+    calls.onInvitationEnded(dc.id, id);
+    calls.onInvitationEnded(dc.id, id);
+    expect(sent).toEqual(['joined', 'ended']);
+    expect(commands).toEqual(['join', 'leave']);
+  });
+
   test('a call that rings you alerts once, and the reconnect that says it again does not', () => {
     hear(fact({ nativeId: 'c1', ringsSelf: true }));
     expect(rings.map((r) => r.kind)).toEqual(['ring']);

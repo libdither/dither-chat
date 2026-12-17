@@ -117,6 +117,8 @@ export interface PickerProps<T> {
   onContextMenu?: (e: MouseEvent, from: HTMLElement) => void;
   /** Stop click event bubbling from the trigger (useful inside clickable chat messages). */
   stopClickPropagation?: boolean;
+  /** Keep the active editor and its software keyboard while picking with a pointer. */
+  keepInputFocus?: boolean;
   /** Compact monochrome/tabular display (useful for numeric / time triggers). */
   mono?: boolean;
   /** Hide the trailing indicator when space is ultra-tight (e.g. `HH : MM` pair). */
@@ -179,6 +181,7 @@ export function Picker<T>({
   bounds,
   onContextMenu,
   stopClickPropagation = false,
+  keepInputFocus = false,
   mono = false,
   hideCaret = false,
   disabled = false,
@@ -193,6 +196,7 @@ export function Picker<T>({
   hideList = false,
 }: PickerProps<T>) {
   const isCustomPopover = Boolean((columns && columns > 1) || hideList || header || footer);
+  const editing = () => keepInputFocus && document.activeElement?.matches('textarea, input, [contenteditable]');
   const effectiveFit = fitWidth ?? (variant === 'chip');
   const effectiveAxis = scrubAxis ?? (variant === 'chip' || variant === 'ghost' ? 'vertical' : 'auto');
   const effectiveCloseOnSelect = closeOnSelect ?? !onScrub;
@@ -400,7 +404,9 @@ export function Picker<T>({
     modeRef.current = 'idle';
     setMode('idle');
     setActiveIdx(-1);
-    if (restoreFocus) requestAnimationFrame(() => triggerRef.current?.focus());
+    if (restoreFocus) requestAnimationFrame(() => {
+      if (!editing()) triggerRef.current?.focus();
+    });
   };
 
   const closeMenuAnimated = (restoreFocus = false) => {
@@ -472,6 +478,12 @@ export function Picker<T>({
   );
 
   // Close stationary menu on outside scroll, window resize, or window blur so a fixed popup never drifts off its chip.
+  // The Android app resizes only the layout when the keyboard slides, without a window resize.
+  const keyboard = mode === 'menu' ? imeHeight.value : 0;
+  const openedAt = useRef(0);
+  useLayoutEffect(() => {
+    if (mode === 'menu' && keyboard !== openedAt.current) unmountWheel(false);
+  }, [mode, keyboard]);
   useEffect(() => {
     if (mode !== 'menu') return;
     const onScroll = (e: Event) => {
@@ -497,6 +509,7 @@ export function Picker<T>({
   const mountWheel = (nextMode: 'drum' | 'menu') => {
     const btn = triggerRef.current;
     if (!btn) return false;
+    openedAt.current = imeHeight.peek();
     const r = btn.getBoundingClientRect();
     const anchor: WheelAnchor = { left: r.left, top: r.top, width: r.width, height: r.height };
     const vBounds = readViewportBounds(latestRef.current.bounds);
@@ -879,6 +892,7 @@ export function Picker<T>({
 
   const onTriggerPointerDown = (e: PointerEvent) => {
     if (disabled || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (editing()) e.preventDefault();
     clearTimeout(wheelTimerRef.current);
     const isTouch = e.pointerType === 'touch';
     if (!isTouch || effectiveAxis === 'vertical') {
@@ -1032,6 +1046,7 @@ export function Picker<T>({
   const onMenuPointerDown = (e: PointerEvent) => {
     if (modeRef.current !== 'menu') return;
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (editing()) e.preventDefault();
     const pop = popRef.current;
     const st = stateRef.current;
     if (!pop || !st || st.kind !== 'menu') return;
@@ -1039,7 +1054,8 @@ export function Picker<T>({
     if (st.geo.scrollable && e.offsetX > pop.clientWidth - 2) return;
     e.stopPropagation();
     menuDragRef.current = { pointerId: e.pointerId, startY: e.clientY, isTouch: e.pointerType === 'touch', moved: false };
-    if (!st.geo.scrollable || e.pointerType !== 'touch') {
+    // Touch already captures the target. Leave the option as the target for its click.
+    if (e.pointerType !== 'touch') {
       try {
         pop.setPointerCapture(e.pointerId);
       } catch {}
@@ -1086,6 +1102,9 @@ export function Picker<T>({
       return;
     }
     if (cancelled || !e) return;
+    // A touch tap selects through the option's click. Closing on pointerup could
+    // deliver that click to a link in the chat underneath the disappearing menu.
+    if (md.isTouch) return;
     pointerClickHandled.current = true;
     queueMicrotask(() => (pointerClickHandled.current = false));
     selectMenuIndex(idxAtMenuClientY(e.clientY));
@@ -1291,9 +1310,12 @@ export function Picker<T>({
             role="presentation"
             onPointerDown={(e) => {
               e.stopPropagation();
+              if (editing()) e.preventDefault();
+            }}
+            onClick={(e) => {
+              e.stopPropagation();
               closeMenuAnimated(false);
             }}
-            onClick={(e) => e.stopPropagation()}
           />
         )}
         <div

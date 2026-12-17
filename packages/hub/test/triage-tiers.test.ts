@@ -602,6 +602,11 @@ test('live incoming-call offer log messages stay silent while missed calls still
   expect(voice.reasons).toContain('A live call: handled by the ring notification');
   const video = await say(d, 'dm', 'ann', '📹 Incoming video call', { kind: 'call' });
   expect(video.decision).toBe('silent');
+  for (const body of ['📞 Incoming call', '📞 Call going on', '📞 Call going on with <@peer>', 'Someone started a call.']) {
+    expect((await say(d, 'dm', 'ann', body, { kind: 'call' })).decision).toBe('silent');
+  }
+  expect((await say(d, 'dm', 'ann', '📞 Call going on')).decision).not.toBe('silent');
+  expect((await say(d, 'dm', 'ann', '📞 Missed call', { kind: 'call' })).decision).not.toBe('silent');
   const missed = await say(d, 'dm', 'ann', '📞 Missed voice call', { kind: 'call' });
   expect(missed.decision).not.toBe('silent');
 });

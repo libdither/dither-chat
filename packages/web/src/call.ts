@@ -8,7 +8,8 @@
  */
 
 import { api } from './api.ts';
-import { activeCall, callPageOpen, openCallPageFor } from './callState.ts';
+import { type ActiveCall, type CallStats, activeCall, callPageOpen, openCallPageFor } from './callState.ts';
+import { phone } from './phone.ts';
 import { answerable } from './ringing.ts';
 import { onceListed } from './versions.ts';
 import { pauseNowPlaying } from './nowplaying.ts';
@@ -21,54 +22,6 @@ import { requestsOf } from './room.ts';
 import { playCallSound, preloadCallSounds, soundLog } from './callsounds.ts';
 import { selfName } from './model.ts';
 import { absorbIdentities, db, isSelfIdentity, pref, toast } from './state.ts';
-
-export interface CallStats {
-  /** Media bytes this device sent and received so far. */
-  sent: number;
-  received: number;
-  /** Round trip to whatever this device's media talks to (the sandbox, or the TURN relay). */
-  rttMs: number | null;
-  jitterMs: number | null;
-  packetsLost: number;
-  codec: string | null;
-  /** Which way the media actually goes: host, srflx, relay. */
-  path: string | null;
-  /** Video this device receives and sends: frames a second and size, the best of each. */
-  videoIn?: { fps: number; width: number; height: number; kbps?: number } | null;
-  videoOut?: { fps: number; width: number; height: number } | null;
-  /** The loudest incoming audio's level now, 0 to 1 (what the call sounds like here). */
-  inLevel?: number | null;
-}
-
-export interface ActiveCall {
-  conversationId: string;
-  accountId: string;
-  mode: P.CallMode;
-  phase: 'connecting' | 'live' | 'ended';
-  muted: boolean;
-  deafened: boolean;
-  participants: P.CallParticipant<P.HubId>[];
-  since: number;
-  note?: string;
-  stats?: CallStats;
-  /** Present when the call is a stage. */
-  stage?: P.CallStage;
-  /** Sounds and emoji others sent in the last few seconds, newest last. */
-  effects: { at: number; effect: P.CallEffect<P.HubId> }[];
-  /** The soundboard's sounds, once asked for (null while asking). */
-  sounds?: { list: P.CallSound[]; reason?: string } | null;
-  /** The account's own client in the call, as it last said (CallState.self). */
-  self?: P.CallSelf<P.HubId>;
-  /** Bridge mode: others' video on the bridge's slots (hub identity ids). */
-  video: P.CallVideo<P.HubId>[];
-  /** This device sends its camera, its screen. */
-  camera: boolean;
-  screen: boolean;
-  /** No microphone: the call goes on listening only. */
-  listenOnly?: boolean;
-  /** How long joining took, ms from the click (for the call lab and the perf checks). */
-  timing: { socket?: number; mic?: number; joined?: number; live?: number; connected?: number; firstAudio?: number };
-}
 
 /** The media that goes with the call: this device's own camera and screen, and the bridge's video slots (mid -> stream). */
 export const callMedia = signal<{ camera: MediaStream | null; screen: MediaStream | null; slots: Map<string, MediaStream> }>({ camera: null, screen: null, slots: new Map() });
@@ -135,7 +88,7 @@ function heard(ids: Set<string>) {
 const EFFECT_MS = 6000;
 
 // `activeCall` lives in callState.ts so startup never pulls call.ts in.
-export { activeCall };
+export { type ActiveCall, type CallStats, activeCall };
 
 /** What a mode needs to provide. */
 export interface Transport {
@@ -378,8 +331,8 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       dropTransport();
       // The hub carries a call in bridge mode where the network has no direct mode (every network but Discord), and
       // where a direct join failed (its note says why).
-      if (m.mode !== cur.mode) patch({ mode: m.mode });
-      if (m.moved) patch({ muted: cur.muted || m.moved.muted, deafened: cur.deafened || m.moved.deafened });
+      patch({ mode: m.mode, key: m.key });
+      if (m.moved) patch({ muted: cur.muted || m.moved.muted, deafened: cur.deafened || m.moved.deafened, unmuteOnListen: !cur.muted && m.moved.unmuteOnListen });
       if (m.note) {
         patch({ note: m.note });
         toast({ kind: 'info', title: 'Call', body: m.note });
@@ -515,8 +468,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       patch({ sounds: { list: m.sounds, ...(m.reason ? { reason: m.reason } : {}) } });
       return;
     case 'ended':
-      patch({ note: m.reason });
-      end(m.reason);
+      end(m.reason, m.moved);
       // The other device's bar replaces the ended dock, with no misleading hang-up notice.
       if (m.moved) activeCall.value = null;
       return;
@@ -538,7 +490,6 @@ function send(m: P.CallClientMessage) {
 
 export function leaveCall(reason = 'You left') {
   if (callOver()) return;
-  sound('disconnect');
   send({ op: 'leave' });
   end(reason);
 }
@@ -619,26 +570,28 @@ function connected() {
 
 export function setMuted(muted: boolean) {
   const a = activeCall.value;
-  if (!a) return;
+  if (!a || a.phase === 'ended' || a.listenOnly) return;
   // Undeafening by unmuting, as Discord does.
   const deafened = muted ? a.deafened : false;
   transport?.setMuted(muted);
   transport?.setDeafened(deafened);
   if (a.deafened && !deafened) sound('undeafen');
   else sound(muted ? 'mute' : 'unmute');
-  patch({ muted, deafened });
+  patch({ muted, deafened, unmuteOnListen: false });
   send({ op: 'mute', muted, deafened });
   watchMutedMic();
 }
 
 export function setDeafened(deafened: boolean) {
   const a = activeCall.value;
-  if (!a) return;
-  const muted = deafened ? true : a.muted;
+  if (!a || a.phase === 'ended' || deafened === a.deafened) return;
+  // Only undo the mute introduced by this press. A previous mute or a refused
+  // microphone must survive turning the sound back on.
+  const muted = deafened || !!a.listenOnly || !a.unmuteOnListen;
   transport?.setMuted(muted);
   transport?.setDeafened(deafened);
   sound(deafened ? 'deafen' : 'undeafen');
-  patch({ muted, deafened });
+  patch({ muted, deafened, unmuteOnListen: deafened && !a.muted });
   send({ op: 'mute', muted, deafened });
   watchMutedMic();
 }
@@ -1099,8 +1052,10 @@ export async function sentAudioLevel(pc: RTCPeerConnection, track: MediaStreamTr
   return level;
 }
 
-function end(reason: string) {
-  if (activeCall.value?.phase !== 'ended') console.warn('call ended:', reason);
+function end(reason: string, moved = false) {
+  if (callOver()) return;
+  console.warn('call ended:', reason);
+  if (!moved) sound('disconnect');
   switchDone?.(false);
   const sock = ws;
   ws = null;
@@ -1138,6 +1093,9 @@ function end(reason: string) {
   callPageOpen.value = false;
   if (activeCall.value && activeCall.value.phase !== 'ended') {
     patch({ phase: 'ended', note: reason });
+    // A phone loses its call surface at hang-up. Announce the transition here
+    // once, independent of the bar appearing or disappearing as ownership clears.
+    if (phone.peek() && !moved && reason !== 'You left') toast({ kind: 'info', title: 'Call ended', body: reason === 'Call ended' ? '' : reason });
     const ended = activeCall.value;
     setTimeout(() => {
       if (activeCall.value === ended) activeCall.value = null;

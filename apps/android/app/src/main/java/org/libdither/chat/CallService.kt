@@ -124,7 +124,10 @@ class CallService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            HANGUP -> Push.toPage(JSONObject().put("t", "call.hangup"))
+            HANGUP -> {
+                if (!state.optBoolean("active")) stopSelf()
+                else if (intent.identifier == hangupId()) hangUp()
+            }
             MUTE -> Push.toPage(JSONObject().put("t", "call.mute").put("muted", !state.optBoolean("muted")))
             ROUTE -> {
                 val routes = Audio.routes(this)
@@ -198,8 +201,29 @@ class CallService : Service() {
         Push.toPage(Audio.state(this))
     }
 
+    // The notification can outlive its call. Extras alone would reuse a previous PendingIntent.
+    private fun hangupId() = state.optString("key").ifEmpty { "joining:${state.optLong("since")}" }
+
+    private fun hangUp() {
+        val key = state.optString("key")
+        Push.toPage(JSONObject().put("t", "call.hangup").put("key", key))
+        // A suspended WebView may not process the tap. Race it with the same leave
+        // through the hub, scoped to this owner. Release the service on confirmation
+        // even if the page has yet to wake up and close its media tracks.
+        if (key.isNotEmpty()) Thread {
+            runCatching {
+                val (code, body) = Hub.request(applicationContext, "POST", "/api/calls/leave", JSONObject().put("key", key))
+                if (code in 200..299 && JSONObject(body).optBoolean("left")) mainExecutor.execute {
+                    if (running === this && hangupId() == key) stopSelf()
+                }
+            }.onFailure { Log.w(TAG, "could not reach the hub to hang up", it) }
+        }.start()
+    }
+
     private fun action(name: String, title: String): Notification.Action {
-        val pi = PendingIntent.getService(this, name.hashCode(), Intent(this, CallService::class.java).setAction(name), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val intent = Intent(this, CallService::class.java).setAction(name)
+        if (name == HANGUP) intent.identifier = hangupId()
+        val pi = PendingIntent.getService(this, name.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return Notification.Action.Builder(null, title, pi).build()
     }
 
@@ -224,6 +248,7 @@ class CallService : Service() {
             .setContentTitle(title)
             .setContentText(if (routes.size == 1 && output != null) "$status · $output" else status)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_CALL)
             .setContentIntent(Notifications.open(this, conv?.let { "/inbox/c/$it" }, ID))
             .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)

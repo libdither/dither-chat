@@ -898,9 +898,9 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s timeout, failing open if offline) before making noise. If
   the conversation was already read past `ts`, it suppresses the notification without buzzing. Open pages also skip
   in-app toasts (`showsHere` in `state.ts`) when they already hold the conversation as read past `ev.ts`.
-- **Live incoming-call log lines.** Incoming call-offer log messages (`kind: 'call'`, e.g. *Incoming voice/video call*)
-  triage as `silent` because live calls already trigger a dedicated ring notification (`callstate.ts`); missed calls
-  still triage normally.
+- **Live incoming-call log lines.** Incoming call offers and Discord's *Call going on* entries (`kind: 'call'`)
+  triage as `silent` even when the entry arrives before the dedicated ring notification. Missed calls still
+  triage normally.
 - **Counted before it goes,** so a slow push service cannot let two clears past one cap; one the push service did not
   take is not counted and its notification is still known to show. What an alert shows is noted as each browser's
   push is taken, not once every push server has answered, so a tap or a swipe reported meanwhile is not lost.

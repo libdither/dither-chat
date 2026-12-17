@@ -88,6 +88,11 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
   });
 
   router.get('/api/calls', ({ ctx, ok }) => ok(ctx.calls.stats()));
+  router.post('/api/calls/leave', async ({ ctx, json, ok, bad }) => {
+    const body = await json<{ key?: unknown }>();
+    if (typeof body?.key !== 'string' || !body.key) return bad('Missing call key');
+    return ok({ left: ctx.calls.leaveOwned(body.key) });
+  });
   router.get('/api/voice/dave', ({ ctx }) => ctx.daveCurrent());
   router.get('/api/voice/sounds', ({ ctx }) => ctx.callSounds());
 

@@ -8,10 +8,11 @@ import { Calls, hubStage } from '../src/calls.ts';
 
 type Sent = any[];
 
-function setup(reply: (cmd: any) => unknown = () => ({}), caps: string[] = ['calls'], network = 'discord') {
+function setup(reply: (cmd: any) => unknown = () => ({}), caps: string[] = ['calls'], network = 'discord', shape = 'channel') {
   const commands: any[] = [];
   const store = {
-    account: (id: string) => ({ id, network, capabilities: JSON.stringify(caps) }),
+    account: (id: string) => ({ id, network, capabilities: JSON.stringify(caps), self_identity: hubId('idn', 'discord', 'self') }),
+    one: () => ({ shape, nativeId: direct.channelId }),
     nativeOf: (kind: string, id: string) => ({ network: id.startsWith('idn_signal_') ? 'signal' : 'discord', nativeId: kind === 'identity' ? id.replace(/^idn_[a-z]+_/, '') : '1100000000000000001' }),
     identitiesByIds: () => [],
   } as any;
@@ -99,16 +100,18 @@ describe('calls', () => {
     calls.message(a as any, JSON.stringify({ op: 'mute', muted: true, deafened: true }));
     calls.message(a as any, JSON.stringify({ op: 'video', camera: true, screen: true }));
     const { key } = calls.active()[0];
+    expect(a.sent.find((m) => m.t === 'joined').key).toBe(key);
     const duplicate = socket();
     calls.message(duplicate as any, join('bridge'));
     expect((await waiting(duplicate)('error')).t).toBe('error');
     expect(a.closed).toBe(false);
     const move = JSON.stringify({ ...JSON.parse(join('bridge')), move: key });
     calls.message(b as any, move);
-    expect(await waiting(b)('joined')).toMatchObject({ t: 'joined', call, moved: { muted: true, deafened: true } });
+    expect(await waiting(b)('joined')).toMatchObject({ t: 'joined', call, moved: { muted: true, deafened: true, unmuteOnListen: true } });
     expect(a.sent.find((m) => m.t === 'ended')?.reason).toContain('another device');
     expect(a.closed).toBe(true);
     expect(calls.active()[0].key).not.toBe(key);
+    expect(calls.leaveOwned(key)).toBe(false);
     const stale = socket();
     calls.message(stale as any, move);
     expect((await waiting(stale)('error')).t).toBe('error');
@@ -272,6 +275,62 @@ describe('calls', () => {
     };
   };
 
+  test('the notification and socket can both hang up, but only once and only for that owner', async () => {
+    const { calls, commands, socket } = setup();
+    const ws = socket();
+    calls.message(ws as any, join('bridge'));
+    const { key } = await waiting(ws)('joined');
+    expect(calls.leaveOwned(key)).toBe(true);
+    calls.message(ws as any, JSON.stringify({ op: 'leave' }));
+    calls.close(ws as any);
+    expect(ws.sent.filter((m) => m.t === 'ended')).toEqual([{ t: 'ended', reason: 'You left' }]);
+    const next = socket();
+    calls.message(next as any, join('bridge'));
+    const joined = await waiting(next)('joined');
+    expect(calls.leaveOwned(key)).toBe(false);
+    expect(calls.active().map((c) => c.key)).toEqual([joined.key]);
+    expect(commands.map((c) => c.op)).toEqual(['join', 'leave', 'join']);
+  });
+
+  for (const mode of ['bridge', 'direct'] as const) {
+    test(`Discord DM in ${mode} mode leaves once when the other participant departs`, async () => {
+      const { calls, commands, socket } = setup(() => ({ direct }), ['calls'], 'discord', 'direct');
+      const ws = socket();
+      calls.message(ws as any, join(mode));
+      const { call } = await waiting(ws)('joined');
+      const roster = (...ids: string[]) => calls.onAdapterEvent('acc_a', {
+        t: 'call', call, state: { conversation: 'dm', participants: ids.map((id) => ({ id, speaking: false, muted: false, deafened: false })) },
+      });
+      roster();
+      roster('self');
+      roster('self', 'peer');
+      roster(); // temporarily missing roster
+      roster('peer', 'self');
+      expect(ws.closed).toBe(false);
+      roster('self');
+      roster();
+      calls.onAdapterEvent('acc_a', { t: 'call', call, ended: 'disconnected' });
+      expect(ws.sent.map((m) => m.t)).toEqual(['joined', 'state', 'state', 'state', 'state', 'ended']);
+      expect(ws.closed).toBe(true);
+      expect(calls.active()).toEqual([]);
+      expect(commands.map((c) => c.op)).toEqual(['join', 'leave']);
+    });
+  }
+
+  test('groups, channels and other networks keep their own last-participant policy', async () => {
+    for (const [network, shape] of [['discord', 'group'], ['discord', 'channel'], ['signal', 'direct']]) {
+      const { calls, socket } = setup(undefined, ['calls'], network, shape);
+      const ws = socket();
+      calls.message(ws as any, join('bridge'));
+      const { call } = await waiting(ws)('joined');
+      for (const ids of [['self', 'peer'], ['self']]) {
+        calls.onAdapterEvent('acc_a', { t: 'call', call, state: { conversation: 'room', participants: ids.map((id) => ({ id, speaking: false, muted: false, deafened: false })) } });
+      }
+      expect(calls.active()).toHaveLength(1);
+      expect(ws.closed).toBe(false);
+    }
+  });
+
   test('a switch: the account leaves, and only then joins again the other way under a new id, never ringing; the same socket is told', async () => {
     let leaveDone!: () => void;
     const left = new Promise<void>((r) => (leaveDone = r));
@@ -410,7 +469,7 @@ describe('calls', () => {
     }) as typeof fetch;
     const store = {
       account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
-      nativeOf: (_k: string, id: string) => ({ network: 'signal', nativeId: id }),
+      one: (_sql: string, id: string) => ({ shape: 'direct', nativeId: id }),
       identitiesByIds: () => [],
     } as any;
     const sup = {
@@ -451,7 +510,7 @@ describe('calls', () => {
     const cfFetch = (async () => new Response('upstream error', { status: 502 })) as unknown as typeof fetch;
     const store = {
       account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
-      nativeOf: (_k: string, id: string) => ({ network: 'signal', nativeId: id }),
+      one: (_sql: string, id: string) => ({ shape: 'direct', nativeId: id }),
       identitiesByIds: () => [],
     } as any;
     const sup = { online: () => true, command: async () => ({}) } as any;

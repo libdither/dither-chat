@@ -284,9 +284,15 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       case 'call.answer':
         void import('./call.ts').then((m) => m.answerNotification(d));
         break;
-      case 'call.hangup':
-        if (activeCall.value) void import('./call.ts').then((m) => m.leaveCall());
+      case 'call.hangup': {
+        const call = activeCall.peek();
+        if (!call || call.phase === 'ended' || (d.key && d.key !== call.key)) break;
+        void import('./call.ts').then((m) => {
+          const current = activeCall.peek();
+          if (current && (call.key ? current.key === call.key : current.since === call.since)) m.leaveCall();
+        });
         break;
+      }
       case 'call.mute':
         if (activeCall.value) void import('./call.ts').then((m) => m.setMuted(!!d.muted));
         break;
@@ -428,7 +434,7 @@ export function startAndroid() {
     const msg = live
       ? {
           t: 'call', active: true, conversationId: c.conversationId, title: db.conversations.get(c.conversationId)?.name ?? 'Call',
-          phase: c.phase, muted: c.muted, camera: c.camera, since: c.since,
+          phase: c.phase, muted: c.muted, camera: c.camera, since: c.since, key: c.key,
           canMute: !c.listenOnly && (!c.stage || callRole(c) === 'speaker'),
         }
       : { t: 'call', active: false };

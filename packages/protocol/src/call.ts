@@ -263,7 +263,7 @@ export type CallServerMessage =
    * Also sent again after a `switch`, with the call's new id and mode: the device drops its old media and starts anew.
    * `note`: why the call is not in the mode asked for (a direct join that failed and went through the account instead).
    */
-  | { t: 'joined'; call: string; mode: CallMode; iceServers: IceServer[]; moved?: { since: number; muted: boolean; deafened: boolean }; direct?: { session: DirectVoiceSession; socket: string; relayOnly: boolean }; note?: string }
+  | { t: 'joined'; call: string; key?: string; mode: CallMode; iceServers: IceServer[]; moved?: { since: number; muted: boolean; deafened: boolean; unmuteOnListen?: boolean }; direct?: { session: DirectVoiceSession; socket: string; relayOnly: boolean }; note?: string }
   | { t: 'state'; state: CallState<HubId> }
   | { t: 'signal'; data: unknown }
   /** Someone played a sound or sent an emoji in the call (`who` a hub identity id). */

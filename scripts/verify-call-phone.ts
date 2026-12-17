@@ -134,7 +134,8 @@ try {
   })()`);
 
   // 1. Full-screen incoming ring on phone.
-  await fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: dm.nativeId, caller: peer.nativeId } }) });
+  const ring = () => fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: dm.nativeId, caller: peer.nativeId } }) });
+  await ring();
   check(await wait(q, `!!document.querySelector('.ring-card.ring-full [data-track="answer call"]')`, 10_000), 'incoming ring opens full screen on phone with Answer');
   const ringRect = await rectOf(q, '.ring-card.ring-full');
   const ansRect = await rectOf(q, '.ring-card.ring-full [data-track="answer call"]');
@@ -163,6 +164,15 @@ try {
   );
   check(JSON.stringify(await rectOf(q, endSel)) === JSON.stringify(startEnd), 'End call stays in place when the call connects');
   await shoot(q, '02-phone-dm-callpage-audio');
+  for (const off of [true, false]) {
+    const button = (await rectOf(q, '.call-page .call-btn.deafen'))!;
+    await q.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: button.x + button.w / 2, y: button.y + button.h / 2 }] });
+    await q.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    check(
+      await wait(q, `window.__activeCall.value?.self?.deafened === ${off} && window.__activeCall.value.self.muted === ${off}`),
+      off ? 'Deafen turns off the microphone and sound' : 'Listen restores sound and the previously open microphone',
+    );
+  }
 
   // 3. Camera turns on inside Main Call Page's full-stage slot, with camera flip & page full-screen fallback.
   await q.eval(`document.querySelector('.call-page [data-track="call page: camera"]').click()`);
@@ -279,6 +289,22 @@ try {
   check(await wait(q, `!!document.querySelector('${endSel}')`, 5000), 'tapping bar from chat returns to Main Call Page');
   await q.eval(`document.querySelector('${endSel}').click()`);
   check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-videos,.call-bar,.call-dock')`, 5000), 'bottom End call ends the call and clears all call surfaces');
+
+  // This time the caller leaves. Keep the demo voice connection up until the hub tells it to leave.
+  await room.page.until('window.__room.calls.size === 0');
+  await ring();
+  await q.until(`!!document.querySelector('.ring-card [data-track="answer call"]')`);
+  await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
+  await q.until(`window.__activeCall.value?.phase === 'live' && window.__activeCall.value.participants.length === 2`);
+  await room.page.eval(`(() => {
+    const [c] = window.__room.calls.values();
+    const state = stateOf(c);
+    state.participants = state.participants.filter(p => p.id === c.self);
+    sendEvent(c.id, { state });
+  })()`);
+  await q.until(`window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-bar')`);
+  await room.page.until('window.__room.calls.size === 0');
+  check(await q.eval(`[...document.querySelectorAll('.toast-text b')].filter(b => b.textContent === 'Call ended').length === 1`), 'the last peer leaving a Discord DM ends both sides with one notice');
 
   // 7. Discord server voice channel lobby preview -> Join voice -> Voice Main Call Page.
   await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${voice.id}`)}`);

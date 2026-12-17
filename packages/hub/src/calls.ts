@@ -68,8 +68,11 @@ interface Live {
   key?: string;
   muted: boolean;
   deafened: boolean;
+  unmuteOnListen?: boolean;
   video?: boolean;
   state?: P.CallState;
+  /** Discord DMs end with the peer. Other rooms can stay open with one person. */
+  dm?: { self: string; together: boolean; invitation?: string };
   moved?: boolean;
   direct?: P.DirectVoiceSession;
   voice: Set<ServerWebSocket<VoiceSocketData>>;
@@ -114,6 +117,18 @@ export class Calls {
   /** A complete snapshot, including on reconnect. Never broadcast the media connection details. */
   active(): P.DeviceCall[] {
     return [...this.live.values()].flatMap((c) => c.key ? [{ key: c.key, accountId: c.accountId, conversationId: c.conversation, mode: c.mode }] : []);
+  }
+
+  /** Android can hang up while its WebView is suspended. A move rotates the key
+   * even in bridge mode where the adapter's call id stays the same. */
+  leaveOwned(key: string): boolean {
+    for (const call of this.live.values()) {
+      if (key && call.key === key) {
+        this.end(call, 'You left', true);
+        return true;
+      }
+    }
+    return false;
   }
 
   stats(): CallStats[] {
@@ -193,6 +208,8 @@ export class Calls {
     };
     switch (msg.op) {
       case 'mute':
+        if (!call.deafened) call.unmuteOnListen = !!msg.deafened && !call.muted;
+        if (!msg.deafened) call.unmuteOnListen = false;
         call.muted = !!msg.muted;
         call.deafened = !!msg.deafened;
         return { ...base, op: 'mute', muted: !!msg.muted, deafened: !!msg.deafened };
@@ -251,7 +268,7 @@ export class Calls {
     const acc = this.store.account(accountId);
     if (!acc || !this.sup.online(accountId)) throw new Error('That account is not connected.');
     if (!JSON.parse(acc.capabilities || '[]').includes('calls')) throw new Error('This account cannot join calls.');
-    const native = this.store.nativeOf('conversation', msg.conversation);
+    const native = this.store.one<{ nativeId: string; shape: string }>('SELECT native_id AS nativeId, shape FROM conversation WHERE id = ?', msg.conversation);
     if (!native) throw new Error('No such conversation.');
     // Direct mode is the device speaking the network's own voice protocol: only Discord's is built. Elsewhere the call
     // goes through the account's own client (bridge mode), and `joined` tells the device which mode it got.
@@ -275,11 +292,14 @@ export class Calls {
 
     const id = crypto.randomUUID();
     const call: Live = { id, ws, accountId, network: acc.network as P.Network, conversation: msg.conversation, nativeConversation: native.nativeId, mode, muted: !!msg.muted, deafened: !!msg.deafened, voice: new Set(), started: Date.now(), bytes: { up: 0, down: 0 } };
+    if (acc.network === 'discord' && acc.self_identity && native.shape === 'direct') {
+      call.dm = { self: acc.self_identity, together: false, invitation: msg.answer };
+    }
     this.live.set(id, call);
     this.byAccount.set(accountId, id);
     ws.data.call = id;
     // Ringing the others only where the adapter can, and only in a direct or group conversation.
-    const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && !!this.store.db.query(`SELECT 1 FROM conversation WHERE id = ? AND shape IN ('direct', 'group')`).get(msg.conversation);
+    const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && (native.shape === 'direct' || native.shape === 'group');
     try {
       await this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
     } catch (error) {
@@ -329,8 +349,9 @@ export class Calls {
     send(call.ws, {
       t: 'joined',
       call: id,
+      key: call.key,
       mode,
-      ...(call.moved ? { moved: { since: call.started, muted: call.muted, deafened: call.deafened } } : {}),
+      ...(call.moved ? { moved: { since: call.started, muted: call.muted, deafened: call.deafened, unmuteOnListen: call.unmuteOnListen } } : {}),
       iceServers,
       ...(call.direct ? { direct: { session: call.direct, socket: `/api/call/${id}/voice`, relayOnly: iceServers.length > 0 } } : {}),
       ...(note ? { note } : {}),
@@ -388,6 +409,11 @@ export class Calls {
     call.voice.clear();
     call.switching = true;
     call.state = undefined;
+    if (call.dm) {
+      // An explicit move or mode change leaves the original invitation behind.
+      if (call.key) call.dm.invitation = undefined;
+      call.dm.together = false;
+    }
     call.muted = !!o.muted;
     call.deafened = !!o.deafened;
     call.key = undefined;
@@ -464,9 +490,17 @@ export class Calls {
 
   // ------------------------------------------------------------ adapter side
 
+  /** A caller may hang up before the first complete roster, or Discord may end the
+   * invitation without a last voice update. Only honor the invitation we answered. */
+  onInvitationEnded(accountId: string, id: string) {
+    const call = this.live.get(this.byAccount.get(accountId) ?? '');
+    if (call?.dm?.invitation === id) this.end(call, 'Call ended', true);
+  }
+
   onAdapterEvent(accountId: string, ev: Extract<P.AdapterEvent, { t: 'call' }>) {
     const call = this.live.get(ev.call);
     if (!call || call.accountId !== accountId) return;
+    if (ev.ended) return this.end(call, ev.ended, false);
     // The voice server moved: the device may now open its socket to the new endpoint.
     const moved = ev.signal as { kind?: string; endpoint?: string; token?: string } | undefined;
     if (moved?.kind === 'voice-server' && call.direct) {
@@ -475,14 +509,26 @@ export class Calls {
     }
     if (ev.signal !== undefined) send(call.ws, { t: 'signal', data: ev.signal });
     if (ev.state) {
+      const state = this.hubState(call, ev.state);
+      if (call.dm && !state.stage) {
+        // Never hang up on an initial self-only snapshot while the other end rings.
+        // End in place of forwarding the final departure (one sound and one end).
+        const { self, together } = call.dm;
+        // A missing voice roster can look empty during a reconnect. Only a
+        // roster that still includes us can confirm we are alone.
+        if (together && !state.participants.length) return;
+        if (state.participants.some((p) => p.id === self)) {
+          if (state.participants.some((p) => p.id !== self)) call.dm.together = true;
+          else if (together) return this.end(call, 'Call ended', true);
+        }
+      }
       call.state = ev.state;
-      send(call.ws, { t: 'state', state: this.hubState(call, ev.state) });
+      send(call.ws, { t: 'state', state });
     }
     if (ev.effect && typeof ev.effect.who === 'string') {
       const who = hubId('idn', call.network, ev.effect.who);
       send(call.ws, { t: 'effect', effect: { ...ev.effect, who } });
     }
-    if (ev.ended) this.end(call, ev.ended, false);
   }
 
   /** The adapter disconnected: its calls are gone. */

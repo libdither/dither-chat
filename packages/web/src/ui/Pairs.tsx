@@ -243,7 +243,7 @@ function Token({ label, options, onPick, picture }: { label: string; options: { 
     );
   if (options.length === 2)
     return (
-      <button class="pair-token" data-track="send through" title={`Switch to ${options[(cur + 1) % 2].label}`} onClick={() => onPick(options[(cur + 1) % 2].id)}>
+      <button class="pair-token" data-track="send through" title={`Switch to ${options[(cur + 1) % 2].label}`} onPointerDown={keepComposer} onClick={() => onPick(options[(cur + 1) % 2].id)}>
         {picture}
         {label}
         <Icon name="repeat" size={10} class="pair-token-hint" />
@@ -256,6 +256,7 @@ function Token({ label, options, onPick, picture }: { label: string; options: { 
       options={options.map((o) => ({ value: o.id, label: o.label, leading: o.picture }))}
       onChange={onPick}
       variant="ghost"
+      keepInputFocus={phone.value}
       scrubAxis="vertical"
       indicator="caret"
       class="pair-token"
@@ -352,7 +353,7 @@ function LastRoute({ directs, focus, onFocus }: { directs: P.ConversationView[];
     </>
   );
   return (
-    <button class="pair-last" data-track="last route" title={`${title}. Click to send there.`} onClick={() => onFocus(last.id)}>
+    <button class="pair-last" data-track="last route" title={`${title}. Click to send there.`} onPointerDown={keepComposer} onClick={() => onFocus(last.id)}>
       {body}
     </button>
   );
@@ -394,6 +395,9 @@ const routeAccounts = (c: P.ConversationView): P.AccountView[] => {
 };
 
 const sameText = (s: string) => s.trim().toLowerCase();
+function keepComposer(e: PointerEvent) {
+  if (phone.value && document.activeElement?.matches('.composer textarea')) e.preventDefault();
+}
 const counted = (n: number, what: string) => (n > 1 ? `${n} ${what}s` : null);
 
 interface ListRow {
@@ -418,7 +422,7 @@ export function PairDropdown({ person, directs, focus, view: v, onPick }: { pers
   const [open, setOpen] = useState(false);
   const [hover, setHover] = useState<string | null>(null);
   // The header clips what overflows it, so the card is placed on the page, under the line.
-  const [at, setAt] = useState<{ left: number; top: number; maxHeight: number } | null>(null);
+  const [at, setAt] = useState<{ left: number; top: number } | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const card = useRef<HTMLDivElement>(null);
@@ -428,7 +432,7 @@ export function PairDropdown({ person, directs, focus, view: v, onPick }: { pers
     const r = btn.current?.getBoundingClientRect();
     if (r) {
       const w = Math.min(360, innerWidth - 16);
-      setAt({ left: Math.max(8, Math.min(r.left, innerWidth - w - 8)), top: r.bottom + 4, maxHeight: Math.max(200, innerHeight - r.bottom - 16) });
+      setAt({ left: Math.max(8, Math.min(r.left, innerWidth - w - 8)), top: r.bottom + 4 });
     }
     keyTo.current = fromKeys ? v : null;
     setOpen(true);
@@ -546,7 +550,7 @@ export function PairDropdown({ person, directs, focus, view: v, onPick }: { pers
   };
 
   return (
-    <div class="pair-dd" ref={root}>
+    <div class="pair-dd" ref={root} onPointerDown={keepComposer}>
       <button
         ref={btn}
         class={`pair-dd-btn ${open ? 'open' : ''}`}
@@ -616,7 +620,7 @@ export function PairDropdown({ person, directs, focus, view: v, onPick }: { pers
         </button>
       )}
       {open && (
-        <div class="pair-card" ref={card} role="dialog" aria-label={`Chats with ${person.name}`} style={at ? { left: `${at.left}px`, top: `${at.top}px`, maxHeight: `${at.maxHeight}px` } : undefined} onKeyDown={onCardKey}>
+        <div class="pair-card" ref={card} role="dialog" aria-label={`Chats with ${person.name}`} style={at ? { left: `${at.left}px`, top: `${at.top}px`, maxHeight: `calc(var(--app-h, 100dvh) - ${at.top + 12}px)` } : undefined} onKeyDown={onCardKey}>
           <div class="pair-card-top">
             <Avatar id={person.id} name={person.name} url={person.avatar} size={36} />
             <span class="pair-card-who">

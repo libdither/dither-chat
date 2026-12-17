@@ -25,7 +25,7 @@ import { requestHeld } from './add.ts';
 
 type Row = Record<string, any>;
 
-const callId = (accountId: string, nativeId: string) =>
+export const callId = (accountId: string, nativeId: string) =>
   `cll_${Buffer.from(new Bun.CryptoHasher('sha256').update(`${accountId}\0${nativeId}`).digest().subarray(0, 12)).toString('base64url')}`;
 
 const STATES = new Set(['ringing', 'ongoing', 'ended']);
