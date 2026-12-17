@@ -14,10 +14,10 @@
  * - watching the bot's Go Live;
  * - the second device leaving plays the leave sound on the first; leaving ends the call everywhere;
  * - a device with no microphone still joins, listening only;
- * - the call bar on a phone stays above the list, the call's own chat and other chats, with End on the right,
- *   44 px buttons and a working mute button. The row's mark is bars. A tap opens a sheet in place, back
- *   folds it, Go to chat opens the call's chat; a computer's hidden list: the bar under the page, the dock over it on a
- *   tap, Escape folds it, Leave from there;
+ * - the Main Call Page opens on join with big bottom controls and Leave; Back minimizes to the desktop dock or phone
+ *   slim call bar (no Leave on the slim bar, 44 px buttons, working mute); tapping the phone bar reopens the Main Call
+ *   Page (with People drawer and Chat button); a computer's hidden list keeps the bar under the page and expands the
+ *   dock over it on a tap, Escape folds it, Leave from there;
  * - a ring on the page in front rings aloud, and stops when the caller gives up; a muted chat's ring shows quietly;
  * - no page errors.
  *
@@ -118,27 +118,34 @@ try {
   const live = await wait(a.page, `document.querySelector('[data-call-phase]')?.dataset.callPhase === 'live' && !!document.querySelector('[data-call-connected]')`, 20_000);
   const timing = await call(a.page, 'c && c.timing');
   check(live, 'the call goes live and connects', { ms: Date.now() - t0, timing });
+  check(await wait(a.page, `!!document.querySelector('.call-page[data-call-kind="voice"]')`, 5000), 'joining opens the Main Call Page');
   check(live && timing.connected < 5000, 'connected within 5 s of the click', timing);
   check(await wait(a.page, `window.__callSounds.some((s) => s.name === 'user_join')`, 5000), 'the join sound plays', await sounds(a.page));
   check(await wait(a.page, `(JSON.parse(document.querySelector('[data-call-stats]')?.dataset.callStats || '{}').inLevel ?? 0) > 0.01`, 15_000), 'the device hears the call (the bot talking)', await call(a.page, 'c && c.stats'));
   const heard = await wait(room.page, `window.__room.summary().some((x) => x.micLevel > 0.005)`, 15_000);
   check(heard, 'the far end hears the device\'s microphone', await roomCalls());
   check(await wait(a.page, `[...document.querySelectorAll('.call-video[data-video-slot] video')].some((v) => v.videoWidth > 0)`, 20_000), 'the bot\'s camera shows on a video slot', await call(a.page, 'c && c.video'));
+  // Minimize Main Call Page into the sidebar dock for the dock checks.
+  await a.page.eval(`document.querySelector('[data-track="call page: back"]').click()`);
+  check(await wait(a.page, `!document.querySelector('.call-page') && !!document.querySelector('.call-dock-buttons')`, 3000), 'Back minimizes Main Call Page to the desktop dock');
   check(await wait(a.page, `parseFloat(getComputedStyle(document.querySelector('.call-btn.mic')).getPropertyValue('--mic-level')) > 0`, 8000), 'the microphone meter moves');
 
   // ------------------------------------------------------------ who is speaking
-  await a.page.eval(`document.querySelector('.call-dock-title').click()`);
+  await a.page.eval(`document.querySelector('.call-dock-people').click()`);
   const levAv = `[...document.querySelectorAll('.call-people li')].find((li) => /Lev/.test(li.textContent))?.querySelector('.call-av')`;
   // In one look: the ring and its words come from the same render.
   check(await wait(a.page, `!!${levAv}?.dataset.speaking && /speaking/.test(${levAv}.getAttribute('aria-label'))`, 15_000), 'the bot gets the speaking ring while it talks, with words a screen reader hears');
   const box = await a.page.eval<number[]>(`(() => { const r = ${levAv}.getBoundingClientRect(); return [r.width, r.height]; })()`);
   check(box[0] === box[1] && box[0] > 0, 'the ring goes round a square box (round, not oval)', box);
-  await a.page.eval(`document.querySelector('.call-dock-title').click()`);
+  await a.page.eval(`document.querySelector('.call-dock-people').click()`);
 
   // ------------------------------------------------------------ the second device joins
   await device(b.page, ALT);
   await b.page.eval(`document.querySelector('.call-join').click()`);
   check(await wait(b.page, `!!document.querySelector('[data-call-connected]')`, 20_000), 'the second device joins');
+  await wait(b.page, `!!document.querySelector('[data-track="call page: back"]')`, 5000);
+  await b.page.eval(`document.querySelector('[data-track="call page: back"]')?.click()`);
+  await wait(b.page, `!document.querySelector('.call-page') && !!document.querySelector('.call-dock-buttons')`, 3000);
   check(await wait(a.page, `window.__activeCall.value.participants.length >= 3`, 10_000), 'the first device sees the second', await call(a.page, 'c.participants.map((p) => p.id)'));
   check(await wait(a.page, `window.__callSounds.filter((s) => s.name === 'user_join').length >= 2`, 5000), 'someone joining plays the join sound', await sounds(a.page));
 
@@ -169,7 +176,7 @@ try {
   const shared = await wait(room.page, `window.__room.summary().some((x) => x.screen && x.screen.n > 30)`, 15_000);
   check(shared, 'the device\'s screen reaches the far end', await roomCalls());
   if (shared) {
-    await b.page.eval(`document.querySelector('.call-dock-title').click()`);
+    await b.page.eval(`document.querySelector('.call-dock-people').click()`);
     const watchable = await wait(b.page, `!!document.querySelector('[data-track="watch stream"]')`, 10_000);
     check(watchable, 'the second device is offered Watch on the first\'s stream');
     if (watchable) {
@@ -181,7 +188,7 @@ try {
   check(await wait(a.page, `!window.__activeCall.value.screen`, 3000), 'stopping the share');
 
   // ------------------------------------------------------------ the bot's Go Live
-  await a.page.eval(`document.querySelector('.call-dock-title').click()`);
+  await a.page.eval(`document.querySelector('.call-dock-people').click()`);
   await wait(a.page, `!!document.querySelector('[data-track="watch stream"]')`, 10_000);
   await a.page.eval(`[...document.querySelectorAll('.call-people li')].find((li) => /Lev/.test(li.textContent))?.querySelector('[data-track="watch stream"]')?.click()`);
   check(await wait(a.page, `[...document.querySelectorAll('.call-video[data-video-slot]')].some((f) => /Lev · screen/.test(f.textContent) && f.querySelector('video').videoWidth > 0)`, 15_000), 'watching the bot\'s Go Live', await a.page.eval(`[...document.querySelectorAll('.call-video')].map((f) => f.textContent)`));
@@ -203,22 +210,24 @@ try {
   check(await call(c.page, 'c && c.listenOnly && c.muted'), 'listening only, muted', await call(c.page, 'c && { listenOnly: c.listenOnly, muted: c.muted, note: c.note }'));
   await c.page.eval(`document.querySelector('.call-btn.leave').click()`);
 
-  // ------------------------------------------------------------ the call bar, on a phone
+  // ------------------------------------------------------------ Main Call Page and slim call bar, on a phone
   const other = boot.conversations.find((x: any) => x.shape === 'direct' && x.vantages.some((v: any) => v.accountId === MAIN));
   const space = voice.spaceIds?.[0] as string | undefined;
   await d.page.size(390, 844, true);
   await device(d.page, MAIN);
   await d.page.eval(`document.querySelector('.call-join').click()`);
-  check(await wait(d.page, `!!document.querySelector('[data-call-connected]')`, 20_000), 'the phone joins');
-  const ui = () => d.page.eval<{ bar: boolean; dock: boolean; sheet: boolean; hash: string }>(`({ bar: !!document.querySelector('.call-bar'), dock: !!document.querySelector('.call-dock'), sheet: !!document.querySelector('.call-sheet'), hash: location.hash })`);
-  check(await wait(d.page, `!!document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 3000), "the call bar on the call's own chat", await ui());
+  check(await wait(d.page, `!!document.querySelector('[data-call-connected]') && !!document.querySelector('.call-page')`, 20_000), 'the phone joins onto the Main Call Page');
+  const ui = () => d.page.eval<{ bar: boolean; dock: boolean; page: boolean; hash: string }>(`({ bar: !!document.querySelector('.call-bar'), dock: !!document.querySelector('.call-dock'), page: !!document.querySelector('.call-page'), hash: location.hash })`);
+  check(await wait(d.page, `!!document.querySelector('.call-page') && !document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 3000), 'Main Call Page hides the slim bar while open', await ui());
+  await d.page.eval(`document.querySelector('[data-track="call page: back"]').click()`);
+  check(await wait(d.page, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && !document.querySelector('.call-dock')`, 3000), "Back minimizes to the slim call bar on the call's chat", await ui());
   await d.page.eval(`location.hash = ${JSON.stringify(space ? `#/s/${space}` : '#/inbox')}`);
-  check(await wait(d.page, `!!document.querySelector('.app.phone.tabs .call-bar') && !document.querySelector('.call-dock')`, 5000), 'in the list: the bar, no dock', await ui());
+  check(await wait(d.page, `!!document.querySelector('.app.phone.tabs .call-bar') && !document.querySelector('.call-dock')`, 5000), 'in the list: the slim bar, no dock', await ui());
   /** Where the bar is, and whether the list starts below it (a row of the layout: nothing under it). */
   const place = () => d.page.eval<{ top: number; bottom: number; under: number }>(`(() => { const b = document.querySelector('.call-bar').getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), under: Math.round(document.querySelector('.app > .sidebar').getBoundingClientRect().top) }; })()`);
   const inList = await place();
   check(inList.top === 0 && inList.under >= inList.bottom, 'the bar is the top of the screen, the list starting below it', inList);
-  check(await d.page.eval(`!!document.querySelector('.call-bar .call-btn.leave')`), 'End is on the bar');
+  check(await d.page.eval(`!document.querySelector('.call-bar .call-btn.leave')`), 'Leave stays off the slim bar');
   check(await d.page.eval(`[...document.querySelectorAll('.call-bar button')].every((x) => { const r = x.getBoundingClientRect(); return r.width >= 44 && r.height >= 44; })`), 'every button on the bar is 44 px or more');
   if (space) {
     check(await wait(d.page, `!!document.querySelector('[data-call-mark="mine"]')`, 5000), "the call's row has its mark");
@@ -238,17 +247,20 @@ try {
   }
   const pageWas = await d.page.eval<string>(`location.hash`);
   await d.page.eval(`document.querySelector('[data-track="call bar: open"]').click()`);
-  check(await wait(d.page, `!!document.querySelector('.call-sheet') && document.querySelector('[data-track="call bar: open"]').getAttribute('aria-expanded') === 'true'`, 3000), 'a tap on the bar opens the sheet in place', await ui());
+  check(await wait(d.page, `!!document.querySelector('.call-page')`, 3000), 'a tap on the bar reopens the Main Call Page', await ui());
   check((await d.page.eval<string>(`location.hash`)) === pageWas, 'without going anywhere');
-  check(await wait(d.page, `!!document.querySelector('.call-sheet [data-track="call sheet: deafen"]')`, 3000), 'the sheet has the other buttons');
-  check(await wait(d.page, `!!document.querySelector('.call-sheet .call-people')`, 5000), 'and the people in the call');
+  check(await wait(d.page, `!!document.querySelector('.call-page [data-track="call page: deafen"]') && !!document.querySelector('.call-page .call-page-end')`, 3000), 'Main Call Page has the big controls and bottom Leave');
+  await d.page.eval(`document.querySelector('[data-track="call page: people"]').click()`);
+  check(await wait(d.page, `!!document.querySelector('.call-page-drawer .call-people')`, 5000), 'and the People drawer lists everyone in the call');
   await d.page.eval(`history.back()`);
-  check(await wait(d.page, `!document.querySelector('.call-sheet') && !!document.querySelector('.call-bar')`, 3000), 'back folds the sheet', await ui());
+  check(await wait(d.page, `!document.querySelector('.call-page-drawer') && !!document.querySelector('.call-page')`, 3000), 'first back closes the People drawer');
+  await d.page.eval(`history.back()`);
+  check(await wait(d.page, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar')`, 3000), 'second back minimizes the Main Call Page back to the bar', await ui());
   check(await wait(d.page, `location.hash === ${JSON.stringify(pageWas)}`, 3000), 'and stays on the page');
   await d.page.eval(`document.querySelector('[data-track="call bar: open"]').click()`);
-  await wait(d.page, `!!document.querySelector('.call-sheet-go')`, 3000);
-  await d.page.eval(`document.querySelector('.call-sheet-go').click()`);
-  check(await wait(d.page, `location.hash.includes(${JSON.stringify(voice.id)}) && !!document.querySelector('.call-bar') && !document.querySelector('.call-dock') && !document.querySelector('.call-sheet')`, 5000), "Go to chat opens the call's chat, with the bar", await ui());
+  await wait(d.page, `!!document.querySelector('[data-track="call page: chat"]')`, 3000);
+  await d.page.eval(`document.querySelector('[data-track="call page: chat"]').click()`);
+  check(await wait(d.page, `location.hash.includes(${JSON.stringify(voice.id)}) && !!document.querySelector('.call-bar') && !document.querySelector('.call-dock') && !document.querySelector('.call-page')`, 5000), "Chat opens the call's chat, with the bar", await ui());
   // A computer with the list hidden (all communities): the bar in a row under the page; a tap shows the dock over it.
   await d.page.size(1280, 800, false);
   await d.page.eval(`location.hash = '#/directory'`);

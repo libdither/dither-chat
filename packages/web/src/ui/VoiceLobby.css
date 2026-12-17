@@ -1,0 +1,118 @@
+/* Voice & stage channel lobby preview (ui/VoiceLobby.tsx). */
+
+@layer components {
+  .voice-lobby {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px 16px;
+    background: var(--bg-raised);
+    border-bottom: 1px solid var(--border-soft);
+    color: var(--text);
+  }
+  .voice-lobby-live {
+    padding: 8px 16px;
+    background: color-mix(in oklab, var(--good) 10%, var(--bg-raised));
+  }
+  .voice-lobby-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+  }
+  .voice-lobby-info {
+    flex: 1 1 180px;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .voice-lobby-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 13.5px;
+    font-weight: 600;
+  }
+  .voice-lobby-status {
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .voice-lobby-note {
+    font-size: 12px;
+    color: var(--text-dim);
+  }
+  .voice-lobby-btn {
+    flex: none;
+    min-height: 40px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: var(--bg-active);
+    color: var(--text);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font: inherit;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background 0.12s, transform 0.1s;
+  }
+  .voice-lobby-btn:hover {
+    background: var(--bg-hover);
+  }
+  .voice-lobby-btn:active {
+    transform: scale(0.97);
+  }
+  .voice-lobby-btn.join {
+    background: var(--ring-answer);
+    color: #fff;
+  }
+  .voice-lobby-btn.join:hover {
+    background: color-mix(in oklab, var(--ring-answer) 85%, white);
+  }
+  .voice-lobby-btn.unable {
+    opacity: 0.5;
+    cursor: help;
+  }
+  .voice-lobby-members {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 14px;
+  }
+  .voice-lobby-member {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 10px 4px 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-center);
+    border: 1px solid var(--border-soft);
+  }
+  .voice-lobby-name {
+    font-size: 13px;
+    font-weight: 500;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 820px) {
+    .voice-lobby {
+      padding: 12px 14px;
+    }
+    .voice-lobby-btn {
+      min-height: 44px;
+      padding: 0 18px;
+    }
+  }
+}

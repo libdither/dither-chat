@@ -8,6 +8,7 @@ import './ChatTimeline.css';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { activeCall, type ActiveCall } from '../callState.ts';
+import { phone } from '../phone.ts';
 import { metaRev } from '../state.ts';
 import { lazyChunk } from './lazy.ts';
 
@@ -29,8 +30,9 @@ function setRoomShown(conversationId: string, room: boolean) {
   toChat.value = next;
 }
 
-/** The call in this conversation when it is a room you are in: a stage, joined and not over. */
+/** The call in this conversation when it is a room on this page: a stage on desktop, joined and not over (phones use CallPage). */
 export function roomCall(c: P.ConversationView): ActiveCall | null {
+  if (phone.value) return null;
   const call = activeCall.value;
   return call && call.conversationId === c.id && call.phase !== 'ended' && (c.variant === 'stage' || !!call.stage) ? call : null;
 }

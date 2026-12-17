@@ -127,11 +127,11 @@
       padding: env(safe-area-inset-top) 8px 0 4px;
       border-top: 0;
       border-bottom: 1px solid var(--bg-active);
+      background: color-mix(in oklab, var(--good) 12%, var(--bg-raised));
     }
     .call-bar-open {
-      container: call-title / inline-size;
-      gap: 5px;
-      padding: 0 2px;
+      gap: 8px;
+      padding: 0 4px;
     }
     .call-bar-text {
       flex: 1;
@@ -141,23 +141,7 @@
       color: var(--text-dim);
     }
     .call-bar-buttons {
-      gap: 5px;
-    }
-    .call-bar-buttons .call-btn,
-    .call-sheet-buttons .call-btn {
-      grid-template-columns: minmax(0, 1fr);
-      align-content: center;
-      gap: 3px;
-      padding: 0 2px;
-      border-radius: var(--radius-sm);
-      width: clamp(50px, 13vw, 60px);
-      height: 46px;
-    }
-    .call-bar-buttons .call-btn.leave {
-      margin-left: 4px;
-    }
-    .call-bar-buttons .speaker {
-      min-width: 53px;
+      gap: 6px;
     }
     /* The bar is at the top of a phone: the muted-and-talking note hangs below its microphone. */
     .call-bar .call-mic-note {
@@ -171,75 +155,4 @@
       border-bottom-color: var(--warn);
     }
   }
-
-  /* ---------------------------------------------------------------- the bar expanded on a phone: a sheet under it */
-
-  /* Over the call's video (var(--z-overlay) + 1), which floats at a phone's top. */
-  .call-sheet-back {
-    position: absolute;
-    z-index: calc(var(--z-overlay) + 2);
-    inset: var(--call-bar-top) 0 0 0;
-    background: rgb(0 0 0 / 0.4);
-  }
-  .call-sheet {
-    position: absolute;
-    z-index: calc(var(--z-overlay) + 3);
-    top: var(--call-bar-top);
-    left: 0;
-    right: 0;
-    max-height: calc(100% - var(--call-bar-top) - 48px);
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    box-sizing: border-box;
-    padding: 10px 12px 14px;
-    background: var(--bg-raised);
-    border-radius: 0 0 18px 18px;
-    box-shadow: 0 12px 28px rgb(0 0 0 / 0.4);
-    color: var(--text);
-  }
-  .call-sheet-buttons {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding-bottom: 12px;
-  }
-  .call-sheet-buttons:empty {
-    display: none;
-  }
-  .call-sheet-buttons .call-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 0 96px;
-    gap: 6px;
-    height: 44px;
-  }
-  .call-sheet-buttons .call-word-under {
-    font-size: 13px;
-  }
-  @container call-title (max-width: 130px) {
-    .call-bar-face {
-      display: none;
-    }
-  }
-
-  .call-sheet-go {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    flex: 1 0 100px;
-    min-height: 44px;
-  }
-  /* css-scope: the dock's open body (CallPanel.tsx) inside the sheet: no box of its own, and Go to chat is above. */
-  .call-sheet .call-dock-body {
-    padding: 0;
-    max-height: none;
-    overflow: visible;
-  }
-  /* css-scope: as above. */
-  .call-sheet .call-goto {
-    display: none;
-  }
-
 }

@@ -8,7 +8,7 @@
  */
 
 import { api } from './api.ts';
-import { activeCall } from './callState.ts';
+import { activeCall, callPageOpen, openCallPageFor } from './callState.ts';
 import { answerable } from './ringing.ts';
 import { onceListed } from './versions.ts';
 import { pauseNowPlaying } from './nowplaying.ts';
@@ -303,6 +303,7 @@ export async function startCall(conversationId: string, accountId: string, mode:
     ctx = null;
   }
   activeCall.value = { conversationId, accountId, mode, phase: 'connecting', muted: false, deafened: false, participants: [], since: Date.now(), effects: [], video: [], camera: false, screen: false, timing: {} };
+  openCallPageFor(conversationId);
   callMedia.value = { camera: null, screen: null, slots: new Map() };
   stageWas = null;
   speakAsked = false;
@@ -1134,6 +1135,7 @@ function end(reason: string) {
   setTimeout(() => void closing?.close().catch(() => {}), 1500);
   ctx = null;
   speakingLocal.clear();
+  callPageOpen.value = false;
   if (activeCall.value && activeCall.value.phase !== 'ended') {
     patch({ phase: 'ended', note: reason });
     const ended = activeCall.value;

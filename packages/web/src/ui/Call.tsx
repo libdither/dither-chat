@@ -2,14 +2,14 @@ import './Call.css';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { type ActiveCall, activeCall, callOffline, callStatus, canCall, canRing, leaveCall, roomOnPage, startCall } from '../call.ts';
-import { callDockState, callOpen, isCallChat, remoteCall } from '../callState.ts';
+import { callDockState, callOpen, callPageOpen, isCallChat, remoteCall } from '../callState.ts';
 import { roomCall } from './CallRoomLazy.tsx';
 import { callIn, deviceCalls } from '../ringing.ts';
 import { db, metaRev, pref, rev, toast } from '../state.ts';
 import { communitiesOf, convTitle } from '../model.ts';
 import { CallControls } from './CallControls.tsx';
 import { Icon } from './icons.tsx';
-import { BarLayer, CallBar, CallSheet, MoveCallBar } from './CallBar.tsx';
+import { BarLayer, CallBar, MoveCallBar } from './CallBar.tsx';
 import { phone } from '../phone.ts';
 import { callHasVideo, winPlace, winSlot } from './CallSlot.tsx';
 import { lazyChunk } from './lazy.ts';
@@ -17,9 +17,11 @@ import { lazyChunk } from './lazy.ts';
 type PanelParts = typeof import('./CallPanel.tsx');
 const panelChunk = lazyChunk(() => import('./CallPanel.tsx'));
 const windowChunk = lazyChunk(() => import('./CallWindow.tsx'));
+const pageChunk = lazyChunk(() => import('./CallPage.tsx'));
 
 /** The open dock's chunk, asked for only once the dock is open. */
 const useCallPanel = (want: boolean): PanelParts['CallPanel'] | null => panelChunk.use(want).mod?.CallPanel ?? null;
+const useCallPage = (want: boolean) => pageChunk.use(want).mod?.CallPage ?? null;
 
 /**
  * The header's call button: Join on voice channels an online account can call in; Call on a DM or group whose account
@@ -46,7 +48,7 @@ export function JoinCallButton({ c }: { c: P.ConversationView }) {
     );
   }
   const here = call && call.conversationId === c.id && call.phase !== 'ended';
-  const other = deviceCalls.value.find((d) => d.conversationId === c.id);
+  const other = deviceCalls.value.find((d) => d.conversationId === c.id && d.accountId === accountId);
   if (!here && other) {
     if (remoteCall.value === other) return null;
     return (
@@ -91,15 +93,19 @@ export function CallDock({ bar }: { bar: boolean }) {
   rev.value;
   const call = activeCall.value;
   const open = callOpen.value;
+  const pageOpen = callPageOpen.value;
   const [now, setNow] = useState(Date.now());
   // On a phone the whole row goes away on hang-up. Keep a remote end or failure readable.
   const ended = call?.phase === 'ended';
   useEffect(() => {
     callOpen.value = false;
+    if (ended) callPageOpen.value = false;
     if (phone.value && ended && call?.note !== 'You left') toast({ kind: 'info', title: 'Call ended', body: call?.note === 'Call ended' ? '' : call?.note ?? '' });
   }, [bar, call?.conversationId, ended]);
-  // The open dock is a chunk of its own (CallPanel.tsx), loaded the first time it opens.
-  const Panel = useCallPanel(open);
+  // The open dock and main call page are chunks of their own, loaded only once opened.
+  const Panel = useCallPanel(open && !phone.value);
+  const wantPage = !!call && !ended && pageOpen;
+  const Page = useCallPage(wantPage);
   useEffect(() => {
     if (!call) return;
     const t = setInterval(() => setNow(Date.now()), 1000);
@@ -112,20 +118,29 @@ export function CallDock({ bar }: { bar: boolean }) {
       <>
         <CallVideos />
         <CallBar call={call} now={now} />
-        {open && (phone.value ? <CallSheet call={call} Panel={Panel} /> : <Dock call={call} now={now} open Panel={Panel} overBar />)}
+        {open && !phone.value && <Dock call={call} now={now} open Panel={Panel} overBar />}
+        {wantPage && Page && <Page call={call} now={now} />}
+      </>
+    );
+  if (phone.value)
+    return (
+      <>
+        <CallVideos />
+        {wantPage && Page && <Page call={call} now={now} />}
       </>
     );
   return (
     <>
       <CallVideos />
       <Dock call={call} now={now} open={open} Panel={Panel} />
+      {wantPage && Page && <Page call={call} now={now} />}
     </>
   );
 }
 
 /**
- * The dock: the call's name, status and buttons; open, its people too. `overBar`: shown over the call bar, folded by
- * back.
+ * The dock (desktop sidebar footer, or expanded over the desktop call bar): shows the call's status and controls.
+ * Clicking its header opens the Main Call Page; the people button toggles the inline participant/soundboard panel.
  */
 function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: number; open: boolean; Panel: PanelParts['CallPanel'] | null; overBar?: boolean }) {
   metaRev.value; // the chat's and people's names change without `call` changing
@@ -141,8 +156,10 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
   const status = callStatus(call, now);
   const live = status.phase === 'live';
   const how = call.mode === 'direct' ? 'straight from this device' : "through the account's own app";
-  // The room on screen has the buttons: one set of them at a time.
-  const buttons = roomOnPage.value !== call.conversationId;
+  // A stage room or open Main Call Page carries the controls: one set at a time.
+  const pageUp = callPageOpen.value && call.phase !== 'ended';
+  const buttons = roomOnPage.value !== call.conversationId && !pageUp;
+  const canOpenPage = call.phase !== 'ended' && roomOnPage.value !== call.conversationId;
   return (
     <section
       class={`call-dock ${open ? 'open' : ''} ${overBar ? 'over-bar' : ''} ${call.phase}`}
@@ -155,7 +172,12 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
     >
       {overBar && <BarLayer />}
       <div class="call-dock-bar">
-        <button class="call-dock-title" onClick={() => (callOpen.value = !open)} aria-expanded={open} title={`${title}${space ? ` in ${space}` : ''}: ${live ? `connected ${how}` : status.text}. ${open ? 'Fold' : 'Everyone in the call'}`}>
+        <button
+          class="call-dock-title"
+          onClick={() => (canOpenPage && !pageUp ? (callOpen.value = false, (callPageOpen.value = true)) : (callOpen.value = !open))}
+          aria-expanded={open}
+          title={`${title}${space ? ` in ${space}` : ''}: ${live ? `connected ${how}` : status.text}. ${canOpenPage && !pageUp ? 'Open call view' : open ? 'Fold' : 'Everyone in the call'}`}
+        >
           <span class="call-dock-text">
             <b class={`call-dock-state ${status.phase}`}>
               <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : call.phase}`} />
@@ -168,6 +190,9 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
             </small>
             {status.hint && <small class="call-dock-hint">{status.hint}</small>}
           </span>
+        </button>
+        <button class="call-btn call-dock-people" onClick={() => (callOpen.value = !open)} aria-expanded={open} aria-label="Everyone in the call" title={open ? 'Fold' : 'Everyone in the call'} data-track="call dock: people">
+          <Icon name="users" size={16} />
         </button>
         {buttons && <CallControls call={call} only={['leave']} />}
       </div>

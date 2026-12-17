@@ -15,7 +15,6 @@ import { type ActiveCall, callName, callNetwork, callRole, callStageCan, isCallS
 import { BADGE_WORDS } from '../callmarks.ts';
 import { convTitle } from '../model.ts';
 import { audienceList, RANK_WORDS, type Room, roomCounts, roomOf } from '../room.ts';
-import { phone } from '../phone.ts';
 import { db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
@@ -206,8 +205,8 @@ function InvitedNote({ invited }: { invited: boolean }) {
   );
 }
 
-/** The whole room, for the call in this conversation. */
-export function CallRoom({ call }: { call: ActiveCall }) {
+/** The whole room, for the call in this conversation. `embedded`: drawn inside CallPage, which provides header and bottom controls. */
+export function CallRoom({ call, embedded }: { call: ActiveCall; embedded?: boolean }) {
   metaRev.value; // the channel's name and the account's abilities change without `call` changing
   const c = db.conversations.get(call.conversationId);
   const room = roomOf(call.participants, (id) => isCallSelf(call, id), call.stage, !!call.stage || c?.variant === 'stage');
@@ -255,16 +254,18 @@ export function CallRoom({ call }: { call: ActiveCall }) {
   useEffect(() => () => void (roomTiles.value = null), []);
   return (
     <div class="croom" ref={box} data-me={room.staged ? callRole(call) ?? 'audience' : 'speaker'} data-moderator={can.canOn.length ? '1' : undefined}>
-      <header class="croom-head">
-        <NetBadge network={network} size={22} />
-        <div class="croom-title">
-          <b>{title}</b>
-          <span>
-            {kind}
-            {c && call.stage?.topic ? ` in ${convTitle(c)}` : ''} · {call.phase === 'connecting' ? 'joining…' : roomCounts(room)}
-          </span>
-        </div>
-      </header>
+      {!embedded && (
+        <header class="croom-head">
+          <NetBadge network={network} size={22} />
+          <div class="croom-title">
+            <b>{title}</b>
+            <span>
+              {kind}
+              {c && call.stage?.topic ? ` in ${convTitle(c)}` : ''} · {call.phase === 'connecting' ? 'joining…' : roomCounts(room)}
+            </span>
+          </div>
+        </header>
+      )}
       <section class="croom-zone croom-stage" aria-label={room.staged ? 'Speakers' : 'In the call'}>
         <h4>{room.staged ? 'Speakers' : 'In the call'}</h4>
         {room.speakers.length === 0 ? (
@@ -307,10 +308,12 @@ export function CallRoom({ call }: { call: ActiveCall }) {
         </section>
       )}
       {room.staged && all && <AudienceList can={can} room={room} onClose={() => setAll(false)} />}
-      <div class="croom-controls">
-        <InvitedNote invited={room.me === 'invited'} />
-        <CallControls call={call} only={phone.value ? ['hand', 'speak', 'listen'] : undefined} />
-      </div>
+      {!embedded && (
+        <div class="croom-controls">
+          <InvitedNote invited={room.me === 'invited'} />
+          <CallControls call={call} />
+        </div>
+      )}
     </div>
   );
 }

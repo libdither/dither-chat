@@ -17,7 +17,8 @@ export function startThemeSync(): Promise<unknown> | null {
     if (loaded) return null;
     const want = targetId();
     const cur = document.documentElement.dataset.themeId;
-    if (cur ? cur === want : want === 'dither-dark') return null;
+    const hasVars = !!document.documentElement.style.getPropertyValue('--bg');
+    if (hasVars && (cur ? cur === want : want === 'dither-dark')) return null;
     loaded = true;
     return import('./ui/Themes.tsx').catch(() => {});
   };

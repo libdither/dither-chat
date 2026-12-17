@@ -61,12 +61,30 @@ export interface ActiveCall {
 }
 
 export const activeCall = signal<ActiveCall | null>(null);
-/** The call expanded: the dock open, or (from the bar) the phone's sheet or a computer's dock over the bar. */
+/** The main call page is open in the foreground (full screen on phone, center pane on desktop); Back minimizes it. */
+export const callPageOpen = signal(false);
+/** The call expanded: the dock open, or (from the bar on desktop) the dock over the bar. */
 export const callOpen = signal(false);
 /** While the lists are up, a chat peeking beside them must not open the video window. */
 export const callAway = signal(false);
 /** Dock visibility for `.app` layout classes without a root `:has(.call-dock)` selector. */
 export const callDockState = signal<'none' | 'shown'>('none');
+
+type CallKind = 'dm' | 'group' | 'voice' | 'stage';
+
+/** What kind of call this is, driving the Main Call Page layout and controls. */
+export function callKindOf(call: Pick<ActiveCall, 'conversationId' | 'stage'>, conv = db.conversations.get(call.conversationId)): CallKind {
+  if (call.stage || conv?.variant === 'stage') return 'stage';
+  if (conv?.variant === 'voice') return 'voice';
+  if (conv?.shape === 'group') return 'group';
+  return 'dm';
+}
+
+/** Opens the Main Call Page when starting or answering a call (desktop stages open beside their chat in CallRoom). */
+export function openCallPageFor(conversationId: string) {
+  const c = db.conversations.get(conversationId);
+  if (phone.value || c?.variant !== 'stage') callPageOpen.value = true;
+}
 
 /** The call's conversation, while you're in one: what the layout reads, so a word or a mute does not draw it again. */
 const callConv = computed(() => {
@@ -102,7 +120,7 @@ export function isCallChat(shown: string | null, conv: string): boolean {
 
 /** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
 export function barShown(listHidden: boolean): boolean {
-  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, listHidden, listWidth: listWidth.value });
+  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, callPage: callPageOpen.value, listHidden, listWidth: listWidth.value });
 }
 
 export function awayFromCall(shown: string | null, shownPerson: string | null): boolean {

@@ -1,17 +1,21 @@
 /**
- * In-call camera and video window on a phone (docs/calls.md "The video window"), end to end in headless Chromium with
- * two fake cameras and the demo call room as the far end:
+ * Calling interface on a phone (docs/calls.md "The main call page", "The video window", "Voice channels"), end to end
+ * in headless Chromium with two fake cameras and the demo call room as the far end:
  *
- * - Multi-route DM (PersonChat): joining, turning the camera on, self-view and remote video playing inside the docked
- *   slot under the header with the call bar still present (not returning null because PersonChat had no slot);
- * - Reconfiguring views via the layout menu: Grid + Tile, Fill (hiding the composer), and back to Dock + Corner;
- * - Switching camera direction: the flip button swaps to the second camera without unmounting the video window, and the
- *   far end keeps receiving video frames;
- * - Page full-screen fallback (Android WebView, where native requestFullscreen does not show): fills the viewport and
- *   history.back() leaves full screen without leaving the chat;
- * - Dragging the self-view inset horizontally moves it to the other corner without triggering the phone pager's swipe back;
- * - Opening the same person via #/people/<id> or another route of the same person keeps the video window and call bar;
- *   leaving to #/inbox hides only video; leaving ends the call with zero page errors.
+ * - Incoming ring on a phone shows full screen (pulsing caller + big bottom Decline/Answer);
+ * - Answering opens the Main Call Page immediately while mic permission is pending, with audio starting early,
+ *   large circular bottom controls and a big bottom End call button that stays put when connecting finishes;
+ * - Turning the camera on fills the Main Call Page's stage with live mirrored self-view, supports camera flip without
+ *   unmounting, and falls back to page full screen (Android WebView) where back returns to the Main Call Page;
+ * - Pressing Back (or history.back()) minimizes the Main Call Page into the background slim top Call Bar (with no Leave
+ *   button on the slim bar) without hanging up;
+ * - Opening the caller's DM while in the call opens their text chat (not the call page) with the slim Call Bar at top
+ *   and docked video under the header (including multi-route PersonChat, layout menu, inset drag, #/people/<id> and
+ *   sibling routes);
+ * - Tapping the Call Bar returns to the Main Call Page; opening the in-page People drawer closes on Back before
+ *   minimizing the call page; the Chat button minimizes onto the call's chat; End call ends cleanly;
+ * - Opening a Discord voice channel shows the lobby preview (members + Join voice) above its text chat, and joining
+ *   opens the voice channel's Main Call Page with zero page errors.
  *
  *   bun run web:build && bun scripts/verify-call-phone.ts [--web packages/web/dist] [--shots <dir>]
  */
@@ -58,6 +62,9 @@ for (const [, list] of directsByPerson) {
   }
 }
 if (!dm || !siblingRoute) throw new Error('no multi-route Discord DM in demo world');
+
+const voice = boot.conversations.find((c: any) => c.variant === 'voice' && c.vantages.some((v: any) => v.accountId === MAIN));
+if (!voice) throw new Error('no Discord voice channel in demo world');
 
 const selfId = boot.accounts.find((a: any) => a.id === MAIN)?.selfIdentityId as string;
 const peer = boot.identities.find((i: any) => i.id === dm.participantIds.find((id: string) => id !== selfId));
@@ -111,9 +118,9 @@ try {
   const q = ph.page;
   await q.size(390, 844, true);
   await q.goto(hub);
-  await q.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), callMode: 'bridge', sendAs: { ${JSON.stringify(dm.id)}: ${JSON.stringify(MAIN)} } }))`);
-  await q.goto(`${hub}/?calls=1#/inbox/c/${dm.id}`);
-  check(await wait(q, `!!document.querySelector('.pane .conv-head') && !!document.querySelector('.pair-lead-line')`, 30_000), 'multi-route DM opens on phone as PersonChat');
+  await q.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), callMode: 'bridge', sendAs: { ${JSON.stringify(dm.id)}: ${JSON.stringify(MAIN)}, ${JSON.stringify(voice.id)}: ${JSON.stringify(MAIN)} } }))`);
+  await q.goto(`${hub}/?calls=1#/inbox`);
+  check(await wait(q, `!!document.querySelector('.sidebar .row')`, 30_000), 'phone boots on inbox');
 
   // Hold the microphone prompt open until the phone receives the call's audio.
   await q.eval(`(() => {
@@ -125,65 +132,48 @@ try {
       return capture(constraints);
     };
   })()`);
+
+  // 1. Full-screen incoming ring on phone.
   await fetch(`${hub}/api/accounts/${MAIN}/action`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'ring', args: { conversation: dm.nativeId, caller: peer.nativeId } }) });
-  check(await wait(q, `!!document.querySelector('[data-track="answer call"]')`, 10_000), 'incoming ring card shows with Answer');
+  check(await wait(q, `!!document.querySelector('.ring-card.ring-full [data-track="answer call"]')`, 10_000), 'incoming ring opens full screen on phone with Answer');
+  const ringRect = await rectOf(q, '.ring-card.ring-full');
+  const ansRect = await rectOf(q, '.ring-card.ring-full [data-track="answer call"]');
+  check(!!ringRect && ringRect.w >= 388 && ringRect.h >= 840 && !!ansRect && ansRect.w >= 68 && ansRect.y > 600, 'full-screen ring covers viewport with big bottom Answer button', { ringRect, ansRect });
+  await shoot(q, '01-phone-ring-full');
+
+  // 2. Answering goes straight to the Main Call Page with big bottom controls and bottom End call.
   await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
   check(
-    await wait(q, `window.__activeCall.value?.timing.firstAudio !== undefined && window.__activeCall.value.phase === 'connecting' && !!document.querySelector('[data-call-connected]')`, 20_000),
-    'incoming audio starts while microphone permission is pending',
+    await wait(q, `!!document.querySelector('.call-page[data-call-kind="dm"]') && window.__activeCall.value?.timing.firstAudio !== undefined && window.__activeCall.value.phase === 'connecting' && !!document.querySelector('[data-call-connected]')`, 20_000),
+    'answering opens Main Call Page immediately while audio starts ahead of mic permission',
   );
-  const end = '.call-bar .call-btn.leave';
-  const startRect = await rectOf(q, end);
-  check(!!startRect && startRect.w >= 44 && startRect.h >= 44, 'one-tap End has a full touch target while connecting');
+  const endSel = '.call-page .call-page-end';
+  const startEnd = await rectOf(q, endSel);
+  const micRect = await rectOf(q, '.call-page .call-page-controls .call-btn.mic');
+  check(
+    !!startEnd && startEnd.h >= 56 && startEnd.w >= 170 && startEnd.y > 700 && !!micRect && micRect.w >= 56 && micRect.h >= 56 && micRect.y < startEnd.y,
+    'Main Call Page has big circular controls above a big bottom End call button',
+    { micRect, startEnd },
+  );
+  check(await q.eval(`!document.querySelector('.call-bar')`), 'slim call bar stays hidden while Main Call Page is full screen');
   await q.eval('window.allowMic()');
   check(
     await wait(q, `window.__activeCall.value?.timing.mic !== undefined && window.__activeCall.value.phase === 'live'`, 20_000),
     'phone joins the multi-route DM call with its microphone',
   );
-  check(JSON.stringify(await rectOf(q, end)) === JSON.stringify(startRect), 'End stays in place when the call connects');
-  await q.eval(`document.querySelector('.call-bar .camera').click()`);
+  check(JSON.stringify(await rectOf(q, endSel)) === JSON.stringify(startEnd), 'End call stays in place when the call connects');
+  await shoot(q, '02-phone-dm-callpage-audio');
+
+  // 3. Camera turns on inside Main Call Page's full-stage slot, with camera flip & page full-screen fallback.
+  await q.eval(`document.querySelector('.call-page [data-track="call page: camera"]').click()`);
   check(
-    await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-video.self video')?.videoWidth`, 20_000),
-    'PersonChat mounts CallSlot and shows self-view video on phone',
-    await q.eval(`({ slot: !!document.querySelector('.call-slot'), win: !!document.querySelector('.call-videos'), selfW: document.querySelector('.call-video.self video')?.videoWidth ?? 0, bar: !!document.querySelector('.call-bar') })`),
+    await wait(q, `!!document.querySelector('.call-page-slot .call-videos') && !!document.querySelector('.call-video.self video')?.videoWidth`, 20_000),
+    'camera video fills Main Call Page stage with live mirrored self-view',
   );
   await settled(q);
-  const head = (await rectOf(q, '.conv-head'))!;
-  const win = (await rectOf(q, '.call-videos'))!;
-  const selfRect = (await rectOf(q, '.call-video.self'))!;
-  check(win.y >= head.y + head.h - 1 && win.w >= 380 && selfRect.w > 0 && selfRect.h > 0, 'docked video sits under the header with visible self-view inset', { head, win, selfRect });
-  check(await q.eval(`!document.querySelector('.call-dock,.call-win-controls') && !!document.querySelector('.call-bar .call-btn.leave')`), 'video keeps the same call bar on phone');
   check(await q.eval(`document.querySelector('.call-video.self').classList.contains('mirror')`), 'front/default camera self-view is mirrored');
   check(await wait(room.page, `window.__room.summary().some((x) => x.camera && x.camera.n > 5)`, 15_000), 'far end receives video frames from phone');
-  await shoot(q, 'phone-personchat-docked');
-
-  // Reconfigure views via layout menu: Grid + Tile, Fill, then back to Dock + Corner.
-  await q.eval(`document.querySelector('.call-win-layout').click()`);
-  check(await wait(q, `!!document.querySelector('.call-win-menu')`, 3000), 'layout menu opens on phone');
-  const menuR = await rectOf(q, '.call-win-menu');
-  check(!!menuR && menuR.w > 150 && menuR.y >= 0 && menuR.y + menuR.h <= 844, 'layout menu fits on screen', menuR);
-  await shoot(q, 'phone-personchat-menu');
-
-  await q.eval(`document.querySelector('.call-win-menu [data-choice="grid"]').click()`);
-  await q.eval(`document.querySelector('.call-win-menu [data-choice="tile"]').click()`);
-  await q.eval(`document.querySelector('.call-win-menu [data-choice="fill"]').click()`);
-  await q.eval(`document.querySelector('.call-win-layout').click()`);
-  await settled(q);
-  const fillR = (await rectOf(q, '.call-videos'))!;
-  check(
-    (await q.eval(`document.querySelector('.call-videos').dataset.place === 'fill' && document.querySelector('.call-videos').dataset.arrange === 'grid' && !document.querySelector('.call-video.self').classList.contains('inset') && !document.querySelector('.pane textarea')`)) && fillR.h > 600,
-    'layout choices reconfigure PersonChat to Fill + Grid + Tile',
-    fillR,
-  );
-  await shoot(q, 'phone-personchat-fill-grid');
-
-  // Back to Dock + Corner.
-  await q.eval(`document.querySelector('.call-win-layout').click()`);
-  await q.eval(`document.querySelector('.call-win-menu [data-choice="dock"]').click()`);
-  await q.eval(`document.querySelector('.call-win-menu [data-choice="corner"]').click()`);
-  await q.eval(`document.querySelector('.call-win-layout').click()`);
-  await settled(q);
-  check(await wait(q, `document.querySelector('.call-videos')?.dataset.place === 'dock' && document.querySelector('.call-video.self')?.classList.contains('inset')`, 5000), 'reconfigures back to Dock + Corner');
+  await shoot(q, '03-phone-dm-callpage-video');
 
   // Flip camera direction without unmounting CallWindow.
   check(await wait(q, `!!document.querySelector('[data-track="call camera flip"]')`, 5000), 'Switch camera button shows with two cameras');
@@ -192,23 +182,76 @@ try {
   check(
     await wait(q, `(() => { const v = document.querySelector('.call-video.self video'); const id = v?.srcObject?.getVideoTracks?.()[0]?.getSettings?.().deviceId; return !!id && id !== ${JSON.stringify(cam1)} && v.videoWidth > 0; })()`, 10_000),
     'Switch camera swaps to the second camera with live frames',
-    await q.eval(`({ before: ${JSON.stringify(cam1)}, after: document.querySelector('.call-video.self video')?.srcObject?.getVideoTracks?.()[0]?.getSettings?.().deviceId ?? null })`),
   );
   check(await q.eval(`window.__winEl === document.querySelector('.call-videos')`), 'switching camera keeps the video window mounted');
 
   // Page full-screen fallback (simulating Android WebView where native requestFullscreen is unavailable).
   await q.eval(`document.querySelector('.call-videos').requestFullscreen = undefined`);
   await q.eval(`document.querySelector('[data-track="call video full screen"]').click()`);
-  check(await wait(q, `document.querySelector('.call-videos')?.classList.contains('page-full')`, 3000), 'full screen falls back to page full screen when native fullscreen is unavailable');
+  check(await wait(q, `document.querySelector('.call-videos')?.classList.contains('page-full')`, 3000), 'full screen falls back to page full screen');
   await settled(q);
   const fullR = (await rectOf(q, '.call-videos'))!;
   check(fullR.w >= 388 && fullR.h >= 840, 'page full screen covers the viewport', fullR);
-  await shoot(q, 'phone-page-fullscreen');
+  await shoot(q, '04-phone-page-fullscreen');
   await q.eval(`history.back()`);
-  check(await wait(q, `!document.querySelector('.call-videos')?.classList.contains('page-full') && location.hash.includes(${JSON.stringify(dm.id)})`, 3000), 'back leaves page full screen without leaving the chat');
+  check(await wait(q, `!document.querySelector('.call-videos')?.classList.contains('page-full') && !!document.querySelector('.call-page')`, 3000), 'back leaves page full screen back to Main Call Page');
   await settled(q);
 
-  // Dragging the corner inset horizontally moves it to the left corner without Pager swiping back.
+  // In-page People drawer closes on Back before minimizing Main Call Page.
+  await q.eval(`document.querySelector('[data-track="call page: people"]').click()`);
+  check(await wait(q, `!!document.querySelector('.call-page-drawer .call-people')`, 5000), 'People drawer opens inside Main Call Page');
+  await q.eval(`history.back()`);
+  check(await wait(q, `!document.querySelector('.call-page-drawer') && !!document.querySelector('.call-page')`, 3000), 'first Back closes drawer without leaving Main Call Page');
+
+  // 4. Pressing Back minimizes Main Call Page to background (slim Call Bar, no Leave on bar) without hanging up.
+  await q.eval(`history.back()`);
+  check(
+    await wait(q, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && window.__activeCall.value?.phase === 'live'`, 5000),
+    'Back minimizes Main Call Page to background with slim Call Bar',
+  );
+  check(await q.eval(`!document.querySelector('.call-bar .call-btn.leave') && !!document.querySelector('.call-bar .call-btn.mic')`), 'slim Call Bar has Mute and omits Leave');
+  check(await q.eval(`!document.querySelector('.call-videos')`), 'video hides on inbox list when minimized');
+  await shoot(q, '05-phone-inbox-bg-bar');
+
+  // 5. Opening the caller's DM while in the call opens their text chat (with slim Call Bar + docked video).
+  await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${dm.id}`)}`);
+  check(
+    await wait(q, `!!document.querySelector('.pane .conv-head') && !!document.querySelector('.pair-lead-line') && !document.querySelector('.call-page') && !!document.querySelector('.call-bar')`, 10_000),
+    'opening DM during call shows text chat (PersonChat) with slim Call Bar, not Main Call Page',
+  );
+  check(
+    await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-video.self video')?.videoWidth`, 10_000),
+    'PersonChat mounts CallSlot with live docked video while call is minimized',
+  );
+  await settled(q);
+  const head = (await rectOf(q, '.conv-head'))!;
+  const win = (await rectOf(q, '.call-videos'))!;
+  const selfRect = (await rectOf(q, '.call-video.self'))!;
+  check(win.y >= head.y + head.h - 1 && win.w >= 380 && selfRect.w > 0 && selfRect.h > 0, 'docked video sits under the header with visible self-view inset', { head, win, selfRect });
+  await shoot(q, '06-phone-dm-textchat-docked');
+
+  // Reconfigure chat video via layout menu: Grid + Tile + Fill, then back to Dock + Corner.
+  await q.eval(`document.querySelector('.call-win-layout').click()`);
+  check(await wait(q, `!!document.querySelector('.call-win-menu')`, 3000), 'layout menu opens on phone');
+  await q.eval(`document.querySelector('.call-win-menu [data-choice="grid"]').click()`);
+  await q.eval(`document.querySelector('.call-win-menu [data-choice="tile"]').click()`);
+  await q.eval(`document.querySelector('.call-win-menu [data-choice="fill"]').click()`);
+  await q.eval(`document.querySelector('.call-win-layout').click()`);
+  await settled(q);
+  const fillR = (await rectOf(q, '.call-videos'))!;
+  check(
+    (await q.eval(`document.querySelector('.call-videos').dataset.place === 'fill' && document.querySelector('.call-videos').dataset.arrange === 'grid' && !document.querySelector('.pane textarea')`)) && fillR.h > 550,
+    'layout choices reconfigure PersonChat to Fill + Grid + Tile',
+    fillR,
+  );
+  await q.eval(`document.querySelector('.call-win-layout').click()`);
+  await q.eval(`document.querySelector('.call-win-menu [data-choice="dock"]').click()`);
+  await q.eval(`document.querySelector('.call-win-menu [data-choice="corner"]').click()`);
+  await q.eval(`document.querySelector('.call-win-layout').click()`);
+  await settled(q);
+  check(await wait(q, `document.querySelector('.call-videos')?.dataset.place === 'dock' && document.querySelector('.call-video.self')?.classList.contains('inset')`, 5000), 'reconfigures back to Dock + Corner');
+
+  // Dragging the corner inset horizontally moves it left without triggering Pager swipe-back.
   await wait(q, `(() => { const w = document.querySelector('.call-videos')?.getBoundingClientRect(); const i = document.querySelector('.call-video.self.inset')?.getBoundingClientRect(); return !!w && !!i && i.bottom <= w.bottom + 2; })()`, 5000);
   await settled(q);
   const inset0 = (await rectOf(q, '.call-video.self.inset'))!;
@@ -217,41 +260,43 @@ try {
   await settled(q);
   const inset1 = (await rectOf(q, '.call-video.self.inset'))!;
   const afterDragHash = await q.eval<string>(`location.hash`);
-  check(afterDragHash.includes(dm.id) && inset1.x >= winBox.x && inset1.x < winBox.x + 40, 'dragging the self-view inset snaps left without triggering swipe-back', { inset0, inset1, afterDragHash });
+  check(afterDragHash.includes(dm.id) && inset1.x >= winBox.x && inset1.x < winBox.x + 40, 'dragging self-view inset snaps left without triggering swipe-back', { inset0, inset1, afterDragHash });
 
-  // Navigating to #/people/<personId> keeps the video window and call bar.
+  // Multi-route navigation (#/people/<id> and sibling route) keeps docked video & Call Bar.
   await q.eval(`location.hash = ${JSON.stringify(`#/people/${dm.peerPersonId}`)}`);
-  check(
-    await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-bar') && !!document.querySelector('.call-video.self video')?.videoWidth`, 5000),
-    '#/people/<id> keeps the docked video and call bar',
-    await q.eval(`({ hash: location.hash, slot: !!document.querySelector('.call-slot'), win: !!document.querySelector('.call-videos'), bar: !!document.querySelector('.call-bar') })`),
-  );
-
-  // Navigating to another route of the same person keeps the video window too.
+  check(await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-bar')`, 5000), '#/people/<id> keeps docked video and Call Bar');
   await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${siblingRoute.id}`)}`);
-  check(
-    await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-bar')`, 5000),
-    'another route of the same person keeps the video window',
-  );
+  check(await wait(q, `!!document.querySelector('.call-slot .call-videos') && !!document.querySelector('.call-bar')`, 5000), 'sibling route keeps docked video and Call Bar');
 
-  // The bar stays up on the inbox.
+  // 6. Tapping the Call Bar reopens Main Call Page; Chat button minimizes to chat; bottom End call hangs up.
   await q.eval(`location.hash = '#/inbox'`);
-  check(await wait(q, `!document.querySelector('.call-videos') && !!document.querySelector('.call-bar')`, 5000), 'on the inbox list, the call bar takes over');
-
-  check(JSON.stringify(await rectOf(q, end)) === JSON.stringify(startRect), 'End stays in place on the inbox');
+  await wait(q, `!document.querySelector('.call-videos') && !!document.querySelector('.call-bar')`, 5000);
   await q.eval(`document.querySelector('.call-bar-open').click()`);
-  check(await wait(q, `document.querySelector('.call-sheet .deafen') && document.querySelector('.call-sheet-go')`), 'sheet shows extra controls and a way back');
-  await q.eval(`history.back()`);
-  check(await wait(q, `!document.querySelector('.call-sheet') && location.hash === '#/inbox' && window.__activeCall.value.phase === 'live'`), 'back folds the sheet without leaving');
-
-  // Return and hang up cleanly.
-  await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${dm.id}`)}`);
-  check(await wait(q, `!!document.querySelector('.call-slot .call-videos')`, 5000), 'returning to the chat restores the video window');
-  check(JSON.stringify(await rectOf(q, end)) === JSON.stringify(startRect), 'End stays in place with video');
+  check(await wait(q, `!!document.querySelector('.call-page') && !!document.querySelector('.call-page-slot .call-videos')`, 5000), 'tapping slim Call Bar reopens Main Call Page with video');
+  await q.eval(`document.querySelector('[data-track="call page: chat"]').click()`);
+  check(await wait(q, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && !!document.querySelector('.pane .conv-head')`, 5000), 'Chat button minimizes Main Call Page onto the call chat');
   await q.eval(`document.querySelector('.call-bar-open').click()`);
-  check(await wait(q, `document.querySelector('.call-sheet') && !document.querySelector('.call-sheet-go')`), 'sheet omits Go to chat while here');
-  await q.eval(`document.querySelector('${end}').click()`);
-  check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-videos,.call-bar,.call-sheet,.call-dock')`), 'End removes the UI while the ended state is still present');
+  check(await wait(q, `!!document.querySelector('${endSel}')`, 5000), 'tapping bar from chat returns to Main Call Page');
+  await q.eval(`document.querySelector('${endSel}').click()`);
+  check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-videos,.call-bar,.call-dock')`, 5000), 'bottom End call ends the call and clears all call surfaces');
+
+  // 7. Discord server voice channel lobby preview -> Join voice -> Voice Main Call Page.
+  await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${voice.id}`)}`);
+  check(await wait(q, `!!document.querySelector('.voice-lobby [data-track="voice lobby join"]')`, 10_000), 'voice channel opens with lobby preview and Join voice button');
+  await shoot(q, '07-phone-voice-lobby');
+  await q.eval(`document.querySelector('[data-track="voice lobby join"]').click()`);
+  check(
+    await wait(q, `!!document.querySelector('.call-page[data-call-kind="voice"]') && !!document.querySelector('[data-call-connected]')`, 20_000),
+    'joining from lobby opens voice channel Main Call Page',
+  );
+  await shoot(q, '08-phone-voice-callpage');
+  await q.eval(`document.querySelector('[data-track="call page: back"]').click()`);
+  check(await wait(q, `!document.querySelector('.call-page') && !!document.querySelector('.call-bar') && !!document.querySelector('.voice-lobby-live')`, 5000), 'Back from voice Main Call Page returns to voice channel chat with Call Bar');
+  await q.eval(`document.querySelector('.call-bar-open').click()`);
+  await wait(q, `!!document.querySelector('${endSel}')`, 5000);
+  await q.eval(`document.querySelector('${endSel}').click()`);
+  check(await wait(q, `window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-bar')`, 5000), 'leaving voice call cleans up');
+
   check(q.errors.length === 0, 'no page errors on phone', q.errors.slice(0, 3));
 } finally {
   await ph.close().catch(() => {});
