@@ -740,7 +740,12 @@ export class Triage {
     }
     // Live incoming-call offers already trigger a dedicated ring notification (callstate.ts), so do not also send a
     // lingering chat-message alert for the call-log line. Missed calls still go through normal triage.
-    if (m.kind === 'call' && /incoming\s+(voice|video)\s+call/i.test(m.body)) {
+    // Discord's "Call going on" line can arrive before the ring itself.
+    if (
+      m.kind === 'call' &&
+      (/incoming\s+((voice|video)\s+)?call\b/i.test(m.body) ||
+        (c.network === 'discord' && /^(?:📞 )?(?:video )?call going on\b| started a call\.$/i.test(m.body)))
+    ) {
       reasons.push('A live call: handled by the ring notification');
       return { decision: 'silent', score: null, reasons, decidedBy: 'rules', title, body };
     }

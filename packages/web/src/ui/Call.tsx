@@ -95,12 +95,10 @@ export function CallDock({ bar }: { bar: boolean }) {
   const open = callOpen.value;
   const pageOpen = callPageOpen.value;
   const [now, setNow] = useState(Date.now());
-  // On a phone the whole row goes away on hang-up. Keep a remote end or failure readable.
   const ended = call?.phase === 'ended';
   useEffect(() => {
     callOpen.value = false;
     if (ended) callPageOpen.value = false;
-    if (phone.value && ended && call?.note !== 'You left') toast({ kind: 'info', title: 'Call ended', body: call?.note === 'Call ended' ? '' : call?.note ?? '' });
   }, [bar, call?.conversationId, ended]);
   // The open dock and main call page are chunks of their own, loaded only once opened.
   const Panel = useCallPanel(open && !phone.value);

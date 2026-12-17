@@ -115,13 +115,39 @@ export function androidDevice(o: { serial: string; pkg: string; hub: string; adb
     throw new Error('the app\'s WebView never showed the hub (is this a debug build, pointed at the hub?)');
   }
 
+  async function debuggerUrl() {
+    const list = (await fetch(`http://127.0.0.1:${cdpPort}/json`).then((r) => r.json())) as any[];
+    return list.find((x) => x.type === 'page' && x.url.startsWith(hub))?.webSocketDebuggerUrl;
+  }
+
+  /** Hold JavaScript at a breakpoint while Android handles a notification on its own. */
+  async function withPagePaused(run: () => Promise<void>) {
+    const ws = new WebSocket(await debuggerUrl());
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('WebView did not pause')), 10_000);
+        ws.onopen = () => ws.send(JSON.stringify({ id: 1, method: 'Debugger.enable' }));
+        ws.onmessage = (event) => {
+          const msg = JSON.parse(String(event.data));
+          if (msg.id === 1) ws.send(JSON.stringify({ id: 2, method: 'Runtime.evaluate', params: { expression: 'debugger' } }));
+          if (msg.method === 'Debugger.paused') {
+            clearTimeout(timer);
+            resolve();
+          }
+        };
+      });
+      await run();
+    } finally {
+      ws.close(); // detaching resumes the WebView
+    }
+  }
+
   /** One expression in the app's page; null when the page is gone (the app died). */
   async function page<T = any>(expr: string): Promise<T | null> {
     try {
-      const list = (await fetch(`http://127.0.0.1:${cdpPort}/json`).then((r) => r.json())) as any[];
-      const t = list.find((x) => x.type === 'page' && x.url.startsWith(hub));
-      if (!t) return null;
-      const ws = new WebSocket(t.webSocketDebuggerUrl);
+      const url = await debuggerUrl();
+      if (!url) return null;
+      const ws = new WebSocket(url);
       await new Promise((res, rej) => ((ws.onopen = res), (ws.onerror = rej)));
       const out = await new Promise<any>((res) => {
         const timer = setTimeout(() => res({ timeout: true }), 15_000);
@@ -221,5 +247,5 @@ export function androidDevice(o: { serial: string; pkg: string; hub: string; adb
   }
 
 
-  return { adb, sh, pid, deaths, callService, prompt, answerPrompts, attach, page, until, waitFor, poll, pressInShade, closeShade, notification, freshApp, serial, pkg: PKG, get cdpPort() { return cdpPort; } };
+  return { adb, sh, pid, deaths, callService, prompt, answerPrompts, attach, page, withPagePaused, until, waitFor, poll, pressInShade, closeShade, notification, freshApp, serial, pkg: PKG, get cdpPort() { return cdpPort; } };
 }

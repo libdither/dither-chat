@@ -76,6 +76,9 @@ sends through that route (`lastRouteTells` in `chatroutes.ts`, `LastRoute` in `u
 The inbox's row for them opens the DM of the latest message, or the route picked this session if there is one, so
 the two agree.
 
+On a phone, choosing another writable route while typing keeps the keyboard open and carries the draft over,
+including the last keystroke. Dismissing the keyboard also closes the open picker above the message box.
+
 Choosing a route stores it as the chat's route with
 `PATCH /api/chats/person:<id>`, so the next visit and your other devices start there. A route that no longer exists
 (after a split, or with an account removed) is passed over, not followed.

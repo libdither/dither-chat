@@ -13,6 +13,7 @@ import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
+import { callId } from './callstate.ts';
 import { realClock, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
 import { sliced, type SliceOptions } from './slices.ts';
@@ -79,6 +80,7 @@ const LOCK_RETRY_MS = 15_000;
 
 interface CallSink {
   onAdapterEvent(accountId: string, ev: Extract<P.AdapterEvent, { t: 'call' }>): void;
+  onInvitationEnded(accountId: string, id: string): void;
   onAdapterGone(accountId: string): void;
 }
 
@@ -872,6 +874,7 @@ export class Supervisor implements AdapterSupervisor {
       return;
     }
     if (ev.t === 'conversation') this.tell((w) => w.conversation(accountId, ev.conversation));
+    if (ev.t === 'callState' && ev.call.state === 'ended') this.calls?.onInvitationEnded(accountId, callId(accountId, ev.call.nativeId));
     if (fresh.length) return { fresh };
   }
 

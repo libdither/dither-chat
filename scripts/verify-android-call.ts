@@ -195,10 +195,14 @@ async function calls() {
   // The call's notification and its buttons, from dumpsys: uiautomator cannot read the shade while the page animates.
   const note = sh(`dumpsys notification --noredact | grep -A60 'pkg=${PKG} .*id=2 ' || true`);
   check(/FOREGROUND_SERVICE/.test(note) && /"Hang up"/.test(note) && /"Mute"/.test(note) && /"Audio: /.test(note) === canSwitch && !!output && note.includes(output.name), 'the notification shows Hang up, Mute and the output, switchable when there is a choice', note.match(/\[\d\] "[^"]+"/g) ?? []);
-  await page(`(document.querySelector('.call-page .call-btn.leave')?.click(), true)`);
+  await phone.withPagePaused(async () => {
+    check(pressInShade('Hang up'), 'press Hang up on the ongoing call notification with the WebView paused');
+    closeShade();
+    if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go before the WebView resumes', await roomCalls());
+    check(await waitFor(() => !callService().running, 5000), 'the service stops before the WebView resumes', callService());
+  });
   check(await until(`!window.__activeCall?.value || window.__activeCall.value.phase === 'ended'`, 10_000), 'leaving ends the call', await callNow());
   check(await waitFor(() => !callService().running, 5000), 'the call service stops', callService());
-  if (room) check(await waitFor(async () => (await roomCalls()).length === 0, 8000), 'the far end lets go', await roomCalls());
 
   // ------------------------------------------------------------ the microphone refused
   await freshApp();

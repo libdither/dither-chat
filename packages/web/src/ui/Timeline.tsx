@@ -7,7 +7,7 @@ import { useVirtualList } from './virtual.ts';
 import type * as P from '@dither-chat/protocol';
 import { durationLabel, formatLimitMb, NETWORK_META, RULE_LABEL, RULE_LEVELS, sendBlocker, showsGone, showsInline, type PictureLayout } from '@dither-chat/protocol';
 import { effect, signal, useSignal, type Signal } from '@preact/signals';
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { createContext, type ComponentChildren } from 'preact';
 import { startableIdentities } from '../direct.ts';
 import { callDisplay, clock, dayLabel, fullTime, gap, sameDay, since } from '../format.ts';
@@ -3098,7 +3098,7 @@ const loadNativeCam = () =>
     },
   ));
 
-export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full, timeline }: {
+export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full, timeline, draftFlush }: {
   targets: { convId: string; accountId?: string };
   /** The other chats shown above the box (a person's routes, a stream's threads): Edit on a held send of one of them puts its text here. */
   also?: string[];
@@ -3113,6 +3113,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   full?: (body: string) => Promise<boolean>;
   /** A person page: the line over the box says where the message goes (ui/Pairs.tsx), so the placeholder is just "Message". */
   routed?: boolean;
+  /** Switching the send route can keep focus, so blur may not flush the last keystroke. */
+  draftFlush?: { current: (() => void) | null };
   reply: P.MessageView | null;
   clearReply: () => void;
   disabledReason?: string | null;
@@ -3213,6 +3215,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       else localStorage.removeItem(p.key);
     } catch {}
   }, []);
+  useImperativeHandle(draftFlush ?? null, () => flushDraft, [flushDraft]);
   const scheduleDraft = (key: string, v: string, immediate = false) => {
     pendingDraft.current = { key, value: v };
     if (immediate || typeof window === 'undefined') return flushDraft();
@@ -4459,16 +4462,21 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const shown = view === 'all' ? directs : [focus];
   const tkey = view === 'all' ? timelineKey('p', person.id) : timelineKey('c', view);
   const reply = useDraftReply(focus.id);
+  const draftFlush = useRef<(() => void) | null>(null);
   const focusRef = useRef(focus.id);
   focusRef.current = focus.id;
   const onReply = useCallback(
     (m: P.MessageView) => {
       setDraftReply(m.conversationId, m);
-      if (m.conversationId !== focusRef.current) focusPair(person.id, focusRef.current, m.conversationId, at?.id);
+      if (m.conversationId !== focusRef.current) {
+        draftFlush.current?.();
+        focusPair(person.id, focusRef.current, m.conversationId, at?.id);
+      }
     },
     [person.id, at?.id],
   );
   const onFocus = (id: string) => {
+    draftFlush.current?.();
     focusPair(person.id, focus.id, id, at?.id);
   };
   const onView = (v: string) => {
@@ -4523,6 +4531,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
           tkey={isMailPlace(focus.id) ? tkey : null}
           timeline={tkey}
           targets={{ convId: focus.id }}
+          draftFlush={draftFlush}
           also={shown.map((d) => d.id)}
           placeholder={focus.network === 'email' ? `Email ${person.name}` : `Message ${person.name}`}
           reply={reply}

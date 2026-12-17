@@ -277,6 +277,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  phoneMock().phone.value = false;
   if (activeCall.value && activeCall.value.phase !== 'ended') leaveCall();
   activeCall.value = null;
   server?.stop();
@@ -317,15 +318,49 @@ test('a moved call takes its mute, clock and deafen before the new bridge offers
   const join = await server!.waitMsg((m) => m.op === 'join');
   expect(join).toMatchObject({ move: 'owner', conversation: 'cnv_voice' });
   expect(join).not.toHaveProperty('ring');
-  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [], moved: { muted: true, deafened: true, since: 42 } });
+  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [], moved: { muted: true, deafened: true, since: 42, unmuteOnListen: true } });
   await server!.waitMsg((m) => m.op === 'signal' && (m.data as RTCSessionDescriptionInit).type === 'offer');
   expect(micTrack.enabled).toBe(false);
   await waitUntil(() => activeCall.value?.phase === 'live');
   expect(activeCall.value).toMatchObject({ since: 42, muted: true, deafened: true, camera: false, screen: false });
+  setDeafened(false);
+  expect(micTrack.enabled).toBe(true);
   server!.send({ t: 'ended', moved: true, reason: 'Call moved' });
   await waitUntil(() => !activeCall.value);
   expect(micTrack.stopped).toBe(true);
   expect(server!.received.some((m) => m.op === 'leave')).toBe(false);
+});
+
+test('turning Deafen off restores the microphone only when Deafen muted it', async () => {
+  void startCall('cnv_voice', 'acc_1', 'bridge');
+  await server!.waitMsg((m) => m.op === 'join');
+  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [] });
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  setDeafened(true);
+  expect(micTrack.enabled).toBe(false);
+  setDeafened(true);
+  setDeafened(false);
+  await server!.waitMsg((m) => m.op === 'mute' && !m.muted && !m.deafened);
+  expect(micTrack.enabled).toBe(true);
+  expect(activeCall.value).toMatchObject({ muted: false, deafened: false });
+  setMuted(true);
+  setDeafened(true);
+  setDeafened(false);
+  expect(micTrack.enabled).toBe(false);
+  expect(activeCall.value).toMatchObject({ muted: true, deafened: false });
+});
+
+test('a phone announces a remote hang-up once as the call and socket close', async () => {
+  phoneMock().phone.value = true;
+  void startCall('cnv_voice', 'acc_1', 'bridge');
+  await server!.waitMsg((m) => m.op === 'join');
+  server!.send({ t: 'joined', call: 'call_1', mode: 'bridge', iceServers: [] });
+  await waitUntil(() => activeCall.value?.phase === 'live');
+  server!.send({ t: 'ended', reason: 'Call ended' });
+  server!.closeSocket();
+  await waitUntil(() => activeCall.value?.phase === 'ended');
+  expect(toasted.filter((t) => t.title === 'Call ended')).toHaveLength(1);
+  expect(micTrack.stopped).toBe(true);
 });
 
 test('full bridge call lifecycle: join, offer/answer, peer join/leave/speaking, mute/deafen, local volume, and hangup', async () => {
@@ -489,6 +524,9 @@ test('microphone refusal falls back to listen-only, error frames raise toast, an
   await waitUntil(() => activeCall.value?.listenOnly === true);
   expect(activeCall.value?.muted).toBe(true);
   expect(toasted.some((t) => t.title === 'No microphone')).toBe(true);
+  setDeafened(true);
+  setDeafened(false);
+  expect(activeCall.value).toMatchObject({ muted: true, deafened: false });
 
   server!.send({ t: 'joined', call: 'call_2', mode: 'bridge', iceServers: [] });
   await waitUntil(() => activeCall.value?.phase === 'live');

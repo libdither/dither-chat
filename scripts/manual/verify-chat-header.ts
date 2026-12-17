@@ -252,6 +252,30 @@ check(k && k.box.left >= 0 && k.box.right <= 390 && k.box.bottom <= 844 && sw <=
 await shot('6-phone-kit-list');
 await key('Escape');
 
+if (!before) {
+  const tap = async (selector: string, label = '') => {
+    const point = await at(selector, label);
+    await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+    await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  };
+  await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+  await tap('.composer textarea');
+  const focused = `document.activeElement === document.querySelector('.composer textarea')`;
+  await p.until(focused);
+  await p.size(390, 480, true);
+  await p.until(`document.documentElement.classList.contains('kb-open')`);
+  await p.send('Input.insertText', { text: 'draft' });
+  for (const route of (await text('.pair-token')).includes('Telegram') ? ['Signal', 'Telegram'] : ['Telegram', 'Signal']) {
+    await tap('.pair-token.kit-trigger');
+    await p.until(`!!document.querySelector('.kit-menu-mode .kit-opt')`);
+    check(await p.eval(focused), 'opening the route picker keeps the keyboard up');
+    await tap('.kit-menu-mode .kit-opt', route);
+    await p.until(`!document.querySelector('.kit-menu-mode') && document.querySelector('.pair-token')?.innerText.includes('${route}')`);
+    check(await p.eval(`${focused} && document.activeElement.value === 'draft'`), `choosing ${route} keeps focus and the draft`);
+  }
+  await p.send('Emulation.setEmulatedMedia', { features: [] });
+}
+
 // ---- The light theme, Kit's list.
 await p.size(1280, 800);
 await theme('dither-light', `#/people/${kit.id}`);

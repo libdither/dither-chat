@@ -41,6 +41,14 @@ connection [switches to the bridge](#switching-mid-call). The two modes on Disco
    hub (`/api/call/<id>/voice`, forwarded only to `*.discord.media`) and uses TURN for media when configured
    (`iceTransportPolicy: relay`).
 
+In a one-on-one Discord call, the hub leaves automatically when the other person departs. It waits until both
+people have appeared together in the voice roster, so it can ring while you are alone. An explicit end to the
+invitation you answered also ends the call, even before the roster arrives. Group calls and voice channels stay
+open when you are alone.
+
+**Deafen** silences the call and mutes your microphone. Press it again to listen and restore your previous
+microphone setting. A microphone you muted yourself stays muted, including after moving the call.
+
 ### Moving a call to another device
 
 Open the app on the device you want to use. The call bar shows the chat and **Move here**. The new device asks for

@@ -12,7 +12,7 @@ import { phone } from './phone.ts';
 import { deviceCalls } from './ringing.ts';
 import { db } from './state.ts';
 
-interface CallStats {
+export interface CallStats {
   /** Media bytes this device sent and received so far. */
   sent: number;
   received: number;
@@ -32,6 +32,10 @@ interface CallStats {
 
 export interface ActiveCall {
   conversationId: string;
+  /** This device's current ownership of the call. Changes on a move or rejoin. */
+  key?: string;
+  /** Deafen muted a microphone that was on. */
+  unmuteOnListen?: boolean;
   accountId: string;
   mode: P.CallMode;
   phase: 'connecting' | 'live' | 'ended';

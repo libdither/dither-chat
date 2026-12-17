@@ -137,6 +137,10 @@ at once, with nothing granted. Notifications are asked for once a call is live, 
 while the page asked for the microphone made the WebView cancel the page's request, which then never got an answer
 and held the call at *Connecting*. A queued prompt whose page request was cancelled meanwhile is dropped.
 
+The notification's **Hang up** asks both the page and the hub to leave. Once the call has joined, the service
+can send `POST /api/calls/leave` itself even when the WebView is suspended. The hub matches the ownership key from
+`joined` and ends the call once. A delayed tap after a move or a new call has no effect.
+
 ### Call audio
 
 The foreground service requests communication mode from the start, including while microphone permission
@@ -720,8 +724,9 @@ bun scripts/verify-android-call.ts http://127.0.0.1:<port> --serial emulator-558
 
 It checks that the first call asks for the microphone, then for notifications once live, without the app restarting;
 that the call goes live and is heard, with the service in the foreground as `phoneCall` and `microphone`; that it
-holds 12 s with the app away and the screen off; that the notification has its buttons and leaving stops the service
-and the far end's call; that a refused microphone still gives a live call, listening only, with the service as
+holds 12 s with the app away and the screen off. The test pauses JavaScript and presses **Hang up** in the shade.
+The service and the far end's call must both stop before the WebView resumes. It also checks that a refused
+microphone still gives a live call, listening only, with the service as
 `phoneCall` alone; and that logcat has no crash or ANR of the app and no crash report waits in it.
 
 The prompts are answered without tapping: uiautomator cannot read a screen while the call's page animates (it waits
