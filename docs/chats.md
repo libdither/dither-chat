@@ -339,7 +339,11 @@ ResizeObserver puts the view back at the end before it is painted. Further up, w
 not even half a pixel off, whether a message comes in below or a row above grows: each row is rounded up to a whole
 number of pixels tall (`calc-size()` on `.timeline-inner`'s rows), since text makes fractional heights and the browser's
 anchoring scrolls by whole pixels. A message you send goes to the newest end from wherever you were.
-`scripts/verify-timeline-scroll.ts` checks all of this on a computer and a phone, in CI.
+
+**Jump to latest** keeps the keyboard and the draft selection in place. When the newest messages are already drawn,
+the view glides there in one motion. Touching the timeline or turning the scroll wheel stops the glide. With reduced
+motion, or when the app needs to switch to a different window of messages, it jumps directly.
+`scripts/verify-timeline-scroll.ts` checks following and jumping on desktop and phone layouts in CI.
 
 ## Elsewhere
 
