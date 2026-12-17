@@ -14,6 +14,7 @@ import type * as P from '@dither-chat/protocol';
 import { android } from '../android.ts';
 import { type ActiveCall, callMedia, callName, canFlipCamera, featuredSpeaker, flipCamera, isCallSelf } from '../call.ts';
 import { BADGE_WORDS } from '../callmarks.ts';
+import { callKindOf } from '../callState.ts';
 import { shouldMirrorCamera } from '../camera.ts';
 import { areaOf, autoChoices, type Bounds, clampDock, clampFloat, defaultFloat, fitHeight, layoutTiles, nearestCorner, PAD, type Arrange, type Corner, type LayoutTile, type MeMode, type Place, placeFor, type Rect } from '../callLayout.ts';
 import { phone, useLayer, useOverlay } from '../phone.ts';
@@ -236,6 +237,7 @@ export function CallWindow({ call }: { call: ActiveCall }) {
 
   // Only full screen covers the bar or dock.
   const buttons = !!place && isFull;
+  const deafenInHeader = buttons && isPhone && callKindOf(call) === 'dm';
 
   // Where the window is.
   const float = clampFloat(liveFloat ?? saved.float ?? defaultFloat(bounds, headY), bounds);
@@ -553,9 +555,10 @@ export function CallWindow({ call }: { call: ActiveCall }) {
             </div>
           )}
         </div>
+        {deafenInHeader && <CallControls call={call} only={['deafen']} track="call video" iconSize={20} />}
         {buttons && (
           <div class="call-win-controls">
-            <CallControls call={call} except={WIN_EXCEPT} />
+            <CallControls call={call} except={deafenInHeader ? [...WIN_EXCEPT, 'deafen'] : WIN_EXCEPT} />
           </div>
         )}
         {place === 'float' && !isFull && <button class="call-win-resize" aria-label="Resize the video window (arrow keys)" title="Resize: drag, or arrow keys" data-track="call video resize" onPointerDown={onResizeDown} onKeyDown={onSizeKey} />}
