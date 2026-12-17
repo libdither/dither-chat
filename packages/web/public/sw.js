@@ -977,7 +977,7 @@ function keepArrived(records) {
 
 /** An open page that has not heard from the hub yet shows them now (src/arrived.ts). */
 async function tellPages(records) {
-  for (const c of await self.clients.matchAll({ type: 'window' })) c.postMessage({ t: 'arrived', records });
+  for (const c of await self.clients.matchAll({ type: 'window' })) if (isAppWindow(c)) c.postMessage({ t: 'arrived', records });
 }
 
 /** A push whose newest message is at least this old when delivered (e.g. laptop waking from sleep) checks with the hub before buzzing. */
@@ -1027,9 +1027,9 @@ self.addEventListener('push', (e) => {
   e.waitUntil(
     (async () => {
       await arrived;
-      // Check for a focused page (or a stale delayed push already read elsewhere) first: Safari revokes subscriptions
-      // that receive a push and show nothing, so show silently before closing rather than buzzing.
-      const clients = await self.clients.matchAll({ type: 'window' });
+      // Check for a focused app page (ignoring non-app hub paths like /calendar/) or a stale delayed push already read
+      // elsewhere first: Safari revokes subscriptions that receive a push and show nothing, so show silently before closing.
+      const clients = (await self.clients.matchAll({ type: 'window' })).filter(isAppWindow);
       const looking = clients.some((c) => c.focused && c.visibilityState === 'visible');
       const staleRead = !looking && !(await stillUnread(d));
       const quiet = (looking || staleRead) && !d.test;
