@@ -422,4 +422,49 @@ class BridgeTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun sendResumed_postsResumeImmediatelyBeforeAsyncInfoCompletes() {
+        val channel = BridgeChannel()
+        val posted = ArrayList<String>()
+        channel.attach(posted::add)
+
+        val bgTasks = ArrayDeque<Runnable>()
+        val uiTasks = ArrayDeque<() -> Unit>()
+        var infoBuilt = false
+
+        Bridge.sendResumed(
+            channel = channel,
+            executor = { r -> bgTasks.addLast(r) },
+            buildInfo = {
+                infoBuilt = true
+                JSONObject().put("t", "info").put("version", "1.0")
+            },
+            postToUi = { block -> uiTasks.addLast(block) },
+        )
+
+        // resume is sent synchronously before info() even runs on the background executor.
+        assertEquals(listOf("resume"), posted.map { JSONObject(it).getString("t") })
+        assertFalse(infoBuilt)
+        assertEquals(1, bgTasks.size)
+
+        // Running the background task computes info() and schedules UI delivery.
+        bgTasks.removeFirst().run()
+        assertTrue(infoBuilt)
+        assertEquals(1, posted.size)
+        assertEquals(1, uiTasks.size)
+
+        uiTasks.removeFirst().invoke()
+        assertEquals(listOf("resume", "info"), posted.map { JSONObject(it).getString("t") })
+
+        // When disconnected, sendResumed is a no-op and never schedules background IPCs.
+        val offline = BridgeChannel()
+        Bridge.sendResumed(
+            channel = offline,
+            executor = { r -> bgTasks.addLast(r) },
+            buildInfo = { error("must not build info while disconnected") },
+            postToUi = { error("must not post while disconnected") },
+        )
+        assertTrue(bgTasks.isEmpty())
+    }
 }

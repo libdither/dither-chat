@@ -3,7 +3,7 @@
  * own chat row in the inbox (`apv_chat:<slug>`), instead of cluttering the inbox with one row per notice.
  */
 import { signal } from '@preact/signals';
-import { api, eventHooks, freshHooks } from './state.ts';
+import { api, eventHooks, freshHooks, openRouteHooks } from './state.ts';
 
 export interface ApprovalChatSummary {
   id: string;
@@ -58,10 +58,36 @@ export interface ApprovalItem {
   readAt: number | null;
 }
 
+export interface ApprovalChatPayload {
+  chat: { id: string; slug: string; name: string };
+  items: ApprovalItem[];
+  deskOnline: boolean;
+  deskPaired?: boolean;
+}
+
 export const approvalChats = signal<ApprovalChatSummary[]>([]);
 export const approvalRev = signal(0);
 
 let inflight: Promise<void> | null = null;
+const chatCache = new Map<string, ApprovalChatPayload>();
+const chatInflight = new Map<string, Promise<ApprovalChatPayload>>();
+
+export const cachedApprovalChat = (slug: string): ApprovalChatPayload | null => chatCache.get(slug) ?? null;
+
+export function loadApprovalChat(slug: string, force = false): Promise<ApprovalChatPayload> {
+  const existing = !force ? chatInflight.get(slug) : undefined;
+  if (existing) return existing;
+  const p = api<ApprovalChatPayload>(`/api/approvals/chats/${encodeURIComponent(slug)}`)
+    .then((r) => {
+      chatCache.set(slug, r);
+      return r;
+    })
+    .finally(() => {
+      if (chatInflight.get(slug) === p) chatInflight.delete(slug);
+    });
+  chatInflight.set(slug, p);
+  return p;
+}
 
 export function loadApprovalChats(): Promise<void> {
   if (inflight) return inflight;
@@ -105,5 +131,13 @@ export function approvalChatStyle(slug: string): { color: string; icon: 'bell' |
 
 eventHooks.add((ev) => {
   if (ev.t === 'approvalChange' || (ev.t === 'notify' && ev.approvalChat)) void loadApprovalChats();
+  if (ev.t === 'notify' && ev.approvalChat?.startsWith('apv_chat:')) {
+    void loadApprovalChat(ev.approvalChat.slice('apv_chat:'.length), true).catch(() => {});
+  }
+});
+openRouteHooks.add((r) => {
+  if (r.view === 'inbox' && r.conv?.startsWith('apv_chat:')) {
+    void loadApprovalChat(r.conv.slice('apv_chat:'.length)).catch(() => {});
+  }
 });
 freshHooks.add(() => void loadApprovalChats());

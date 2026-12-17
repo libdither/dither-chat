@@ -15,6 +15,7 @@
  * added field the code reads as optional anyway (docs/sync.md "The snapshot's version").
  */
 import type * as P from '@dither-chat/protocol';
+import { hasArrivedOverlay } from './arrived.ts';
 import { afterContent } from './boot.ts';
 import { INDEX_KEY, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
 import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines } from './store.ts';
@@ -578,7 +579,7 @@ async function runPersist(full = true) {
   clearTimeout(timer);
   timer = undefined;
   urgent = false;
-  if (!loaded.value || fromSnapshot) return;
+  if (!loaded.value || fromSnapshot || hasArrivedOverlay()) return;
   let text: string | null = null;
   /** The position of the bootstrap stored here. */
   let sync: P.SyncPosition | null = null;

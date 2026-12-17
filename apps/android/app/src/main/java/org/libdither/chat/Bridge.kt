@@ -10,6 +10,8 @@ import androidx.webkit.WebViewCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 internal class BridgeChannel {
     private var sink: ((String) -> Unit)? = null
@@ -87,6 +89,34 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     }
 
     companion object {
+        private val infoWork: Executor = Executors.newSingleThreadExecutor { r ->
+            Thread(r, "dither-bridge-info").apply { isDaemon = true }
+        }
+
+        internal fun sendInfoAsync(
+            channel: BridgeChannel,
+            executor: Executor,
+            buildInfo: () -> JSONObject,
+            postToUi: (() -> Unit) -> Unit,
+        ) {
+            if (!channel.connected) return
+            executor.execute {
+                val payload = runCatching(buildInfo).getOrNull() ?: return@execute
+                postToUi { if (channel.connected) channel.send(payload) }
+            }
+        }
+
+        internal fun sendResumed(
+            channel: BridgeChannel,
+            executor: Executor,
+            buildInfo: () -> JSONObject,
+            postToUi: (() -> Unit) -> Unit,
+        ) {
+            if (!channel.connected) return
+            channel.sendLive(JSONObject().put("t", "resume"))
+            sendInfoAsync(channel, executor, buildInfo, postToUi)
+        }
+
         internal fun acceptOrigin(
             isMainFrame: Boolean,
             sourceScheme: String?,
@@ -288,7 +318,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onShareDone(id: Int) = activity.incoming.clear(id)
         override fun onKeyboard(page: Boolean) { activity.pageKeyboard = page }
         override fun onFile(url: String, name: String?, mime: String?) = activity.openFileForPage(url, name, mime)
-        override fun onClearNotification(tag: String, upTo: Long?) = Notifications.clear(activity, tag, upTo)
+        override fun onClearNotification(tag: String, upTo: Long?) = Notifications.clearAsync(activity, tag, upTo)
         override fun onLocus(conversationId: String?) = activity.onLocus(conversationId)
         override fun onCamera(action: String, m: JSONObject) {
             val cam = activity.nativeCamera ?: return
@@ -322,16 +352,20 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }
 
-    /** A distributor may have been installed meanwhile, or access to photos and files given: the page hears again on every return to the app, and wakes its live socket. */
+    /** A distributor may have been installed meanwhile, or access to photos and files given: wake the live socket immediately on the main thread, then refresh `info` off-thread so Binder IPCs never stall return to the app. */
     fun resumed() {
         if (!channel.connected) return
-        send(info())
-        sendLive(JSONObject().put("t", "resume"))
+        sendResumed(channel, infoWork, ::info) { block ->
+            activity.runOnUiThread { if (activity.bridge === this) block() }
+        }
     }
 
     /** After Android answered a permission request. */
     fun refresh() {
-        if (channel.connected) send(info())
+        if (!channel.connected) return
+        sendInfoAsync(channel, infoWork, ::info) { block ->
+            activity.runOnUiThread { if (activity.bridge === this) block() }
+        }
     }
 
     /** Active transport, VPN, or IP addresses changed while the app is visible: wake the live socket immediately. */

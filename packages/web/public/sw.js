@@ -248,16 +248,44 @@ self.addEventListener('message', (e) => {
   }
 });
 
+// /calendar/ is dither-calendar through the hub (docs/calendar.md): its pages and files are never this app's.
+// /__device/ is the Android app's own (the phone's photos and files for the panel): it answers before the network.
+const isHubOwn = (p) =>
+  p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/emoji/') || p.startsWith('/voice/') || p.startsWith('/demo/') || p === '/sw.js' || p === '/ca.crt' || p === '/calendar' || p.startsWith('/calendar/') || p.startsWith('/__device/');
+
+/** Whether a window client is running this web app (not /calendar/ or another hub-owned path). */
+function isAppWindow(c) {
+  if (!c?.url) return true;
+  try {
+    return !isHubOwn(new URL(c.url, self.location?.origin || 'http://localhost').pathname);
+  } catch {
+    return true;
+  }
+}
+
+/** Prefer an already focused or visible app window over hidden tabs, ignoring non-app same-origin windows. */
+function pickAppWindow(cs) {
+  let best = null;
+  let bestRank = -1;
+  for (const c of cs) {
+    if (!isAppWindow(c)) continue;
+    const rank = c.focused ? 2 : c.visibilityState === 'visible' ? 1 : 0;
+    if (rank > bestRank) {
+      best = c;
+      bestRank = rank;
+    }
+  }
+  return best;
+}
+
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
   if (url.origin !== location.origin) return;
   const p = url.pathname;
-  // /calendar/ is dither-calendar through the hub (docs/calendar.md): its pages and files are never this app's.
-  // /__device/ is the Android app's own (the phone's photos and files for the panel): it answers before the network.
   // Never kept here: the hub's answers are behind its login (docs/login.md), and a kept copy would outlive it. Only
   // pictures are kept (below), and signing out deletes them (login.ts).
-  const hubOwn = p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/emoji/') || p.startsWith('/voice/') || p.startsWith('/demo/') || p === '/sw.js' || p === '/ca.crt' || p === '/calendar' || p.startsWith('/calendar/') || p.startsWith('/__device/');
+  const hubOwn = isHubOwn(p);
   if (e.request.mode === 'navigate') {
     if (hubOwn) return;
     // Every other path is the app (routes live in the hash). Cache first: the cached index.html names exactly the
@@ -1114,10 +1142,12 @@ self.addEventListener('notificationclick', (e) => {
     return;
   }
   e.notification.close();
+  // Record the tap in parallel so hub latency or event-loop stalls never delay focusing or navigating the app.
+  const record = outcome(e.notification.data, 'tapped');
   // A calendar reminder: Join opens the meeting; anything else, the calendar where the event is (docs/calendar.md).
   const cal = e.notification.data?.calendar;
   if (cal && e.action === 'join' && /^https?:\/\//i.test(cal.meetingUrl ?? '')) {
-    e.waitUntil(outcome(e.notification.data, 'tapped').then(() => self.clients.openWindow(cal.meetingUrl)));
+    e.waitUntil(Promise.all([self.clients.openWindow(cal.meetingUrl), record]));
     return;
   }
   // The push's id rides in the hash, so the page can say which visit the tap led to (activity.ts).
@@ -1132,16 +1162,20 @@ self.addEventListener('notificationclick', (e) => {
     ? '/#/calendar/' + String(cal.open).replace(/^#\/?/, '')
     : (approvalChat ? `/#/inbox/c/${encodeURIComponent(approvalChat)}` : notice ? `/#/notices/${notice}` : noticesOnly ? '/#/notices' : conv ? `/#/inbox/c/${conv}` : request ? `/#/requests/${request}` : inbox ? '/#/inbox' : '/') +
       (nid && (approvalChat || notice || conv || request || inbox) ? `?n=${encodeURIComponent(nid)}` : '');
-  e.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
-      await outcome(e.notification.data, 'tapped');
-      const answer = ringing && conv && e.action === 'answer';
-      const c = cs[0] ?? await self.clients.openWindow(target);
-      if (cs.length) await c.focus().catch(() => {});
-      // A new window queues messages until its startup scripts run. Keep permission to answer out of the URL.
-      if (c && (cs.length || answer)) c.postMessage({ t: 'open', hash: target.slice(1), ...(answer ? { call: ringing, conversationId: conv } : {}) });
-    }),
-  );
+  const open = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
+    const answer = ringing && conv && e.action === 'answer';
+    const existing = pickAppWindow(cs);
+    if (existing) {
+      // Tell the open window before awaiting focus() so route switch, rendering, and timeline loads overlap window raise.
+      existing.postMessage({ t: 'open', hash: target.slice(1), ...(answer ? { call: ringing, conversationId: conv } : {}) });
+      await existing.focus().catch(() => {});
+      return;
+    }
+    const c = await self.clients.openWindow(target);
+    // A new window queues messages until its startup scripts run. Keep permission to answer out of the URL.
+    if (c && answer) c.postMessage({ t: 'open', hash: target.slice(1), call: ringing, conversationId: conv });
+  });
+  e.waitUntil(Promise.all([open, record]));
 });
 
 // Swiped away. Browsers fire this only for some user dismissals (Chrome does on desktop and Android, Firefox on some

@@ -1394,3 +1394,101 @@ test('precached manifest and icons serve cache-first while /build.json stays net
   expect(await (await w.get('/build.json'))!.text()).toBe('build-2');
   expect(w.fetched.map((f) => f.path)).toEqual(['/build.json']);
 });
+
+test('notificationclick posts open before focus or tapped outcome settle, and picks the best app window', async () => {
+  // 1. Existing open window: postMessage runs immediately before focus() or POST /api/activity/notifications resolve.
+  const order: string[] = [];
+  const outcomeGate = Promise.withResolvers<Response>();
+  const focusGate = Promise.withResolvers<void>();
+  const postedHit = Promise.withResolvers<void>();
+  const focusedHit = Promise.withResolvers<void>();
+  const posted: unknown[] = [];
+
+  const w = worker({
+    fetch: (url) => {
+      order.push(`fetch:${url}`);
+      return outcomeGate.promise;
+    },
+    windows: [
+      {
+        url: 'https://hub.example/calendar/day/2026-12-16',
+        focused: true,
+        visibilityState: 'visible',
+        focus: async () => void order.push('focus:calendar'),
+        postMessage: () => void order.push('post:calendar'),
+      },
+      {
+        url: 'https://hub.example/#/inbox',
+        focused: false,
+        visibilityState: 'hidden',
+        focus: async () => void order.push('focus:hidden'),
+        postMessage: () => void order.push('post:hidden'),
+      },
+      {
+        url: 'https://hub.example/#/inbox/c/cnv_other',
+        focused: false,
+        visibilityState: 'visible',
+        focus: async () => {
+          order.push('focus:visible');
+          focusedHit.resolve();
+          await focusGate.promise;
+        },
+        postMessage: (m: unknown) => {
+          order.push('post:visible');
+          posted.push(m);
+          postedHit.resolve();
+        },
+      },
+    ],
+  });
+
+  const pendingClick = w.click({ conversationId: 'cnv_fast', nid: 'nid_1', device: 'dev_1' });
+  await postedHit.promise;
+  await focusedHit.promise;
+  // Both postMessage and focus fired on the visible app window BEFORE either focus() or outcome() resolved.
+  expect(posted).toEqual([{ t: 'open', hash: '#/inbox/c/cnv_fast?n=nid_1' }]);
+  expect(order.indexOf('post:visible')).toBeLessThan(order.indexOf('focus:visible'));
+  expect(order).not.toContain('post:calendar');
+  expect(order).not.toContain('post:hidden');
+
+  focusGate.resolve();
+  outcomeGate.resolve(Response.json({ ok: true }));
+  await pendingClick;
+  expect(w.opened).toEqual([]);
+
+  // 2. When only /calendar/ is open, notificationclick opens a new app window instead of focusing /calendar/.
+  const calOnly = worker({
+    windows: [
+      {
+        url: 'https://hub.example/calendar/',
+        focused: true,
+        visibilityState: 'visible',
+        focus: async () => {
+          throw new Error('must not focus calendar');
+        },
+        postMessage: () => {
+          throw new Error('must not message calendar');
+        },
+      },
+    ],
+  });
+  await calOnly.click({ conversationId: 'cnv_2' });
+  expect(calOnly.opened).toEqual(['/#/inbox/c/cnv_2']);
+
+  // 3. Calendar join opens the meeting window without waiting on the tapped outcome fetch.
+  const joinOutcome = Promise.withResolvers<Response>();
+  const joinOpenHit = Promise.withResolvers<void>();
+  const joinWorker = worker({
+    fetch: () => joinOutcome.promise,
+  });
+  const origClick = joinWorker.click;
+  // Trigger join click; verify openWindow ran while outcome fetch is still unresolved.
+  const joinPromise = origClick({ calendar: { eventKey: 'ev_1', open: 'day/2026-12-16', meetingUrl: 'https://meet.example/room' }, nid: 'nid_cal', device: 'dev_1' }, 'join');
+  queueMicrotask(() => {
+    if (joinWorker.opened.length) joinOpenHit.resolve();
+  });
+  await joinOpenHit.promise;
+  expect(joinWorker.opened).toEqual(['https://meet.example/room']);
+  joinOutcome.resolve(Response.json({ ok: true }));
+  await joinPromise;
+});

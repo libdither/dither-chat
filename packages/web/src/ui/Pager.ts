@@ -8,7 +8,7 @@ import { signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { clampDrag, commits, lockAxis, rubber, settleEase, settleMs, velocity } from '../gesture.ts';
 import { blockingLayerCount, haptic, layerCount, phone, reducedMotion } from '../phone.ts';
-import { pref, setPrefs } from '../state.ts';
+import { consumeInstantNav, pref, setPrefs } from '../state.ts';
 import { drag } from './dnd.tsx';
 import { countKey } from '../clicklog.ts';
 
@@ -194,7 +194,7 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
     const first = applied.current === null;
     applied.current = rest;
     if (rest === 'details') under(true);
-    const ms = first || reducedMotion() ? 0 : 280;
+    const ms = first || reducedMotion() || consumeInstantNav() ? 0 : 280;
     if (rest === 'open' && enterFromLeft.current && ms) {
       // Back onto a page, not a list: it comes from underneath, the way it went.
       enterFromLeft.current = false;

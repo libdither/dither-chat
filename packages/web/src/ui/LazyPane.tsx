@@ -87,10 +87,10 @@ export function whenTouched(): () => void {
  * not load, says so); `what` names the page in that message. A `layer` over the app shows nothing meanwhile. A pane
  * loaded `soon` is preloaded as soon as the data is in, the rest a few seconds later.
  */
-export function lazyPane<P extends object>(load: () => Promise<FunctionComponent<P>>, what: string, o: { layer?: boolean; soon?: boolean } = {}): FunctionComponent<P> {
+export function lazyPane<P extends object>(load: () => Promise<FunctionComponent<P>>, what: string, o: { layer?: boolean; soon?: boolean } = {}): FunctionComponent<P> & { preload: () => void } {
   const chunk = lazyChunk(load);
   (o.soon ? soon : later).push(chunk.load);
-  return function LazyPane(p: P) {
+  function LazyPane(p: P) {
     const { mod: V, failed, retry } = chunk.use();
     if (V) return <V {...p} />;
     if (o.layer) return null;
@@ -108,5 +108,12 @@ export function lazyPane<P extends object>(load: () => Promise<FunctionComponent
         )}
       </section>
     );
+  }
+  LazyPane.preload = () => {
+    laterStarted.add(chunk.load);
+    void chunk.load().catch(() => {
+      laterStarted.delete(chunk.load);
+    });
   };
+  return LazyPane;
 }

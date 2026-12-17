@@ -15,7 +15,7 @@ import { activeCall } from './callState.ts';
 import { isPlayingMedia } from './nowplaying.ts';
 import { layerCount } from './phone.ts';
 import { hasRingingCall } from './ringing.ts';
-import { connected, db, go, linkPhase, parseHash, pending, restarting, toast, unreachable } from './state.ts';
+import { connected, db, linkPhase, openFromNotification, pending, restarting, toast, unreachable } from './state.ts';
 import {
   busyReasons,
   nextStep,
@@ -424,7 +424,7 @@ export function registerServiceWorker() {
   navigator.serviceWorker.addEventListener('message', (e) => {
     if (e.data?.t === 'open') {
       noteOpen(e.data.hash);
-      go(parseHash(e.data.hash), false);
+      openFromNotification(e.data.hash);
       if (e.data.call) void import('./call.ts').then((m) => m.answerNotification(e.data));
     }
   });
