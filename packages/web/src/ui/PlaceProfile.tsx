@@ -197,7 +197,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
 
       {view?.pinned && (view.pinned.messages.length + view.pinned.missing > 0 || view.pinned.canEdit) && (
         <div class="pf-card pf-embed">
-          <PinnedSection p={view.pinned} network={network} onOpen={(m) => openMessage(m.conversationId, m.id)} onUnpin={(m) => change({ key: 'pin', message: m.nativeId, remove: true }, 'Unpinned')} />
+          <PinnedSection p={view.pinned} network={network} onOpen={(m) => openMessage(m.conversationId, m.id)} onUnpin={(m) => change({ key: 'pin', message: m.nativeId, remove: true })} />
         </div>
       )}
 

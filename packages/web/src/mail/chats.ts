@@ -152,11 +152,10 @@ export const chatSends = new Map<string, { place: string; text: string; subject:
 /** `append`: put after what the box holds rather than only into an empty box (a held send's Edit, PendingNote.tsx). */
 export const refill = signal<{ place: string; text: string; seq: number; append?: true } | null>(null);
 
-/**
- * The places whose chat is drawn now, with its sends under its messages (ui/MailChat.tsx MailSends): their Undo is
- * there, so the outbox's strip at the bottom (ui/mail/Composer.tsx) leaves them out rather than show a second one.
- */
+/** Chats showing their own delivery status under the messages (ui/MailChat.tsx MailSends). */
 export const sendsShown = signal<ReadonlySet<string>>(new Set());
+/** Held mail needs a reachable Undo. A mounted chat can be offscreen, or scrolled past one of several sends. */
+export const countdownsShown = signal<ReadonlySet<string>>(new Set());
 
 /** The sends of this page still in the outbox for a place, oldest first (the chat shows them under its messages). */
 export function sendsIn(places: string[]): { item: P.MailOutboxView; text: string; subject: string }[] {

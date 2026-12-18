@@ -174,7 +174,7 @@ describe('ManageCategories modal', () => {
     expect(toasted).toContainEqual({ kind: 'error', title: 'Could not save', body: 'A category needs a name.' });
   });
 
-  test('trims rename, marks only that row busy while saving, and toasts on success', async () => {
+  test('trims rename, marks only that row busy and finishes without a toast', async () => {
     await openModal();
     const pending = deferred<unknown>();
     hub.answer = async (path, opts) => {
@@ -205,7 +205,7 @@ describe('ManageCategories modal', () => {
 
     expect(firstName.disabled).toBe(false);
     expect(rows[0]!.classList.contains('busy')).toBe(false);
-    expect(toasted).toContainEqual({ kind: 'info', title: 'Category saved', body: 'Games' });
+    expect(toasted).toHaveLength(0);
   });
 
   test('reverts name and toasts error when PATCH fails', async () => {
@@ -248,7 +248,7 @@ describe('ManageCategories modal', () => {
     expect(toasted).toContainEqual({ kind: 'error', title: 'Could not add category', body: 'A category needs a name.' });
   });
 
-  test('adding, deleting, and rescoring categories manage busy state and emit toasts', async () => {
+  test('adding and deleting categories stay quiet while rescoring announces the background work', async () => {
     await openModal();
     const addPending = deferred<unknown>();
     hub.answer = async (path, opts) => {
@@ -276,7 +276,7 @@ describe('ManageCategories modal', () => {
     expect(calls[0]).toEqual({ path: '/api/categories', method: undefined, body: { name: 'Music' } });
     expect(input.value).toBe('');
     expect(input.disabled).toBe(false);
-    expect(toasted).toContainEqual({ kind: 'info', title: 'Category added', body: 'Music' });
+    expect(toasted).toHaveLength(0);
 
     // Delete category
     const delBtn = dom.document.body.querySelector('button[aria-label="Delete Work"]') as HTMLButtonElement;
@@ -286,7 +286,7 @@ describe('ManageCategories modal', () => {
     settleDialog(true);
     await dom.flush();
     expect(calls).toContainEqual({ path: '/api/categories/cat_2', method: 'DELETE', body: undefined });
-    expect(toasted).toContainEqual({ kind: 'info', title: 'Category deleted', body: 'Work' });
+    expect(toasted).toHaveLength(0);
 
     // Rescore
     const rescoreBtn = [...form.querySelectorAll('button')].find((b) => b.textContent?.includes('Score everything again')) as HTMLButtonElement;

@@ -11,6 +11,7 @@
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';
+import { until } from '../demo-harness.ts';
 
 const hub = process.argv[2] ?? 'http://127.0.0.1:8497';
 const shots = process.argv[3];
@@ -72,7 +73,7 @@ const dropPicture = () =>
     const dt = new DataTransfer(); dt.items.add(new File([b], 'sunset.png', { type: 'image/png' }));
     for (const type of ['dragenter', 'dragover', 'drop']) window.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
   })()`);
-const about = () => fetch(`${hub}/api/conversations/${group}/about`).then((r) => r.json()) as Promise<any>;
+const about = () => fetch(`${hub}/api/conversations/${group}/about?fresh=1`).then((r) => r.json()) as Promise<any>;
 const toastSays = (text: string) => p.until(`[...document.querySelectorAll('.toast')].some((t) => t.textContent.includes(${JSON.stringify(text)}))`, 10000);
 
 try {
@@ -80,6 +81,7 @@ try {
 
   // A group whose picture you may change.
   await p.goto(`${hub}/#/about/c/${group}`);
+  await p.until(`!!document.querySelector('.app')`, 30000);
   await p.until(`!!document.querySelector('.profile-page .pf-avatar-edit')`, 15000);
   check(await p.eval(`!!document.querySelector('.pf-avatar-edit .pf-avatar-badge')`), 'the big picture is a button with a camera on it');
   check(!(await p.eval(`[...document.querySelectorAll('.pf-actions button')].some((b) => b.textContent.includes('Change picture'))`)), 'no Change picture button among the actions any more');
@@ -109,12 +111,11 @@ try {
   await clickText('.pic-foot .btn', 'Save');
   await toastSays('Picture changed');
   const after = (await about()).fields.avatar?.value ?? null;
-  check(!!after && after !== before, 'Save changed it on the network', { before, after });
+  check(!!after && after !== before, 'Save changed it on the network');
   check(!(await p.eval(`!!document.querySelector('.pic-editor')`)), 'the editor closed');
-  await clickText('.toast button, .toast', 'Undo');
-  await toastSays('Picture put back');
-  const undone = (await about()).fields.avatar?.value ?? null;
-  check(undone !== after, 'Undo put the old picture back', { after, undone });
+  await clickText('.toast-action', 'Undo');
+  await until(async () => (await about()).fields.avatar?.value === before, 'Undo to restore the group picture');
+  check(await p.eval(`![...document.querySelectorAll('.toast-text b')].some(b => b.textContent === 'Picture put back')`), 'Undo put the old picture back without a second toast');
 
   // Someone else's page: the picture opens full screen, to zoom, and Escape puts it away.
   await p.goto(`${hub}/#/p/${other}`);
@@ -129,11 +130,11 @@ try {
   check(box.w >= box.W - 2 || box.h >= box.H - 2, 'filling the screen, though the picture is smaller', box);
   if (shots) await p.shot(`${shots}/other-viewer.png`);
   await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await p.until(`!document.querySelector('.viewer') && !!document.querySelector('.profile-page .pf-avatar-view')`, 3000);
+  await p.until(`!document.querySelector('.viewer') && !history.state?.layer && !!document.querySelector('.profile-page .pf-avatar-view')`, 3000);
   check(true, 'Escape closes it, back on their page');
 
-  // Your own page: each network you may change it on, one ticked.
-  await p.goto(`${hub}/#/p/${self}`);
+  // Start your own page with fresh history, separate from the previous viewer's Back entry.
+  await p.goto(`${hub}/?self#/p/${self}`);
   await p.until(`!!document.querySelector('.profile-page .pf-avatar-edit')`, 15000);
   check(!(await p.eval(`[...document.querySelectorAll('.pf-own-row span')].some((s) => s.textContent.startsWith('Picture on'))`)), 'no “Picture on …” rows under the bio any more');
   await dropPicture();
@@ -145,7 +146,7 @@ try {
   await clickText('.pic-foot .btn', 'Save');
   await toastSays('Picture changed');
   // Now it has one, its menu shows it full screen first.
-  await p.until(`!document.querySelector('.pic-editor')`, 3000);
+  await p.until(`!document.querySelector('.pic-editor') && !history.state?.layer && !!document.querySelector('.pf-avatar-edit')`, 3000);
   await click('.pf-avatar-edit');
   await p.until(`!!document.querySelector('[role="menuitem"]')`, 3000);
   const own = await p.eval<string[]>(`[...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent.trim())`);
@@ -155,12 +156,13 @@ try {
   await p.until(`document.querySelector('.viewer .viewer-img')?.naturalWidth > 0`, 3000);
   check(await p.eval(`document.querySelector('.viewer .viewer-img').getAttribute('src') === document.querySelector('.pf-avatar-edit img')?.getAttribute('src')`), 'View Picture opens it full screen');
   await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-  await p.until(`!document.querySelector('.viewer')`, 3000);
+  await p.until(`!document.querySelector('.viewer') && !history.state?.layer`, 3000);
 
   // An account row's Edit opens the editor ticked to that account.
-  await p.until(`!!document.querySelector('.pf-acct-list .pf-acct-edit-btn')`, 5000);
-  await click('.pf-acct-list .pf-acct-edit-btn');
-  await clickText('.pf-acct-edit .btn', 'Change Picture');
+  const account = '.pf-acct-list .pf-acct-edit-btn[aria-label$=" on Discord"]';
+  await p.until(`!!document.querySelector('${account}')`, 5000);
+  await click(account);
+  await click('.pf-acct-edit [data-track="change picture"]');
   await p.until(`!!document.querySelector('.pic-editor')`, 3000);
   check(await p.eval(`!document.querySelector('.pic-editor .pic-img') && !!document.querySelector('.pic-empty')`), 'from an account tile’s menu: the editor asks for a picture');
   const ticked = await p.eval<string[]>(`[...document.querySelectorAll('.pic-dest')].filter((d) => d.querySelector('input').checked).map((d) => d.textContent.trim())`);
@@ -169,6 +171,7 @@ try {
   await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
 
   // On a phone.
+  await p.until(`!document.querySelector('.pic-editor') && !history.state?.layer`);
   await p.size(390, 844, true);
   await p.goto(`${hub}/#/about/c/${group}`);
   await p.until(`!!document.querySelector('.profile-page .pf-avatar-edit')`, 15000);

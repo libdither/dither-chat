@@ -268,7 +268,6 @@ function StartThread({ c, messageId, name: first }: { c: P.ConversationView; mes
       threadDialog.value = null;
       const t = db.conversations.get(r.conversationId);
       if (t) openConv(t);
-      toast({ kind: 'info', title: 'Thread started', body: name.trim() }, 3000);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not start the thread', body: (e as Error).message });
     } finally {
@@ -319,7 +318,7 @@ function NewPost({ c }: { c: P.ConversationView }) {
       threadDialog.value = null;
       const t = db.conversations.get(r.conversationId);
       if (t) openConv(t);
-      toast({ kind: 'info', title: topic ? 'Topic started' : 'Posted', body: name.trim() }, 3000);
+      if (!topic) toast({ kind: 'info', title: 'Posted', body: name.trim() }, 3000);
     } catch (e) {
       toast({ kind: 'error', title: topic ? 'Could not start the topic' : 'Could not post it', body: (e as Error).message });
     } finally {

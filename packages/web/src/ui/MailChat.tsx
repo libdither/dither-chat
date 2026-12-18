@@ -10,7 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, countdownsShown, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
@@ -900,7 +900,7 @@ export function MailSends({ places, held }: { places: string[]; held: P.MessageV
               {only?.length ? <span class="mail-only">to {andList(only)} only</span> : null}
               {item.state === 'held' ? (
                 <>
-                  <Held until={item.holdUntil} />
+                  <Held id={item.id} until={item.holdUntil} />
                   <button class="link-btn" data-track="mail undo" onClick={() => void undoChatSend(item)}>
                     Undo
                   </button>
@@ -927,14 +927,37 @@ export function MailSends({ places, held }: { places: string[]; held: P.MessageV
   );
 }
 
-function Held({ until }: { until: number | null }) {
+function Held({ id, until }: { id: string; until: number | null }) {
+  const countdown = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    // Watch the whole line, including Undo and Send now, as the chat scrolls or slides behind the inbox.
+    const line = countdown.current?.parentElement;
+    if (!line) return;
+    const show = (visible: boolean) => {
+      const shown = countdownsShown.peek();
+      if (shown.has(id) === visible) return;
+      const next = new Set(shown);
+      if (visible) next.add(id);
+      else next.delete(id);
+      countdownsShown.value = next;
+    };
+    show(true); // Keep the strip from flashing before the first observation.
+    const threshold = 0.95;
+    const observer = new IntersectionObserver((entries) => show(entries[entries.length - 1].intersectionRatio >= threshold), { threshold });
+    observer.observe(line);
+    return () => {
+      observer.takeRecords();
+      observer.disconnect();
+      show(false);
+    };
+  }, [id]);
   const [, tick] = useState(0);
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 1000);
     return () => clearInterval(t);
   }, []);
   const s = Math.max(0, Math.ceil(((until ?? Date.now()) - Date.now()) / 1000));
-  return <span>Sending in {s} s</span>;
+  return <span ref={countdown}>Sending in {s} s</span>;
 }
 
 // ------------------------------------------------------------------ a thread as a chat

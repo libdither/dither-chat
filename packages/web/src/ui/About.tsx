@@ -108,13 +108,13 @@ export function useAbout(target: AboutTarget) {
     return () => void (live = false);
   }, [path, as]);
 
-  const change = async (c: P.AboutChange, what: string) => {
+  const change = async (c: P.AboutChange, what?: string) => {
     if (busy) return false;
     setBusy(c.key);
     try {
       const v = await api<P.AboutView>(path, { body: { change: c, ...(view?.accountId ? { accountId: view.accountId } : {}) } });
       show(v);
-      toast({ kind: 'info', title: what, body: '' }, 2500);
+      if (what) toast({ kind: 'info', title: what, body: '' }, 2500);
       return true;
     } catch (e) {
       toast({ kind: 'error', title: `Could not change ${c.key === 'invite' ? 'the invite link' : c.key === 'pin' ? 'the pins' : ABOUT_LABEL[c.key as P.AboutKey].toLowerCase()}`, body: (e as Error).message });

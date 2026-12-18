@@ -9,7 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { cropLayout } from '@dither-chat/protocol';
 import { convTitle, netName } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
-import { db, toast } from '../state.ts';
+import { db } from '../state.ts';
 import { leaveActivity, surfaces, surfaceShown } from '../surfaces.ts';
 import { metaRev, rev } from '../versions.ts';
 import { LiveView } from './Accounts.tsx';
@@ -37,10 +37,7 @@ function ActivityWindow({ account }: { account: P.AccountView }) {
   // The app ended, or the client left it: the window goes with it. Not before the client said it was in one.
   useEffect(() => {
     if (s) seen.current = true;
-    else if (seen.current) {
-      close();
-      toast({ kind: 'info', title: 'The app closed', body: `${netName(account.network)} is no longer in it.` });
-    }
+    else if (seen.current) close();
   }, [s]);
   const conv = s ? db.conversations.get(s.conversationId) : undefined;
   const name = s?.name ?? 'App';

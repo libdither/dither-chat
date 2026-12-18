@@ -583,8 +583,15 @@ async function composer(themeName: string, full: boolean) {
     check(`${tag}: and the box is empty`, (await page.eval<string>(`document.querySelector(${JSON.stringify(BOX)}).value`)) === '');
     check(`${tag}: no sideways overflow: held`, !(await overflow()).length, await overflow());
     await shot(`mail-${tag.replace(/ /g, '-')}-held-in-chat`);
-    // Its Undo and Send now are where a tap reaches them, not under the outbox's strip (Composer.tsx), which says the
-    // same send again over the box.
+    // Back slides the chat to the edge of the screen but keeps its timeline mounted.
+    check(`${tag}: the inline countdown needs no second Undo`, !(await has('.mc-out.held')));
+    await tap(await at(`${PANE} .conv-head .icon-btn.back`));
+    await page.until(`!location.hash.includes('/c/') && !!document.querySelector('.mc-out.held .mc-undo')`);
+    const strip = await page.eval<string>(`document.querySelector('.mc-out.held').textContent`);
+    check(`${tag}: the same send has a countdown and both controls in the inbox`, strip.includes('Friday?') && /in \d+ s/.test(strip) && strip.includes('Send now'), strip);
+    await page.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${encodeURIComponent(samRoute.id)}`)}`);
+    await page.until(`${inViewJs('.mail-send.held .mail-send-state')} && !document.querySelector('.mc-out.held')`);
+    check(`${tag}: returning puts Undo back under the message`, await has('.mail-send.held [data-track="mail undo"]'));
     const covered = await page.eval<string[]>(`[...document.querySelectorAll('.mail-send.held .link-btn')].filter((b) => { const r = b.getBoundingClientRect(); const top = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !b.contains(top); }).map((b) => b.textContent.trim() + ' under ' + (document.elementFromPoint(b.getBoundingClientRect().x + 4, b.getBoundingClientRect().y + 4)?.closest('[class]')?.className ?? 'nothing'))`);
     check(`${tag}: the chat's held line can be tapped: nothing over its Undo and Send now`, !covered.length, covered);
     // Pressed as a tap would if nothing were over them, so what they do is checked all the same.
@@ -610,9 +617,9 @@ async function composer(themeName: string, full: boolean) {
   const sentBefore = await sentTo();
   // The full editor, from the mail's menu (a long press on a phone): what the reader's Reply opened.
   // On its first words: its middle is a link, whose own menu a press there opens.
-  await at(`${msg(theirs.id)} .msg-body`);
-  await hold(await page.eval<Pt>(`(() => { const b = document.querySelector(${JSON.stringify(`${msg(theirs.id)} .msg-body`)}).getBoundingClientRect(); return [Math.round(b.x + 16), Math.round(b.y + 10)]; })()`));
-  await page.until(`!!document.querySelector('.cm, .cm-sheet')`, 5000);
+  const bookedBody = `${msg(theirs.id)} .msg-body`;
+  await at(bookedBody, `el => el.textContent.includes('Booked for 7:30')`);
+  await hold(await page.eval<Pt>(`(() => { const b = document.querySelector(${JSON.stringify(bookedBody)}).getBoundingClientRect(); return [Math.round(b.x + 16), Math.round(b.y + 10)]; })()`));
   await tap(await menuItem('Reply in the full editor'));
   await page.until(`!!document.querySelector('.mc-layer.phone .me-rich-doc')`, 15000);
   check(`${tag}: Reply in the full editor opens it full screen`, await inView('.mc-layer.phone .mc'));
