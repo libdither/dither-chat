@@ -15,7 +15,7 @@ mock.module('../src/phone.ts', phoneMock);
 const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts');
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
-const { chatSends } = await import('../src/mail/chats.ts');
+const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
 const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
 const {
   BackBar,
@@ -308,12 +308,14 @@ test('SubjectChip, MailSends, and BackBar render interactive email route control
   expect(rows).toHaveLength(2);
   expect(rows[0]?.textContent).toContain('Draft reply waiting');
   expect(rows[0]?.textContent).toContain('Undo');
+  expect([...countdownsShown.value]).toEqual(['out_1']);
   expect(rows[1]?.textContent).toContain('Not sent: SMTP refused');
   expect(rows[1]?.textContent).toContain('Dismiss');
 
   // BackBar shows back navigation + unshade action when follow() is active.
   follow('mth_1', 'Alice Rivera', 'mml_1', ['mml_2']);
   await dom.rerender(<BackBar place="mth_1" />);
+  expect(countdownsShown.value.size).toBe(0);
   expect(dom.container.querySelector('.back-bar-go')?.textContent).toContain('Back to Alice Rivera');
   const unshadeBtn = dom.container.querySelector('.back-bar-clear') as HTMLButtonElement;
   expect(unshadeBtn.textContent).toContain('Unshade (2)');

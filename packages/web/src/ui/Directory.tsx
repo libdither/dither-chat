@@ -343,7 +343,6 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
     return withBusy(c.id, async () => {
       try {
         await api(`/api/categories/${c.id}`, { method: 'PATCH', body: clean });
-        toast({ kind: 'info', title: 'Category saved', body: clean.name ?? c.name }, 3000);
         return true;
       } catch (e) {
         toast({ kind: 'error', title: 'Could not save', body: (e as Error).message });
@@ -362,7 +361,6 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
       void withBusy(c.id, async () => {
         try {
           await api(`/api/categories/${c.id}`, { method: 'DELETE' });
-          toast({ kind: 'info', title: 'Category deleted', body: c.name }, 3000);
         } catch (e) {
           toast({ kind: 'error', title: 'Could not delete', body: (e as Error).message });
         }
@@ -381,7 +379,6 @@ function ManageCategories({ onClose }: { onClose: () => void }) {
     try {
       await api('/api/categories', { body: { name: trimmed } });
       setName('');
-      toast({ kind: 'info', title: 'Category added', body: trimmed }, 3000);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not add category', body: (e as Error).message });
     } finally {

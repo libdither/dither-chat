@@ -410,8 +410,11 @@ Tests: `hub/test/mail-chats.test.ts`.
   it: someone to send to (To, Cc and Bcc together at most the account's `details.maxRecipients`, else 500, 100 on
   Proton), From one of the account's addresses (422 otherwise), 25 MB a file and the files together at most its
   `details.sendCap` (else 35 MB, 25 MB on Proton; over it is 413, and the composer's count says the same cap). It is
-  held 10 s (`DITHER_MAIL_HOLD_MS`) while a strip says "Sending … in 10 s · Send now · Undo"; Undo brings it back into the
-  composer as it was, files and all, and Send now ends the hold (`POST /api/mail/outbox/:id/send`).
+  held 10 s (`DITHER_MAIL_HOLD_MS`). Mail sent from a chat shows the countdown, **Undo** and **Send now** below
+  the message. Scroll past those controls or leave the chat and the same countdown appears in the bottom strip.
+  It moves back when the controls come into view. Sends from the full editor use the strip throughout.
+  Undo restores the text in the chat box or reopens the draft in the editor, files and all. Send now ends the
+  hold (`POST /api/mail/outbox/:id/send`).
 - **Going out.** Then its files move from the uploads into `<data>/mail-outbox/<id>/` and it goes to `mail.send` ahead
   of background work: files by `path` when the manager is on this machine (DITHER_ACCOUNTS_URL on loopback), else as
   base64; a forward's files are fetched from the server (`mail.attachment`) then. What the account answers:

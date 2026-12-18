@@ -131,7 +131,6 @@ async function undo(target: PictureTarget, ds: PictureDest[]) {
     }
   }
   if (failed.length) toast({ kind: 'error', title: 'Could not put the picture back', body: failed.join('\n') });
-  else toast({ kind: 'info', title: 'Picture put back', body: '' }, 3000);
 }
 
 /** The menu the big picture opens. `view`: shows the picture as it is now full screen, when there is one. `choose`: pick which account's picture shows as your default here. */

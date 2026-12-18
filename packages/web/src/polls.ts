@@ -39,7 +39,6 @@ export async function vote(m: P.MessageView, options: string[]): Promise<boolean
 export async function endPoll(m: P.MessageView): Promise<void> {
   try {
     await api(`/api/messages/${m.id}/end-poll`, { body: {} });
-    toast({ kind: 'info', title: 'Poll ended', body: '' }, 2500);
   } catch (e) {
     toast({ kind: 'error', title: 'Could not end the poll', body: (e as Error).message });
   }
@@ -65,7 +64,6 @@ export async function pin(m: P.MessageView, remove: boolean, seconds?: number | 
   const accountId = onlineWith(m.seenVia, 'pin')?.id;
   try {
     await api(`/api/conversations/${m.conversationId}/about`, { body: { change: { key: 'pin', message: m.nativeId, ...(remove ? { remove: true } : {}), ...(seconds !== undefined && !remove ? { seconds } : {}) }, ...(accountId ? { accountId } : {}) } });
-    toast({ kind: 'info', title: remove ? 'Unpinned' : 'Pinned', body: '' }, 2500);
   } catch (e) {
     toast({ kind: 'error', title: remove ? 'Could not unpin it' : 'Could not pin it', body: (e as Error).message });
   }

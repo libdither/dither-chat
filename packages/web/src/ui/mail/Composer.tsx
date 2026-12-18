@@ -9,7 +9,7 @@
  * draft has its Undo there too (discard.ts). An account that cannot send (a read grant, or sending turned off) says
  * why, and the rest of mail keeps working.
  */
-import { chatSends, isMailThread, sendsShown } from '../../mail/chats.ts';
+import { chatSends, countdownsShown, isMailThread, sendsShown } from '../../mail/chats.ts';
 import type * as P from '@dither-chat/protocol';
 import { bareSubject } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
@@ -88,8 +88,9 @@ function OutboxStrip() {
   const [, tick] = useState(0);
   const now = Date.now();
   const shown = sendsShown.value;
+  const countdowns = countdownsShown.value;
   const items = [...db.mail.outbox.values()].filter((o) => {
-    // Sent from a chat that is open now: the chat shows it, with its own Undo.
+    if (o.state === 'held') return !countdowns.has(o.id);
     const from = chatSends.get(o.clientId);
     if (from && shown.has(from.place)) return false;
     if (o.state !== 'sent') return true;

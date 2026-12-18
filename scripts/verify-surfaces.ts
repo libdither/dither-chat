@@ -346,7 +346,7 @@ try {
   check(inNow === joined.id && (await holds(`!document.querySelector('.sv-full .sv-note')`)) && !(await log(inNow)).covered, 'joined a second time, the client does not ask again');
   for (const id of discord) await action(id, 'activityEnd', { conversation: general.nativeId, app: checkers.app });
   check(await holds(`!document.querySelector('.lv-full')`), 'an app that ends closes its window');
-  check((await toastText()).includes('The app closed'), 'and says so', await toastText());
+  check(!(await toastText()).includes('The app closed'), 'the window closes without a second notice', await toastText());
   check(await holds(`!document.querySelector('.apps-strip')`), 'the channel no longer lists it');
   check((await log(inNow)).app === null, 'the client is in none');
   for (const id of discord) await action(id, 'activityStart', { conversation: general.nativeId, app: checkers.app, name: 'Checkers Club' });

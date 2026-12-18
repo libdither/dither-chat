@@ -58,7 +58,7 @@ party's runs on your device with your account's session.
   never stretched: the whole screen is drawn at the scale that fits the rectangle, moved so that only the rectangle
   shows, and clipped (`cropLayout`). The viewer scales its picture to the element it is given, so a click lands on the
   same point of the screen as in the whole view. The window follows the rectangle when the client draws the app
-  elsewhere, and closes, saying so, when the app ends or the client leaves it. **Whole Screen** opens the account's
+  elsewhere and closes when the app ends or the client leaves it. **Whole Screen** opens the account's
   live view as it is; closing the window leaves you in the app.
 - **Covered.** A client can put something of its own over the app: Discord asks "… wants to access your Discord
   account" the first time an account opens an app, in a dialog larger than the app's panel. The adapter says
