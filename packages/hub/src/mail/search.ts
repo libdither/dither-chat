@@ -286,6 +286,8 @@ const gmailValue = (v: string) => (/[\s"]/.test(v) ? `"${v.replace(/"/g, '')}"` 
  * recipients, subject or text) and Proton (subjects and addresses). Empty: nothing a server can look for.
  */
 export function serverQuery(q: P.SearchQuery, form: ServerForm): string {
+  // A selected person's id belongs to the hub. Only send the rest, then check the sender locally.
+  q = { ...q, from: q.from.filter((v) => !/^(per|idn)_/.test(v) && (form === 'gmail' || v.toLowerCase() !== 'me')) };
   if (form === 'gmail') {
     const out: string[] = [...q.terms.map(gmailValue), ...q.phrases.map((p) => `"${p.replace(/"/g, '')}"`), ...q.not.map((t) => `-${gmailValue(t)}`)];
     for (const v of q.from) out.push(`from:${gmailValue(v)}`);

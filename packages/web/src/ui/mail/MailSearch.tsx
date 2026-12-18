@@ -4,7 +4,7 @@
  *
  * The hub's own hits come at once (GET /api/mail/search); when they are under 20, or when you ask, the servers are
  * searched too, and what only they found shows after, under "On the server", with each server's note (Proton cannot
- * search the text of messages). MailSearchGroup is the app search page's Mail group: the hub's top five.
+ * search the text of messages). MailSearchGroup is the app search page's Mail group: the hub's top two.
  */
 import type * as P from '@dither-chat/protocol';
 import { bareSubject, searchList } from '@dither-chat/protocol';
@@ -239,7 +239,7 @@ export function MailSearchGroup({ q }: { q: string }) {
   const [page, setPage] = useState<{ q: string; hits: P.MailSearchHit[]; more: boolean } | null>(null);
   useEffect(() => {
     let live = true;
-    ask(q, { limit: 5 })
+    ask(q, { limit: 2 })
       .then((p) => {
         if (!live) return;
         absorb(p.hits);

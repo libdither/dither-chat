@@ -208,8 +208,8 @@ export class Store {
       timer.step('search backfill');
     }
     this.refreshSelf();
-    if (!this.db.query(`SELECT 1 FROM meta WHERE key = 'search_time_ready'`).get() && !this.db.query('SELECT 1 FROM message LIMIT 1').get())
-      this.db.exec(`INSERT INTO meta (key, value) VALUES ('search_time_ready', '1')`);
+    if (!this.db.query('SELECT 1 FROM message LIMIT 1').get())
+      this.db.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('search_time_ready', '1'), ('search_detail_ready', '1')`);
     this.searchTimeReady = !!this.db.query(`SELECT 1 FROM meta WHERE key = 'search_time_ready'`).get();
   }
 
@@ -853,7 +853,7 @@ export class Store {
     return peopleMod.profile(this.host, ref);
   }
   identitiesNamed(name: string): string[] {
-    return peopleMod.identitiesNamed(this.host, name);
+    return this.peopleIndex.identitiesNamed(name);
   }
   mergeCandidates(q: string, exceptId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
     return peopleMod.mergeCandidates(this.host, q, exceptId, limit);
@@ -1134,8 +1134,11 @@ export class Store {
 
   // ------------------------------------------------------------ search
 
+  filterNetworkHits(input: string, ids: string[]): Set<string> {
+    return searchMod.filterNetworkHits(this.host, input, ids);
+  }
   get searchIndexReady(): boolean {
-    return this.searchTimeReady;
+    return this.searchTimeReady && !!this.db.query(`SELECT 1 FROM meta WHERE key = 'search_detail_ready'`).get();
   }
   search(input: string, limit = 50, cursor: string | null = null, context = 0, opts: SearchOptions = {}): P.SearchPage {
     return searchMod.search(this.host, input, limit, cursor, context, opts);

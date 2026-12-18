@@ -647,7 +647,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   starts with the list's operators (web `mail/model.ts` `listSearch`, read back by `searchIn`). A search is a list key,
   `s:<query>` (protocol `searchList`), so `#/inbox?mail=s%3A<query>` links to one and a thread opens beside its results
   as from any list. The search page gets a **Mail** group
-  above the chats' results: the hub's own top five threads and the way into Mail's search. It shows only while the hub
+  after the first chat results with up to two threads and a link into Mail's search. It shows only while the hub
   has mail and the query means something in mail (`mailSearchable`), and it is a request of its own, drawn by Mail's
   chunk, so the chats' results never wait for it (docs/search.md).
 - **The language** is chat search's (docs/search.md: words in any order, the last a prefix, `"phrases"`, `-word`, accents
@@ -656,6 +656,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 
   | Operator | Means |
   |---|---|
+  | `from:me` | the mail account's sending address and aliases |
   | `from:sam` | the sender's name or address contains it, or the sender is someone whose name (or any of whose identities' names, on any network) does; a person's or identity's id works too |
   | `to:jo`, `cc:jo` | the same, in To or Cc |
   | `with:alex` | either side: From, To or Cc |

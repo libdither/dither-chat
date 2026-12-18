@@ -130,6 +130,9 @@
     background: var(--bg-active);
   }
   .search-pick-row small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     margin-left: auto;
     color: var(--text-faint);
   }
@@ -326,6 +329,7 @@
     font-size: 11px;
   }
   .search-hit-body {
+    overflow-wrap: anywhere;
     color: var(--text-dim);
     font-size: 13px;
     display: block;

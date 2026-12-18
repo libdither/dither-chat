@@ -341,6 +341,8 @@ export interface SearchPage {
    * "Ranking"), shown above the newest. First page only; they also appear in `hits` where they fall.
    */
   top?: SearchHit[];
+  /** Best match scored a bounded selection. Date order still reaches every local match. */
+  limited?: boolean;
 }
 
 /** A message with what surrounds it, for jumping to it. */

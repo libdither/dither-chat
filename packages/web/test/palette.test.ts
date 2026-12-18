@@ -1,7 +1,11 @@
 import { describe, expect, test } from 'bun:test';
-import { backTo, entry, keyAct, matches, moveSel, newMenu, NEW, pickCap, pickLine, pop, push, rankGroups, rankPeople, replaceTop, rootKeys, JOIN, SEARCH, toRoot, togglePick, unpickLast, update, type Entry, type KeyTarget } from '../src/palette.ts';
+import { backTo, entry, fuzzyScore, keyAct, matches, moveSel, newMenu, NEW, pickCap, pickLine, pop, push, rankGroups, rankPeople, replaceTop, rootKeys, JOIN, SEARCH, toRoot, togglePick, unpickLast, update, type Entry, type KeyTarget } from '../src/palette.ts';
 
 const page = (kind: 'root' | 'new' | 'groups' | 'mine', q = '') => entry(kind === 'new' ? { kind, mode: undefined } : { kind }, kind, q);
+
+test('accented names have the same jump score either way', () => {
+  expect(fuzzyScore('Zoë', 'zoe')).toBe(fuzzyScore('Zoe', 'Zoe'));
+});
 
 describe('the stack', () => {
   test('a page pushed sits on top; one off goes back to the one under it, what was typed there kept', () => {

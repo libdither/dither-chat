@@ -5,6 +5,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { foldSearch as fold } from '@dither-chat/protocol';
 import type { DroppedKind, DroppedTargets } from '../dropped.ts';
 import { sharedLine } from '../feed.ts';
 import type { Journal } from '../journal.ts';
@@ -211,15 +212,37 @@ export function normalizeForCompare(s: string): string {
 }
 
 export function markSnippet(body: string, terms: string[], before = 60, len = 200): string {
-  const lower = body.toLowerCase();
-  const first = Math.min(...terms.map((t) => lower.indexOf(t.toLowerCase())).filter((i) => i >= 0));
-  const start = Math.max(0, (Number.isFinite(first) ? first : 0) - before);
-  let out = (start ? '…' : '') + body.slice(start, start + len) + (body.length > start + len ? '…' : '');
-  for (const t of terms) out = out.replace(new RegExp(t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => `\u0001${m}\u0002`);
-  return out;
+  const words = terms.map(fold).filter(Boolean).sort((a, b) => b.length - a.length);
+  const plain = () => body.slice(0, len) + (body.length > len ? '…' : '');
+  if (!words.length) return plain();
+  const lower = fold(body);
+  const first = Math.min(...words.map((w) => lower.indexOf(w)).filter((i) => i >= 0));
+  if (!Number.isFinite(first)) return plain();
+  // Map folded offsets back to the original spelling, including decomposed accents and ligatures.
+  const offsets = [0];
+  if (lower.length !== body.length) {
+    let pos = 0;
+    for (const ch of body) {
+      pos += ch.length;
+      for (let i = fold(ch).length; i > 0; i--) offsets.push(pos);
+      offsets[offsets.length - 1] = pos;
+      if (offsets.length > first + len + 1) break;
+    }
+  }
+  const at = (i: number) => offsets[i] ?? i;
+  const start = Math.max(0, first - before);
+  const pattern = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gu');
+  let pos = at(start);
+  let out = start ? '…' : '';
+  for (const m of lower.slice(start, start + len).matchAll(pattern)) {
+    const i = start + m.index;
+    out += body.slice(pos, at(i)) + '\u0001' + body.slice(at(i), at(i + m[0].length)) + '\u0002';
+    pos = at(i + m[0].length);
+  }
+  return out + body.slice(pos, at(Math.min(lower.length, start + len))) + (lower.length > start + len ? '…' : '');
 }
 
-export const fold = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+export { fold };
 
 export function nameScore(name: string | null | undefined, word: string): number {
   if (!name) return 0;

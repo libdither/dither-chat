@@ -13,10 +13,11 @@ import { HeadOrb } from './Offline.tsx';
 import { homeRoute } from '../opening.ts';
 import { Menuable } from './menuState.tsx';
 import { identityMenu, messageMenu, personMenu } from './menus.tsx';
-import { readableSearch, recentSearches, rememberSearch, SearchBox } from './SearchBox.tsx';
+import { personDetail, readableSearch, recentSearches, rememberSearch, SearchBox } from './SearchBox.tsx';
 import { preloadMail } from './mail/lazy.tsx';
 import { Loading } from './Loader.tsx';
 import { MoreResults } from './more.tsx';
+import { searchGroups, type SearchGroup } from '../searchResults.ts';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone, useOverlay } from '../phone.ts';
 import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
@@ -112,8 +113,8 @@ function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; p
   }, []);
   const all = useMemo(() => jumpTargets().filter((j) => kinds.includes(j.kind)), []);
   const found = t.trim() ? jumpMatches(all, t, 6) : [...all].sort((a, b) => (b.score ?? 0) - (a.score ?? 0) || b.last - a.last).slice(0, 6);
-  // A chat by its id (it has no unique name); a person or community by name.
-  const value = (j: JumpTarget) => (j.kind === 'place' ? j.key : j.label);
+  const me = kinds.includes('person') && 'me'.startsWith(t.trim().toLowerCase());
+  const value = (j: JumpTarget) => (j.kind === 'community' ? j.label : j.key);
   return (
     <div class="search-pick">
       <input
@@ -123,15 +124,18 @@ function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; p
         value={t}
         onInput={(e) => setT((e.target as HTMLInputElement).value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing) (e.preventDefault(), found[0] ? pick(value(found[0])) : t.trim() && pick(t.trim()));
+          if (e.key === 'Enter' && !e.isComposing) (e.preventDefault(), me && t.trim() ? pick('me') : found[0] ? pick(value(found[0])) : t.trim() && pick(t.trim()));
         }}
       />
+      {me && (
+        <button class="search-pick-row" onClick={() => pick('me')}><Icon name="user" size={20} /> Me</button>
+      )}
       {found.map((j) => (
         <button class="search-pick-row" onClick={() => pick(value(j))}>
-          <JumpIcon j={j} size={20} /> <span>{j.label}</span> <small>{j.sub}</small>
+          <JumpIcon j={j} size={20} /> <span>{j.label}</span> <small>{j.person ? personDetail(j.person.identityIds) : j.sub}</small>
         </button>
       ))}
-      {t.trim() && (
+      {t.trim() && !(me && t.trim().toLowerCase() === 'me') && (
         <button class="search-pick-row" onClick={() => pick(t.trim())}>
           <Icon name="search" size={14} /> <span>Any name with “{t.trim()}”</span>
         </button>
@@ -218,7 +222,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
   return (
     <div class="search-chips" ref={bar}>
       <div class="search-chip-row" ref={rowFade}>
-        {chip('from', 'From', from && `From: ${from}`, () => setSearchOp(q, 'from', null))}
+        {chip('from', 'From', from && `From: ${from.startsWith('per_') ? db.persons.get(from)?.name ?? 'Unknown person' : from}`, () => setSearchOp(q, 'from', null))}
         {!scoped && chip('in', 'In', place && `In: ${name(place)}`, () => setSearchOp(q, 'in', null))}
         {chip('date', 'Date', date, () => setOps(q, { during: null, after: null, before: null }))}
         {mine.length > 1 && chip('network', 'Network', nets.length ? nets.map((n) => netName(n as P.Network)).join(', ') : null, () => setSearchOp(q, 'network', null))}
@@ -267,7 +271,7 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
               {moreShown.map(([op, v, label]) => {
                 const on = more.some(([o, x]) => o === op && x === v);
                 return (
-                  <button class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(op === 'is' ? toggleSearchOp(q, 'is', v) : setSearchOp(q, 'has', on ? null : v))}>
+                  <button class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, op, v))}>
                     {label} {on && <Icon name="check" size={13} />}
                   </button>
                 );
@@ -320,8 +324,8 @@ function markWords(label: string, text: string): string {
 }
 
 /** People as the hub ranked them (by any name, handle, old name, note, status or bio), less those Jump to shows. */
-function Places({ found, skip, max }: { found: P.PersonHit[]; skip: Set<string>; max: number }) {
-  const persons = found.filter(({ id }) => !skip.has(db.identities.get(id)?.personId ?? id)).slice(0, max);
+function Places({ found, max }: { found: P.PersonHit[]; max: number }) {
+  const persons = found.slice(0, max);
   if (!persons.length) return null;
   return (
     <div class="search-places">
@@ -386,22 +390,14 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
   );
 });
 
-/** Hits in a row from one conversation share its heading, as in Discord; context already shown is not shown twice. */
-const Results = memo(function Results({ hits, why }: { hits: P.SearchHit[]; why?: boolean }) {
+const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; why?: boolean }) {
   metaRev.value;
-  const groups: { c: P.ConversationView; hits: P.SearchHit[] }[] = [];
-  for (const h of hits) {
-    const c = db.conversations.get(h.message.conversationId)!;
-    if (groups[groups.length - 1]?.c.id === c.id) groups[groups.length - 1].hits.push(h);
-    else groups.push({ c, hits: [h] });
-  }
+  const ctx = (ms: P.MessageView[] | undefined) => ms?.map((m) => <Line key={m.id} m={m} />);
   return (
     <>
-      {groups.map(({ c, hits }, gi) => {
+      {groups.map(({ conversationId, hits }, gi) => {
+        const c = db.conversations.get(conversationId)!;
         const com = communitiesOf(c)[0];
-        const ids = new Set(hits.map((h) => h.message.id));
-        const shown = new Set<string>();
-        const ctx = (ms: P.MessageView[] | undefined) => (ms ?? []).filter((m) => !ids.has(m.id) && !shown.has(m.id) && shown.add(m.id)).map((m) => <Line key={m.id} m={m} />);
         return (
           <section key={`${c.id}:${gi}`} class="search-group">
             <button class="search-group-head" tabIndex={-1} onClick={() => go(homeRoute(c))}>
@@ -570,7 +566,7 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
           {error}
         </p>
       )}
-      <Results hits={hits} />
+      <Results groups={searchGroups([], hits, false).groups} />
       {finished && !hits.length && <p class="set-help net-search-note">{view.hits.length ? 'Nothing new: what they found is already above.' : 'Nothing found there.'}</p>}
       {view && view.left > 0 && view.places.length > 0 && (
         <button class="btn ghost small search-more" disabled={busy} onClick={() => void more()}>
@@ -745,14 +741,20 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const box = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const tabsFade = useScrollFade<HTMLElement>('x');
-  const set = (next: string) => {
-    sent.current = next;
+  // Only typing and taking a suggestion already updated the draft. Keep their caret and trailing
+  // space. Chip edits, recent searches and Back must update the editable text as well as the route.
+  const sent = useRef(q);
+  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const set = (next: string, keepDraft = false) => {
+    clearTimeout(pending.current);
+    if (keepDraft) sent.current = next;
+    else typedQ.current = null;
     go({ view: 'search', q: next }, true);
   };
-  // The query this pane last put in the route: a different one came from elsewhere (a chip, Back, a link) and resets the box.
-  const sent = useRef(q);
   const absorb = (p: P.SearchPage) => absorbIdentities(p.identities, { quietUnasked: true });
-  const asked = TAB_HAS[tab] ? setSearchOp(q, 'has', TAB_HAS[tab]!) : q;
+  const parsed = parseSearch(q);
+  const kind = TAB_HAS[tab];
+  const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
   // typing: sent as you type, so the hub skips the slow fallbacks (inside words, corrections) that Enter asks for.
   const ask = (query: string, cursor?: string, typing = false, signal?: AbortSignal) =>
     api<P.SearchPage>(
@@ -762,32 +764,29 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   // The query the pause after the last key sent, and a count of Enters that ask again for what typing left empty.
   const typedQ = useRef<string | null>(null);
   const [entered, setEntered] = useState(0);
-  useEffect(() => {
+  // Finish syncing the route before another key or selection can change sent.current.
+  useLayoutEffect(() => {
     if (q !== sent.current) (sent.current = q, setDraft(typed));
   }, [q]);
   // A chat's id in the box (opened before the chats had loaded) moves to the chip once they have.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (scope && searchOp(draft, 'in') === scope.id) setDraft(setSearchOp(draft, 'in', null));
   }, [scope?.id]);
-  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
   // The box's words as a query: an in: typed there replaces the chip's, and with none the chip's still holds.
   const full = (t: string) => (scope && !searchOp(t, 'in') ? setSearchOp(t, 'in', scope.id) : t);
   // A chat picked from in:'s suggestions comes in as its id: it becomes the chip at once, and the box keeps the words.
   const edit = (t: string) => {
     const id = searchOp(t, 'in');
     if (!id || !(db.conversations.has(id) || db.persons.has(id))) return setDraft(t);
-    // The words typed before the pick are still waiting to go out: they would put the id back. (An effect's cleanup
-    // runs after the next paint, too late to stop them.)
-    clearTimeout(pending.current);
     const words = setSearchOp(t, 'in', null);
     setDraft(words && /\s$/.test(t) ? words + ' ' : words);
-    set(setSearchOp(words, 'in', id));
+    set(setSearchOp(words, 'in', id), true);
   };
   // As you type: the search goes out a moment after the last key, no Enter needed.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const next = full(draft);
     if (next === q) return;
-    pending.current = setTimeout(() => ((typedQ.current = next), set(next)), TYPE_PAUSE_MS);
+    pending.current = setTimeout(() => ((typedQ.current = next), set(next, true)), TYPE_PAUSE_MS);
     return () => clearTimeout(pending.current);
   }, [draft, scope?.id]);
   // The cursor starts in the box on a computer. A phone opens this page from Full results or a link, to read: its
@@ -863,7 +862,6 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const curLoading = hasQ && loading;
   const curError = hasQ ? error : null;
   const curMoreError = hasQ ? moreError : null;
-  const parsed = parseSearch(q);
   const text = [...parsed.phrases, ...parsed.terms].join(' ');
   const shown = (h: P.SearchHit) => {
     const c = db.conversations.get(h.message.conversationId);
@@ -874,9 +872,13 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const topIds = new Set(top.map((h) => h.message.id));
   const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
   const targets = useMemo(jumpTargets, []);
-  const jumpAll = scope ? [] : jumpMatches(targets, text, 40);
-  const jumps = tab === 'all' ? jumpAll.slice(0, 5) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
+  const jumpAll = scope || (tab === 'all' && hasOperators(q)) ? [] : jumpMatches(targets, text, 40);
+  const jumps = tab === 'all' ? jumpAll.slice(0, phone.value ? 2 : 3) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
   const jumped = new Set(jumps.map((j) => j.key));
+  // Keep a complete message above slower People and Mail results, even when there is no ranked section.
+  const { best, groups } = searchGroups(top, rest, parsed.relevance);
+  const lead = tab === 'all' && !top.length && groups.length > 0;
+  const people = (curPage?.people ?? []).filter(({ id }) => !jumped.has(db.identities.get(id)?.personId ?? id));
   const recent = !hasQ ? recentSearches() : [];
   const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
   const remember = () => rememberSearch(q);
@@ -893,8 +895,6 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           value={draft}
           setValue={edit}
           onClear={() => {
-            clearTimeout(pending.current);
-            typedQ.current = null;
             const next = full('');
             setDraft('');
             if (!next.trim()) {
@@ -915,7 +915,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
             // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
             const again = next === q && (!!error || (typedQ.current === q && !!page && !page.hits.length));
             typedQ.current = null;
-            set(next);
+            set(next, true);
             if (again) setEntered((n) => n + 1);
           }}
         />
@@ -941,7 +941,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
       <div class="search-results" ref={list} onKeyDown={(e) => walk(e, box.current)} onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}>
         {!hasQ && (
           <Empty icon="search" title="Search everything on this hub">
-            Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:, mentions:, in:, has:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
+            Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:me, mentions:, in:, has:, filename:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
           </Empty>
         )}
         {recent.length > 0 && (
@@ -955,13 +955,6 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         )}
         {jumps.length > 0 && <h3 class="search-sec">Jump to</h3>}
         <JumpTo found={jumps} text={text} onGo={remember} />
-        {(tab === 'all' || tab === 'people') && (curPage?.people.length ?? 0) > 0 && (
-          <>
-            {tab === 'all' && <h3 class="search-sec">People</h3>}
-            <Places found={curPage?.people ?? []} skip={jumped} max={tab === 'people' ? 12 : 6} />
-          </>
-        )}
-        {tab === 'all' && <MailGroup q={q} />}
         {curLoading && !curPage && <Loading label="Searching…" />}
         {curError && !curLoading && (
           <div class="search-error" role="alert">
@@ -979,22 +972,35 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
             </button>
           </div>
         )}
-        {curPage && messagesShown && !visible.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
+        {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
         {curPage?.corrected && visible.length > 0 && (
           <p class="set-help search-note">
             Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
           </p>
         )}
         {curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
+        {messagesShown && curPage?.limited && (
+          <p class="set-help search-note">
+            Ranked a selection of matches. <button class="link-btn" onClick={() => set(setSearchOp(q, 'sort', 'newest'))}>See all by date</button>
+          </p>
+        )}
         {top.length > 0 && (
           <>
             <h3 class="search-sec">Top matches</h3>
-            <Results hits={top} why />
-            {rest.length > 0 && <h3 class="search-sec">Newest</h3>}
+            <Results groups={best} why />
           </>
         )}
+        {lead && <Results groups={groups.slice(0, 1)} why={parsed.relevance} />}
+        {(tab === 'all' || tab === 'people') && people.length > 0 && (
+          <>
+            {tab === 'all' && <h3 class="search-sec">People</h3>}
+            <Places found={people} max={tab === 'people' ? 12 : 3} />
+          </>
+        )}
+        {tab === 'all' && <MailGroup q={q} />}
+        {top.length > 0 && rest.length > 0 && <h3 class="search-sec">Newest</h3>}
         {tab === 'pictures' && <PictureGrid hits={visible} />}
-        {hasQ && messagesShown && <Results hits={rest} why={searchOp(q, 'sort')?.toLowerCase() === 'relevance'} />}
+        {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} />}
         {(messagesShown || tab === 'pictures') &&
           curPage?.next &&
           (curMoreError ? (
@@ -1008,7 +1014,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           ) : (
             <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
           ))}
-        {messagesShown && curPage && !curLoading && <NetworkSearch q={q} local={curHits} few={!curPage.next && visible.length < OFFER_UNDER} />}
+        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} />}
       </div>
     </section>
   );

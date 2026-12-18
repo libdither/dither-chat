@@ -6,7 +6,7 @@ Discord's search and adds a few things Discord lacks:
 | | Discord | Here |
 |---|---|---|
 | Which messages | one server, or your DMs | every network and account together; `network:` and `account:` narrow it |
-| Operators | from, mentions, has, before, after, during, in, pinned | the same, plus `is:edited`, `is:deleted`, `-word` and `"phrases"` |
+| Operators | from, mentions, has, before, after, during, in, pinned | the same, plus `filename:`, `is:edited`, `is:deleted`, `-word` and `"phrases"` |
 | Results | after Enter | as you type, a moment after the last key |
 | Suggestions while typing | yes | yes: people with their pictures, chats and communities, kinds, accounts, dates; and Jump to, Ctrl+K's matches |
 | Recent searches | yes | yes, on this device |
@@ -16,12 +16,11 @@ Discord's search and adds a few things Discord lacks:
 | Inside words, CJK | no | yes, as a fallback |
 | Keyboard | — | Up and Down walk the results, Enter opens one; Ctrl+F in a chat searches that chat |
 
-Code: `packages/protocol/src/search.ts` (`parseSearch` and the operator helpers), `packages/hub/src/store.ts`
-(`search`, `searchOnce`, `matchPool`, `rankMatches`, `fillSearchIndexSteps`, `findPeople`, `surround`, `spellFix`,
-`editDistance`), `search-thread.ts` and `search-worker.ts` (search on a thread of its own),
+Code: `packages/protocol/src/search.ts` (`parseSearch` and the operator helpers), `packages/hub/src/store/search.ts`
+(`search`, `indexPage`, `ranked`, `rankMatches`, `fillSearchIndexSteps`), `store/people.ts` (names and identities), `search-thread.ts` and `search-worker.ts` (search on a thread of its own),
 `GET /api/search?q=&cursor=&limit=&context=&typing=`; `packages/web/src/ui/SearchBox.tsx` (the box, its
 suggestions, recent searches), `ui/Search.tsx` (tabs, filter chips, Jump to, results, Ctrl+F), `jump.ts` (what Ctrl+K
-and Jump to list). Tests: `packages/hub/test/search.test.ts`, `search-time.test.ts`, `people-search.test.ts`, `search-thread.test.ts`; in a
+and Jump to list). Tests: `packages/hub/test/search.test.ts`, `search-time.test.ts`, `search-retrieval.test.ts`, `people-search.test.ts`, `search-thread.test.ts`; in a
 browser, `scripts/manual/verify-search.ts`.
 
 ## The query language
@@ -32,7 +31,9 @@ operator is plain text (`http://x`, `foo:bar`).
 
 | Operator | Means |
 |---|---|
-| `from:alice` | sent by people whose name, username or person name contains it |
+| `from:me` | messages you sent, restricted to the sending account when you specify `account:` |
+| `from:alice` | typed names match parts of names, handles, nicknames and previous names, ignoring case and accents |
+| `filename:atlas` | words in an attachment name, including a prefix of the last word |
 | `mentions:me`, `mentions:alice` | mentioning you; mentioning someone (every network writes a mention as `<@id>`) |
 | `in:dev`, `in:"Rust Server"` | in conversations of that name, or anywhere under a community of that name; the chat header's search uses the conversation's id |
 | `has:` | `link`, `image`, `video`, `audio` (or `sound`), `file`, `attachment`, `embed`, `sticker`, `reaction` |
@@ -47,6 +48,10 @@ operator is plain text (`http://x`, `foo:bar`).
 Operators other than `network:` must all hold. `searchOp`, `setSearchOp`, `searchOps` and `toggleSearchOp` read and
 edit one operator in the text, which is how the filter chips work: the query stays in the URL and the box.
 
+Choosing a person for `from:` or `mentions:` stores the person id in the query. The box and recent searches show
+their name. Editing the name turns it back into text. The hub resolves their linked identities each time, so choosing
+Sky excludes Skyler and choosing a contact called Me still works.
+
 ## How a search runs
 
 1. **Full text** through SQLite FTS5, filters as SQL beside it. Newest or oldest first goes through `search_time`, the
@@ -55,10 +60,15 @@ edit one operator in the text, which is how the filter chips work: the query sta
    stops after it, however many messages match. Prefix indexes for one and two letters keep a short last word quick:
    on about a million messages, the newest matches for `m` or `meeting t` in under 5 ms, against 160 and 440 ms without
    them and 0.4 to 0.8 s sorting every match by time. They cost about 0.3 ms more to write each new message. The older
-   `message_fts` still serves the inside-words fallback, the words for corrections, and every search until
-   `search_time` is filled in.
+   `message_fts` supplies the vocabulary for corrections and covers body searches while `search_time` fills.
+   Alongside it, `search_detail` covers messages with filenames, image descriptions or visible link previews
+   (title, description, URL, provider, author and footer). It includes the body so words can match across fields.
+   Each index returns at most one page of candidates. The hub merges by time key and message id, checking exclusions
+   against all fields. It checks terms containing `+` or `#` against the original text so `C++` stays distinct from `C`.
+   Snippets highlight the original spelling and label matching fields. Spoiler and explicit media descriptions stay hidden.
 2. **Inside words** with `LIKE` when the full text finds nothing, or when a word has CJK in it (unspaced Japanese is one
-   long token). The results say so. Not as you type (`typing=1`, below), except for CJK.
+   long token). A symbol without searchable letters or numbers also takes this path on Enter. Quoted phrases with
+   words keep their word boundaries. CJK searches run while typing.
 3. **Corrected** (not as you type): still nothing, so each word the index does not have is swapped for the nearest one it does: same first
    letter, one edit for words under seven letters, two for longer ones, a swap of two letters counting as one; the
    commonest wins a tie. The words come from `message_fts_vocab` (an `fts5vocab` table). The page carries
@@ -102,10 +112,21 @@ hub starts; meta `search_time_rowid` is how far down it got, so a restart goes o
 slice 11 ms at the median and 116 ms at the 99th percentile, with a handful near a second (FTS5 merging its segments).
 A taken key moves up to the next free one, in the trigger and the fill alike, so a message always goes in.
 
+**Filling in file and preview matches.** Triggers on messages, time keys and attachments keep `search_detail`
+current. Once the time index is available, the hub works backwards in batches of 256 keys, saving progress in
+`search_detail_before`. Body search remains available throughout. Older file and preview matches appear as each
+batch finishes. The last batch sets `search_detail_ready`. Search covers metadata already held by the hub and
+doesn't open the files. Network search is unavailable for `filename:`.
+
 ## Ranking
 
-Best match (`sort:relevance`) and the top matches rank the newest matches (2000 for Best match, 600 for the top
-three) by `rankMatches`:
+Best match (`sort:relevance`) starts with the newest 2,000 matching messages, and Top matches starts with 600.
+When more match and the query has multiple unquoted words, a second lookup takes up to 40 matches for those
+words together, with the same filters. The hub removes duplicates before scoring. An older exact phrase can
+therefore compete with a busy channel. Best match flags a bounded selection and offers every result in date order.
+Newest and Oldest keep their original cursors and cover all hits.
+
+`rankMatches` scores each candidate as follows.
 
 ```
 score = text × lately × (0.5 + closeness + who)
@@ -122,7 +143,8 @@ who       = 0.1 when you said it or the author is a person of yours
 
 Each top match carries `why`, its reasons in a few words ("recent · DM · you talk often"), shown under it. There are
 top matches only with no `sort:`, on the first page, when there are more than three hits, and once a word has three
-letters (ranking all that `m` starts is slow and says little).
+letters (ranking all that `m` starts is slow and says little). Top matches keeps the strongest hit, then prefers
+other conversations or hits at least five minutes apart before filling any remaining slots.
 
 Times on that copy, the whole search with people and one line of context: tens of ms for one or two letters and
 about 100 to 200 ms for longer words on a machine under heavy load (before: 120 ms for a rare word to 2 s for one
@@ -185,19 +207,15 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   (pinned, edited, deleted when kept messages are shown, has a file, link, embed or reactions), and the sort. Each
   chip's popover anchors to that chip (clamped inside the bar, right-aligned for Sort), and a set chip — including a
   non-default sort — shows its value and an × that clears it.
-- **Jump to** first: Ctrl+K's matches for the words (`jump.ts`), people, chats, communities and folders, ranked as
-  Ctrl+K ranks them, from what the app holds, so they show at the first letter, before the hub answers. Only names that
-  hold the words as typed: Ctrl+K's scattered letters are left out. Five in All, every one in People and Chats.
-- **People** next: the hub's, less those Jump to shows, each with what matched under the name when the name does not
-  show it.
-- **Top matches**, then **Newest**: with no sort, the three best ("Ranking") with their reasons, then the rest newest
-  first.
-- **Results**: hits in a row from the same conversation share a heading; each hit has its line before and after,
-  dimmed. Click a hit or a line to jump there. Down from the box goes into the results.
-- **Ctrl+F** in a chat opens search in that chat; on the search page it goes to the box.
-- **Mail**: when the hub has mail, a Mail group sits above the results with mail's own top five threads and a way into
-  Mail's search (docs/mail.md). It is a request of its own, so the chats' results never wait for it, and it is left out
-  when the query is about chats (`network:`, `mentions:`, `in:`, `is:`, a kind of file: `mailSearchable`).
+- **Jump to** uses Ctrl+K's local destinations that contain the words as written. All shows up to two on phones and
+  three on larger screens for a plain query. Filters and scoped searches go straight to matches.
+- **All** shows Top matches or the first conversation with matching messages, followed by People and Mail, then
+  the remaining messages. People omits those already in Jump to. Mail loads independently and shows up to two
+  threads with a link to the full list when `mailSearchable` accepts the query.
+- **Results** share a heading for consecutive hits from one conversation. Ranked results also group overlapping
+  exchanges. A context line appears once, and a message shown as a hit never repeats as context. Click any line
+  to jump there. Down from the box goes into the results.
+- **Ctrl+F** in a chat opens search in that chat. On the search page it goes to the box.
 - Recent searches live in `localStorage` (`dc.recentSearches`, eight), per device, cleared from the list.
 
 ## Left out
