@@ -101,8 +101,9 @@ the focus from the box); Ctrl+Enter also sends.
 40% of what is visible above the keyboard; past that it scrolls inside. It shrinks as text is deleted and is one
 line again after a send. The desktop keeps its ten lines (220px), also held to 40% of a short window. The cap is CSS
 (`max-height` against `100dvh`, which the keyboard resizes, or phone.ts's `--app-h` on iOS), so the keyboard opening
-or the window changing needs no measuring. Chromium sizes the box to its text by itself (`field-sizing: content`);
-other browsers measure it as the text changes, never while it is empty (`ui/grow.ts`).
+or the window changing needs no measuring. When typing continues past a wrap, the box checks for overflow
+after paint and grows only when another line is needed. Deleting or replacing text lets it shrink again
+(`ui/grow.ts`).
 
 Before, the box was measured to its text and held at a fixed 220px, about nine lines at a phone's 16px. With the
 keyboard up that was half of what was visible, so a long message, a pasted one or a long draft restored from Catch

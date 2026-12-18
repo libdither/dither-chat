@@ -3296,7 +3296,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     textNow.current = v;
     if (!opts?.fromInput) setTextBoth(v);
     else if (needsRenderForText(prev, v)) setText(v);
-    else syncGrow(ta.current, v, growState.current, true);
+    else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
