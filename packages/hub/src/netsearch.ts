@@ -112,6 +112,10 @@ export class NetSearch {
       ordering: false,
     };
     this.sessions.set(s.id, s);
+    if (q.filename.length) {
+      s.note = 'File names can only be searched in stored messages.';
+      return this.view(s.id)!;
+    }
     if (!text && !q.from.length && !q.mentions.length && !q.mentionsMe && !q.has.length) {
       s.note = 'Type some words or a filter to search the networks.';
       return this.view(s.id)!;
@@ -409,8 +413,9 @@ export class NetSearch {
       await sleep(this.clock, LAND_MS);
       got = rows();
     }
+    const allowed = this.store.filterNetworkHits(s.query, ids);
     const not = s.not.map((t) => t.toLowerCase());
-    got = got.filter((m) => !m.deleted && !not.some((t) => String(m.body ?? '').toLowerCase().includes(t)));
+    got = got.filter((m) => allowed.has(m.id) && !not.some((t) => String(m.body ?? '').toLowerCase().includes(t)));
     const views = this.store.messageViews(got);
     const fresh = new Set(got.filter((m) => m.rid > rowidBefore).map((m) => m.id as string));
     for (const v of views) {

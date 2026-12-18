@@ -3,6 +3,7 @@ import type * as P from '@dither-chat/protocol';
 import { bareSubject, formatEstTime, searchOfList } from '@dither-chat/protocol';
 import { computed, type ReadonlySignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { personInput } from '../searchInput.ts';
 import { setInboxView } from '../activity.ts';
 import { ago, since } from '../format.ts';
 import {
@@ -898,6 +899,7 @@ function MailListSearch({ list }: { list: string }) {
   const home = scoped ? scoped.list : list;
   const words = scoped ? scoped.words : '';
   const [q, setQ] = useState(words);
+  const input = personInput(q, (id) => db.persons.get(id)?.name);
   useEffect(() => setQ(words), [list]);
   const run = (t: string) => {
     if (t) go({ view: 'inbox', mail: home ? listSearch(home, t) : `s:${t}` }, true);
@@ -914,7 +916,7 @@ function MailListSearch({ list }: { list: string }) {
       }}
     >
       <Icon name="search" size={15} />
-      <input data-track="mail list: search" aria-label={`Search ${name}`} placeholder={`Search ${name}`} enterkeyhint="search" value={q} onInput={(e) => setQ((e.target as HTMLInputElement).value)} />
+      <input data-track="mail list: search" aria-label={`Search ${name}`} placeholder={`Search ${name}`} enterkeyhint="search" value={input.text} onInput={(e) => setQ(input.edit(e.currentTarget.value))} />
       {q && (
         <button type="button" class="icon-btn small" aria-label="Clear" title="Clear" onClick={() => (setQ(''), run(''))}>
           <Icon name="x" size={14} />

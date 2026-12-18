@@ -3,13 +3,13 @@
  * words, from what the app already holds, at every key. Messages come from the hub a moment later (ui/Search.tsx
  * `InboxFound`); this part never waits for it.
  */
-import { parseSearch, SEARCH_OPS } from '@dither-chat/protocol';
+import { foldSearch, parseSearch, SEARCH_OPS } from '@dither-chat/protocol';
 import { communitiesOf, convLabel, convTitle, rowConvs, type InboxRow } from './model.ts';
 import { db } from './state.ts';
 import { threadName } from './mail/model.ts';
 
 const SPLIT = /[^\p{L}\p{N}]+/u;
-const pieces = (s: string) => s.toLowerCase().split(SPLIT).filter(Boolean);
+const pieces = (s: string) => foldSearch(s).split(SPLIT).filter(Boolean);
 /** Scripts written without spaces (Japanese, Chinese, Thai…): a piece is found anywhere in a name, not only at a word's start. */
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}]/u;
 
@@ -27,7 +27,7 @@ const OPS = new Set([...SEARCH_OPS.map((o) => o.op), 'on', 'pinned']);
 export function namesMatch(names: readonly string[], words: readonly string[]): boolean {
   if (!words.length) return true;
   const all = names.flatMap(pieces);
-  const whole = names.join(' ').toLowerCase();
+  const whole = foldSearch(names.join(' '));
   return words.every((w) => (UNSPACED.test(w) ? whole.includes(w) : all.some((n) => n.startsWith(w))));
 }
 

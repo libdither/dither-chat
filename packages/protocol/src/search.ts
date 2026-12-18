@@ -6,6 +6,8 @@
  * Mail (docs/mail.md) reads the same language with its own operators: parseSearch(input, now, 'mail').
  *   invoice from:sam to:jo with:alex subject:lease in:archive label:work has:attachment filename:lease is:unread account:proton after:2026-01
  */
+export const foldSearch = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase();
+
 export interface SearchQuery {
   terms: string[];
   phrases: string[];
@@ -32,7 +34,7 @@ export interface SearchQuery {
   with: string[];
   subject: string[];
   label: string[];
-  /** Mail only: words in an attachment's file name (Gmail's `filename:`). */
+  /** Words in an attachment's file name (Gmail's `filename:`). */
   filename: string[];
 }
 
@@ -48,6 +50,7 @@ export const SEARCH_OPS: { op: string; hint: string }[] = [
   { op: 'mentions', hint: 'a person, or me' },
   { op: 'in', hint: 'a chat or community' },
   { op: 'has', hint: 'link, image, file, embed…' },
+  { op: 'filename', hint: 'an attachment name' },
   { op: 'is', hint: 'pinned, edited, deleted' },
   { op: 'network', hint: 'discord, signal, matrix…' },
   { op: 'account', hint: 'one of your accounts' },
@@ -99,6 +102,7 @@ export function parseSearch(input: string, now = new Date(), kind: 'chat' | 'mai
     const low = val.toLowerCase();
     if (!neg && key && mail && mailOp(q, key, val, low)) continue;
     if (!neg && key && !mail) {
+      if (key === 'filename') { q.filename.push(val); continue; }
       if (key === 'from') { q.from.push(val); continue; }
       if (key === 'in') { q.in.push(val); continue; }
       if (key === 'network' || key === 'on') { q.network.push(low); continue; }
@@ -166,7 +170,7 @@ export function mailSearchable(input: string): boolean {
   if (q.network.length && !q.network.includes('email')) return false;
   if (q.mentionsMe || q.mentions.length || q.in.length || q.is.length) return false;
   if (q.has.some((h) => h !== 'attachment' && h !== 'file')) return false;
-  return q.terms.length + q.phrases.length + q.from.length + q.has.length > 0 || q.after !== null || q.before !== null;
+  return q.terms.length + q.phrases.length + q.filename.length + q.from.length + q.has.length > 0 || q.after !== null || q.before !== null;
 }
 
 /** The query with one operator set, cleared or toggled, for the filter buttons. */

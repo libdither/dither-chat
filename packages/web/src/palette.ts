@@ -5,15 +5,15 @@
  */
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { joinsSomething, parseAdd } from '@dither-chat/protocol';
+import { foldSearch, joinsSomething, parseAdd } from '@dither-chat/protocol';
 import type { AddRow } from './add.ts';
 import type { ScanResult } from './qr.ts';
 import { switcherOrder } from './ordering.ts';
 
 /** Word starts beat prefixes of the whole name beat scattered letters. Null when the letters are not all there in order. */
 export function fuzzyScore(name: string, needle: string): number | null {
-  const n = name.toLowerCase();
-  const q = needle.toLowerCase();
+  const n = foldSearch(name);
+  const q = foldSearch(needle);
   if (!q) return 0;
   if (n.startsWith(q)) return 1000 - n.length;
   const at = n.indexOf(q);

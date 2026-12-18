@@ -9,6 +9,7 @@ const { filterRows, hasOperators, namesMatch, rowNames, rowStandsFor, typedWords
 
 describe('the inbox narrowed by its box', () => {
   test('every word typed starts a word of a name', () => {
+    expect(namesMatch(['Zoë'], typedWords('zoe'))).toBe(true);
     expect(namesMatch(['Sam Rivera'], ['sa', 'ri'])).toBe(true);
     expect(namesMatch(['Sam Rivera'], ['riv'])).toBe(true);
     expect(namesMatch(['Sam Rivera'], ['am'])).toBe(false);

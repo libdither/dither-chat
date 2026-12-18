@@ -189,7 +189,17 @@ function mailFilters(db: Database, q: P.SearchQuery, addressesOf?: (who: string)
   };
   // One side of a message: its sender, or its To and Cc; a name or address as text, or as people know it.
   const side = (who: 'from' | 'to' | 'with', v: string) => {
+    if (who === 'from' && v.toLowerCase() === 'me') {
+      where.push(`EXISTS (SELECT 1 FROM mail_account a WHERE a.id = s.account_id AND
+        (m.from_addr = a.address COLLATE NOCASE OR EXISTS (SELECT 1 FROM json_each(a.addresses) j WHERE m.from_addr = json_extract(j.value, '$.email') COLLATE NOCASE)))`);
+      return;
+    }
     const known = JSON.stringify(resolvePeopleAddresses(db, v, addressesOf));
+    if (who === 'from' && /^(per|idn)_/.test(v)) {
+      where.push('lower(m.from_addr) IN (SELECT value FROM json_each(?))');
+      args.push(known);
+      return;
+    }
     const from = `(m.from_addr LIKE ? ESCAPE '\\' OR m.from_name LIKE ? ESCAPE '\\' OR m.from_addr IN (SELECT value FROM json_each(?)))`;
     const list = (col: string) =>
       `EXISTS (SELECT 1 FROM json_each(${col}) j WHERE json_extract(j.value, '$.email') LIKE ? ESCAPE '\\' OR json_extract(j.value, '$.name') LIKE ? ESCAPE '\\' OR lower(json_extract(j.value, '$.email')) IN (SELECT value FROM json_each(?)))`;

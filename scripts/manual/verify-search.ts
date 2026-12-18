@@ -71,6 +71,10 @@ try {
   const v = await p.eval<string>(`document.querySelector('${box}').value`);
   check(v === `from:${/\s/.test(first) ? `"${first}"` : first} `, 'Tab takes the first, quoted when it has spaces', v);
 
+  await type('map');
+  await p.until(`decodeURIComponent(location.hash).includes('from:per_') && decodeURIComponent(location.hash).endsWith('map')`, 3000);
+  check((await p.eval(`document.querySelector('${box}').value`)) === v + 'map', 'typing keeps the exact sender and shows their name');
+
   await clearBox();
   await type('has:im');
   check((await rows()).join() === 'image', 'has: lists the kinds', await rows());
@@ -162,8 +166,9 @@ try {
   await p.until(`!!document.querySelector('.search-chip-pop .search-pick-row')`, 3000);
   check(await p.eval<boolean>(`document.activeElement === document.querySelector('.search-chip-pop input')`), 'the From picker focuses its input on desktop');
   await p.shot(join(shots, 'chip-from.png'));
-  await p.eval(`document.querySelector('.search-chip-pop .search-pick-row').click()`);
-  await p.until(`decodeURIComponent(location.hash).includes('from:')`, 3000).catch(() => {});
+  await p.eval(`document.querySelector('.search-chip-pop .search-pick-row small').closest('button').click()`);
+  await p.until(`decodeURIComponent(location.hash).includes('from:per_') && document.querySelector('${box}').value.includes('from:')`, 3000);
+  check(!String(await p.eval(`document.querySelector('${box}').value`)).includes('per_'), 'the From picker puts a readable sender in the editable box');
   check((await hash()).includes('from:') && (await p.eval<string>(`document.querySelector('.search-chip.on')?.textContent ?? ''`)).startsWith('From:'), 'the From chip sets from: and shows who', await hash());
   await p.eval(`document.querySelector('.search-chip.on .search-chip-x').click()`);
   await p.until(`!decodeURIComponent(location.hash).includes('from:')`, 3000).catch(() => {});
@@ -328,6 +333,8 @@ try {
   await p.eval(`document.querySelector('.inbox-found-full').click()`);
   await p.until(`decodeURIComponent(location.hash).includes('q=lib') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
   check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'Full results on a phone opens the page to read, with no keyboard', await hash());
+  await p.until(`!!document.querySelector('.mail-search-group')`, 8000);
+  check(await p.eval<boolean>(`document.querySelector('.search-hit .search-hit-body').getBoundingClientRect().bottom <= innerHeight`), 'a complete message is visible above mail on a phone');
   await p.shot(join(shots, 'phone-results.png'));
   await p.eval(`document.querySelector('[data-chip="from"] .search-chip-main').click()`);
   await p.until(`!!document.querySelector('.search-chip-pop input')`, 3000);

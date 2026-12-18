@@ -283,6 +283,52 @@ CREATE TABLE IF NOT EXISTS attachment (
 );
 CREATE INDEX IF NOT EXISTS attachment_message ON attachment(message_id);
 
+-- Only messages with searchable attachments or previews need a second entry. Include their body so
+-- "tickets friday" can match a file name and its caption. Use search_key, never a VACUUM-sensitive rowid.
+-- Separate items with a private-use token (unicode61 indexes Co) so a phrase cannot straddle files.
+CREATE VIRTUAL TABLE IF NOT EXISTS search_detail USING fts5(
+  body, files, alt, preview, prefix = '1 2', tokenize = "unicode61 remove_diacritics 2"
+);
+CREATE VIEW IF NOT EXISTS search_fields AS
+  SELECT m.id, k.key, m.body,
+    (SELECT group_concat(a.name, ' ' || char(57344) || ' ') FROM attachment a WHERE a.message_id = m.id) AS files,
+    (SELECT group_concat(a.alt, ' ' || char(57344) || ' ') FROM attachment a WHERE a.message_id = m.id) AS alt,
+    CASE WHEN NOT coalesce(json_extract(m.extra, '$.marks.suppressEmbeds'), 0) THEN
+      (SELECT group_concat(t.value, ' ' || char(57344) || ' ')
+       FROM json_each(m.extra, '$.embeds') e, json_each(e.value) t
+       WHERE t.key IN ('title', 'description', 'url', 'provider', 'author', 'footer') AND t.type = 'text')
+    END AS preview
+  FROM message m JOIN search_key k ON k.msg = m.id;
+-- One refresh path for backfill, ingest, edits, removed attachments and suppressed previews.
+CREATE TRIGGER IF NOT EXISTS search_fields_refresh INSTEAD OF INSERT ON search_fields BEGIN
+  DELETE FROM search_detail WHERE rowid = (SELECT key FROM search_key WHERE msg = new.id);
+  INSERT INTO search_detail(rowid, body, files, alt, preview)
+    SELECT key, body, files, alt, preview FROM search_fields
+    WHERE id = new.id AND (files IS NOT NULL OR alt IS NOT NULL OR preview IS NOT NULL);
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_key AFTER INSERT ON search_key
+WHEN EXISTS (SELECT 1 FROM message WHERE id = new.msg AND json_array_length(extra, '$.embeds') > 0)
+  OR EXISTS (SELECT 1 FROM attachment WHERE message_id = new.msg) BEGIN
+  INSERT INTO search_fields(id) VALUES (new.msg);
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_remove AFTER DELETE ON search_key BEGIN
+  DELETE FROM search_detail WHERE rowid = old.key;
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_edit AFTER UPDATE OF body, extra ON message
+WHEN old.body IS NOT new.body OR old.extra IS NOT new.extra BEGIN
+  INSERT INTO search_fields(id) VALUES (new.id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_add_file AFTER INSERT ON attachment BEGIN
+  INSERT INTO search_fields(id) VALUES (new.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_drop_file AFTER DELETE ON attachment BEGIN
+  INSERT INTO search_fields(id) VALUES (old.message_id);
+END;
+CREATE TRIGGER IF NOT EXISTS search_detail_edit_file AFTER UPDATE OF name, alt, message_id ON attachment BEGIN
+  INSERT INTO search_fields(id) VALUES (new.message_id);
+  INSERT INTO search_fields(id) SELECT old.message_id WHERE old.message_id != new.message_id;
+END;
+
 -- Who reacted, as far as we know. See docs/reactions.md.
 CREATE TABLE IF NOT EXISTS reaction (
   message_id  TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,

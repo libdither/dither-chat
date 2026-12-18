@@ -85,6 +85,18 @@ function local() {
 const subjects = (p: P.MailSearchPage | P.MailSearchHit[]) => (Array.isArray(p) ? p : p.hits).map((h) => h.thread.subject);
 const find = (s: MailSearch, q: string) => subjects(s.local(q));
 
+test('from:me includes sending aliases and excludes names containing me', () => {
+  const { s, st, put } = local();
+  const alias = 'alias' + ME.slice(ME.indexOf('@'));
+  st.setStatus(ACC, { status: 'online', self: { email: ME, addresses: [{ email: alias, name: null }] } });
+  put('INBOX', { subject: 'Someone' });
+  put('Sent', { subject: 'Mine', from: [{ name: null, email: ME }] });
+  put('Sent', { subject: 'Alias', from: [{ name: null, email: alias }] });
+  expect(find(s, 'from:me').sort()).toEqual(['Alias', 'Mine']);
+  expect(serverQuery(parseSearch('map from:per_sky'), 'gmail')).toBe('map');
+  expect(mailSearchable('filename:atlas')).toBe(true);
+});
+
 describe('the query language', () => {
   test("mail's operators, in mail mode only", () => {
     const q = parseSearch('invoice from:sam to:jo cc:alex with:"Pat Lee" subject:"lease renewal" in:archive label:Work has:attachment is:unread is:flagged account:proton after:2026-01 -draft', new Date(2026, 4, 10), 'mail');

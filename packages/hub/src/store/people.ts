@@ -726,19 +726,6 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
   };
 }
 
-export function identitiesNamed(host: StoreHost, name: string): string[] {
-  if (/^idn_/.test(name)) return [name];
-  const like = `%${likeEscape(name)}%`;
-  return (
-    host.db
-      .query(
-        `SELECT i.id FROM identity i LEFT JOIN person p ON p.id = i.person_id
-         WHERE i.nickname LIKE ?1 ESCAPE '\\' OR i.display_name LIKE ?1 ESCAPE '\\' OR i.handle LIKE ?1 ESCAPE '\\' OR i.native_id = ?2 OR p.name LIKE ?1 ESCAPE '\\'`,
-      )
-      .all(like, name) as Row[]
-  ).map((r) => r.id as string);
-}
-
 export function mergeCandidates(host: StoreHost, q: string, exceptId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
   const needle = q.trim();
   if (!needle) return { persons: [], identities: [] };
@@ -874,7 +861,7 @@ FROM identity i LEFT JOIN person p ON p.id = i.person_id`;
 
 /** Incremental in-memory index for people search (`findPeople`, `loadPeopleSteps`, `peopleChanges`). */
 export class PeopleIndex {
-  private people: Map<string, { r: Row; hay: string }> | null = null;
+  private people: Map<string, { r: Row; hay: string; names: string }> | null = null;
   private postedCache = new Map<string, { n: number; at: number }>();
   private peopleForReader: Set<string> | null = null;
   private peopleHanded = new Set<string>();
@@ -882,11 +869,12 @@ export class PeopleIndex {
   constructor(private readonly host: StoreHost) {}
 
   private entry(r: Row) {
-    const hay = [r.display_name, r.handle, r.nickname, r.net_nickname, r.net_note, statusText(r.status), r.person_name, r.note, r.past, r.bio]
+    const names = fold([r.display_name, r.handle, r.nickname, r.net_nickname, r.person_name, r.past].filter(Boolean).join('\u001f'));
+    const hay = [r.net_note, statusText(r.status), r.note, r.bio]
       .filter(Boolean)
       .map((x) => fold(String(x)))
       .join('\u001f');
-    return { r, hay };
+    return { r, names, hay: names + '\u001f' + hay };
   }
 
   private takeDirty(): string[] {
@@ -902,7 +890,7 @@ export class PeopleIndex {
     return dirty;
   }
 
-  private list(): Map<string, { r: Row; hay: string }> {
+  private list(): Map<string, { r: Row; hay: string; names: string }> {
     if (!this.people) whole(this.loadSteps());
     const dirty = this.takeDirty();
     if (dirty.length) {
@@ -932,7 +920,7 @@ export class PeopleIndex {
   *loadSteps(): Generator<number, void> {
     if (this.people) return;
     this.takeDirty();
-    const list = new Map<string, { r: Row; hay: string }>();
+    const list = new Map<string, { r: Row; hay: string; names: string }>();
     const page = this.host.db.query(`${PEOPLE_SQL} WHERE i.rowid > ? ORDER BY i.rowid LIMIT 2000`.replace('SELECT i.*', 'SELECT i.rowid AS rid, i.*'));
     for (let after = 0; ; ) {
       const rows = page.all(after) as Row[];
@@ -942,6 +930,18 @@ export class PeopleIndex {
       yield rows.length;
     }
     this.people ??= list;
+  }
+
+  /** A picker binds a person across networks. Free text matches names and aliases, never bios or notes. */
+  identitiesNamed(name: string): string[] {
+    if (name.toLowerCase() === 'me') return [...this.host.selfIdentities];
+    if (name.startsWith('idn_')) return [name];
+    if (name.startsWith('per_')) return (this.host.db.query('SELECT id FROM identity WHERE person_id = ?').all(name) as Row[]).map((r) => r.id);
+    const needle = fold(name).trim();
+    if (!needle) return [];
+    const ids: string[] = [];
+    for (const { r, names } of this.list().values()) if (names.includes(needle) || r.native_id === name) ids.push(r.id);
+    return ids;
   }
 
   find(needle: string, limit = 12): P.PersonHit[] {

@@ -1,4 +1,4 @@
-import { NETWORKS, SEARCH_HAS, SEARCH_IS, SEARCH_OPS, SEARCH_SORT, searchValue } from '@dither-chat/protocol';
+import { foldSearch, NETWORKS, SEARCH_HAS, SEARCH_IS, SEARCH_OPS, SEARCH_SORT, searchValue } from '@dither-chat/protocol';
 import type { ComponentChildren, Ref } from 'preact';
 import { useState } from 'preact/hooks';
 import { retention } from '../history.ts';
@@ -6,6 +6,7 @@ import { allCommunities, communitiesOf, convLabel, convTitle, netName, people, v
 import { db, metaRev } from '../state.ts';
 import { Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { personInput } from '../searchInput.ts';
 import { countAt } from '../clicklog.ts';
 
 // ------------------------------------------------------------------ recent searches, on this device
@@ -31,7 +32,7 @@ function forgetSearches() {
 
 /** A query as people read it: a chat named rather than its id. */
 export function readableSearch(q: string): string {
-  return q.replace(/(^|\s)in:((?:cnv|per)_\S+)/g, (all, sp, id) => {
+  return personInput(q, (id) => db.persons.get(id)?.name).text.replace(/(^|\s)in:((?:cnv|per)_\S+)/g, (all, sp, id) => {
     const name = db.conversations.has(id) ? convTitle(db.conversations.get(id)!) : db.persons.get(id)?.name;
     return name ? `${sp}in:${searchValue(name)}` : all;
   });
@@ -59,8 +60,17 @@ function wordAt(value: string, caret: number) {
   return { start: caret - w[2].length, op: null, neg: '', typed: w[2] };
 }
 
-const has = (s: string, typed: string) => s.toLowerCase().includes(typed.toLowerCase());
+const has = (s: string, typed: string) => foldSearch(s).includes(foldSearch(typed));
 const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+export function personDetail(ids: readonly string[]): string {
+  const accounts = ids.map((id) => db.identities.get(id)).filter((i) => !!i);
+  const networks = [...new Set(accounts.map((i) => netName(i.network)))];
+  if (networks.length > 2) return `${networks.slice(0, 2).join(', ')} +${networks.length - 2}`;
+  if (networks.length === 2) return networks.join(', ');
+  const handle = accounts[0]?.handle;
+  return handle ? `${networks[0]} · ${handle}` : networks[0] ?? 'Person';
+}
 
 function valuesFor(op: string, typed: string): Suggestion[] {
   const plain = (vals: readonly string[], sub?: (v: string) => string) => vals.filter((v) => has(v, typed)).map((v) => ({ key: v, icon: <Icon name="search" size={14} />, label: v, sub: sub?.(v), insert: v }));
@@ -69,9 +79,13 @@ function valuesFor(op: string, typed: string): Suggestion[] {
     case 'mentions': {
       const ps = people()
         .map((x) => x.person)
-        .filter((p) => !p.isSelf && has(p.name, typed))
+        .filter((p) => !p.isSelf && (has(p.name, typed) || p.identityIds.some((id) => {
+          const i = db.identities.get(id);
+          return i && [i.handle, i.displayName, i.nickname].some((n) => n && has(n, typed));
+        })))
         .slice(0, 8)
-        .map((p) => ({ key: p.id, icon: <Avatar id={p.id} name={p.name} url={p.avatar} size={22} />, label: p.name, sub: 'Person', insert: p.name }));
+        .map((p) => ({ key: p.id, icon: <Avatar id={p.id} name={p.name} url={p.avatar} size={22} />, label: p.name, sub: personDetail(p.identityIds), insert: p.id }));
+      if (op === 'from' && typed && 'me'.startsWith(typed.toLowerCase())) return [{ key: 'me', icon: <Icon name="user" size={14} />, label: 'me', sub: 'Your messages', insert: 'me' }, ...ps];
       return op === 'mentions' && has('me', typed) ? [{ key: 'me', icon: <Icon name="at" size={14} />, label: 'me', sub: 'Mentions of you', insert: 'me' }, ...ps] : ps;
     }
     case 'in': {
@@ -123,7 +137,7 @@ function suggest(value: string, caret: number): { word: ReturnType<typeof wordAt
  * their pictures, chats, kinds), and an empty box lists recent searches. Up and Down choose, Tab or Enter takes.
  */
 export function SearchBox({
-  value,
+  value: query,
   setValue,
   submit,
   placeholder,
@@ -151,11 +165,13 @@ export function SearchBox({
   enterkeyhint?: string;
 }) {
   metaRev.value; // the names its suggestions list
+  const { text: value, edit, selected } = personInput(query, (id) => db.persons.get(id)?.name);
   const [open, setOpen] = useState(false);
   const [caret, setCaret] = useState(value.length);
   const [sel, setSel] = useState(-1);
   const [, bump] = useState(0);
-  const { word, items, pick } = open ? suggest(value, Math.min(caret, value.length)) : { word: null, items: [], pick: false };
+  const atCaret = Math.min(caret, value.length);
+  const { word, items, pick } = open && !selected(atCaret) ? suggest(value, atCaret) : { word: null, items: [], pick: false };
   // A value being picked starts on the first; elsewhere Enter searches unless you chose.
   const cur = sel >= 0 ? sel : pick && word?.typed ? 0 : -1;
   const take = (s: Suggestion, input: HTMLInputElement) => {
@@ -167,9 +183,9 @@ export function SearchBox({
     const end = value.slice(caret).match(/^\S*/)![0].length + caret;
     const ins = word!.op ? `${word!.neg}${word!.op}:${searchValue(s.insert!)} ` : s.insert!;
     const next = value.slice(0, word!.start) + ins + value.slice(end).replace(/^\s+/, '');
-    setValue(next);
+    setValue(edit(next));
     setSel(-1);
-    const at = word!.start + ins.length;
+    const at = word!.start + personInput(ins, (id) => db.persons.get(id)?.name).text.length;
     setCaret(at);
     requestAnimationFrame(() => input.setSelectionRange(at, at));
   };
@@ -181,7 +197,7 @@ export function SearchBox({
         e.preventDefault();
         setOpen(false);
         countAt(e.currentTarget as HTMLElement, 'search (Enter)');
-        submit(value.trim());
+        submit(query.trim());
       }}
     >
       <Icon name="search" size={15} />
@@ -199,7 +215,7 @@ export function SearchBox({
         onClick={track}
         onKeyUp={track}
         onInput={(e) => {
-          setValue((e.target as HTMLInputElement).value);
+          setValue(edit((e.target as HTMLInputElement).value));
           setOpen(true);
           setSel(-1);
           track(e);
