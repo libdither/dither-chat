@@ -1611,10 +1611,12 @@
   .attach-btn {
     margin-left: -6px;
   }
-  /* The composer's emoji button, beside send (Reactions.tsx, InsertPicker). */
+  /* Clear stays beside the text, with the emoji button between it and send. */
+  .composer-clear,
   .composer-emoji {
     color: var(--text-faint);
   }
+  .composer-clear:hover,
   .composer-emoji:hover,
   .composer-emoji[aria-expanded='true'] {
     color: var(--text);
@@ -2294,11 +2296,15 @@
         background: var(--bg-input);
         border: 1px solid var(--border);
       }
-    .composer-row .composer-camera,
+    .composer-row .composer-clear,
+      .composer-row .composer-camera,
       .composer-row .composer-emoji {
         flex: none;
         width: 40px;
         height: 40px;
+      }
+    .composer-row .composer-camera,
+      .composer-row .composer-emoji {
         border-radius: 50%;
       }
     /* What it replies to or edits sits over the whole row, not joined to the box. */
