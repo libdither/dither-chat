@@ -737,6 +737,7 @@ CREATE TABLE IF NOT EXISTS visit (
   typed           INTEGER NOT NULL DEFAULT 0,   -- edits to the message box: a count only
   draft_left      INTEGER,                   -- a draft was left in the message box
   exit            TEXT,                      -- VisitExit: route, hidden, closed
+  observations    TEXT,                      -- VisitRecord.observations, cumulative snapshots
   shadow_rank     INTEGER                    -- from an inbox row: its position in the shadow order with mail
 );
 CREATE INDEX IF NOT EXISTS visit_start ON visit(start_at);
@@ -775,6 +776,7 @@ CREATE TABLE IF NOT EXISTS notification (
   suppressed_at   INTEGER,
   tapped_at       INTEGER,
   dismissed_at    INTEGER,
+  visible_at      INTEGER,                   -- first confirmed foreground exposure of this message
   replied_at      INTEGER,
   visit_id        TEXT,                      -- the visit the tap led to
   alert           INTEGER,                   -- 1: it sounded where it went (an alert's first push of a burst, a ring); NULL: from before this was kept
@@ -783,6 +785,7 @@ CREATE TABLE IF NOT EXISTS notification (
   title           TEXT,
   body            TEXT,
   look            TEXT,                      -- JSON: network, icon, tier, count, conv { title, shape }, lines [{ author, body, ts }]
+  app_active      INTEGER,                   -- app actively in use when sent, from live watching devices
   computer_in_use INTEGER                    -- 1: a computer had the app in use when it went out
 );
 CREATE INDEX IF NOT EXISTS notification_sent ON notification(sent_at);
@@ -1371,8 +1374,11 @@ CREATE TABLE IF NOT EXISTS attn_answer (
   texted          INTEGER NOT NULL DEFAULT 0, -- the reason came from your words (via the local model)
   until           INTEGER,                   -- the change ends then
   at              INTEGER NOT NULL,
+  vote            TEXT,                      -- current up/down vote on the delivered decision
+  effect          TEXT,                      -- prediction, repeat count and refit result
   why_at          INTEGER
 );
+CREATE INDEX IF NOT EXISTS attn_answer_message ON attn_answer(message_id, at);
 CREATE INDEX IF NOT EXISTS attn_answer_at ON attn_answer(at);
 CREATE INDEX IF NOT EXISTS attn_answer_conv ON attn_answer(conversation_id, at);
 CREATE INDEX IF NOT EXISTS attn_answer_author ON attn_answer(author, at);

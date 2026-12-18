@@ -331,6 +331,21 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     }
   });
 
+  router.post('/api/loudness/vote', async ({ ctx, json, ok, bad }) => {
+    const L = ctx.opts.loud;
+    if (!L) return bad('No loudness here', 404);
+    const { messageId, vote } = await json<{ messageId?: unknown; vote?: unknown }>();
+    if (typeof messageId !== 'string' || (vote !== 'up' && vote !== 'down' && vote !== null)) return bad('Expected a message and up, down or null');
+    try {
+      const result = L.vote(messageId, vote);
+      ctx.hindsight.refit();
+      ctx.flush();
+      return ok(result);
+    } catch (e) {
+      return loudError(e, bad);
+    }
+  });
+
   router.post('/api/loudness/answers', async ({ ctx, json, ok, bad }) => {
     const L = ctx.opts.loud;
     if (!L) return bad('No loudness here', 404);
@@ -363,19 +378,19 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     try {
       const b = await json<Partial<P.WhyBody>>();
       if (typeof b.answerId !== 'string') return bad('Say answerId');
-      return ok(
-        await L.why(
-          {
-            answerId: b.answerId,
-            ...(typeof b.reason === 'string' ? { reason: b.reason as P.WhyReason } : {}),
-            ...(typeof b.wait === 'string' ? { wait: b.wait as P.WhyWait } : {}),
-            ...(typeof b.text === 'string' ? { text: b.text } : {}),
-            ...(typeof b.until === 'number' ? { until: b.until } : {}),
-          },
-          undefined,
-          { defer: true },
-        ),
+      const result = await L.why(
+        {
+          answerId: b.answerId,
+          ...(typeof b.reason === 'string' ? { reason: b.reason as P.WhyReason } : {}),
+          ...(typeof b.wait === 'string' ? { wait: b.wait as P.WhyWait } : {}),
+          ...(typeof b.text === 'string' ? { text: b.text } : {}),
+          ...(typeof b.until === 'number' ? { until: b.until } : {}),
+        },
+        undefined,
+        { defer: true },
       );
+      ctx.hindsight.refit();
+      return ok(result);
     } catch (e) {
       return loudError(e, bad);
     }

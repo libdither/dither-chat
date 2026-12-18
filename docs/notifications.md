@@ -30,7 +30,7 @@ The number is worked out from four separate parts (`packages/hub/src/loudness.ts
   active speakers as history builds), sender and top-3 group member closeness (`bondScale(bondAt)`), trailing
   chatter-velocity damping (`msgsPerDay` damped inversely with your own message share or reading engagement),
   reading engagement from `place_usage` (`readAffinityOf`: decayed visits and active reading minutes keep read-mostly
-  groups and channels warm even when you rarely post), first-contact novelty for brand-new groups with high intimacy
+  groups and channels warm even when you rarely post, and a group at 0.6 or higher qualifies for the local urgency check), first-contact novelty for brand-new groups with high intimacy
   or closeness before your first visit or reply, and participation: in a DM the recency of your last message (a
   half-life that scales with intimacy), in a group, channel or thread how much it carries on your conversation there
   ([Still talking with you](#still-talking-with-you)), plus intimacy-scaled long-term `habit`. Bots stay low even in
@@ -70,6 +70,11 @@ whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
 desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
+Active chat use comes from a fresh foreground device heartbeat. A recent visit alone cannot set it. For silent
+notifications the model estimates minutes until a tap, message exposure or reply separately during app use and
+away. It takes the median of up to 100 displayed silent notifications sent between two hours and four weeks ago.
+Unseen messages count as 120 minutes. The estimate stays between 5 and 120 minutes, falling back to 5 during use
+and 20 away until there are eight observations for that state.
 Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
@@ -165,6 +170,7 @@ What you say about a message. Each answer changes only the part of the model it 
 
 | From | Answers |
 | --- | --- |
+| A chat message’s hover actions, bell or phone sheet | **Thumbs up** or **Thumbs down** on the notification decision |
 | A message's bell, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
 | A notification that sounded | **Worth it**, **Could have waited** |
 | A silent one (Show) | **Quieter**, **Louder** |
@@ -175,14 +181,12 @@ An answer from a notification's button takes the notification's place with a sil
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
-After Louder, Quieter, Could have waited or Shouldn't have reached me it may ask **why**, once, and it can be skipped:
-chips (it could have waited, not this chat, not this person, not this topic, a bad moment, already seen it; or, for
-louder, time-sensitive, this person matters, this chat matters, this topic matters, I was free), how long it could
-have waited (or when you'd have wanted it), your own words, and an optional end date (*until …*). Your words are read
-by the local model on the hub's machine and mapped to a chip; they are not kept (the hub stores only the chip, and the
-local model's cache keeps only a hash of the question and the words, with its answer). It asks at most once a chat a day,
-and never twice in a row for the same answer.
+Votes stay on the message after you open a notification. Press the same thumb again to undo, or the other to
+replace it. Thumbs up reinforces that level. Thumbs down moves Sound toward Show, Show toward Inbox, and Inbox
+or Unread toward Show. Louder and Quieter replace a thumb when you want a different direction. An explicit rule
+wins and the app explains a conflict when you vote. A vote is private and sends no reaction to the network.
 
+The app asks no follow-up questions. Older answers with reasons still train the matching part of the model.
 A reason routes the answer: *not this chat* moves only that chat's want, *not this person* the person's, *not this
 topic* the words, *it could have waited* and the wait chips only the can-wait part, *a bad moment* only the moment's
 cost. On an unaddressed group or channel message (not a direct mention or reply), **Quieter** scopes to that chat's
@@ -199,8 +203,7 @@ taken back on the old route takes back the answer it stood as.
 
 One page, **Notification calibration** (`#/calibration`, `calfeed.ts`, `CalibrationPane.tsx`), of the one or two
 notifications a day most worth asking about, each as it looked, with three answers: **Sound**, **Show**, **Inbox**.
-Nothing pops up for it anywhere: the inbox has a quiet row with the count of cards waiting, like Requests and Notices
-(no sound, no push), only while there is a card, and Settings → *Ask me* links to it.
+Open it from Settings → Notification feedback → Review past notifications. The inbox shows no reminder or count.
 
 **First, what you say in place.** The model learns from the answers and marks you give where you see a message
 (Louder, Quieter, Less like this, Should have alerted, Alert was wrong, a notification's buttons; on chat messages,
@@ -740,7 +743,8 @@ conversation's unread lines, so the notification grows instead of being replaced
   row, it does not turn it into a list row, and a later message in a chat with an unread alert leaves it an alert's
   row. Only this message's own tier decides whether it sounds and which devices get it.
 - **When it sounds** (`alert`): only for an alert, when it is the first push about the conversation in five minutes
-  (`BURST_MS`), or comes after only silent ones in this burst, or mentions or replies to you. Every other update
+  (`BURST_MS`), or comes after only silent ones in this burst, or mentions or replies to you. Repeated mentions or replies by the
+  same sender in the next 45 seconds update silently, unless an explicit alert rule applies. Every other update
   changes the notification silently. When *the computer comes first* is on, nothing buzzes phones while a computer is
   actively in use — detected over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to
   recent unclosed visits with `exit IS NULL` in the last two minutes) — while desktop push registrations and open pages
@@ -1178,7 +1182,7 @@ learned from and how many it needs),
 `POST /api/loudness/feed/:id { answer }` (`{ answerId, before, after }`), `POST /api/loudness/feed/:id/parts
 { parts }` (`{ after }`), `POST /api/loudness/feed/:id/settle { settle: keep | once | undo }`,
 `POST /api/loudness/feed/:id/skip { skip }`, `POST /api/loudness/answers { messageId, answer, source, scope? }`
-(answers `{ answerId, why? }`), `POST /api/loudness/why { answerId, reason?, wait?, text?, until? }`,
+(answers `{ answerId }`), `POST /api/loudness/vote { messageId, vote }` (up, down or null to undo), `POST /api/loudness/why { answerId, reason?, wait?, text?, until? }`,
 `POST /api/loudness/forget { key, rejected }`, `GET /api/messages/:id/loudness`. Types in
 `packages/protocol/src/loudness.ts`.
 

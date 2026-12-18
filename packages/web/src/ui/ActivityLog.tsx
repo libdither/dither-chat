@@ -31,9 +31,9 @@ export function ActivityLogSettings() {
         <span>
           <b>Keep an activity log</b>
           <small>
-            Which screens and chats you open, for how long, how you got there, and what each notification led to, so dither-chat can learn which
-            messages deserve one. Ids, times and counts only: never what was said or what you searched for. Kept on your hub, never sent anywhere
-            else. Off: nothing new is recorded.
+            Record which chats you open, which inbox rows and messages were on screen, for how long, and what happened after a notification.
+            When search opens a chat, this includes its inbox position. Only IDs, times and counts stay on your hub. Message text and search
+            terms stay out of the log. Turn this off to stop recording.
           </small>
         </span>
       </label>

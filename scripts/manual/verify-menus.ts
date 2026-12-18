@@ -250,7 +250,7 @@ const marksOf = async () => ((await fetch(`${hub}/api/inbox`).then((r) => r.json
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
 await still(`#m-${triaged.id} .msg-body`);
-// A mark is an answer to the hub (loudness.ts answer()); its reply may open "Why quieter?". Counted, to wait for it.
+// Wait for the hub to accept each mark and confirm that it opens no follow-up.
 await p.eval(`(() => {
   const f = window.fetch;
   window.__answers = 0;
@@ -275,24 +275,22 @@ await p.shot(join(shots, 'desktop-message-marks.png'));
 /** The open menu's marks are these: the page has the mark the hub keeps. */
 const marksAre = (want: string) =>
   holds(`[...document.querySelectorAll('.cm .cm-item[role=menuitemcheckbox]')].map((e) => e.querySelector('.cm-text').textContent + (e.getAttribute('aria-checked') === 'true' ? ' ✓' : '')).filter((t) => !/^(No reply needed|Reply needed)/.test(t)).join() === ${JSON.stringify(want)}`);
-/** Once the `n`th mark's answer is back and drawn, "Skip" on the "Why?" it may open, so the next right-click reaches the message. */
-const skipFollow = async (n: number) => {
+const answered = async (n: number) => {
   await holds(`window.__answers >= ${n}`);
   await drawn();
-  await p.eval(`document.querySelector('.loud-follow-body') && [...document.querySelectorAll('.loud-actions .btn')].find((b) => b.textContent.includes('Skip'))?.click()`);
   await holds(`!document.querySelector('.loud-follow-body')`);
 };
 await clickItem('Quieter');
 // Quieter on a Conversation stands as "Less like this" (docs/notifications.md, "Marks").
 const closed = await holds(`document.querySelectorAll('.cm').length === 0`);
 check(closed && (await hubHolds(marksOf, (m: any) => m.less === true)).less === true, 'choosing "Quieter" closes the menu and stands as "Less like this" on the hub');
-await skipFollow(1);
+await answered(1);
 await rightClick(markAt.x, markAt.y);
 check(await marksAre('Louder,Quieter ✓'), 'the menu then shows it ticked');
 await clickItem('Louder');
 check((await hubHolds(marksOf, (m: any) => m.alert === true)).alert === true, '"Louder" stands as "Should have alerted" on the hub');
 await holds(`document.querySelectorAll('.cm').length === 0`);
-await skipFollow(2);
+await answered(2);
 await rightClick(markAt.x, markAt.y);
 check(await marksAre('Louder ✓,Quieter'), 'and shows ticked');
 await p.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
@@ -400,6 +398,7 @@ await still(`#m-${triaged.id} .msg-body`);
 at = (await center(`#m-${triaged.id} .msg-body`))!;
 await longPress(at.x, at.y);
 await holds(`!!document.querySelector('.cm-sheet .sheet-triage [data-mark]')`);
+check(await p.eval<boolean>(`document.querySelectorAll('.cm-sheet .sheet-triage [data-vote]').length === 2`), 'notification votes on the message sheet');
 const foot = await p.eval<{ title: string; reasons: number; marks: string[]; actions: string[]; order: boolean }>(
   `(() => { const f = document.querySelector('.cm-sheet .sheet-triage'); const ul = f?.querySelector('ul'); const fb = f?.querySelector('.triage-fb'); return { title: f?.querySelector('h4')?.textContent ?? '', reasons: ul?.querySelectorAll('li').length ?? 0, marks: [...(f?.querySelectorAll('[data-mark]') ?? [])].map((b) => b.textContent.trim()), actions: [...document.querySelectorAll('.cm-sheet .sheet-action')].map((b) => b.textContent.trim()), order: !!ul && !!fb && !!(ul.compareDocumentPosition(fb) & Node.DOCUMENT_POSITION_FOLLOWING) }; })()`,
 );

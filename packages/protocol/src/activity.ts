@@ -86,6 +86,14 @@ export const PRESENT_STALE_MS = 150_000;
 
 /** One stay, as the device sends it. Sent again while it lasts, with the same id: the hub keeps the latest. */
 export interface VisitRecord {
+  /** Bounded foreground observations. Times in ms, offsets relative to the start of this visit. */
+  observations?: {
+    search?: { kind: 'chat' | 'message'; originalRank: number | null };
+    rows?: [id: string, first: number, dwell: number, views: number, rank: number][];
+    messages?: [id: string, first: number, dwell: number, views: number][];
+    away?: [start: number, end: number | null][];
+    firstSent?: number;
+  };
   /** Made by the device. */
   id: string;
   /** This install of the app (random, kept in localStorage), and what it is. */

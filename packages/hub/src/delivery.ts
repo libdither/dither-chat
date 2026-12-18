@@ -84,6 +84,8 @@ interface Showing {
   ts: number;
   /** The highest tier in this burst: a rise to an alert sounds again. */
   top: Level;
+  /** The most recent addressed alert, independent of silent row refreshes. */
+  addressed?: { sender: string; at: number };
 }
 
 /**
@@ -188,18 +190,23 @@ export class Delivery {
   }
 
   /** Decide whether this push sounds, note it as showing, and gather what the devices draw. */
-  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now()): Grouped | null {
+  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false): Grouped | null {
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    const rawAlert = Delivery.alert(fresh, level, addressed, now);
-    const quietPhones = (this.computerFirst?.() ?? true) && this.elsewhere(now);
-    const alert = rawAlert && !quietPhones;
     const g = this.gather(conversationId, messageId);
     if (!g) return null;
+    // The first directed ping still breaks through. Group successive pings from the same sender for 45 seconds.
+    const previous = fresh?.addressed;
+    const repeat = addressed && previous?.sender === g.sender.key && now - previous.at < 45_000;
+    const rawAlert = Delivery.alert(fresh, level, addressed, now) && (forced || !repeat);
+    const quietPhones = (this.computerFirst?.() ?? true) && this.elsewhere(now);
+    const alert = rawAlert && !quietPhones;
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
     const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
     const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
+    if (addressed && rawAlert) next.addressed = { sender: g.sender.key, at: now };
+    else if (previous) next.addressed = previous;
     this.showing.set(conversationId, next);
     this.persist(conversationId, next);
     return { ...g, ...(this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? { tier: top } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };

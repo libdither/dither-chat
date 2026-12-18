@@ -1,6 +1,8 @@
 import { memo } from './memo.ts';
 
 const P: Record<string, string> = {
+  thumbUp: '<path d="M7 10H3v11h4m0-11 5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2.5l-2 8a2 2 0 0 1-2 1.5H7Z"/>',
+  thumbDown: '<path d="M7 14H3V3h4m0 11 5 8c2 0 3-1 3-3l-1-4h5a2 2 0 0 0 2-2.5l-2-8A2 2 0 0 0 17 3H7Z"/>',
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
   rss: '<path d="M4 11a9 9 0 0 1 9 9"/><path d="M4 4a16 16 0 0 1 16 16"/><circle cx="5" cy="19" r="1"/>',
   inbox: '<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',

@@ -99,6 +99,33 @@ const str = (v: unknown, max: number): string | null => (typeof v === 'string' &
 const int = (v: unknown, lo: number, hi: number): number => Math.min(Math.max(Math.floor(Number(v) || 0), lo), hi);
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
+type Observations = NonNullable<P.VisitRecord['observations']>;
+
+/** Rebuild from the allowed numeric fields and opaque keys. Never persist client-provided search strings. */
+function cleanObservations(input: Observations, duration: number): Observations {
+  const out: Observations = {};
+  const offset = (x: unknown) => int(x, 0, duration);
+  const id = (x: unknown): x is string => typeof x === 'string' && /^[\w:.@/-]{1,150}$/.test(x);
+  const search = input.search;
+  if (search && (search.kind === 'chat' || search.kind === 'message')) {
+    out.search = { kind: search.kind, originalRank: search.originalRank == null ? null : int(search.originalRank, 0, 1_000_000) };
+  }
+  if (Array.isArray(input.rows)) {
+    out.rows = [];
+    for (const r of input.rows.slice(0, 80)) if (Array.isArray(r) && id(r[0])) out.rows.push([r[0], offset(r[1]), offset(r[2]), int(r[3], 1, 65535), int(r[4], 0, 1_000_000)]);
+  }
+  if (Array.isArray(input.messages)) {
+    out.messages = [];
+    for (const m of input.messages.slice(0, 100)) if (Array.isArray(m) && id(m[0])) out.messages.push([m[0], offset(m[1]), offset(m[2]), int(m[3], 1, 65535)]);
+  }
+  if (Array.isArray(input.away)) {
+    out.away = [];
+    for (const a of input.away.slice(-16)) if (Array.isArray(a)) out.away.push([offset(a[0]), a[1] == null ? null : offset(a[1])]);
+  }
+  if (input.firstSent != null) out.firstSent = offset(input.firstSent);
+  return out;
+}
+
 /** Hub-side sanity for one visit from a device, or null to drop it. */
 export function cleanVisit(v: Partial<P.VisitRecord>, now: number): P.VisitRecord | null {
   const id = str(v?.id, 64);
@@ -141,6 +168,7 @@ export function cleanVisit(v: Partial<P.VisitRecord>, now: number): P.VisitRecor
     owedShown: typeof v.owedShown === 'boolean' ? v.owedShown : null,
     typed: int(v.typed, 0, 100_000),
     draftLeft: typeof v.draftLeft === 'boolean' ? v.draftLeft : null,
+    ...(v.observations ? { observations: cleanObservations(v.observations, end - start) } : {}),
     exit: VISIT_EXITS.includes(v.exit as P.VisitExit) ? (v.exit as P.VisitExit) : null,
   };
 }
@@ -323,6 +351,7 @@ export interface Features {
 }
 
 export class ActivityStore {
+  usingChat?: (now: number) => boolean;
   private lastPrune = 0;
   private pruning: Promise<number> | null = null;
   private sweptOrphans = false;
@@ -384,7 +413,8 @@ export class ActivityStore {
   notification(n: { kind: NotificationKind; messageId?: string | null; conversationId?: string | null }, now = Date.now()): string | null {
     if (!this.enabled) return null;
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
-    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at) VALUES (?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now);
+    const active = this.usingChat?.(now);
+    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, app_active) VALUES (?, ?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now, active == null ? null : +active);
     this.changed(n.conversationId);
     this.maybePrune(now);
     return id;
@@ -459,8 +489,8 @@ export class ActivityStore {
           .query(
             `INSERT INTO visit (id, device, device_label, view, conversation_id, space_id, person_id, start_at, end_at, active, source, push_id, rank, score, needs,
                depth, read_to_id, read_to_ts, sent, reactions, history, threads, attachments, next_view, closed, updated_at,
-               seen_to_ts, owed_since, owed_shown, typed, draft_left, exit, shadow_rank)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               seen_to_ts, owed_since, owed_shown, typed, draft_left, exit, shadow_rank, observations)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET
                device_label = COALESCE(excluded.device_label, device_label),
                start_at = MIN(start_at, excluded.start_at), end_at = MAX(end_at, excluded.end_at), active = MAX(active, excluded.active),
@@ -475,6 +505,7 @@ export class ActivityStore {
                typed = MAX(typed, excluded.typed), shadow_rank = COALESCE(shadow_rank, excluded.shadow_rank),
                -- What the stay ended as: a closed stay's word stands against a late copy from before it closed.
                draft_left = CASE WHEN closed = 1 AND excluded.closed = 0 THEN draft_left ELSE COALESCE(excluded.draft_left, draft_left) END,
+               observations = CASE WHEN excluded.end_at < end_at OR (closed = 1 AND excluded.closed = 0) THEN observations ELSE COALESCE(excluded.observations, observations) END,
                exit = CASE WHEN closed = 1 AND excluded.closed = 0 THEN exit ELSE excluded.exit END,
                closed = MAX(closed, excluded.closed), updated_at = excluded.updated_at`,
           )
@@ -483,11 +514,19 @@ export class ActivityStore {
             v.pushId ?? null, v.rank ?? null, v.score ?? null, v.needs == null ? null : +v.needs, v.depth ?? null, v.readToId ?? null, v.readToTs || null,
             v.sent, v.reactions, v.history, v.threads, v.attachments, v.next ?? null, +v.closed, now,
             v.seenToTs ?? null, v.owedSince ?? null, v.owedShown == null ? null : +v.owedShown, v.typed ?? 0, v.draftLeft == null ? null : +v.draftLeft, v.exit ?? null,
-            v.shadowRank ?? null,
+            v.shadowRank ?? null, v.observations ? JSON.stringify(v.observations) : null,
           );
         // read_to_ts of 0 means none: MAX above turns a missing one into 0.
         this.db.query('UPDATE visit SET read_to_ts = NULL WHERE id = ? AND read_to_ts = 0').run(v.id);
         if (v.pushId && (v.source === 'notification' || v.source === 'toast')) this.link(v);
+        // A tap isn't proof of reading. Count only the exact message after a second on screen, even on another device.
+        if (v.observations?.messages?.length) {
+          const visible = this.db.query(`UPDATE notification SET visible_at = ? WHERE message_id = ? AND sent_at <= ? AND (visible_at IS NULL OR visible_at > ?)`);
+          for (const [id, first, dwell] of v.observations.messages) {
+            const at = v.start + first;
+            if (dwell >= 1000) visible.run(at, id, at, at);
+          }
+        }
         // A person's stay counts for each of their DMs.
         if (v.conversationId) this.changed(v.conversationId);
         else if (v.personId) this.changedPerson(v.personId);
@@ -920,6 +959,7 @@ export class ActivityStore {
     const db = this.db;
     const notif = db.query('SELECT * FROM notification WHERE message_id = ? ORDER BY sent_at LIMIT 1');
     const input = db.query('SELECT features FROM triage_input WHERE message_id = ?');
+    const rating = db.query(`SELECT vote, band, answer, at, effect FROM attn_answer WHERE id = 'vote_' || ?`);
     const visitAfter = db.query(
       `SELECT * FROM visit WHERE (conversation_id = ? OR (? IS NOT NULL AND person_id = ?)) AND view IN ('conversation', 'person') AND end_at >= ? AND start_at <= ? ORDER BY start_at`,
     );
@@ -951,6 +991,8 @@ export class ActivityStore {
       const openAt = Math.min(n?.tapped_at ?? Infinity, next?.start_at ?? Infinity);
       const opened = Number.isFinite(openAt) ? openAt : null;
       const reply = (ownAfter.get(cid, r.ts, horizon) as Row | null)?.ts ?? null;
+      const vote = rating.get(r.message_id) as Row | null;
+      const fromDisplay = (at: number | null) => n?.shown_at != null && at != null && at >= n.shown_at ? at - n.shown_at : null;
       const outcome = {
         notified: !!n,
         notificationId: n?.id ?? null,
@@ -962,6 +1004,9 @@ export class ActivityStore {
         inApp: !!n && !!db.query(`SELECT 1 FROM notification_event WHERE notification_id = ? AND event = 'inapp'`).get(n.id),
         dismissed: n?.dismissed_at != null,
         tapped: n?.tapped_at != null,
+        displayToOpen: fromDisplay(opened),
+        displayToVisible: fromDisplay(n?.visible_at),
+        displayToReply: fromDisplay(reply),
         timeToTap: n?.tapped_at != null ? n.tapped_at - n.sent_at : null,
         repliedFromNotification: n?.replied_at != null,
         seenLive,
@@ -995,6 +1040,7 @@ export class ActivityStore {
           // Your marks (docs/notifications.md); `feedback` is a vote from before the tiers.
           marks: { ...(r.alert_mark != null ? { alert: !!r.alert_mark } : {}), ...(r.less_mark ? { less: true } : {}) },
           feedback: r.feedback ?? null,
+          ...(vote ? { rating: { ...vote, effect: JSON.parse(vote.effect) } } : {}),
           at: r.created_at,
         },
         inputs: (() => {
@@ -1055,6 +1101,7 @@ function visitOut(r: Row) {
     attachments: r.attachments,
     next: r.next_view,
     closed: !!r.closed,
+    ...(r.observations ? { observations: JSON.parse(r.observations) } : {}),
     seenToTs: r.seen_to_ts,
     owedSince: r.owed_since,
     owedShown: r.owed_shown == null ? null : !!r.owed_shown,
@@ -1075,6 +1122,8 @@ function notificationOut(r: Row) {
     accepted: r.accepted,
     deliveredAt: r.delivered_at,
     shownAt: r.shown_at,
+    visibleAt: r.visible_at,
+    appActive: r.app_active == null ? null : !!r.app_active,
     suppressedAt: r.suppressed_at,
     tappedAt: r.tapped_at,
     dismissedAt: r.dismissed_at,

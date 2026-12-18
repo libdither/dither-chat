@@ -89,6 +89,7 @@ export interface Stay {
   rank: number | null;
   /** Where that row stood in the shadow order with mail (docs/inbox.md), when the device said. */
   shadowRank?: number | null;
+  search?: { kind: 'chat' | 'message'; originalRank: number | null };
   sent: number;
   /** The usage key it counts for, and the conversations it opens. */
   key: string;
@@ -99,8 +100,8 @@ export interface Stay {
  * Opens worth learning from and asking about: a choice you made. App start and resuming are not, and a brief passive
  * glance (under 10 s with no message sent, not from a notification or toast) is usually clearing an unread badge.
  */
-export const isChoice = (s: Pick<Stay, 'source' | 'active'> & { sent?: number }) =>
-  s.source !== 'start' && s.source !== 'resume' && (s.active >= 10 || (s.sent ?? 0) > 0 || s.source === 'notification' || s.source === 'toast');
+export const isChoice = (s: Pick<Stay, 'source' | 'active' | 'search'> & { sent?: number }) =>
+  s.search?.kind !== 'message' && s.source !== 'start' && s.source !== 'resume' && (s.active >= 10 || (s.sent ?? 0) > 0 || s.source === 'notification' || s.source === 'toast');
 
 export interface World {
   convs: Map<string, Conv>;
@@ -416,7 +417,8 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
   const stays: Stay[] = [];
   for (const v of db
     .query(
-      `SELECT id, start_at, end_at, active, source, rank, ${hasColumn(db, 'visit', 'shadow_rank') ? 'shadow_rank' : 'NULL AS shadow_rank'}, sent, view, conversation_id, person_id FROM visit
+      `SELECT id, start_at, end_at, active, source, rank,
+              ${hasColumn(db, 'visit', 'observations') ? "json_extract(observations, '$.search')" : 'NULL'} AS search, ${hasColumn(db, 'visit', 'shadow_rank') ? 'shadow_rank' : 'NULL AS shadow_rank'}, sent, view, conversation_id, person_id FROM visit
        WHERE (view IN ('conversation', 'person') OR (? AND view = 'mail' AND conversation_id IS NOT NULL)) AND start_at >= ? ORDER BY start_at`,
     )
     .all(mail ? 1 : 0, since) as Row[]) {
@@ -432,7 +434,7 @@ export function loadWorld(db: Database, mutedOf: (id: string, shape: string) => 
     const person = v.view === 'person' ? v.person_id : c?.shape === 'direct' ? peerOf.get(c.id) : null;
     const key = person ? `person:${person}` : `conversation:${v.conversation_id}`;
     const targets = v.view === 'person' ? (dmsOf.get(v.person_id) ?? []) : v.conversation_id ? [v.conversation_id] : [];
-    stays.push({ id: v.id, start: v.start_at, end: v.end_at, active: v.active, source: v.source, rank: v.rank, shadowRank: v.shadow_rank, sent: v.sent, key, targets });
+    stays.push({ id: v.id, start: v.start_at, end: v.end_at, active: v.active, source: v.source, rank: v.rank, shadowRank: v.shadow_rank, sent: v.sent, ...(v.search ? { search: JSON.parse(v.search) } : {}), key, targets });
   }
   const votes = new Map<string, { at: number; dir: number }[]>();
   for (const r of db
@@ -706,7 +708,8 @@ function openedAfter(stays: Stay[], t: number, horizon = HORIZON): Map<string, O
     const s = stays[i];
     if (s.start > end) break;
     if (!isChoice(s)) continue;
-    for (const id of s.targets) if (!out.has(id)) out.set(id, { source: s.source, rank: s.rank, after: s.start - t });
+    const buried = s.source === 'search' && s.search?.kind === 'chat' && (s.search.originalRank === null || s.search.originalRank >= 10);
+    for (const id of s.targets) if (!out.has(id)) out.set(id, { source: s.source, rank: s.rank, after: s.start - t, ...(buried ? { sought: true } : {}) });
   }
   return out;
 }

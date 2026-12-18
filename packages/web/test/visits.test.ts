@@ -8,6 +8,22 @@ let n = 0;
 const fresh = () => new VisitLog('dev1', 'Firefox on Linux', T0, () => `v${++n}`);
 const dm = { view: 'conversation' as const, conversationId: 'c1', personId: 'p1' };
 
+test('viewport dwell excludes background time, counts returns and preserves a sent snapshot', () => {
+  const log = fresh();
+  log.enter(T0, dm, { source: 'search', search: { kind: 'chat', originalRank: 18 } }, true);
+  log.viewport(T0, true, [['c1', 18]], ['m1']);
+  log.viewport(T0 + 2 * S, false, [], []);
+  const first = log.take()[0]!;
+  log.viewport(T0 + 8 * S, true, [], ['m1']);
+  log.update(T0 + 9 * S, true);
+  log.note('sent', 'c1');
+  expect(first.observations?.messages).toEqual([['m1', 0, 2000, 1]]);
+  expect(log.take()[0]?.observations).toEqual({
+    rows: [['c1', 0, 2000, 1, 18]], messages: [['m1', 0, 3000, 2]], away: [[2000, 8000]],
+    search: { kind: 'chat', originalRank: 18 }, firstSent: 9000,
+  });
+});
+
 test('a stay counts time only while in use, by the same rules as usage', () => {
   const log = fresh();
   log.enter(T0, dm, { source: 'inbox', rank: 2, score: 41.5, needs: true }, true);

@@ -167,7 +167,10 @@ export class TriageVotes {
       }
       if (!facts) continue;
       const ws = words(r.body ?? '');
-      if (r.marked_at != null) {
+      // The shared classifier cannot constrain a label to a single feature. Leave scoped corrections to loudness.
+      const scoped = r.marked_at != null && s.one(`SELECT 1 FROM attn_answer WHERE message_id = ?
+        AND (scope IS NOT NULL OR reason IS NOT NULL OR parts IS NOT NULL OR until IS NOT NULL) LIMIT 1`, r.message_id);
+      if (r.marked_at != null && !scoped) {
         const y: Example['y'] = {};
         if (r.alert_mark != null) y.alert = r.alert_mark ? 1 : 0;
         if (r.less_mark) y.important = 0;
@@ -190,6 +193,7 @@ export class TriageVotes {
          SELECT t.decision, t.facts, t.created_at, ROW_NUMBER() OVER (PARTITION BY m.conversation_id, t.decision ORDER BY t.created_at DESC) AS n
          FROM triage t INDEXED BY triage_tier_score JOIN message m ON m.id = t.message_id
          WHERE t.marked_at IS NULL AND t.facts IS NOT NULL AND t.decision IN ('push', 'quiet') AND t.created_at > ? AND t.created_at < ?
+           AND NOT EXISTS (SELECT 1 FROM attn_answer WHERE id = 'vote_' || t.message_id)
            AND json_extract(t.facts, '$.judge') IS NOT NULL AND json_extract(t.facts, '$.base') != 'push')
        WHERE n <= ?`,
       since,

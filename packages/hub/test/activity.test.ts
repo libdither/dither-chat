@@ -200,6 +200,33 @@ describe('the log on the hub', () => {
     store.db.exec('DELETE FROM triage; DELETE FROM message;');
   });
 
+  test('only foreground exposure links a silent notification and older snapshots cannot undo it', () => {
+    const mid = message(dm, 'ann', T0);
+    const nid = a.notification({ kind: 'message', messageId: mid, conversationId: dm }, T0)!;
+    const v = visit({ conversationId: dm, observations: { messages: [[mid, 3000, 2000, 1]], search: { kind: 'chat', originalRank: 24 } } });
+    a.visits([v, v, { ...v, end: T0 + SEC, observations: {} }], NOW);
+    expect(store.one<{ visible_at: number }>('SELECT visible_at FROM notification WHERE id = ?', nid)?.visible_at).toBe(T0 + 3000);
+    expect(JSON.parse(store.one<{ observations: string }>('SELECT observations FROM visit WHERE id = ?', v.id!)!.observations)).toEqual(v.observations);
+    const extra: NonNullable<P.VisitRecord['observations']> & { query: string } = { ...v.observations, query: 'discard', rows: [['bad key', 1, 2, 3, 4]] };
+    expect(cleanVisit({ ...v, observations: extra }, NOW)?.observations).toEqual({ ...v.observations, rows: [] });
+  });
+
+  test('silent delay learns from mature outcomes separately by active app use, including misses', () => {
+    const triage = new Triage(store, a);
+    for (const active of [true, false]) {
+      for (let i = 0; i < 8; i++) {
+        const sent = NOW - 5 * HOUR - i * MIN;
+        const nid = a.notification({ kind: 'message', messageId: `silent-${i}` }, sent);
+        store.db.query('UPDATE notification SET shown_at = ?, alert = 0, app_active = ?, visible_at = ? WHERE id = ?')
+          .run(sent, +active, active ? sent + 8 * MIN : null, nid);
+      }
+    }
+    expect(triage.silentDelay(NOW, true)).toBe(8);
+    expect(triage.silentDelay(NOW, false)).toBe(120);
+    a.setSettings({ enabled: false });
+    expect(triage.silentDelay(NOW, true)).toBeUndefined();
+  });
+
   test('a resent batch changes nothing; a later snapshot of the same visit only grows it', () => {
     const v = visit({ id: 'same', closed: false, active: 20, end: T0 + 30 * SEC, conversationId: group, sent: 1 });
     expect(a.visits([v], NOW)).toBe(1);
@@ -327,7 +354,7 @@ describe('the log on the hub', () => {
     const lines = [...a.examples(NOW)];
     expect(lines.join('\n')).not.toContain('secret');
     const ex = new Map(lines.map((l) => JSON.parse(l)).map((e) => [e.messageId, e]));
-    expect(ex.get(pushed)).toMatchObject({ shape: 'direct', triage: { decision: 'push', reasons: ['Smart: asks a question', 'Model'] }, outcome: { notified: true, shown: true, tapped: true, timeToTap: MIN, dwell: 45 }, label: 'should_push' });
+    expect(ex.get(pushed)).toMatchObject({ shape: 'direct', triage: { decision: 'push', reasons: ['Smart: asks a question', 'Model'] }, outcome: { notified: true, shown: true, tapped: true, timeToTap: MIN, displayToOpen: MIN - SEC, dwell: 45 }, label: 'should_push' });
     expect(ex.get(quiet)).toMatchObject({ shape: 'group', members: 2, outcome: { notified: false, openedAfter: 10 * MIN, dwell: 25 }, label: 'should_push' });
     expect(ex.get(ignored)).toMatchObject({ outcome: { notified: false, openedAfter: null }, label: 'should_not_push' });
   });

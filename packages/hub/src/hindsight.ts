@@ -18,6 +18,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
+import { routed } from './loudlearn.ts';
 import { overlapMs, readEffectiveGaps, readHubGaps } from './downtime.ts';
 import { smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 
@@ -194,7 +195,7 @@ export class Hindsight {
     const seenAnswerMsgs = new Set<string>();
     const ansRows = this.db
       .query(
-        `SELECT a.message_id AS mid, a.answer, a.scope, a.at,
+        `SELECT a.message_id AS mid, a.answer, a.scope, a.at, a.band, a.reason, a.source, a.parts, a.wait, a.until, a.sounded, t.facts,
                 COALESCE(a.conversation_id, m.conversation_id) AS cid,
                 COALESCE(i.person_id, m.author_id, a.author) AS pk,
                 t.loud_view AS lv
@@ -214,15 +215,20 @@ export class Hindsight {
       const age = Math.max(0, now - Number(r.at));
       const w = Math.pow(0.5, age / HALF_LIFE_MS);
       const a = r.answer as string;
-      let y: number | null = null;
-      if (a === 'worth' || a === 'louder' || a === 'sound' || a === 'sooner' || a === 'should_alert') y = 0.45;
-      else if (a === 'could_wait' || a === 'quieter' || a === 'shouldnt' || a === 'alert_wrong' || a === 'less') y = -0.55;
-      if (y !== null) {
-        if (cid && r.scope !== 'person') add(convAcc, cid, y, w, ATTN_OBS_VAR);
-        if (pk) add(personAcc, pk, y, w * (r.scope === 'person' ? 1.0 : 0.6), ATTN_OBS_VAR);
+      if (r.until != null && r.until <= now) continue;
+      // Use the very same targets as loudness. Topic, wait and ambient-only examples have no general tie update.
+      const examples = routed(r, { facts: r.facts ? JSON.parse(r.facts) : { shape: 'direct' }, words: [], weight: 1, at: r.at }, 1);
+      for (const ex of examples) {
+        if (ex.want == null || ex.only === 'conv_ambient' || ex.only === 'words') continue;
+        const y = ex.want ? 0.45 : -0.55;
+        if (cid && ex.only !== 'author') add(convAcc, cid, y, w, ATTN_OBS_VAR);
+        if (pk && ex.only !== 'conv') add(personAcc, pk, y, w * (ex.only === 'author' ? 1 : 0.6), ATTN_OBS_VAR);
       }
-      if (a === 'worth' || a === 'could_wait' || a === 'shouldnt') {
-        const delta = a === 'worth' ? -0.25 : 0.35;
+      // A notice has no chat context. Its unscoped dismissal applies to this stream alone.
+      if (!r.reason && cid && mid?.startsWith('ntc_') && a === 'could_wait') add(convAcc, cid, -0.55, w, ATTN_OBS_VAR);
+      const moment = r.reason ?? a;
+      if (moment === 'worth' || moment === 'could_wait' || moment === 'shouldnt' || moment === 'bad_moment' || moment === 'was_free') {
+        const delta = moment === 'worth' || moment === 'was_free' ? -0.25 : 0.35;
         let lvRaw = r.lv as string | null;
         if (!lvRaw && mid?.startsWith('mml_') && hasMail) {
           lvRaw = (this.db.query('SELECT loud_view FROM mail_triage WHERE message_id = ?').get(mid) as { loud_view: string | null } | null)?.loud_view ?? null;
@@ -881,9 +887,11 @@ export class Hindsight {
       };
     }
 
+    // The stored means already include the zero-mean prior. Recover the observed sums with full precision.
+    // Multiplying by the prior-subtracted precision twice could make a negative correction raise the estimate.
     const totalPrec = pBeh + pConv + pPers;
     const mean = clamp(
-      (beh.mean * pBeh * 0.35 + (c ? c.mean * pConv : 0) + (p ? p.mean * pPers : 0)) / totalPrec,
+      (beh.mean * pBeh * 0.35 + (c ? c.mean / c.variance : 0) + (p ? 0.5 * p.mean / p.variance : 0)) / totalPrec,
       -1.6,
       0.9,
     );

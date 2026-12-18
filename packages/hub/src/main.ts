@@ -668,6 +668,7 @@ const server = new HubServer(store, sup, triage, {
 });
 
 approvals.onChange = (id, chatId) => server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
+activity.usingChat = (now) => server.usingChat(now);
 delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
 delivery.computerFirst = () => loud.prefs().computerFirst;
 push.browsers.liveDevice = (device) => server.hasDevice(device);

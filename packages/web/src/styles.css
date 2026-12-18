@@ -2511,6 +2511,7 @@
   }
   .triage-fb {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
     padding: 6px 8px 4px;
     border-top: 1px solid var(--border-soft);
@@ -4761,6 +4762,22 @@
   .mark-toggles.small .icon-btn.small {
     border-radius: 6px;
   }
+  .decision-votes {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .msg .decision-votes {
+    border-left: 1px solid var(--border-soft);
+    padding-left: 4px;
+  }
+  .triage-fb .decision-votes {
+    width: 100%;
+  }
+  .triage-fb .decision-votes button:first-child {
+    margin-left: auto;
+  }
+  .decision-votes .icon-btn.on,
   .mark-toggles .icon-btn.on {
     color: var(--accent);
     background: var(--accent-soft);
@@ -5540,11 +5557,6 @@
   }
   .requests-row .row-preview {
     color: var(--text-faint);
-  }
-  /* Notification calibration's row (Calibration.tsx): a quiet count, not the accent's call for attention. */
-  .calibration-row .requests-count {
-    background: var(--bg-hover);
-    color: var(--text-dim);
   }
   .requests-pane {
     overflow: hidden;

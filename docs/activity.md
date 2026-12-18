@@ -15,6 +15,18 @@ Devices only send to it.
 
 ## What is recorded
 
+**Viewport and search.** While the log is on, the page samples the visible inbox rows and timeline messages at
+navigation, scroll, focus and visibility changes and every five seconds. Each stay keeps up to 80 row keys with
+positions and 100 message IDs with first appearance, cumulative foreground milliseconds and number of appearances.
+The last 16 away intervals and first send use millisecond offsets from the start. A repeated upload replaces the
+snapshot. A chat opened through search carries its position in the unfiltered inbox (null if absent) and whether
+the result targeted a message. Existing stay fields give the destination and outcome.
+
+A notification records active app use at send time and `visible_at`, the first observed appearance of that message
+once its cumulative foreground dwell in a visit reaches one second. Visibility is evidence of exposure only.
+The examples export includes milliseconds from display to open, exposure and reply when observed, plus any
+current vote with its original decision, count of earlier similar corrections and model component changes.
+
 **Never message text, and never what you typed into search.** Only ids, times, counts and where you came from.
 
 ### `visit`: one row per stay on a screen or place
@@ -31,7 +43,8 @@ Devices only send to it.
 | `push_id` | the notification tapped, for `notification` and `toast` |
 | `rank`, `score`, `needs` | from an inbox row: its position (0 = top), its attention score, and whether it needed you (before 2026-11-07, whether it was above the "caught up" line: the same thing) |
 | `shadow_rank` | from an inbox row, while the order with mail runs in shadow: where the row would have stood had the inbox been sorted by it (0 = top; [inbox.md](inbox.md#mail-in-the-learned-order), since 2026-11-20) |
-| `depth` | the deepest inbox row on screen during the stay (0 = top, counted as `rank` is), when the inbox's list was on screen: how far down you could have looked. A number, never which rows (since 2026-11-10) |
+| `depth` | the deepest inbox row on screen during the stay (0 = top, counted as `rank` is), when the inbox's list was on screen: how far down you could have looked. A number (since 2026-11-10) |
+| `observations` | Foreground viewport samples, search destination, away intervals and first send offset, as described below |
 | `read_to_id`, `read_to_ts` | the latest message when the conversation was marked read during the stay |
 | `sent`, `reactions`, `history`, `threads`, `attachments` | messages sent, reactions added, older pages loaded, threads and attachments opened |
 | `next_view` | where you went next; null while it lasts or when the app went away |

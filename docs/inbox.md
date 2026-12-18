@@ -47,7 +47,7 @@ checks it in a browser on the demo world's Zulip organization.
 What needs you shows on the row, not in a section. A reply you owe that the hub still counts (they wrote last, the
 row's `owedSince`, and it needs you, `needs`) has ↩ and how long it has waited, in the accent colour, beside the
 unread count when there is one. An unanswered message from long ago, or from someone you rarely answer, has faded
-below `needs` and has no ↩. A turn whose chance of an answer has fallen under 5% (`OWED_SHOWN`, owed.ts) has no
+below `needs` and has no ↩. A turn whose reminder-adjusted chance has fallen under 5% (`OWED_SHOWN`, owed.ts) has no
 `owedSince` at all, so a row that needs you for something else does not say "↩ 14w". Accounts that need you, the Requests row and a network's notifications ([feed.md](feed.md), a row per feed under
 Requests) stay above the list. A feed is never one of the ranked rows, and its unread count is on no badge.
 
@@ -294,7 +294,9 @@ A mark says that outright, and overrides it (replymarks.ts, since 2026-11-12):
 
 - **No reply needed** (`none`) on a message settles what was owed up to it, as a reaction does. It counts as
   dismissed (the tally's `dismissed`, and `owed_turn.dismissed`), not as answered and not as addressed, so it does not
-  change how often you answer. What they write after it is owed afresh.
+  change how often you answer. What they write after it is owed afresh. A separate estimate of reminder
+  usefulness scales both the reminder points and the chance used to decide whether to show ↩. It uses the chat’s
+  decayed counts, `(4 + replied) / (4 + replied + dismissed)`. An explicit **Reply needed** bypasses this discount.
 - **Reply needed** (`needs`) keeps the turn owed in full (60 points, `owed.held`) at any age for a week from the mark
   (`NEEDS_HOLD`), until you answer. On a message that was not meant for you (a group's chatter) it makes a turn of
   its own (`kind: 'marked'`). The row says "You marked it Reply needed", and its `AttentionView` has
@@ -567,6 +569,10 @@ Old `#/groups` and `#/groups/c/<id>` links open the inbox and the same conversat
 the new link.
 
 ## A learned order
+
+When a chat search ends in a send or at least ten seconds of use and the destination was outside the first ten
+unfiltered rows or missing, its open counts 1.5 times in the fitted order. The search result position never enters
+the examination curve. A search for a particular message is excluded from training choices.
 
 The formula's weights are guesses. The learned order is fitted to what you actually open. For each listed
 conversation it predicts two chances from its metadata (`rank.ts`), each a logistic regression:

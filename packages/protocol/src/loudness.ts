@@ -162,7 +162,7 @@ export type AttnAnswer =
   | 'less'; // Less like this
 
 /** Where an answer came from. */
-export type AttnSource = 'checkin' | 'feed' | 'sheet' | 'notification' | 'followup' | 'mark';
+export type AttnSource = 'vote' | 'checkin' | 'feed' | 'sheet' | 'notification' | 'followup' | 'mark';
 
 /** Why, after Quieter, Could have waited or Shouldn't have reached me; and after Louder (or Wish I'd known sooner). */
 export type WhyReason =
@@ -207,11 +207,11 @@ export interface AttnAnswerBody {
   scope?: 'person' | 'chat';
 }
 
-/** What an answer leaves for the app: whether to ask why, and about which side. */
+/** The saved answer, without a follow-up prompt. */
 export interface AttnAnswerResult {
   ok: true;
   answerId: string;
-  /** Ask the one optional why (rate-limited: one per chat a day, never twice in a row for the same answer). */
+  /** Older hubs offered an optional follow-up. */
   why?: 'quieter' | 'louder';
 }
 

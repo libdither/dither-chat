@@ -103,7 +103,7 @@ import { HoverReactions, InsertPicker, ReactionBar } from './Reactions.tsx';
 import { useLongPress } from './longpress.ts';
 import { Icon } from './icons.tsx';
 import { Video } from './Video.tsx';
-import { TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { DecisionVotes, TriageWhy, tierIcon, tierName } from './Marks.tsx';
 import { Ticks } from './Ticks.tsx';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { markChanged } from '../wordDiff.ts';
@@ -1174,6 +1174,7 @@ function MsgActionsSlot({
       >
         <Icon name="more" size={15} />
       </button>
+      {!isSelfIdentity(m.authorId) && <DecisionVotes m={m} small />}
       <TriageNote m={m} />
       {referenced && onUnshade && (
         <button
