@@ -132,6 +132,8 @@ export interface CallVideo<Id extends string = NativeId> {
 export interface CallSelf<Id extends string = NativeId> {
   /** Its voice connection is up: media flows (bridge mode: the client's own connection to the voice server). */
   connected: boolean;
+  /** Outgoing 1:1 call before answer. Only the network can confirm the far end is ringing. */
+  outgoingState?: 'calling' | 'ringing';
   muted: boolean;
   deafened: boolean;
   /** Sending the device's camera. */
