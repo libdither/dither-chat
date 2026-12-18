@@ -120,6 +120,27 @@ export class Triage {
   hindsight: Hindsight | null = null;
   /** Whether the physical value engine decides live (default true unless DITHER_VALUE_LIVE=0). */
   valueLive = isValueLive();
+  private delays = new Map<boolean, { at: number; delay?: number }>();
+
+  /** Median time to see a silent notification. Mature samples include misses, so quick opens don't dominate. */
+  silentDelay(now: number, active: boolean): number | undefined {
+    if (!this.activity?.enabled) return undefined;
+    const hit = this.delays.get(active);
+    if (hit && now >= hit.at && now - hit.at < 5 * 60_000) return hit.delay;
+    const minute = 60_000;
+    const rows = this.store.raw<Row>(
+      `SELECT shown_at, visible_at, tapped_at, replied_at FROM notification INDEXED BY notification_sent
+       WHERE sent_at BETWEEN ? AND ? AND alert = 0 AND shown_at IS NOT NULL AND message_id IS NOT NULL
+         AND app_active = ? ORDER BY sent_at DESC LIMIT 100`,
+      now - 28 * 24 * 60 * minute, now - 120 * minute, +active,
+    );
+    const times = rows.map((r) => Math.min(120, ...[r.visible_at, r.tapped_at, r.replied_at]
+      .filter((at) => at != null && at >= r.shown_at).map((at) => (at - r.shown_at) / minute))).sort((a, b) => a - b);
+    const delay = times.length >= 8 ? Math.max(5, times[Math.floor(times.length / 2)]) : undefined;
+    this.delays.set(active, { at: now, delay });
+    return delay;
+  }
+
   private interactions: InteractionLog | null = null;
   private markedCache: { at: number; convs: Set<string>; authors: Set<string> } | null = null;
 
@@ -156,12 +177,22 @@ export class Triage {
     const convs = new Set<string>();
     const authors = new Set<string>();
     for (const r of this.store.raw<Row>(
-      `SELECT m.conversation_id AS conv, COALESCE(i.person_id, m.author_id) AS author FROM triage t JOIN message m ON m.id = t.message_id
-       LEFT JOIN identity i ON i.id = m.author_id WHERE t.alert_mark = 1 AND t.marked_at > ?`,
+      `SELECT m.conversation_id AS conv, COALESCE(i.person_id, m.author_id) AS author, a.scope, a.reason, a.parts, a.until
+       FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
+       LEFT JOIN attn_answer a ON a.id = (SELECT id FROM attn_answer WHERE message_id = t.message_id ORDER BY at DESC LIMIT 1)
+       WHERE t.alert_mark = 1 AND t.marked_at > ?`,
       now - MARKED_FOR,
     )) {
-      convs.add(r.conv);
-      if (r.author) authors.add(r.author);
+      if (r.until != null && r.until <= now) continue;
+      const targets = r.parts ? JSON.parse(r.parts) : [];
+      if (r.reason && !['person_matters', 'chat_matters'].includes(r.reason)) continue;
+      const scope = r.reason === 'person_matters' ? 'person' : r.reason === 'chat_matters' ? 'chat' : r.scope;
+      if (scope !== 'person' && (!targets.length || targets.includes('chat'))) convs.add(r.conv);
+      if (r.author && scope !== 'chat' && (!targets.length || targets.includes('person'))) authors.add(r.author);
+    }
+    // A missed message opens the local urgency check here, without enrolling its sender's other chats.
+    for (const r of this.store.raw<Row>(`SELECT conversation_id FROM attn_answer WHERE at > ? AND vote = 'down' AND band IN ('inbox', 'unread')`, now - MARKED_FOR)) {
+      if (r.conversation_id) convs.add(r.conversation_id);
     }
     this.markedCache = { at: now, convs, authors };
     return this.markedCache;
@@ -429,6 +460,7 @@ export class Triage {
         !!f.keyword ||
         !!f.novel ||
         part.recent >= 0.25 ||
+        (f.shape === 'group' && (part.read ?? 0) >= 0.6) ||
         (f.shape === 'group' && ((part.intimacy >= 0.35 && (part.habit >= 0.1 || (part.read ?? 0) >= 0.5)) || ((f.authorBond ?? 0) >= 0.55 && part.intimacy >= 0.22))) ||
         (f.shape !== 'group' && part.habit >= 0.1) ||
         marked.convs.has(m.conversation_id) ||
@@ -471,7 +503,7 @@ export class Triage {
 
     // Physical value-of-attention engine (value.ts): decides live when valueLive is on, else shadows loudness.ts.
     const dNow = new Date(now);
-    const inChat = !!this.store.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * 60_000);
+    const inChat = this.activity?.usingChat?.(now) ?? false;
     const priors = this.priorsOf?.() ?? null;
     const pReplyEst = Math.max(0, Math.min(1, loudInput.owed ?? out.parts.owed));
     const tEst = this.estimateTimeOf?.(m.conversation_id, f.shape, f.author ?? null, pReplyEst, now) ?? {
@@ -514,6 +546,7 @@ export class Triage {
       priceCtx: {
         desk: moment.desk,
         inChat,
+        silentDelayMin: this.silentDelay(now, inChat),
         hour: dNow.getHours() + dNow.getMinutes() / 60,
         weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
         sinceSoundMs: moment.sinceSound,

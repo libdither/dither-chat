@@ -1,19 +1,17 @@
 /**
  * The loudness scale on the page (docs/notifications.md), a chunk of its own (LoudnessLazy.tsx): a message's Why
- * (the scale, the reasons with how far each moved it, Louder / Quieter for the person or the chat), the one optional
- * why after an answer, and its part of Settings. The calibration feed is a page of its own (CalibrationPane.tsx).
+ * (the scale, the reasons with how far each moved it, Louder / Quieter for the person or the chat) and its part of Settings. The calibration feed is a page of its own (CalibrationPane.tsx).
  */
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { BAND_NAME, BAND_RANGE, formatEstTime, LOUD_BANDS, LOUDER_WAITS, LOUDER_WHY, QUIETER_WAITS, QUIETER_WHY, WAIT_LABEL, WHY_LABEL } from '@dither-chat/protocol';
+import { BAND_NAME, BAND_RANGE, formatEstTime, LOUD_BANDS } from '@dither-chat/protocol';
 import { osIdleStatus } from '../deskpresence.ts';
 import { enableOsIdle } from '../osidle.ts';
-import { answer, attnState, fetchLoudness, forgetLearned, loadAttention, sendWhy, setAttentionPrefs, whyAsk } from '../loudness.ts';
+import { answer, attnState, fetchLoudness, forgetLearned, loadAttention, setAttentionPrefs } from '../loudness.ts';
 import { go } from '../state.ts';
 import { showSection } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { DatePicker, Segmented } from './kit/index.ts';
-import { Sheet } from './Sheet.tsx';
+import { Segmented } from './kit/index.ts';
 import './loudness.css';
 
 /** The scale, 0 to 100, its four bands and where this one sits. */
@@ -131,64 +129,6 @@ export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?:
   );
 }
 
-/** The one optional why after an answer: a chip, how long it could have waited (or when you'd have wanted it), or your words. */
-export function WhyFollowUp() {
-  const ask = whyAsk.value;
-  const [reason, setReason] = useState<P.WhyReason | null>(null);
-  const [wait, setWait] = useState<P.WhyWait | null>(null);
-  const [text, setText] = useState('');
-  const [until, setUntil] = useState('');
-  useEffect(() => {
-    setReason(null);
-    setWait(null);
-    setText('');
-    setUntil('');
-  }, [ask?.answerId]);
-  if (!ask) return null;
-  const quieter = ask.side === 'quieter';
-  const close = () => (whyAsk.value = null);
-  const send = () => {
-    const end = until ? new Date(`${until}T23:59`).getTime() : NaN;
-    void sendWhy({ answerId: ask.answerId, ...(reason ? { reason } : {}), ...(wait ? { wait } : {}), ...(text.trim() ? { text: text.trim() } : {}), ...(Number.isFinite(end) ? { until: end } : {}) });
-  };
-  return (
-    <Sheet onClose={close} label="Why?" class="loud-follow">
-      <div class="loud-follow-body" data-why-ask={ask.side}>
-        <h3>{quieter ? 'Why quieter?' : 'Why louder?'}</h3>
-        <small>Optional. It changes only the part of what it learned that your answer names.</small>
-        <div class="chip-row">
-          {(quieter ? QUIETER_WHY : LOUDER_WHY).map((r) => (
-            <button class={`chip-btn ${reason === r ? 'on' : ''}`} data-why={r} aria-pressed={reason === r} onClick={() => setReason(reason === r ? null : r)}>
-              {WHY_LABEL[r]}
-            </button>
-          ))}
-        </div>
-        <b class="loud-q">{quieter ? 'How long could it have waited?' : 'When would you have wanted it?'}</b>
-        <div class="chip-row">
-          {(quieter ? QUIETER_WAITS : LOUDER_WAITS).map((w) => (
-            <button class={`chip-btn ${wait === w ? 'on' : ''}`} data-wait={w} aria-pressed={wait === w} onClick={() => setWait(wait === w ? null : w)}>
-              {WAIT_LABEL[w]}
-            </button>
-          ))}
-        </div>
-        <input class="input" placeholder="Or say it in your words (read on the hub's machine only)" value={text} onInput={(e) => setText((e.target as HTMLInputElement).value)} />
-        <div class="loud-until">
-          <span>Until (optional)</span>
-          <DatePicker aria-label="Until date" value={until} onChange={setUntil} placeholder="No end date" />
-        </div>
-        <div class="loud-actions">
-          <button class="btn" onClick={close}>
-            Skip
-          </button>
-          <button class="btn primary" data-track="loud why send" disabled={!reason && !wait && !text.trim()} onClick={send}>
-            Send
-          </button>
-        </div>
-      </div>
-    </Sheet>
-  );
-}
-
 function Choice<T extends string>({ value, options, onPick, label }: { value: T; options: [T, string][]; onPick: (v: T) => void; label: string }) {
   return (
     <Segmented
@@ -249,15 +189,15 @@ export function LoudnessSettings() {
           )}
         </div>
       )}
-      <b>Ask me</b>
+      <b>Notification feedback</b>
       <small>
-        Notifications worth asking about open on the Notification calibration page, never in your way: Sound, Show or Inbox, when you get to them. Your answers teach it most.{' '}
+        Vote on a message with the thumbs beside its bell. Tap the same thumb again to undo.{' '}
         <button class="link-btn" data-track="loud open calibration" onClick={() => go({ view: 'calibration' })}>
-          {s.pending ? `${s.pending} to answer` : 'Open it'}
+          Review past notifications
         </button>
       </small>
       <Choice
-        label="How many open as cards"
+        label="Cards to keep for review"
         value={p.ask}
         onPick={(ask) => set({ ask })}
         options={[
@@ -286,7 +226,7 @@ export function LoudnessSettings() {
           ))}
         </ul>
       ) : (
-        <small>Nothing yet beyond where it starts. Answer a question or say Louder or Quieter on a message's bell.</small>
+        <small>Nothing yet beyond where it starts. Vote beside a message’s bell or choose Louder or Quieter.</small>
       )}
     </div>
   );

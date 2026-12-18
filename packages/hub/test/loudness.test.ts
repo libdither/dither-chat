@@ -13,6 +13,7 @@ import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, NEGATI
 import { behaviourLabel, isNegativeAnswer, LoudLearner, markRouted, reengagementTurns, routed } from '../src/loudlearn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
+import { Hindsight } from '../src/hindsight.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
 import { memTempDir } from './fixtures/memdir.ts';
@@ -334,22 +335,73 @@ describe('through the hub', () => {
     expect(d.decision).toBe(BAND_DECISION[d.loud!.band]);
   });
 
-  test('an answer asks why at most once a chat a day, and never twice in a row for the same answer', async () => {
+  test('answers teach without prompting for an explanation', async () => {
     const T = Date.now();
     const a = post('dm', 'ann', T - 50 * MIN);
     await decide(a, T - 50 * MIN);
     const first = loud.answer({ messageId: a, answer: 'quieter', source: 'sheet' });
-    expect(first.why).toBe('quieter');
+    expect(first.why).toBeUndefined();
     // Quieter also stands as today's mark on the alert.
     expect(store.one<{ alert_mark: number }>('SELECT alert_mark FROM triage WHERE message_id = ?', a)!.alert_mark).toBe(0);
     expect(loud.answer({ messageId: a, answer: 'louder', source: 'sheet' }).why).toBeUndefined();
     const b = post('g', 'ann', T - 45 * MIN, 'build failed again');
     await decide(b, T - 45 * MIN);
-    // Another chat, but the same answer as the last one asked about; then another answer, which is asked about.
     expect(loud.answer({ messageId: b, answer: 'quieter', source: 'sheet' }).why).toBeUndefined();
-    expect(loud.answer({ messageId: b, answer: 'could_wait', source: 'sheet' }).why).toBe('quieter');
-    // Asked once in that chat today: no more there.
+    expect(loud.answer({ messageId: b, answer: 'could_wait', source: 'sheet' }).why).toBeUndefined();
     expect(loud.answer({ messageId: b, answer: 'louder', source: 'sheet' }).why).toBeUndefined();
+  });
+
+  test('a vote follows the message, replaces the previous example and undoes cleanly', async () => {
+    const T = Date.now();
+    const id = post('dm', 'ann', T - 42 * MIN);
+    await decide(id, T - 42 * MIN);
+    const vote = () => store.one<{ answer: string; effect: string }>(`SELECT answer, effect FROM attn_answer WHERE message_id = ? AND source = 'vote'`, id);
+    loud.vote(id, 'down', T);
+    expect(store.messageView(id)!.triage?.rating).toBe('down');
+    const prior = JSON.parse(vote()!.effect);
+    expect(prior.priorDownvotes).toBe(0);
+    expect(prior.before).toBeTruthy();
+    loud.vote(id, 'up', T + 1);
+    expect(store.messageView(id)!.triage?.rating).toBe('up');
+    expect(store.raw('SELECT id FROM attn_answer WHERE message_id = ?', id)).toHaveLength(1);
+    loud.vote(id, null, T + 2);
+    expect(store.messageView(id)!.triage?.rating).toBeUndefined();
+    expect(vote()).toBeFalsy();
+  });
+
+  test('a read-mostly group qualifies for the urgency check, and a vote reports a rule ceiling', async () => {
+    const now = Date.now();
+    const participants = ['me', 'ann', ...Array.from({ length: 96 }, (_, i) => `reader${i}`)];
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'notes', shape: 'group', name: 'Notes', participants } });
+    const cid = conv('notes');
+    store.db.query(`INSERT INTO place_usage (kind, id, score, visit_score, score_at) VALUES ('conversation', ?, 3600, 8, ?)`).run(cid, now);
+    const rated = await decide(post('notes', 'ann', now, 'an update'), now);
+    expect(rated.facts?.judge).toBe(0.01);
+    store.setRule('conversation', cid, 'digest');
+    const mid = post('notes', 'ann', now + 1);
+    const capped = await decide(mid, now + 1);
+    expect(capped.facts?.judge).toBeUndefined();
+    expect(loud.vote(mid, 'down', now + 2).conflict).toBe('List only');
+    expect(store.messageView(mid)!.triage?.decision).toBe(capped.decision);
+    loud.vote(mid, null, now + 3);
+  });
+
+  test('a correction about a chat, topic or moment never becomes a correction about its sender', () => {
+    const now = Date.now();
+    const h = new Hindsight(store.db);
+    const elsewhere = () => h.posteriorFor('other-chat', 'peer', now).mean;
+    const before = elsewhere();
+    const chatBefore = h.posteriorFor('one-chat', null, now).mean;
+    const put = store.db.query(`INSERT INTO attn_answer (id, author, conversation_id, at, answer, source, reason)
+      VALUES (?, 'peer', 'one-chat', ?, 'quieter', 'sheet', ?)`);
+    for (const reason of ['not_chat', 'not_topic', 'could_wait', 'seen', 'bad_moment']) put.run(reason, now, reason);
+    h.refit(now);
+    expect(elsewhere()).toBe(before);
+    expect(h.posteriorFor('one-chat', null, now).mean).toBeLessThan(chatBefore);
+    put.run('not_person', now, 'not_person');
+    h.refit(now);
+    expect(elsewhere()).toBeLessThan(before);
+    store.db.query("DELETE FROM attn_answer WHERE author = 'peer'").run();
   });
 
   test('your words become a reason through the local model, and are not kept', async () => {

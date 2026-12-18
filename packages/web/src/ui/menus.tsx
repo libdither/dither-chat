@@ -25,7 +25,7 @@ import { askConfirm } from '../confirm.ts';
 import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openMessage, openProfile, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
-import { MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
+import { DecisionVotes, MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
 import { closeMenu, copy, groups, menuPoint, openMenu, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
@@ -350,6 +350,7 @@ function TriageFoot({ m }: { m: P.MessageView }) {
       </ul>
       {markable(m) && (
         <div class="triage-fb">
+          <DecisionVotes m={m} onDone={closeMenu} />
           <MarkToggles m={m} onDone={closeMenu} />
         </div>
       )}

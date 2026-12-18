@@ -130,7 +130,7 @@ export class Notifier {
     const look = store.notifyLook(conversationId, kind === 'message' ? messageId : undefined);
     const keep = kind === 'held' ? { keep: true as const } : {};
     const pageShow = tier === 'push' || !!hold.deskToast;
-    const planned = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed) : null;
+    const planned = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed, (this.d.now ?? Date.now)(), !!hold.rule) : null;
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;

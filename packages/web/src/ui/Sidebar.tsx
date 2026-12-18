@@ -55,7 +55,6 @@ import { approvalChatStyle, approvalRev, markApprovalChatRead, type ApprovalChat
 import { requestFeedRev } from '../requestfeed.ts';
 import { noticesPage, readNotice } from '../notices.ts';
 import { NoticesRow } from './Notices.tsx';
-import { CalibrationRow } from './Calibration.tsx';
 import type { RequestsChatSummary } from '../requestsSummary.ts';
 import { useFlip } from './Reorganize.tsx';
 import { rememberSearch, SearchBox } from './SearchBox.tsx';
@@ -1015,10 +1014,10 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   const visibleEndRef = useRef<(() => number | null) | null>(null);
   useLayoutEffect(() => {
     if (mail) return;
-    const view = { ids: rowKeys, visibleEnd: () => visibleEndRef.current?.() ?? null };
+    const view = { ids: rowKeys, finding, visibleEnd: () => visibleEndRef.current?.() ?? null };
     setInboxView(view);
     return () => setInboxView(null, view);
-  }, [mail, rowKeys]);
+  }, [mail, rowKeys, finding]);
   const louds = loudByConv.value;
   const row = (r: InboxRow) => {
     const owedSince = r.needs ? r.owedSince : null;
@@ -1111,7 +1110,6 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
         )}
         {/* Notices and the questions about notifications are not mail: the Mail filter leaves them out. */}
         {!finding && filter !== 'mail' && <NoticesRow />}
-        {!finding && filter !== 'mail' && <CalibrationRow />}
         {virtualInbox ? (
           <VirtualListWindow items={rows} keys={rowKeys} scrollerRef={scroll} estimateHeight={56} threshold={SIDEBAR_VIRTUAL_THRESHOLD} visibleEndRef={visibleEndRef} renderItem={row} />
         ) : (

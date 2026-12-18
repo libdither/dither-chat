@@ -1973,6 +1973,15 @@ export class HubServer {
     return false;
   }
 
+  /** Active app use only. Desktop presence can also mean working in some other application. */
+  usingChat(now: number): boolean {
+    for (const ws of this.clients) {
+      const w = ws.data.watching;
+      if (w?.active && now - w.at <= 2 * WATCH_EVERY) return true;
+    }
+    return false;
+  }
+
   presence(now = Date.now()): { desktops: number; phones: number } {
     let desktops = 0;
     let phones = 0;

@@ -261,7 +261,7 @@ export class LoudLearner {
 
   /**
    * An answer about a message (the Why sheet, a notification's action) across chat, mail (`mml_`) and notices (`ntc_`).
-   * Says whether to ask why: at most one a chat a day, and never twice in a row for the same answer.
+   * Saves the answer without requesting a follow-up.
    */
   answer(b: P.AttnAnswerBody, now = Date.now(), o?: { defer?: boolean }): P.AttnAnswerResult {
     const s = this.store;
@@ -320,13 +320,13 @@ export class LoudLearner {
     }
     if (!t) throw new Error('No such message');
     const id = newId('ans');
-    const side = WHY_SIDE[b.answer];
-    const asked = side ? this.whyDue(t.conversation_id, b.answer, now) : false;
     s.db
       .query(
-        `INSERT INTO attn_answer (id, message_id, conversation_id, author, answer, source, scope, band, sounded, why_asked, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO attn_answer (id, message_id, conversation_id, author, answer, source, scope, band, sounded, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, b.messageId, t.conversation_id, t.author, b.answer, b.source, b.scope ?? null, t.loud != null ? bandOf(t.loud) : null, t.sounded ? 1 : 0, asked ? 1 : 0, now);
+      .run(id, b.messageId, t.conversation_id, t.author, b.answer, b.source, b.scope ?? null, t.loud != null ? bandOf(t.loud) : null, t.sounded ? 1 : 0, now);
+    // A precise adjustment supersedes the inferred thumb direction.
+    if (b.answer === 'louder' || b.answer === 'quieter') s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
     const push = t.decision === 'push';
     const asMark: P.TriageMarks | null =
       b.answer === 'louder' ? { alert: true }
@@ -343,7 +343,7 @@ export class LoudLearner {
     }
     if (o?.defer) void this.scheduleLearn(now);
     else this.learn(now);
-    return { ok: true, answerId: id, ...(asked ? { why: side } : {}) };
+    return { ok: true, answerId: id };
   }
 
   /**
@@ -359,15 +359,6 @@ export class LoudLearner {
     this.otherCache = null;
     if (o?.defer) void this.scheduleLearn(now);
     else this.learn(now);
-  }
-
-  private whyDue(conversationId: string | null, answer: P.AttnAnswer, now: number): boolean {
-    const s = this.store;
-    const day = new Date(now);
-    day.setHours(0, 0, 0, 0);
-    if (conversationId && s.one(`SELECT 1 FROM attn_answer WHERE conversation_id = ? AND why_asked = 1 AND at >= ?`, conversationId, day.getTime())) return false;
-    const last = s.one<Row>(`SELECT answer FROM attn_answer WHERE why_asked = 1 ORDER BY at DESC LIMIT 1`);
-    return last?.answer !== answer;
   }
 
   /** The why after an answer: a chip, or your words mapped to one by the local model; an optional end date. */
@@ -509,6 +500,45 @@ export class LoudLearner {
     } catch (e) {
       console.error('attention: the mark could not be kept', e);
     }
+  }
+
+  /** One reversible rating per chat message. A correction moves toward the other side of the notification boundary. */
+  vote(messageId: string, vote: 'up' | 'down' | null, now = Date.now()) {
+    const s = this.store;
+    const row = s.one<Row>(
+      `SELECT t.decision, t.loud, t.score, t.loud_view, m.conversation_id AS cid, m.author_id, COALESCE(i.person_id, m.author_id) AS author,
+              (SELECT MAX(n.alert) FROM notification n WHERE n.message_id = m.id) AS sounded
+       FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
+       WHERE t.message_id = ?`, messageId,
+    );
+    if (!row || row.decision === 'silent' || s.isSelf(row.author_id)) throw new Error('No notification decision for this message');
+    const id = `vote_${messageId}`;
+    const band = row.decision === 'push' ? 'sound' : row.decision === 'quiet' ? 'show' : row.decision === 'digest' ? 'inbox' : 'unread';
+    const answer = vote === 'up' ? (band === 'unread' ? 'less' : band) : band === 'show' ? 'inbox' : 'show';
+    const rule = row.loud_view ? JSON.parse(row.loud_view).rule : null;
+    const conflict = vote === 'down' && (rule === 'List only' || rule === 'Always alert') ? rule : null;
+    if (vote === null) {
+      s.db.query('DELETE FROM attn_answer WHERE id = ?').run(id);
+      void this.scheduleLearn(now);
+    } else {
+      const repeats = s.one<Row>(
+        `SELECT COUNT(*) AS n FROM attn_answer WHERE conversation_id = ? AND band = ? AND vote = 'down' AND id != ? AND at >= ?`,
+        row.cid, band, id, now - 90 * DAY,
+      )?.n ?? 0;
+      const effect = { score: row.score, loudness: row.loud, rule: rule ?? null, priorDownvotes: repeats, before: this.points(messageId) };
+      s.db.query(`INSERT OR REPLACE INTO attn_answer (id, message_id, conversation_id, author, answer, source, band, sounded, at, vote, effect)
+                  VALUES (?, ?, ?, ?, ?, 'vote', ?, ?, ?, ?, ?)`)
+        .run(id, messageId, row.cid, row.author, answer, band, row.sounded ?? 0, now, vote, JSON.stringify(effect));
+      // Record the actual change in learned components, even if an explicit rule still fixes the delivered level.
+      void this.scheduleLearn(now).then(() => {
+        if (this.stopped) return;
+        const after = this.points(messageId);
+        s.db.query('UPDATE attn_answer SET effect = ? WHERE id = ? AND at = ? AND vote = ?')
+          .run(JSON.stringify({ ...effect, after }), id, now, vote);
+      });
+    }
+    s.dirty.messages.set(messageId, true);
+    return { vote, conflict };
   }
 
   /** A message's loudness with what is learned now (or `model`), as triage would work it out again. */
@@ -787,6 +817,14 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
   const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, moment: undefined, ...x, weight, at: a.at });
   const scope = a.scope === 'chat' ? 'conv' : a.scope === 'person' ? 'author' : undefined;
   if (a.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(a.answer)) return feedRouted(a, base, e, keys);
+  if (a.source === 'vote') {
+    // A wrong sound is a timing correction. A quiet group post shouldn't suppress direct replies by its author.
+    if (a.band === 'sound' && a.answer === 'show') return [e({ wait: FEED_WAIT.show })];
+    if ((a.answer === 'inbox' || a.answer === 'less') && base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply) {
+      return [e({ wait: FEED_WAIT.inbox, only: 'conv_ambient', ...(a.answer === 'less' ? { want: 0 } : {}) })];
+    }
+    return markRouted(a.answer, e);
+  }
   if (a.source === 'mark') return markRouted(a.answer, e);
   const reason = a.reason as P.WhyReason | null;
   if (reason) {
@@ -826,7 +864,7 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
       // Unaddressed group/channel chatter scopes to conv:<id>&!you so mentions, replies, and sender DMs stay untouched,
       // and on silent Show pushes lowers the 6-hour wait cut rather than crushing urgent breakthroughs.
       const ambientGroup = base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply;
-      if (ambientGroup && scope !== 'author') {
+      if (ambientGroup && !scope) {
         const sounded = !!a.sounded || a.band === 'sound';
         return [e({ want: 0, wait: sounded ? [undefined, 0, undefined] : [undefined, undefined, 0], only: 'conv_ambient' })];
       }
@@ -854,6 +892,7 @@ export function isNegativeAnswer(r: Row): boolean {
     const ans = r.answer as P.CalAnswer;
     return ans === 'inbox' || RANK[ans] < RANK[asAnswer(r.band)];
   }
+  if (r.source === 'vote') return r.answer === 'less' || r.answer === 'inbox' || (r.band === 'sound' && r.answer === 'show');
   if (r.source === 'mark' && r.answer === 'inbox') return true;
   return NEGATIVE_ANSWERS.has(r.answer);
 }

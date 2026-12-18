@@ -360,6 +360,7 @@ export function pruneTriageSql(yours: string): string {
   return `DELETE FROM triage WHERE rowid IN (
          SELECT t.rowid FROM triage t JOIN message m ON m.id = t.message_id
          WHERE t.created_at < ? AND t.feedback IS NULL AND t.marked_at IS NULL AND t.explore IS NULL AND +t.decision IN ('drop', 'silent')
+           AND NOT EXISTS (SELECT 1 FROM attn_answer a WHERE a.id = 'vote_' || t.message_id)
            AND m.conversation_id NOT IN (${yours})
          LIMIT ?)`;
 }

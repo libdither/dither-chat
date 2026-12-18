@@ -382,6 +382,8 @@ export interface Moment {
 
 /** How you first got to a conversation after a moment: the source, its inbox row then, and how long after (ms). */
 export interface Opened {
+  /** A meaningful visit after searching for a chat outside the first ten inbox rows. */
+  sought?: boolean;
   source: string;
   rank: number | null;
   after?: number;
@@ -653,6 +655,7 @@ export function decreasing(v: readonly number[], w: readonly number[]): number[]
  * since you were less likely to see it there (inverse propensity, capped). `curve`: a fitted one, else the guess.
  */
 export function openWeight(open: Opened | null, eta = EXAMINATION_ETA, cap = MAX_IPW, curve?: readonly number[] | null): number {
+  if (open?.source === 'search' && open.sought) return Math.min(cap, 1.5);
   if (!open || open.source !== 'inbox' || open.rank == null) return 1;
   return Math.min(cap, 1 / examination(open.rank, eta, curve));
 }

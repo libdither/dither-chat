@@ -44,7 +44,9 @@ export type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
 export interface PriceContext {
   /** Active desktop session outside chat (delivery.inUse). */
   desk: boolean;
-  /** User recently interacted in dither-chat (e.g. within 5 min): already in communication mode. */
+  /** Typical minutes to see a silent notification in this state, once observed often enough. */
+  silentDelayMin?: number;
+  /** The app is actively in use on a device. */
   inChat?: boolean;
   /** Local hour 0..23 (fractional allowed). */
   hour: number;
@@ -420,7 +422,7 @@ export function scoreValue(input: ValueInput): ValueDecision {
   };
 
   // If you were just in chat, you'll see a silent Show within ~5m anyway — sounding saves very little delay.
-  const showDelayMin = input.priceCtx.inChat ? 5 : DELAY_MIN.show;
+  const showDelayMin = input.priceCtx.silentDelayMin ?? (input.priceCtx.inChat ? 5 : DELAY_MIN.show);
   const spoilageSoundMin = Math.max(0, spoilageAt(showDelayMin) - spoilageAt(DELAY_MIN.sound));
   const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - spoilageAt(showDelayMin));
 

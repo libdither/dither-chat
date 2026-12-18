@@ -136,6 +136,7 @@ export function triageView(t: Row): P.TriageView {
   const judge = facts?.judge;
   return {
     decision: t.decision,
+    ...(t.rating ? { rating: t.rating } : {}),
     score: t.score,
     reasons: json(t.reasons, []),
     decidedBy: t.decided_by,

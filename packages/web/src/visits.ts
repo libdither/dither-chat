@@ -6,7 +6,7 @@ import type { VisitExit, VisitRecord, VisitSource, VisitView } from '@dither-cha
 import { MAX_TICK, VISIT_AFTER } from './tracker.ts';
 
 export type Place = { view: VisitView; conversationId?: string | null; spaceId?: string | null; personId?: string | null };
-export type Arrival = { source: VisitSource; pushId?: string | null; rank?: number | null; score?: number | null; needs?: boolean | null; shadowRank?: number | null };
+export type Arrival = { search?: NonNullable<VisitRecord['observations']>['search']; source: VisitSource; pushId?: string | null; rank?: number | null; score?: number | null; needs?: boolean | null; shadowRank?: number | null };
 /** The reply you owe at a place as a stay there begins, and whether its inbox row shows it (↩). */
 type Owed = { since: number | null; shown: boolean };
 type Action = 'sent' | 'reactions' | 'history' | 'threads' | 'attachments';
@@ -16,7 +16,7 @@ export const samePlace = (a: Place, b: Place) =>
 
 /** Worth keeping: in use long enough to be a visit, reached from a notification, or something was done there. */
 const worthKeeping = (v: VisitRecord) =>
-  v.active >= VISIT_AFTER || v.source === 'notification' || v.source === 'toast' || v.sent > 0 || v.reactions > 0 || v.history > 0 || v.threads > 0 || v.attachments > 0;
+  v.active >= VISIT_AFTER || !!v.observations?.search || v.source === 'notification' || v.source === 'toast' || v.sent > 0 || v.reactions > 0 || v.history > 0 || v.threads > 0 || v.attachments > 0;
 
 /** How many tapped push ids a device remembers. */
 export const TAPS_KEPT = 200;
@@ -56,6 +56,34 @@ export class VisitLog {
   private done: VisitRecord[] = [];
   private active = false;
   private last: number;
+  private visible = new Map<string, [string, ...number[]]>();
+
+  /** Credit elapsed time to the previous viewport. Counts are entries, never scroll events. */
+  viewport(now: number, active: boolean, rows: [string, number][], messages: string[]) {
+    this.update(now, active);
+    const v = this.current;
+    if (!v || !active) return;
+    const obs = (v.observations ??= {});
+    const next = new Map<string, [string, ...number[]]>();
+    const first = Math.max(0, now - v.start);
+    for (const [id, rank] of rows) {
+      const list = (obs.rows ??= []);
+      let item = list.find((x) => x[0] === id);
+      if (!item && list.length < 80) list.push((item = [id, first, 0, 0, rank]));
+      if (!item) continue;
+      if (!this.visible.has(id)) item[3]++;
+      next.set(id, item);
+    }
+    for (const id of messages) {
+      const list = (obs.messages ??= []);
+      let item = list.find((x) => x[0] === id);
+      if (!item && list.length < 100) list.push((item = [id, first, 0, 0]));
+      if (!item) continue;
+      if (!this.visible.has(id)) item[3]++;
+      next.set(id, item);
+    }
+    this.visible = next;
+  }
 
   constructor(
     private device: string,
@@ -75,8 +103,18 @@ export class VisitLog {
     const elapsed = this.active ? Math.min(Math.max(0, now - this.last), MAX_TICK) / 1000 : 0;
     const v = this.current;
     if (v && elapsed > 0) {
-      v.active = Math.round((v.active + elapsed) * 10) / 10;
+      v.active = Math.round((v.active + elapsed) * 1000) / 1000;
       v.end = now;
+      for (const item of this.visible.values()) item[2] += Math.round(elapsed * 1000);
+    }
+    if (!active) this.visible.clear();
+    if (v && this.active !== active) {
+      const obs = (v.observations ??= {});
+      const gaps = (obs.away ??= []);
+      if (!active) {
+        gaps.push([now - v.start, null]);
+        if (gaps.length > 16) gaps.shift();
+      } else if (gaps.length) gaps[gaps.length - 1][1] = now - v.start;
     }
     this.active = active;
     this.last = now;
@@ -113,6 +151,7 @@ export class VisitLog {
   relabel(now: number, arrival: Arrival, within: number): boolean {
     const v = this.current;
     if (!v || now - v.start > within || v.source === 'notification') return false;
+    if (v.observations) delete v.observations.search;
     Object.assign(v, { source: arrival.source, pushId: arrival.pushId ?? null, rank: arrival.rank ?? null, score: arrival.score ?? null, needs: arrival.needs ?? null, shadowRank: arrival.shadowRank ?? null });
     return true;
   }
@@ -131,6 +170,7 @@ export class VisitLog {
       end: now,
       active: 0,
       source: a.source,
+      ...(a.search ? { observations: { search: a.search } } : {}),
       pushId: a.pushId ?? null,
       rank: a.rank ?? null,
       score: a.score ?? null,
@@ -164,6 +204,7 @@ export class VisitLog {
     v.exit = exit;
     if (v.conversationId) v.draftLeft = this.draftIn(v.conversationId);
     if (worthKeeping(v)) this.done.push(v);
+    this.visible.clear();
     this.current = null;
   }
 
@@ -185,6 +226,7 @@ export class VisitLog {
   note(action: Action, conversationId?: string) {
     const v = this.current;
     if (!v || (conversationId && v.conversationId !== conversationId)) return;
+    if (action === 'sent' && !v.sent) (v.observations ??= {}).firstSent = Math.max(0, this.last - v.start);
     v[action]++;
   }
 
@@ -206,7 +248,7 @@ export class VisitLog {
   take(): VisitRecord[] {
     const out = this.done;
     this.done = [];
-    if (this.current && worthKeeping(this.current)) out.push({ ...this.current });
+    if (this.current && worthKeeping(this.current)) out.push(structuredClone(this.current));
     return out;
   }
 }

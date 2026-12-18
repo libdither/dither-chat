@@ -2,8 +2,8 @@
  * The calibration feed (docs/notifications.md, "The calibration feed"), end to end against a demo hub of its own in
  * headless Chromium. The demo (demo-calibration.ts) first fits the model with invented marks, then has a sound it
  * missed, a sound not wanted and a past answer back on the feed, and keeps to itself a silent mix-up, a notification
- * nothing you did says anything about, and a message only ever in the inbox. On a computer: the inbox row counts the
- * cards, the page is one column of cards, each with its cost; 1 answers the chosen card and draws the chances after,
+ * nothing you did says anything about, and a message only ever in the inbox. On a computer, the inbox stays free of
+ * questions, the optional page is one column of cards, each with its cost; 1 answers the chosen card and draws the chances after,
  * w opens what it was wrong about, a part is kept with the answer, j and k move, x skips, a past answer is kept. On a
  * phone: one column, an answer, a swipe that skips and the toast's Undo, no sideways scroll, and the page before the
  * model is fitted.
@@ -106,10 +106,9 @@ try {
   // ---------------------------------------------------------------- a computer
   await p.size(1360, 900);
   await p.goto(`${url}/#/inbox`);
-  await p.until(`!!document.querySelector('.calibration-row')`, 20_000);
-  const count = await p.eval<string>(`document.querySelector('.calibration-row .requests-count')?.textContent ?? ''`);
-  check(Number(count) === waiting, 'desktop: the inbox row counts what waits', count);
-  await click('.calibration-row');
+  await p.until(`!!document.querySelector('.inbox-side')`, 20_000);
+  check(await p.eval<boolean>(`!document.querySelector('.calibration-row')`), 'desktop: no inbox questionnaire');
+  await p.goto(`${url}/#/calibration`);
   await p.until(`location.hash === '#/calibration' && !!document.querySelector('.cal-wide .cal-card')`, 15_000);
   const desk = await p.eval<{ cards: number; rows: number; acts: number; did: number; cost: string[]; sel: string | null }>(`({
     cards: document.querySelectorAll('.cal-wide > .cal-card').length,

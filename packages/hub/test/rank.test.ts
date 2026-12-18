@@ -226,6 +226,9 @@ describe('seeing a row because it is listed', () => {
     // Not from the inbox's list: where it was there does not matter.
     expect(openWeight({ source: 'notification', rank: null })).toBe(1);
     expect(openWeight(null)).toBe(1);
+    expect(openWeight({ source: 'search', sought: true, rank: null })).toBe(1.5);
+    expect(openWeight({ source: 'search', rank: null })).toBe(1);
+    expect(isChoice({ source: 'search', active: 30, search: { kind: 'message', originalRank: 20 } })).toBe(false);
     // The replay tries other caps.
     expect(openWeight({ source: 'inbox', rank: 10_000 }, 0.5, 3)).toBe(3);
   });

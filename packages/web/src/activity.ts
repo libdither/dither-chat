@@ -12,6 +12,7 @@ import type * as P from '@dither-chat/protocol';
 import { WATCH_EVERY } from '@dither-chat/protocol';
 import { inboxKeyOf, inboxRows, placeConv, rootCommunity, rowConvs, rowMuted, type InboxRow } from './model.ts';
 import { api, apiHooks, db, eventHooks, href, listUnderHooks, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
+import { shownInbox } from './inbox.ts';
 import { NEW_VISIT_AFTER } from './tracker.ts';
 import { typedHooks } from './typing.ts';
 import { deskPresent, startDeskPresence } from './deskpresence.ts';
@@ -93,6 +94,7 @@ function placeOf(r: Route): Place {
 /** Full ordered inbox row keys & optional live visible-end accessor registered by InboxSidebar (even when virtualized). */
 interface InboxViewAccess {
   ids: readonly string[];
+  finding?: boolean;
   visibleEnd?: () => number | null;
 }
 let inboxView: InboxViewAccess | null = null;
@@ -120,7 +122,7 @@ export function arrivalOf(el: Element | null): Arrival {
   if (!el) return { source: 'other' };
   if (el.closest('.toast')) return { source: 'toast' };
   if (el.closest('.rail, .tabbar')) return { source: 'rail' };
-  if (el.closest('.switcher, .search-pane, .search-place')) return { source: 'search' };
+  if (el.closest('.switcher, .search-pane, .search-place, .inbox-found')) return { source: 'search' };
   if (el.closest('.board')) return { source: 'triage' };
   // An item of For you: its position in the snapshot rides as the rank.
   const item = el.closest('.foryou [data-pos]');
@@ -132,6 +134,7 @@ export function arrivalOf(el: Element | null): Arrival {
   const list = row?.closest('.sidebar-inner');
   // The inbox's list: its rank counts across the sections, top to bottom.
   if (row && list?.classList.contains('inbox-side')) {
+    if (inboxView?.finding) return { source: 'search' };
     const id = row.getAttribute('data-row')!;
     // A row of several conversations (a person's, a channel's) has the merge's score and need.
     const a = db.attention.get(id) ?? inboxRows().find((r) => r.key === id);
@@ -175,7 +178,7 @@ function shadowRankAt(ids: readonly string[], index: number): number | null {
  * The deepest inbox row on screen now (0 = top, counted as an inbox row's `rank` is), or null when the inbox's list
  * is not on screen. Numbers only: no row is named.
  */
-export function inboxDepth(): number | null {
+export function inboxDepth(visible?: [string, number][]): number | null {
   if (document.visibilityState !== 'visible') return null;
   const list = document.querySelector('.sidebar-inner.inbox-side');
   const scroll = list?.querySelector('.side-scroll');
@@ -193,7 +196,9 @@ export function inboxDepth(): number | null {
       const id = el.getAttribute('data-row');
       const r = id ? inboxRankOf(id) : null;
       if (r === null) continue;
-      lastTop = el.getBoundingClientRect().top;
+      const bounds = el.getBoundingClientRect();
+      lastTop = bounds.top;
+      if (id && bounds.bottom > Math.max(0, box.top) && lastTop < bottom) visible?.push([id, r]);
       if (lastTop >= bottom) break;
       if (r > deepest) deepest = r;
     }
@@ -394,13 +399,18 @@ function onRoute(r: Route) {
   const now = Date.now();
   const place = placeOf(r);
   let arrival: Arrival = pending && now - pending.at < CLICK_WINDOW ? pending : { source: 'other' };
+  if (arrival.source === 'search' && place.conversationId) {
+    const key = inboxKeyOf(place.conversationId);
+    const rank = shownInbox('all').findIndex((row) => row.key === key);
+    arrival = { ...arrival, search: { kind: 'msg' in r && r.msg ? 'message' : 'chat', originalRank: rank < 0 ? null : rank } };
+  }
   if (arrival.source === 'toast') arrival = { ...arrival, pushId: toastNid.get(place.conversationId ?? '') ?? null };
   // A thread opened from the conversation it hangs off.
   const cur = log.current;
   if (cur?.conversationId && place.conversationId && cur.conversationId !== place.conversationId && db.conversations.get(place.conversationId)?.shape === 'thread') log.note('threads');
   if (log.enter(now, place, arrival, inUse())) pending = null;
   // The list as the stay begins, once it has drawn.
-  requestAnimationFrame(() => log?.saw(inboxDepth()));
+  requestAnimationFrame(sampleViewport);
   if (trail[trail.length - 1] !== location.hash) trail.push(location.hash);
   if (trail.length > 100) trail.splice(0, trail.length - 100);
   collect();
@@ -430,7 +440,14 @@ async function flush(leaving = false) {
       if (r?.enabled === false) stopRecording();
     }
     if (outbox.size) {
-      const batch = [...outbox.values()].slice(0, 300);
+      // Keep the last, keepalive request below the browser's 64 KiB limit even with viewport samples.
+      const batch: P.VisitRecord[] = [];
+      let bytes = 0;
+      for (const visit of outbox.values()) {
+        bytes += new Blob([JSON.stringify(visit)]).size + 1;
+        if (batch.length && (bytes > 60_000 || batch.length === 300)) break;
+        batch.push(visit);
+      }
       const r = await post('/api/activity/visits', { visits: batch });
       // What changed while this was on its way stays to go again; the hub keeps the latest of each.
       if (r) for (const v of batch) if (outbox.get(v.id) === v) outbox.delete(v.id);
@@ -479,6 +496,29 @@ export async function deleteActivity() {
   return fetchActivity();
 }
 
+// Sample mounted rows only. Credit the time between snapshots to what was on screen before each change.
+function sampleViewport() {
+  if (!enabled || !log?.current) return;
+  const now = Date.now();
+  const active = inUse();
+  const rows: [string, number][] = [];
+  const messages: string[] = [];
+  if (active && !viewer.peek()) {
+    const depth = inboxDepth(rows);
+    if (!inboxView?.finding) log.saw(depth);
+    const pane = document.querySelector('.timeline-scroll');
+    const box = pane?.getBoundingClientRect();
+    if (pane && box && box.width && box.right > 0 && box.left < innerWidth) {
+      for (const el of pane.querySelectorAll('.msg[id^="m-"]')) {
+        const b = el.getBoundingClientRect();
+        if (b.top >= Math.min(innerHeight, box.bottom)) break;
+        if (b.bottom > Math.max(0, box.top)) messages.push(el.id.slice(2));
+      }
+    }
+  }
+  log.viewport(now, active, rows, messages);
+}
+
 // ------------------------------------------------------------------ wiring
 
 export function startActivity() {
@@ -520,6 +560,7 @@ export function startActivity() {
   // What happened during the stay, from the calls the app makes.
   apiHooks.add((path, init) => {
     if (!log || !enabled) return;
+    log.update(Date.now(), inUse());
     const body = (init?.body ?? {}) as Record<string, any>;
     let m: RegExpMatchArray | null;
     if ((m = path.match(/^\/api\/conversations\/([\w-]+)\/send$/))) {
@@ -562,20 +603,17 @@ export function startActivity() {
     if (document.visibilityState === 'visible') event(ev.nid, 'inapp', { surface: 'toast', sound: 'silent', pageOpen: true });
   });
 
-  const tick = () => {
-    log?.update(Date.now(), inUse());
-    log?.saw(inboxDepth());
-  };
+  const tick = sampleViewport;
   // How far down the inbox you looked: its list scrolled.
   let looking = false;
   document.addEventListener(
     'scroll',
     (e) => {
-      if (looking || !(e.target as Element)?.closest?.('.inbox-side')) return;
+      if (looking || !(e.target as Element)?.closest?.('.inbox-side, .timeline-scroll')) return;
       looking = true;
       requestAnimationFrame(() => {
         looking = false;
-        log?.saw(inboxDepth());
+        tick();
       });
     },
     true,

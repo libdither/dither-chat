@@ -81,7 +81,6 @@ import { connectionAllows, schedulePreload } from '../link.ts';
 import { noteChannel, readLastChannels, saveLastChannels, withLastChannel } from '../lastchannel.ts';
 import { counting, rendered } from '../perf.ts';
 import { MailComposerLazy } from './mail/lazy.tsx';
-import { WhyFollowUpLazy } from './LoudnessLazy.tsx';
 import { toInboxChip } from './MailLists.tsx';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread } from '../mail/chats.ts';
 import { channelView } from '../stream.ts';
@@ -678,7 +677,6 @@ function AppInner() {
       <PaletteHost />
       <FindShortcut />
       <MailComposerLazy />
-      <WhyFollowUpLazy />
       <ViewerLayer />
       <SurfaceHost />
       <ConfirmLayerLazy />

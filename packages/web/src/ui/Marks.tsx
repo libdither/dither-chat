@@ -7,7 +7,7 @@
 import type * as P from '@dither-chat/protocol';
 import { TIER_LABEL } from '@dither-chat/protocol';
 import { isTier, oldVote } from '../marks.ts';
-import { answer, saidOf } from '../loudness.ts';
+import { answer, rateDecision, saidOf } from '../loudness.ts';
 import { WhyLoudLazy } from './LoudnessLazy.tsx';
 import type { Markable } from '../triage.ts';
 import { Icon } from './icons.tsx';
@@ -31,6 +31,28 @@ export function tierHeading(d: P.TriageDecision): string {
 }
 
 export const percent = (x: number) => `${Math.round(x * 100)}%`;
+
+/** Judge the decision even after a push has gone away. These are separate from message reactions. */
+export function DecisionVotes({ m, small, onDone }: { m: Markable; small?: boolean; onDone?: () => void }) {
+  const t = m.triage;
+  if (!t || !isTier(t.decision) || /^(mml|ntc)_/.test(m.id)) return null;
+  const level = { push: 'Sound', quiet: 'Show silently', digest: 'Inbox', drop: 'Unread only' }[t.decision];
+  const button = (dir: 'up' | 'down') => {
+    const on = t.rating === dir;
+    const label = `${level} · ${on ? 'Undo' : dir === 'up' ? 'Good decision' : 'Wrong decision'}`;
+    return (
+      <button type="button" class={`icon-btn${small ? ' small' : ''}${on ? ' on' : ''}`} data-vote={dir} aria-label={label} aria-pressed={on} title={label}
+        onClick={(e) => {
+          e.stopPropagation();
+          void rateDecision(m.id, on ? null : dir);
+          onDone?.();
+        }}>
+        <Icon name={dir === 'up' ? 'thumbUp' : 'thumbDown'} size={small ? 15 : 18} />
+      </button>
+    );
+  };
+  return <span class="decision-votes" role="group" aria-label="Rate notification">{!small && level}{button('up')}{button('down')}</span>;
+}
 
 /**
  * Your say on a decision: Louder and Quieter on chat, mail, and notices (they stand as alert/less marks too:
@@ -98,6 +120,7 @@ export function TriageWhy({ m, marks = true, onDone }: { m: Markable; marks?: bo
       )}
       {marks && isTier(t.decision) && (
         <div class="triage-fb">
+          <DecisionVotes m={m} onDone={onDone} />
           <MarkToggles m={m} onDone={onDone} />
         </div>
       )}

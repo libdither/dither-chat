@@ -114,6 +114,20 @@ function habit(answered: number, of: number, latency: number, now: number): Tall
 describe('owed reply', () => {
   const now = T0 + 40 * DAY;
 
+  test('dismissals reduce reminder usefulness but preserve the reply forecast and explicit holds', () => {
+    const row = owedDm(1, now);
+    const prior = scoreConversation(row);
+    row.state.tally.at = now;
+    row.state.tally.dismissed = 10;
+    const after = scoreConversation(row);
+    expect(after.owed?.chance).toBe(prior.owed?.chance);
+    expect(after.parts.owed!).toBeLessThan(prior.parts.owed!);
+    row.state.turn!.held = now;
+    const held = scoreConversation(row);
+    expect(held.parts.owed).toBe(WEIGHTS.owed);
+    expect(held.owedSince).not.toBeNull();
+  });
+
   test('weighs by how often you answer that person', () => {
     const often = scoreConversation(owedDm(5, now, habit(9, 10, 30 * MIN, now)));
     const seldom = scoreConversation(owedDm(5, now, habit(1, 10, 30 * MIN, now)));

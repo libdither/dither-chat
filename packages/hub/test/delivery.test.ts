@@ -160,6 +160,23 @@ describe('one notification per conversation', () => {
     expect(d.plan(conv('club'), msg('c4'), 'push', false, t + 130_000 + BURST_MS)!.alert).toBe(true);
   });
 
+  test('only repeated directed pings from the same sender share one sound', () => {
+    const d = new Delivery(store, new Triage(store));
+    const t = Date.now() + 15 * 60 * 60_000;
+    store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'repeat', shape: 'group', name: 'Repeat', participants: ['ann', 'bo'] } });
+    const ping = (sec: number, sender: string, forced = false) => {
+      const key = `ping${sec}`;
+      const at = t + sec * 1000;
+      say(key, 'repeat', sender, at, 'ping', 'push');
+      return d.plan(conv('repeat'), msg(key), 'push', true, at, forced)!.alert;
+    };
+    expect(ping(0, 'ann')).toBe(true);
+    expect(ping(10, 'ann')).toBe(false);
+    expect(ping(45, 'ann')).toBe(true);
+    expect(ping(46, 'bo')).toBe(true);
+    expect(ping(47, 'bo', true)).toBe(true);
+  });
+
   test('a burst that rises: list row, Conversation, then an alert, which sounds once', () => {
     const d = new Delivery(store, new Triage(store));
     const t = Date.now() + 2 * 60 * 60_000;

@@ -7,6 +7,7 @@ import type { NotifyLevel, NotifyScope, NotifyTier, TriageDecision } from '../on
 
 export interface TriageView {
   decision: TriageDecision;
+  rating?: 'up' | 'down';
   /** Its importance, 0 to 1 (the model's `important` chance): the phone's list and the inbox sort by it. */
   score: number | null;
   reasons: string[];

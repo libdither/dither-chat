@@ -140,7 +140,9 @@ describe('virtualized inbox rank and examination depth', () => {
 
     // Deepest visible row at scrollTop = 45 * 56 with viewport height 8 * 56 is row 52 (top = 7 * 56 = 392 < 448; row 53 has top = 448).
     syncRowRects();
-    expect(inboxDepth()).toBe(52);
+    const visible: [string, number][] = [];
+    expect(inboxDepth(visible)).toBe(52);
+    expect(visible.map(([, rank]) => rank)).toEqual([45, 46, 47, 48, 49, 50, 51, 52]);
 
     // Even if an out-of-order pinned row is injected at the top of the list, inboxDepth ignores it.
     const pinned = dom.document.createElement('button');
@@ -155,6 +157,9 @@ describe('virtualized inbox rank and examination depth', () => {
     scroll.scrollTop = 70 * ROW_H; // rows 70..77 visible
     syncRowRects(); // mounted rows are still from the old 45..52 slice, all now above viewport top
     expect(inboxDepth()).toBe(77);
+
+    setInboxView({ ids: ['conv-50'], finding: true });
+    expect(arrivalOf(row50)).toEqual({ source: 'search' });
 
     // When the inbox reorders (e.g. top row moves out), updating setInboxView invalidates the rank lookup
     // immediately without changing props or DOM attributes on untouched rows.

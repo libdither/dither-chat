@@ -551,7 +551,11 @@ export function scoreConversation(x: ScoreInput): Scored {
         });
     owed = { age: wallAge, rate, chance, table, ...(held ? { held: true } : {}) };
   }
-  const owedSince = turn && owed && owed.chance >= OWED_SHOWN ? turn.addressed : null;
+  // A dismissal says the reminder wasn't useful. Keep the answer forecast calibrated independently.
+  // Answered turns dilute it and an explicit hold always wins.
+  const dismissed = conv.dismissed ?? 0;
+  const usefulness = owed?.held ? 1 : (4 + conv.replied) / (4 + conv.replied + dismissed);
+  const owedSince = turn && owed && owed.chance * usefulness >= OWED_SHOWN ? turn.addressed : null;
   const needsReply = owedSince !== null && owed && !owed.held ? shownChance(owed.chance) : null;
 
   if (x.muted) {
@@ -566,7 +570,7 @@ export function scoreConversation(x: ScoreInput): Scored {
     const p = owed.rate;
     const personUsual = medianLatency(person);
     const usual = personUsual ?? medianLatency(conv);
-    parts.owed = W.owed * owed.chance;
+    parts.owed = W.owed * owed.chance * usefulness;
     const who = x.authorName ?? (x.shape === 'direct' ? 'They' : 'Someone');
     const since = duration(owedAge);
     let text: string;
