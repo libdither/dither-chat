@@ -24,14 +24,18 @@ controls rather than splitting them (`styles.css`, "A computer's box"). From lef
   Discord or wherever files go (media-kinds.md "GIFs"); the pickers open beside the +. Where files are all the network takes (Matrix, Telegram, WhatsApp and the rest), the + is
   a paperclip that opens the file picker at once. Nothing that does not work here is shown, disabled or not.
   Dropping or pasting files still attaches them without it.
-- The text, then the emoji picker.
+- The text, **×** to clear it, then the emoji picker.
 - **Send, with its menu as the narrow right half** of the same button (Send silently, Send later, Disappearing messages). An empty box shows
   the microphone in send's place ([media-kinds.md](media-kinds.md)).
 
 Which of your accounts sends, where two or more are in the chat, is on the line above the box ("To #general · via
 main", [chats.md](chats.md)); until 2026-11-16 it was a chip at the box's start.
 
-A phone keeps its own row: + outside the box opening the attach sheet, sticker and camera inside it.
+On a phone, **+** outside the box opens the attach sheet. The empty box has emoji and camera buttons.
+
+On both phone and desktop, **×** appears beside any draft text, including a draft you come back to. It clears
+the words from the box and this device's saved draft, keeping any reply and attached files. **Undo** brings the
+text back until the notice closes, you start writing again or you leave the chat. Draft text has no expiry.
 
 ## Reply without a ping
 

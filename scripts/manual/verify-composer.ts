@@ -94,6 +94,11 @@ const linesOf = (m: { ta: number; line: number; pad: number }) => Math.round(((m
 const inSight = (name: string, m: Awaited<ReturnType<typeof measure>>, minTimeline = 60) =>
   check(`${name}: header, timeline and send button stay on screen`, m.headTop >= 0 && m.tl >= minTimeline && m.sendBottom <= m.vis + 1 && m.composerBottom <= m.vis + 1, m);
 const phoneSize = (h: number, w = 390) => page.send('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
+const tap = async (element: string) => {
+  const at = await page.eval<{ x: number; y: number }>(`(() => { const r = (${element}).getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+  await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ ...at, id: 1, radiusX: 6, radiusY: 6, force: 1 }] });
+  await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+};
 
 try {
   await page.size(390, 844, true);
@@ -164,9 +169,7 @@ try {
   const text = `${LINES}\nsent ${Date.now().toString(36)}`;
   await setText(text);
   // A finger on send, as on a phone: the box keeps focus, so the keyboard stays up for the next message.
-  const sendAt = await page.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.composer .send-btn').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
-  await page.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sendAt.x, y: sendAt.y, id: 1, radiusX: 6, radiusY: 6, force: 1 }] });
-  await page.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await tap(`document.querySelector('.composer .send-btn')`);
   await page.until(`document.querySelector('.composer textarea').value === ''`, 5000);
   m = await measure();
   check('sent: one line again', m.ta === one, m);
@@ -176,7 +179,7 @@ try {
     () => check('…and the message went', false),
   );
 
-  // ------------------------------------------------------------------ files and a reply above it
+  // ------------------------------------------------------------------ clearing and restoring text with photos attached
 
   await page.eval(`(async () => {
     const c = document.createElement('canvas'); c.width = c.height = 64; c.getContext('2d').fillRect(0, 0, 32, 32);
@@ -185,16 +188,23 @@ try {
     for (const n of ['a.png', 'b.png', 'c.png']) dt.items.add(new File([b], n, { type: 'image/png' }));
     const i = document.querySelector('.composer input[type=file]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true }));
   })()`);
-  await page.until(`document.querySelectorAll('.composer-file').length === 3`, 5000);
+  await page.until(`document.querySelectorAll('.composer-media').length === 3`, 5000);
   await setText(LINES);
   await phoneSize(480);
   await Bun.sleep(300);
   m = await measure();
   inSight('three files and a long draft, keyboard up', m, 80);
-  for (const b of await page.eval<number>(`document.querySelectorAll('.composer-file button[aria-label^="Remove"], .composer-file button[aria-label^="Cancel"]').length`).then((n) => Array.from({ length: n }))) {
-    void b;
-    await page.eval(`document.querySelector('.composer-file button[aria-label^="Remove"], .composer-file button[aria-label^="Cancel"]')?.click()`);
-    await Bun.sleep(50);
+  await tap(`document.querySelector('.composer-clear')`);
+  const undo = `[...document.querySelectorAll('.toast')].find(t => t.querySelector('b')?.textContent === 'Text cleared')?.querySelector('.toast-action')`;
+  await page.until(`document.querySelector('.composer textarea').value === '' && ${undo}?.textContent === 'Undo'`);
+  check('Clear text shrinks to one line', (await measure()).ta === one);
+  check('Clear text keeps all three photos', await page.eval<boolean>(`document.querySelectorAll('.composer-media').length === 3`));
+  await tap(undo);
+  await page.until(`document.querySelector('.composer textarea').value === ${JSON.stringify(LINES)}`);
+  check('Undo grows the box back to its cap', Math.abs(linesOf(await measure()) - 5) < 0.3);
+  for (let left = 2; left >= 0; left--) {
+    await page.eval(`document.querySelector('.composer-media-remove').click()`);
+    await page.until(`document.querySelectorAll('.composer-media').length === ${left}`);
   }
   await phoneSize(844);
   await Bun.sleep(200);
@@ -202,9 +212,9 @@ try {
   // ------------------------------------------------------------------ a long draft restored
 
   // The draft is kept across a reload.
-  await page.eval(`location.reload()`);
-  await page.until(`!!document.querySelector('.app.phone .composer textarea')`, 20000);
-  await Bun.sleep(800);
+  await page.eval(`window.__beforeReload = true`);
+  await page.send('Page.reload');
+  await page.until(`!window.__beforeReload && document.querySelector('.app.phone .composer textarea')?.value === ${JSON.stringify(LINES)}`, 20000);
   m = await measure();
   check('a long draft restored on a reload: five lines, no more', (await page.eval<string>(`document.querySelector('.composer textarea').value`)) === LINES && Math.abs(linesOf(m) - 5) < 0.3, m);
   inSight('restored draft', m, 300);

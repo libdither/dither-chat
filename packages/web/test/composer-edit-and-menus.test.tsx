@@ -118,6 +118,68 @@ afterEach(async () => {
   await dom.cleanup();
 });
 
+describe('Clear text', () => {
+  const clear = () => dom.container.querySelector<HTMLButtonElement>('button[aria-label="Clear text"]');
+  const box = () => dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+  const key = 'dither-chat:draft:cnv_1';
+
+  test('clears a restored draft, keeps the reply and file, and undoes with the original mention', async () => {
+    const saved = 'First line\n<@identity:idn_self> ';
+    localStorage.setItem(key, saved);
+    const reply = makeMsg('m_1', 'idn_alice', 'Any notes?');
+    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt'), url: null, refused: 'Too large' }]);
+    const clearReply = mock(() => {});
+    await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={reply} clearReply={clearReply} />);
+    const shown = box().value;
+    expect(shown).toContain('First line');
+    expect(shown).not.toContain('<@identity:');
+    clear()!.click();
+    await dom.flush();
+    expect(box().value).toBe('');
+    expect(dom.document.activeElement).toBe(box());
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(clear()).toBeNull();
+    expect(clearReply).not.toHaveBeenCalled();
+    expect(dom.container.textContent).toContain('Replying to');
+    expect(dom.container.textContent).toContain('notes.txt');
+    expect(toasted).toHaveLength(1);
+    expect(toasted[0].actionLabel).toBe('Undo');
+    toasted[0].action!();
+    await dom.flush();
+    expect(box().value).toBe(shown);
+    expect(localStorage.getItem(key)).toBe(saved);
+  });
+
+  test('clears pending input immediately and retires Undo on new input or a change of chat', async () => {
+    const composer = (convId: string) => <Composer targets={{ convId }} placeholder="Message" reply={null} clearReply={() => {}} />;
+    const input = (text: string) => {
+      box().value = text;
+      box().dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    await dom.mount(composer('cnv_1'));
+    expect(clear()).toBeNull();
+    input('one');
+    await dom.flush();
+    input('one more word');
+    clear()!.click();
+    window.dispatchEvent(new Event('pagehide'));
+    await dom.flush();
+    expect(localStorage.getItem(key)).toBeNull();
+    input('new');
+    toasted[0].action!();
+    expect(box().value).toBe('new');
+    input('   ');
+    await dom.flush();
+    clear()!.click();
+    await dom.rerender(composer('cnv_2'));
+    toasted[1].action!();
+    await dom.flush();
+    expect(box().value).toBe('');
+    expect(localStorage.getItem(key)).toBeNull();
+    expect(localStorage.getItem('dither-chat:draft:cnv_2')).toBeNull();
+  });
+});
+
 describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo', () => {
   test('highlights edited message, isolates reply/files, switches primary button to Save edit, and supports ArrowUp', async () => {
     const mAlice = makeMsg('m_1', 'idn_alice', 'Can you send the notes?');
@@ -165,6 +227,7 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
     expect(jumpBtn).not.toBeNull();
     expect(jumpBtn!.textContent).toContain('Editing your message');
     expect(jumpBtn!.textContent).toContain('Here is my original message to edit');
+    expect(dom.container.querySelector('button[aria-label="Clear text"]')).toBeNull();
     expect(dom.container.textContent).not.toContain('Replying to');
     expect(dom.container.querySelector('.composer-files, .upload-row')).toBeNull();
 

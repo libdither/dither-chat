@@ -148,6 +148,7 @@ import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../camera.ts';
 import { gifLinkOf, plainGifs } from '../gifs.ts';
 import { appKeyboard, closePanel, imeHeight, layerCount, openPanel, panelOpen, panelShown, phone, reducedMotion, touchOnly } from '../phone.ts';
 import { composerDone, composerTyped } from '../typing.ts';
+import { dismissToast } from '../toasts.ts';
 import { noteNewest, noteSeen } from '../activity.ts';
 import { onMenu, openMenu, type MenuResult, type MenuSpec } from './menuState.tsx';
 import { forwarding } from './forwardState.ts';
@@ -3271,8 +3272,17 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       setTextBoth(localStorage.getItem(draftKey) ?? '');
     }
   }, [edit]);
+  // Undo belongs to this empty box. Retire it when the user moves on, even if the next draft is empty too.
+  const clearToast = useRef<number | null>(null);
+  const dismissClear = () => {
+    if (clearToast.current === null) return;
+    dismissToast(clearToast.current);
+    clearToast.current = null;
+  };
+  useLayoutEffect(() => dismissClear, [draftKey, edit, disabledReason]);
   const needsRenderForText = (prev: string, next: string) =>
     !!edit ||
+    !!prev !== !!next ||
     !!prev.trim() !== !!next.trim() ||
     prev.startsWith('/') ||
     next.startsWith('/') ||
@@ -3281,11 +3291,12 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     prev.includes('<') ||
     next.includes('<');
   const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean }) => {
+    dismissClear();
     const prev = textNow.current;
     textNow.current = v;
     if (!opts?.fromInput) setTextBoth(v);
     else if (needsRenderForText(prev, v)) setText(v);
-    else syncGrow(ta.current, v, growState.current, true);
+    else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
@@ -3469,6 +3480,27 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     type(v, { fromInput: true });
     // Editing a sent message is not typing a new one.
     if (!edit) composerTyped({ conversationId: targets.convId, accountId: sender?.id }, v);
+  };
+  const clearText = () => {
+    const el = ta.current;
+    const saved = textNow.current;
+    if (!el || !saved) return;
+    // Follow the same input path as deleting the selection so completion lists close and pending saves stop.
+    el.value = '';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    el.focus({ preventScroll: true });
+    const id = toast({
+      kind: 'info',
+      title: 'Text cleared',
+      body: '',
+      actionLabel: 'Undo',
+      action: () => {
+        if (clearToast.current !== id || textNow.current) return;
+        type(saved);
+        ta.current?.focus({ preventScroll: true });
+      },
+    });
+    clearToast.current = id;
   };
   // Mentions in the box are chips; the box holds their names, the body their tokens (ChipBox.tsx, docs/mentions.md).
   const chips = useChipBox(ta, curText, onText, conv?.network);
@@ -3665,6 +3697,19 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     <>
       {chips.layer}
       {field}
+      {curText && !edit && !disabledReason && !posting && !queuedSend && (
+        <button
+          type="button"
+          class="icon-btn composer-clear"
+          data-track="clear text"
+          title="Clear text"
+          aria-label="Clear text"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={clearText}
+        >
+          <Icon name="x" size={onPhone ? 20 : 18} />
+        </button>
+      )}
     </>
   );
   // A mail chat's way to the full editor (formatting, Cc and Bcc, files), which takes the box's words with it.
@@ -3890,9 +3935,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             {box}
             {fullBtn}
             {emojiBtn}
-            {/* Once you type, the text has the camera's width (as in Signal and WhatsApp): the box takes a second line
-                only when the words need one. The panel's camera tile is still there. */}
-            {attaching && !text && (
+            {/* Clear text uses the camera's space. The panel's camera tile is still there. */}
+            {attaching && !curText && (
               <button class="icon-btn composer-camera" data-track="camera" onClick={openCamera} aria-label="Take a photo or video">
                 <Icon name="camera" size={20} />
               </button>

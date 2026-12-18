@@ -47,8 +47,8 @@ function cancelGrow(st: GrowState) {
   }
 }
 
-function checkSingleLineOverflow(el: HTMLTextAreaElement, st: GrowState) {
-  if (!el.isConnected || st.grown) return;
+function growIfOverflowing(el: HTMLTextAreaElement, st: GrowState) {
+  if (!el.isConnected) return;
   if (st.lastWidth === 0) {
     const w = el.clientWidth;
     if (w > 0) {
@@ -70,10 +70,10 @@ export function createGrowState(): GrowState {
 
 /**
  * Adjust textarea height only when text may wrap or span multiple lines.
- * When `deferSingleLine` is true (live typing on a single-line box), overflow checks run right after Blink's paint
+ * When `previousInput` is supplied (live typing), overflow checks run right after Blink's paint
  * via `rAF` + `MessageChannel` while layout is clean, avoiding forced synchronous reflows inside the `input` handler.
  */
-export function syncGrow(el: HTMLTextAreaElement | null, text: string, st: GrowState, deferSingleLine = false) {
+export function syncGrow(el: HTMLTextAreaElement | null, text: string, st: GrowState, previousInput?: string) {
   if (!el) return;
   if (!text) {
     cancelGrow(st);
@@ -84,15 +84,17 @@ export function syncGrow(el: HTMLTextAreaElement | null, text: string, st: GrowS
     return;
   }
   const hasNewline = text.includes('\n');
-  if (!hasNewline && !st.grown) {
+  // Appending to a wrapped line can use the same overflow check as the first line. Resetting height to auto
+  // and back on every key costs two extra layouts. Deletions and replacements still need to measure for shrink.
+  if (!hasNewline && (!st.grown || (previousInput && text.startsWith(previousInput)))) {
     if (text.length < st.singleChars) return;
-    if (deferSingleLine && typeof requestAnimationFrame === 'function' && typeof MessageChannel === 'function') {
+    if (previousInput !== undefined && typeof requestAnimationFrame === 'function' && typeof MessageChannel === 'function') {
       if (!st.raf && !st.queued) {
         st.raf = requestAnimationFrame(() => {
           st.raf = 0;
           const run = () => {
             st.queued = null;
-            checkSingleLineOverflow(el, st);
+            growIfOverflowing(el, st);
           };
           st.queued = run;
           enqueuePostPaint(run);
@@ -100,7 +102,7 @@ export function syncGrow(el: HTMLTextAreaElement | null, text: string, st: GrowS
       }
       return;
     }
-    checkSingleLineOverflow(el, st);
+    growIfOverflowing(el, st);
     return;
   }
   cancelGrow(st);

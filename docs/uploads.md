@@ -73,8 +73,8 @@ The row is Signal's and Discord's: **+** on the left, the message box with a **c
 right, and send (`ui/Attach.tsx`, pure parts in `camera.ts`). The desktop keeps paste and drop, and files are **Upload a file** in its + menu, or a plain paperclip where files are all the network takes ([sending.md](sending.md)).
 
 - **+** opens the panel in the keyboard's place (below, "The panel").
-- **The camera button** (in the box while it is empty; once you type, the text has its width, as in Signal and
-  WhatsApp, and the panel's camera tile is still there):
+- **The camera button** appears in the empty box. Once you type, **×** to clear the text takes its space.
+  You can still open the camera from the panel.
   - **In the Android app** (`Camera.kt`, lazy `ui/NativeCamera.tsx`): opens a native **CameraX + CameraX Extensions**
     viewfinder behind the transparent WebView, with Preact controls and a live strip of taken photos underneath it so
     you can snap several shots while seeing them upload in place (and tap **Review** or **Send**). Has **Photo** and
