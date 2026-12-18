@@ -273,7 +273,7 @@ interface CallLike {
   deafened: boolean;
   since: number;
   note?: string;
-  self?: Pick<P.CallSelf, 'connected' | 'muted'>;
+  self?: Pick<P.CallSelf, 'connected' | 'muted' | 'outgoingState'>;
   stage?: Pick<P.CallStage, 'can' | 'canOn'>;
   camera: boolean;
   screen: boolean;
@@ -290,8 +290,12 @@ export interface CallStatus {
 }
 
 export function statusFor(call: CallLike, now: number, networkName: string): CallStatus {
-  if (call.phase === 'connecting') return { text: 'Connecting…', phase: 'connecting' };
   if (call.phase === 'ended') return { text: call.note ?? 'Call ended', phase: 'ended' };
+  // The other device can already be ringing while our microphone or bridge is still starting.
+  if (call.self?.outgoingState && !call.self.connected) {
+    return { text: call.self.outgoingState === 'ringing' ? 'Ringing…' : 'Calling…', phase: 'reaching' };
+  }
+  if (call.phase === 'connecting') return { text: 'Connecting…', phase: 'connecting' };
   // Bridge mode: live once the bridge is, but people hear you only once the account's own client has connected.
   if (call.mode === 'bridge' && call.self && !call.self.connected) return { text: `Connecting to ${networkName}…`, phase: 'reaching' };
   const hint = call.self?.muted && !call.muted && !call.listenOnly ? 'The account is still muted: tap to try again' : undefined;

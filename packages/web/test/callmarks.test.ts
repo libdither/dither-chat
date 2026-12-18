@@ -276,6 +276,16 @@ describe('the status line', () => {
     expect(statusFor({ ...call, self: { connected: false, muted: false } }, 5000, 'Discord')).toEqual({ text: 'Connecting to Discord…', phase: 'reaching' });
   });
 
+  test('outgoing calls distinguish dialing from confirmed ringing, even while the bridge starts', () => {
+    const dialing = { ...call, self: { ...call.self, connected: false, outgoingState: 'calling' as const } };
+    const ringing = { ...dialing, self: { ...dialing.self, outgoingState: 'ringing' as const } };
+    expect(statusFor(dialing, 0, 'Signal')).toEqual({ text: 'Calling…', phase: 'reaching' });
+    expect(statusFor({ ...ringing, phase: 'connecting' }, 1000, 'Signal').text).toBe('Ringing…');
+    expect(statusFor(ringing, 2000, 'Signal')).toEqual({ text: 'Ringing…', phase: 'reaching' });
+    expect(statusFor({ ...ringing, phase: 'ended' }, 3000, 'Signal').text).toBe('Call ended');
+    expect(statusFor(call, 4000, 'Signal')).toEqual({ text: '0:04', phase: 'live' });
+  });
+
   test('the account still muted after you unmuted: a hint', () => {
     expect(statusFor({ ...call, self: { connected: true, muted: true } }, 5000, 'Discord').hint).toBe('The account is still muted: tap to try again');
   });

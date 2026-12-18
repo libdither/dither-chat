@@ -406,6 +406,10 @@ With calls enabled in dither-accounts, a linked Signal Desktop in the account's 
 handles incoming and outgoing calls. While its hook is connected the account advertises `calls`, `declineCall`,
 `ringCalls` and `callVideo`. Desktop also reports group rings.
 
+For outgoing one-to-one calls, the page, bar and dock show **Calling…** while Signal Desktop waits for a
+response. The local call tone can start during this step. The label changes to **Ringing…** when Signal
+reports the other end ringing (`self.outgoingState`). The timer appears once the call connects.
+
 Answer joins a ringing call through Desktop. Decline uses Desktop's own decline action. Signal's RingRTC handles
 the network call. The WebRTC bridge sends the device's microphone to the sandbox's audio input and returns
 the call mix. It carries cameras and screen sharing on the same fixed slots as other bridges. The device plays
@@ -642,8 +646,8 @@ pieces, so none works these out again:
   where video goes, and Leave; on a stage the rest are what the stage lets you do (`stageCan`, from `can` and
   `canOn`): a hand to raise or lower, Speak, Move to the audience (Stay in the audience when invited). The audience
   never gets the microphone, a camera or a screen, and leaves quietly. The status line is Connecting…, Connecting to Discord… (bridge mode
-  before the account's own client is in), the time (1:15:03 past the hour) or why it ended, with "The account is still
-  muted: tap to try again" when it is.
+  before the account's own client is in), Calling… or Ringing… for outgoing one-to-one Signal calls, the time
+  (1:15:03 past the hour) or why it ended, with "The account is still muted: tap to try again" when it is.
 
 ### The room view
 
