@@ -201,8 +201,9 @@ async function hold(p: Pt, opens = '.cm .cm-item, .cm-sheet button') {
 }
 async function at(sel: string, pick = 'el => true'): Promise<Pt> {
   const find = `[...document.querySelectorAll(${JSON.stringify(sel)})].find(${pick})`;
-  // There first: what a press before drew may still be on its way.
-  await holds(`!!${find}`);
+  // A phone sheet can sit below the screen for several frames before it starts moving.
+  // Wait for its entrance to finish before measuring the button.
+  await page.until(`(() => { const el = ${find}; return !!el && !el.closest('.sheet')?.getAnimations().some(a => a.animationName === 'sheet-in'); })()`, 15000);
   const r = await page.eval<Pt | null>(`(() => {
     const el = ${find};
     if (!el) return null;
@@ -1882,11 +1883,8 @@ async function htmlChecks() {
     // Swipe back over the body (wait for the confirmation sheet's layer to close so Pager is not blocked).
     await holds(`!document.querySelector('.cm-sheet')`);
     await layersSettled();
-    await page.eval(`document.querySelector(${JSON.stringify(FRAME)})?.scrollIntoView({ block: 'start', behavior: 'instant' })`);
-    await drawn();
-    const fr = await page.eval<{ left: number; top: number; bottom: number }>(`(() => { const f = document.querySelector(${JSON.stringify(FRAME)}); const r = f.getBoundingClientRect(); return { left: r.left, top: r.top, bottom: Math.min(r.bottom, innerHeight) }; })()`);
-    const y = Math.round((Math.max(fr.top, 80) + fr.bottom) / 2);
-    await swipe([Math.round(fr.left + 24), y], [370, y + 4]);
+    const start = await inFrame('.dc-mail');
+    await swipe(start, [370, start[1] + 4]);
     check(`${tag}: swiping back over the body goes back`, await holds(`!location.hash.includes('/c/') && ${inViewJs('.sidebar .mail-row')}`), await hash());
 
     // The files under the mail's words (no need to open it), then as sent: its quote folded, a cid: picture.
