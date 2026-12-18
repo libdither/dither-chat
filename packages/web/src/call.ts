@@ -298,7 +298,7 @@ export async function startCall(conversationId: string, accountId: string, mode:
     if (ws === sock) void onServer(JSON.parse(e.data) as P.CallServerMessage, micReady);
   };
   sock.onclose = () => {
-    if (ws === sock) end(activeCall.value?.note ?? 'Call ended');
+    if (ws === sock) end();
   };
 }
 
@@ -1052,9 +1052,10 @@ export async function sentAudioLevel(pc: RTCPeerConnection, track: MediaStreamTr
   return level;
 }
 
-function end(reason: string, moved = false) {
+function end(reason?: string, moved = false) {
   if (callOver()) return;
-  console.warn('call ended:', reason);
+  const note = reason ?? activeCall.value?.note ?? 'Call ended';
+  console.warn('call ended:', note);
   if (!moved) sound('disconnect');
   switchDone?.(false);
   const sock = ws;
@@ -1092,10 +1093,9 @@ function end(reason: string, moved = false) {
   speakingLocal.clear();
   callPageOpen.value = false;
   if (activeCall.value && activeCall.value.phase !== 'ended') {
-    patch({ phase: 'ended', note: reason });
-    // A phone loses its call surface at hang-up. Announce the transition here
-    // once, independent of the bar appearing or disappearing as ownership clears.
-    if (phone.peek() && !moved && reason !== 'You left') toast({ kind: 'info', title: 'Call ended', body: reason === 'Call ended' ? '' : reason });
+    patch({ phase: 'ended', note });
+    // Phones lose the dock at hang-up. Only show a new explanation, never replay a note on socket close.
+    if (phone.peek() && !moved && reason && reason !== 'You left' && reason !== 'Call ended') toast({ kind: 'info', title: 'Call', body: reason });
     const ended = activeCall.value;
     setTimeout(() => {
       if (activeCall.value === ended) activeCall.value = null;

@@ -325,7 +325,7 @@ try {
   })()`);
   await q.until(`window.__activeCall.value?.phase === 'ended' && !document.querySelector('.call-page,.call-bar')`);
   await room.page.until('window.__room.calls.size === 0');
-  check(await q.eval(`[...document.querySelectorAll('.toast-text b')].filter(b => b.textContent === 'Call ended').length === 1`), 'the last peer leaving a Discord DM ends both sides with one notice');
+  check(await q.eval(`![...document.querySelectorAll('.toast-text b')].some(b => b.textContent === 'Call ended')`), 'the last peer leaving a Discord DM ends both sides without a hang-up toast');
 
   // 7. Discord server voice channel lobby preview -> Join voice -> Voice Main Call Page.
   await q.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${voice.id}`)}`);

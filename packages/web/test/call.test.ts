@@ -350,7 +350,7 @@ test('turning Deafen off restores the microphone only when Deafen muted it', asy
   expect(activeCall.value).toMatchObject({ muted: true, deafened: false });
 });
 
-test('a phone announces a remote hang-up once as the call and socket close', async () => {
+test('a remote hang-up closes the call on a phone without a toast', async () => {
   phoneMock().phone.value = true;
   void startCall('cnv_voice', 'acc_1', 'bridge');
   await server!.waitMsg((m) => m.op === 'join');
@@ -359,8 +359,19 @@ test('a phone announces a remote hang-up once as the call and socket close', asy
   server!.send({ t: 'ended', reason: 'Call ended' });
   server!.closeSocket();
   await waitUntil(() => activeCall.value?.phase === 'ended');
-  expect(toasted.filter((t) => t.title === 'Call ended')).toHaveLength(1);
+  expect(toasted).toHaveLength(0);
   expect(micTrack.stopped).toBe(true);
+});
+
+test('a phone shows a join error only once when the socket closes', async () => {
+  phoneMock().phone.value = true;
+  void startCall('cnv_voice', 'acc_1', 'bridge');
+  await server!.waitMsg((m) => m.op === 'join');
+  const message = 'This account cannot join calls.';
+  server!.send({ t: 'error', message });
+  server!.closeSocket();
+  await waitUntil(() => activeCall.value?.phase === 'ended');
+  expect(toasted).toEqual([{ kind: 'error', title: 'Call', body: message }]);
 });
 
 test('full bridge call lifecycle: join, offer/answer, peer join/leave/speaking, mute/deafen, local volume, and hangup', async () => {
@@ -511,6 +522,7 @@ test('a microphone granted after hanging up is stopped and cannot enter the next
 });
 
 test('microphone refusal falls back to listen-only, error frames raise toast, and remote ended / PC failure tear down cleanly', async () => {
+  phoneMock().phone.value = true;
   setGlobal('navigator', {
     mediaDevices: {
       getUserMedia: async () => {
@@ -543,6 +555,7 @@ test('microphone refusal falls back to listen-only, error frames raise toast, an
   pc.onconnectionstatechange?.();
   expect(activeCall.value?.phase).toBe('ended');
   expect(activeCall.value?.note).toBe('The audio link to the account dropped.');
+  expect(toasted.filter((t) => t.body === 'The audio link to the account dropped.')).toHaveLength(1);
   expect(pc.closed).toBe(true);
 });
 
