@@ -467,7 +467,8 @@ Leave**, so an accidental tap while browsing never hangs up:
 - **Sound output** in the Android app shows the actual route. With two outputs, tap to switch. With more, tap
   to choose. A single output is named beside the time. See [Android audio routing](android.md#call-audio).
   Browsers leave output selection to the system.
-- Ending the call closes the Main Call Page, bar and video together; a remote end or failure appears as a toast.
+- Hanging up closes the Main Call Page, bar and video together, without a toast. The phone still shows a
+  specific reason if the call fails, such as a dropped audio connection.
 
 ### On a computer
 
