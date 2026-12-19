@@ -11,7 +11,7 @@ import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { WATCH_EVERY } from '@dither-chat/protocol';
 import { inboxKeyOf, inboxRows, placeConv, rootCommunity, rowConvs, rowMuted, type InboxRow } from './model.ts';
-import { api, apiHooks, db, eventHooks, href, listUnderHooks, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
+import { api, apiHooks, db, eventHooks, href, listUnderHooks, notificationMessage, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
 import { shownInbox } from './inbox.ts';
 import { NEW_VISIT_AFTER } from './tracker.ts';
 import { typedHooks } from './typing.ts';
@@ -346,8 +346,8 @@ function collect() {
   save();
 }
 
-/** A tap's id from a notification's hash (`…?n=<id>`). */
-const pushIdOf = (hash: string): string | null => new URLSearchParams(hash.split('?')[1] ?? '').get('n');
+/** Launch parameters from the hash of a notification tap. */
+const tapParams = (hash: string) => new URLSearchParams(hash.split('?')[1]);
 
 /** A tap's id, if this device has not opened from that push before; a replayed launch intent gives null. */
 function freshTap(id: string | null): string | null {
@@ -378,7 +378,7 @@ function event(id: string, kind: P.NotificationEventKind, seen?: P.NotificationS
  */
 export function noteOpen(hash: string) {
   if (!log || !enabled) return;
-  const id = pushIdOf(hash);
+  const id = tapParams(hash).get('n');
   const pushId = freshTap(id);
   // The same push again is the app replaying how it was launched, not a tap.
   if (id && !pushId) return;
@@ -528,13 +528,17 @@ export function startActivity() {
   typedHooks.add((cid) => enabled && log?.typed(cid));
   // Opened by a tap on a notification: the hash carries its id. The address bar does not keep it. The Android app made
   // again after Android stopped it starts from the hash it was first launched with: an old push's id is a start.
-  const hashId = pushIdOf(location.hash);
+  const params = tapParams(location.hash);
+  const hashId = params.get('n');
   const nid = freshTap(hashId);
   if (nid) {
     pending = { source: 'notification', pushId: nid, at: Date.now() };
     event(nid, 'tapped');
   } else pending = { source: 'start', at: Date.now() };
-  if (hashId) history.replaceState(history.state, '', href(route.value));
+  // Cold notification launches carry the message separately from the optional activity id.
+  const opened = params.get('nm');
+  if (opened && (nid || !hashId) && route.peek().view === 'inbox') notificationMessage.value = opened;
+  if (hashId || opened) history.replaceState(history.state, '', href(route.value));
 
   document.addEventListener('click', (e) => (pending = { ...arrivalOf(e.target as Element), at: Date.now() }), true);
   document.addEventListener(

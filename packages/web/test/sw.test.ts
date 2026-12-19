@@ -198,10 +198,11 @@ test('a page without push hands its notification to the worker; without a canvas
   const self: any = { registration: { showNotification: async (title: string, o: any) => void shown.push({ title, o }) }, addEventListener: (t: string, fn: any) => (listeners[t] = fn), clients: { matchAll: async () => [] } };
   new Function('self', 'fetch', 'NotificationEvent', 'caches', src)(self, async () => Response.json({}), function () {}, {});
   let done: Promise<unknown> = Promise.resolve();
-  listeners.message({ data: { t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1' } }, waitUntil: (p: Promise<unknown>) => (done = p) });
+  listeners.message({ data: { t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1', tapMessageId: 'msg_1' } }, waitUntil: (p: Promise<unknown>) => (done = p) });
   await done;
   expect(shown[0].title).toBe('Ana · Signal');
-  expect(shown[0].o).toMatchObject({ tag: 'cnv_1', icon: '/icon-192.png', badge: '/icon-192.png', data: { nid: 'n1' } });
+  expect(shown[0].o).toMatchObject({ tag: 'cnv_1', icon: '/icon-192.png', badge: '/icon-192.png', data: { nid: 'n1', messageId: 'msg_1' } });
+  expect(shown[0].o.actions.map((a: any) => a.action)).toEqual(['open']);
 });
 
 test("a group's or channel's own picture over the sender's; a DM, or a group without one, the sender's", async () => {
@@ -360,7 +361,16 @@ test('a mark from the notification tells the hub what it says, closes it, and op
   const old = worker();
   await old.click({ conversationId: 'cnv_1', messageId: 'msg_1' }, 'up');
   expect(old.fetched).toEqual([]);
-  expect(old.opened).toEqual(['/#/inbox/c/cnv_1']);
+  expect(old.opened).toEqual(['/#/inbox/c/cnv_1?nm=msg_1']);
+});
+
+test('opening a notification identifies its exact chat message with or without activity logging', async () => {
+  const w = worker();
+  await w.push({ title: 'Chat', conversationId: 'cnv_1', nid: 'n1', messageId: 'msg_1' });
+  await w.click(w.shown[0].o.data);
+  await w.click({ conversationId: 'cnv_1', messageId: 'msg_2' });
+  await w.click({ conversationId: 'cnv_1', nid: 'n3', messageId: 'msg_3', keep: true });
+  expect(w.opened).toEqual(['/#/inbox/c/cnv_1?n=n1&nm=msg_1', '/#/inbox/c/cnv_1?nm=msg_2', '/#/inbox/c/cnv_1?n=n3']);
 });
 
 test('a conversation shows its unread lines, and sounds only when the hub says so', async () => {

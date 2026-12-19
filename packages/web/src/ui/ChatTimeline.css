@@ -1360,22 +1360,13 @@
     border-radius: 8px;
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
   }
-  /* Float alongside the first line, including messages grouped under the preceding author. */
-  .bell-space:not(:has(> .msg-bell))::before,
   .msg-bell {
     position: relative;
+  }
+  /* Only the message opened from a notification carries its bell alongside the first line. */
+  .msg-main > .msg-bell {
     float: right;
     margin: -4px -5px -4px 6px;
-  }
-  /* Keep the first line from wrapping differently when a held-back message reveals its bell. */
-  .bell-space:not(:has(> .msg-bell))::before {
-    content: '';
-    width: 36px;
-    height: 30px;
-  }
-  /* Dismissing the portaled menu can leave its row without another focus or pointer event. */
-  .msg:not(:hover, :focus-within) > .bell-space > .msg-bell[data-feedback=""] {
-    visibility: hidden;
   }
   .msg-bell[data-feedback="louder"]::after,
   .msg-bell[data-feedback="quieter"]::after {
@@ -1397,16 +1388,11 @@
     color: var(--accent);
     stroke-width: 3;
   }
-  .msg:has(.msg-bell) > .msg-actions {
+  .msg:has(> .msg-main > .msg-bell) > .msg-actions {
     right: 54px;
   }
   @media (pointer: coarse) {
-    .bell-space:not(:has(> .msg-bell))::before {
-      width: 44px;
-      height: 36px;
-    }
-    .bell-space:not(:has(> .msg-bell))::before,
-    .msg-bell {
+    .msg-main > .msg-bell {
       margin-block: -6px;
     }
   }
@@ -1419,6 +1405,7 @@
   .msg:focus-visible > .msg-actions,
   .msg:has(:focus-visible) > .msg-actions,
   .msg-actions:focus-within,
+  .msg-actions.picking,
   .msg-actions:has(.quick-reacts.dragging) {
     display: flex;
     opacity: 1;

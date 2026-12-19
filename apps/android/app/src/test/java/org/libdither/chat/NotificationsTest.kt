@@ -16,6 +16,14 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun theTappedMessageIsIndependentOfActivityLogging() {
+        assertEquals("/inbox/c/cnv_1?n=n1&nm=msg_1", Notifications.chatHash("cnv_1", "n1", "msg_1"))
+        assertEquals("/inbox/c/cnv_1?nm=msg_2", Notifications.chatHash("cnv_1", null, "msg_2"))
+        assertEquals("/inbox/c/cnv_1?n=n1", Notifications.chatHash("cnv_1", "n1", null))
+        assertEquals("/inbox/c/mail", Notifications.chatHash("mail", null, "mml_1"))
+    }
+
+    @Test
     fun theTierOfAPush() {
         assertEquals("push", Notifications.tierOf(JSONObject().put("tier", "push")))
         assertEquals("quiet", Notifications.tierOf(JSONObject().put("tier", "quiet")))
