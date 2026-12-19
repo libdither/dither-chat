@@ -104,7 +104,8 @@ import { useLongPress } from './longpress.ts';
 import { DitherMark, Icon } from './icons.tsx';
 import { createOriginTracker, nextOriginCue, resetOriginTracker, type OriginCue } from '../originCue.ts';
 import { Video } from './Video.tsx';
-import { MarkToggles, TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { MessageBell } from './MessageBell.tsx';
 import { Ticks } from './Ticks.tsx';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { markChanged } from '../wordDiff.ts';
@@ -1059,11 +1060,11 @@ function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boolean })
   );
 }
 
-/** Chat corrections share one hover slot. Keep the details button where there are no quick corrections. */
+/** Keep the hover details button only for rows without an inline bell. */
 function TriageNote({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
-  if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return <MarkToggles m={m} small />;
+  if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return null;
   const label = tierName(t.decision);
   const spec = (): MenuSpec => ({
     label: 'Notification',
@@ -1243,6 +1244,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
+  const bellRevealed = useSignal(false);
   const author = m.authorId ? db.identities.get(m.authorId) : null;
   const self = isSelfIdentity(m.authorId);
   const selfHead = self && who === undefined ? selfNameParts(m.authorId) : null;
@@ -1326,6 +1328,12 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const ticks = m.receipts && isSelfIdentity(m.authorId) ? <Ticks m={m} /> : null;
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
+  const tier = !mail && !self && !m.deleted && m.triage?.decision;
+  const held = tier === 'digest' || tier === 'drop';
+  // A tap focuses the row on touch screens. Keep the bell when the pointer moves to its portaled picker.
+  const syncBell = held ? (e: Event) => {
+    bellRevealed.value = (e.currentTarget as HTMLElement).matches(':hover, :focus-within, :has(.msg-bell [aria-expanded=true])');
+  } : undefined;
   const onMsgClick =
     referenced && onUnshade
       ? (e: MouseEvent) => {
@@ -1339,7 +1347,11 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     <div
       class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${isEditing ? 'editing' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`}
       id={`m-${m.id}`}
-      tabIndex={hover ? -1 : undefined}
+      tabIndex={hover || held ? -1 : undefined}
+      onPointerEnter={hover ? syncBell : undefined}
+      onPointerLeave={hover ? syncBell : undefined}
+      onFocusIn={syncBell}
+      onFocusOut={syncBell}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
       {...menuProps}
@@ -1358,7 +1370,8 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
           </button>
         )}
       </div>
-      <div class={chip ? 'msg-main has-pchip' : 'msg-main'}>
+      <div class={`msg-main${chip ? ' has-pchip' : ''}${held ? ' bell-space' : ''}`}>
+        {tier && tier !== 'silent' && <MessageBell m={m} tier={tier} reveal={held ? bellRevealed : undefined} />}
         {/* A phone's switch for a run of pictures: top right, the words wrap round it (ui/PictureSwitch.tsx). */}
         {chip && <PictureChip runKey={chipOn![0].id} convId={m.conversationId} layout={pictures} />}
         {!grouped && (

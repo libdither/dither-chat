@@ -21,8 +21,8 @@ eventHooks.add((ev) => {
 });
 
 /** The marks on every copy of a message the page holds: the inbox's, the timelines', mail's board and reader. */
-export function setMarks(id: string, marks: P.TriageMarks) {
-  const put = (t: P.TriageView): P.TriageView => ({ ...t, marks });
+export function setMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView['rating'] | null) {
+  const put = (t: P.TriageView): P.TriageView => ({ ...t, marks, rating: rating === undefined ? t.rating : rating ?? undefined });
   if (isMailId(id)) {
     mailTriage.value = mailTriage.value.map((m) => (m.id === id ? { ...m, triage: put(m.triage) } : m));
     // The reader's copy of the message too.

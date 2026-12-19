@@ -37,6 +37,14 @@ export interface PickerOption<T> {
   disabled?: boolean;
 }
 
+type Activation = { timeStamp: number; clientX: number; clientY: number };
+
+/** The second tap lands on a portaled option, so the browser cannot dispatch dblclick on the trigger. */
+export function doubleActivation(first: Activation, second: Activation): boolean {
+  const elapsed = second.timeStamp - first.timeStamp;
+  return elapsed >= 0 && elapsed <= 400 && Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY) <= 12;
+}
+
 type DragKind = 'none' | 'scrub' | 'pulldown';
 
 const SCRUB_THRESHOLD_PX = 7;

@@ -4,9 +4,9 @@
  */
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { api, inbox, patchMessage, toast } from './state.ts';
+import { api, inbox, toast } from './state.ts';
 import { noticesPage } from './notices.ts';
-import { loadPolicy, setMarks } from './triage.ts';
+import { loadPolicy, setMarks, type Markable } from './triage.ts';
 
 /** The mode, settings and what it learned, as of the last look (GET /api/loudness/state). */
 export const attnState = signal<P.AttentionStateView | null>(null);
@@ -78,13 +78,13 @@ export function saidOf(t: Pick<P.TriageView, 'decision' | 'marks'> | null | unde
   return null;
 }
 
-function showMarks(id: string, marks: P.TriageMarks) {
+function showMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView['rating'] | null) {
   if (id.startsWith('ntc_')) {
     const p = noticesPage.value;
     if (p) noticesPage.value = { ...p, items: p.items.map((n) => (n.id === id && n.triage ? { ...n, triage: { ...n.triage, marks } } : n)) };
     return;
   }
-  setMarks(id, marks);
+  setMarks(id, marks, rating);
 }
 
 /** Send votes, corrections and undo in click order, even when the previous request is still in flight. */
@@ -101,15 +101,15 @@ async function inOrder(id: string, send: () => Promise<void>) {
 }
 
 /** A vote is private to the hub. Nothing is sent to the chat network. */
-export function rateDecision(id: string, vote: 'up' | 'down' | null) {
+export function rateDecision({ id, triage }: Markable, vote: 'up' | 'down' | null) {
+  const before = triage?.marks ?? {};
+  setMarks(id, vote ? {} : before, vote);
   return inOrder(id, async () => {
     try {
       const r = await api<{ conflict: string | null }>('/api/loudness/vote', { body: { messageId: id, vote } });
-      const put = (m: P.MessageView) => m.triage ? { ...m, triage: { ...m.triage, rating: vote ?? undefined } } : m;
-      inbox.value = inbox.value.map((m) => m.id === id ? put(m) : m);
-      patchMessage(id, put);
       if (r.conflict) toast({ kind: 'info', title: 'Vote saved', body: `Your “${r.conflict}” rule still takes priority.` });
     } catch (e) {
+      setMarks(id, before, triage?.rating ?? null);
       failed('Could not save vote')(e as Error);
     }
   });
@@ -123,14 +123,14 @@ export function answer(m: { id: string; triage?: P.TriageView | null }, a: 'loud
   const undo = correction && saidOf(t) === a;
   const mark = a === 'louder' ? { alert: true } : t?.decision === 'push' ? { alert: false } : { less: true };
   const next = undo ? {} : correction ? mark : { ...before, ...mark };
-  if (t && t.decision !== 'silent') showMarks(m.id, next);
+  if (t && t.decision !== 'silent') showMarks(m.id, next, correction ? null : undefined);
   return inOrder(m.id, async () => {
     try {
       if (undo) await api(`/api/messages/${m.id}/feedback`, { body: { alert: null, less: false } });
       else await api('/api/loudness/answers', { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
       void loadPolicy();
     } catch (e) {
-      if (t) showMarks(m.id, before);
+      if (t) showMarks(m.id, before, t.rating ?? null);
       failed('Could not send that')(e as Error);
     }
   });

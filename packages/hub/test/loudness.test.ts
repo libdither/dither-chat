@@ -471,6 +471,21 @@ describe('through the hub', () => {
     expect(answers()).toEqual(['louder']);
   });
 
+  test('a good decision on a message replaces its notification correction and reinforces the actual tier', async () => {
+    const now = Date.now();
+    const id = post('dm', 'ann', now);
+    await decide(id, now);
+    for (const [decision, expected] of [['push', 'sound'], ['quiet', 'show'], ['digest', 'inbox'], ['drop', 'less']]) {
+      store.db.query('UPDATE triage SET decision = ? WHERE message_id = ?').run(decision, id);
+      loud.answer({ messageId: id, answer: decision === 'push' ? 'could_wait' : 'louder', source: 'notification' });
+      loud.vote(id, 'up');
+      expect(marksOn(id).map((x) => x.answer)).toEqual([expected]);
+      expect(store.messageView(id)!.triage?.marks ?? {}).toEqual({});
+      loud.vote(id, null);
+      expect(marksOn(id)).toEqual([]);
+    }
+  });
+
   test('each old mark is kept as the answer it is; a mark taken back takes it back', async () => {
     const T = Date.now();
     const a = post('dm', 'ann', T - 18 * MIN);

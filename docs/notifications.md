@@ -171,7 +171,7 @@ What you say about a message. Each answer changes only the part of the model it 
 | From | Answers |
 | --- | --- |
 | **More → Notification** on a chat message or its phone sheet | **Thumbs up** or **Thumbs down** on the notification decision |
-| A message's hover arrows, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
+| A message's bell, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
 | A notification that sounded | **Worth it**, **Could have waited** |
 | A silent one (Show) | **Quieter**, **Louder** |
 | A list row | **Quieter**, **Louder** |
@@ -181,9 +181,15 @@ An answer from a notification's button takes the notification's place with a sil
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
-Hover over an incoming chat message for **↑ Louder** and **↓ Quieter**. They share one button space.
-Choose the other direction to replace your correction or press the selected arrow again to undo it.
-A direction and a thumb rating replace each other. Person and chat preferences stay separate.
+The bell on the right of an incoming message shows the hub's decision. A ringing bell means Sound and a plain
+bell means Show. Device settings and grouped delivery can still keep a phone quiet. For Inbox and Unread, hover
+over the message or tap it on a phone to reveal the crossed-out bell.
+
+Double-click or double-tap the bell to say **Good decision**. The highlighted plain bell means the same as thumbs
+up on the original decision. Repeat to undo. For a correction, drag the bell to roll through the choices or click
+it once and choose **↑ Louder** or **↓ Quieter**. Selecting the same direction again clears it. A correction or
+thumb rating replaces the previous quick feedback, including a tap on the notification. Person and chat
+preferences stay separate.
 
 Votes stay on the message after you open a notification. Press the same thumb again to undo, or the other to
 replace it. Thumbs up reinforces that level. Thumbs down moves Sound toward Show, Show toward Inbox, and Inbox
@@ -637,7 +643,7 @@ alerted", Quieter as "Alert was wrong" on an alert and "Less like this" elsewher
 them as they were, from a page or a notification shown before the scale: each such mark is kept as an answer the scale
 learns from ([What it learns from](#what-it-learns-from)).
 
-- **In the app**, Louder and Quieter on a message (its hover arrows, its menu and the phone's
+- **In the app**, Louder and Quieter on a message (its bell, its menu and the phone's
   long-press sheet). Mail keeps **Less like this**.
 - **On the notification itself** (the Android app, and `sw.js` in a browser): the answers in [Answers](#answers). A
   notice keeps the marks: **Not urgent** on an alert, **Should have alerted** on a Conversation, **Less like this**

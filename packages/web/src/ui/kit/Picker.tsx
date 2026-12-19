@@ -26,6 +26,7 @@ import {
   computeDrumFrame,
   computeDrumGeo,
   computeStationaryMenuGeo,
+  doubleActivation,
   settleIndex,
   settleIndexWithWrap,
   slidePosition,
@@ -93,8 +94,10 @@ export interface PickerProps<T> {
   stepPx?: number;
   /** Render options in a compact N-column grid (e.g. 6 for hours, 4 for minutes, 7 for days). */
   columns?: number;
-  /** Visual variant: `'box'` (forms/settings), `'line'` (inline composer shelves), `'chip'` (compact switcher), `'ghost'` (minimal sidebar wheel). */
-  variant?: 'box' | 'line' | 'chip' | 'ghost';
+  /** Visual variant: `'box'` (forms/settings), `'line'` (inline composer shelves), `'chip'` (compact switcher), `'ghost'` (minimal sidebar wheel), `'icon'` (leading icons and popup labels). */
+  variant?: 'box' | 'line' | 'chip' | 'ghost' | 'icon';
+  /** Double-click or double-tap the unchanged selection without delaying the first click. */
+  onDoubleActivate?: () => void;
   /** Lock trigger width to the widest option via invisible CSS grid sizer (defaults true for `'chip'`). */
   fitWidth?: boolean;
   /** Highlight the closed trigger with a subtle accent tint when a non-default option is active. */
@@ -149,6 +152,7 @@ interface ActiveDrumState {
 
 interface ActiveMenuState {
   kind: 'menu';
+  openedBy?: MouseEvent;
   anchor: WheelAnchor;
   geo: StationaryMenuGeo;
   rowH: number;
@@ -169,6 +173,7 @@ export function Picker<T>({
   stepPx,
   columns,
   variant = 'box',
+  onDoubleActivate,
   fitWidth,
   accented = false,
   indicator,
@@ -198,9 +203,9 @@ export function Picker<T>({
   const isCustomPopover = Boolean((columns && columns > 1) || hideList || header || footer);
   const editing = () => keepInputFocus && document.activeElement?.matches('textarea, input, [contenteditable]');
   const effectiveFit = fitWidth ?? (variant === 'chip');
-  const effectiveAxis = scrubAxis ?? (variant === 'chip' || variant === 'ghost' ? 'vertical' : 'auto');
+  const effectiveAxis = scrubAxis ?? (variant === 'chip' || variant === 'ghost' || variant === 'icon' ? 'vertical' : 'auto');
   const effectiveCloseOnSelect = closeOnSelect ?? !onScrub;
-  const effectiveIndicator = hideCaret ? 'none' : indicator ?? (variant === 'chip' ? 'grip' : 'caret');
+  const effectiveIndicator = hideCaret || variant === 'icon' ? 'none' : indicator ?? (variant === 'chip' ? 'grip' : 'caret');
 
   const [mode, setMode] = useState<WheelMode>('idle');
   const [customOpen, setCustomOpen] = useState(false);
@@ -506,7 +511,7 @@ export function Picker<T>({
   useEffect(() => () => stopAllAnims(), []);
 
   // Measure anchor and start opening either 'drum' or stationary 'menu'.
-  const mountWheel = (nextMode: 'drum' | 'menu') => {
+  const mountWheel = (nextMode: 'drum' | 'menu', openedBy?: MouseEvent) => {
     const btn = triggerRef.current;
     if (!btn) return false;
     openedAt.current = imeHeight.peek();
@@ -532,6 +537,7 @@ export function Picker<T>({
       const geo = computeStationaryMenuGeo(anchor, openIdx * rowH, rowH, totalH, vBounds, WHEEL_PAD_EDGE, minW);
       stateRef.current = {
         kind: 'menu',
+        openedBy,
         anchor,
         geo,
         rowH,
@@ -837,10 +843,13 @@ export function Picker<T>({
     settleRafRef.current = requestAnimationFrame(step);
   };
 
-  const selectMenuIndex = (idx: number) => {
+  const selectMenuIndex = (idx: number, click?: MouseEvent) => {
+    const menu = stateRef.current;
+    if (menu?.kind !== 'menu' || menu.closing) return;
     const opt = latestRef.current.options[idx];
     if (!opt || opt.disabled) return;
     if (idx === latestRef.current.selectedIdx) {
+      if (menu.openedBy && click && doubleActivation(menu.openedBy, click)) onDoubleActivate?.();
       closeMenuAnimated(true);
       return;
     }
@@ -995,7 +1004,7 @@ export function Picker<T>({
     if (modeRef.current === 'menu') {
       closeMenuAnimated(true);
     } else {
-      mountWheel('menu');
+      mountWheel('menu', onDoubleActivate && e.detail > 0 ? e : undefined);
     }
   };
 
@@ -1054,6 +1063,7 @@ export function Picker<T>({
     if (st.geo.scrollable && e.offsetX > pop.clientWidth - 2) return;
     e.stopPropagation();
     menuDragRef.current = { pointerId: e.pointerId, startY: e.clientY, isTouch: e.pointerType === 'touch', moved: false };
+    if (variant === 'icon' && e.pointerType === 'touch') rowRefs.current[idxAtMenuClientY(e.clientY)]?.classList.add('kit-hot');
     // Touch already captures the target. Leave the option as the target for its click.
     if (e.pointerType !== 'touch') {
       try {
@@ -1107,7 +1117,7 @@ export function Picker<T>({
     if (md.isTouch) return;
     pointerClickHandled.current = true;
     queueMicrotask(() => (pointerClickHandled.current = false));
-    selectMenuIndex(idxAtMenuClientY(e.clientY));
+    selectMenuIndex(idxAtMenuClientY(e.clientY), e);
   };
 
   // ------------------------------------------------------------------ Keyboard navigation
@@ -1325,7 +1335,7 @@ export function Picker<T>({
           aria-label={!isDrum ? (ariaLabel ?? title) : undefined}
           aria-hidden={isDrum ? 'true' : undefined}
           data-overlay
-          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : ''}`}
+          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : variant === 'icon' ? 'kit-icon-pop' : ''}`}
           onWheel={onWheel}
           onPointerDown={!isDrum ? onMenuPointerDown : undefined}
           onPointerMove={!isDrum ? onMenuPointerMove : undefined}
@@ -1377,13 +1387,14 @@ export function Picker<T>({
                         aria-selected={sel}
                         disabled={opt.disabled}
                         data-kit-idx={i}
+                        aria-label={variant === 'icon' ? opt.label : undefined}
                         title={opt.title}
                         class={`kit-opt kit-wheel-row ${sel ? 'selected kit-cur' : ''} ${act ? 'active' : ''} ${sep ? 'kit-wheel-sep' : ''}`}
                         style={{ height: `${rowH}px` }}
                         onClick={(e) => {
                           e.stopPropagation();
                           if (pointerClickHandled.current) return;
-                          selectMenuIndex(i);
+                          selectMenuIndex(i, e);
                         }}
                       >
                         <span class="kit-wheel-row-main">
@@ -1452,14 +1463,16 @@ export function Picker<T>({
             ))}
           </span>
         )}
-        <span class={`kit-trigger-face ${effectiveFit ? 'kit-trigger-live' : ''}`}>
-          <span class="kit-trigger-main">
-            {selectedOpt?.leading && <span class="kit-opt-lead">{selectedOpt.leading}</span>}
-            <span class="kit-trigger-lbl">{triggerText}</span>
+        {variant === 'icon' ? selectedOpt?.leading : (
+          <span class={`kit-trigger-face ${effectiveFit ? 'kit-trigger-live' : ''}`}>
+            <span class="kit-trigger-main">
+              {selectedOpt?.leading && <span class="kit-opt-lead">{selectedOpt.leading}</span>}
+              <span class="kit-trigger-lbl">{triggerText}</span>
+            </span>
+            {selectedOpt?.trailing && <span class="kit-opt-trail">{selectedOpt.trailing}</span>}
+            {renderIndicator()}
           </span>
-          {selectedOpt?.trailing && <span class="kit-opt-trail">{selectedOpt.trailing}</span>}
-          {renderIndicator()}
-        </span>
+        )}
       </button>
 
       {renderWheelPopup()}

@@ -259,12 +259,13 @@ export class LoudLearner {
 
   // ------------------------------------------------------------ answers
 
-  /** A new message correction replaces just the plain direction, never a person, chat or explained answer. */
+  /** Replace the plain message answer, including a prior tap on its notification. Keep scoped and explained answers. */
   private clearDirection(messageId: string) {
     return this.store.db.query(
-      `DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND scope IS NULL
-       AND reason IS NULL AND answer IN ('louder', 'quieter')`,
-    ).run(messageId).changes;
+      `DELETE FROM attn_answer WHERE message_id = ? AND scope IS NULL AND reason IS NULL
+       AND ((source = 'sheet' AND answer IN ('louder', 'quieter'))
+         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait')))`,
+    ).run(messageId, Number(messageId.startsWith('msg_'))).changes;
   }
 
   /**
@@ -328,7 +329,7 @@ export class LoudLearner {
     }
     if (!t) throw new Error('No such message');
     const direction = b.answer === 'louder' || b.answer === 'quieter';
-    const correction = direction && b.source === 'sheet' && !b.scope && b.messageId.startsWith('msg_');
+    const correction = direction && (b.source === 'sheet' || b.source === 'notification') && !b.scope && b.messageId.startsWith('msg_');
     if (correction) this.clearDirection(b.messageId);
     const id = newId('ans');
     s.db
