@@ -71,6 +71,15 @@ object Notifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+    /** A visit can have a message even with activity logging off. Neither id is part of a regular chat link. */
+    internal fun chatHash(conv: String, nid: String?, messageId: String?): String {
+        val params = listOfNotNull(
+            nid?.let { "n=${encodePathSegment(it)}" },
+            messageId?.takeIf { it.startsWith("msg_") }?.let { "nm=${encodePathSegment(it)}" },
+        )
+        return "/inbox/c/$conv" + if (params.isEmpty()) "" else params.joinToString("&", "?")
+    }
+
     fun show(c: Context, d: JSONObject) {
         channels(c)
         // Read on some device: its notification goes, quietly, and that is no outcome of the notification's own.
@@ -102,7 +111,13 @@ object Notifications {
         val tier = tierOf(d)
         // The push's id rides in the hash, so the page can say which visit the tap led to (docs/activity.md).
         val n = if (nid != null) "?n=$nid" else ""
-        val hash = if (notice != null) "/notices/$notice$n" else if (conv != null) "/inbox/c/$conv$n" else if (request != null) "/requests/$request$n" else if (inbox || tier == "digest") "/inbox$n" else null
+        val hash = when {
+            notice != null -> "/notices/$notice$n"
+            conv != null -> chatHash(conv, nid, d.optString("messageId").takeUnless { d.optBoolean("keep") })
+            request != null -> "/requests/$request$n"
+            inbox || tier == "digest" -> "/inbox$n"
+            else -> null
+        }
         val title = d.optString("title", "dither-chat")
         val app = c.applicationContext
         val canReply = conv != null && d.optBoolean("canReply")

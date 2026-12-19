@@ -1042,3 +1042,31 @@ test('openFromNotification wakes the link, sets one-shot instant pager snap, nav
     state.openRouteHooks.delete(hook);
   }
 });
+
+test('only the tapped message gets feedback inline, for this visit even when opening the same chat twice', () => {
+  const open = (query: string) => state.openFromNotification('#/inbox/c/cnv_1?' + query, { wake: false });
+  open('n=nid_1&nm=msg_1');
+  expect(state.notificationMessage.value).toBe('msg_1');
+  expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
+  open('nm=msg_2');
+  expect(state.notificationMessage.value).toBe('msg_2');
+  open('n=nid_3');
+  expect(state.notificationMessage.value).toBeNull();
+  open('nm=msg_1');
+  state.go({ view: 'inbox', conv: 'cnv_1', msg: 'msg_1' });
+  expect(state.notificationMessage.value).toBeNull();
+  open('nm=msg_1');
+  state.go({ view: 'inbox' });
+  state.go({ view: 'inbox', conv: 'cnv_1' });
+  expect(state.notificationMessage.value).toBeNull();
+});
+
+test('receiving a toast leaves the timeline alone until the user opens that specific toast', () => {
+  state.go({ view: 'inbox' });
+  state.applyEvents([{ t: 'notify', title: 'Chat', body: 'Hello', conversationId: 'cnv_1', messageId: 'msg_toast', reasons: [] }]);
+  expect(state.notificationMessage.value).toBeNull();
+  const toast = toasts.value.find((t) => t.conversationId === 'cnv_1');
+  toast?.action?.();
+  expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
+  expect(state.notificationMessage.value).toBe('msg_toast');
+});

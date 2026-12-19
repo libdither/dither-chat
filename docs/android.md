@@ -296,6 +296,8 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   few messages from others since you last read or wrote there, each with its author as a `Person` (name, key, round
   picture from `icons` or `sender.icon`). A group or channel (`conv.shape` not `direct`) has the conversation's title
   above the messages. A push from an older hub, without `lines`, shows as one message made from its title and body.
+  Tapping the notification opens the chat with the push's message id for [inline feedback](notifications.md#answers).
+  The conversation shortcut opens the chat without that id.
 - **The picture on the left.** Each conversation has a long-lived dynamic shortcut `conv:<id>` (`pushDynamicShortcut`,
   with the people, a `LocusId` and an adaptive icon: the group's or server's picture, or for a DM the person's,
   scaled into the middle 72 of 108 so the mask leaves it whole). The notification names it with `setShortcutId` and

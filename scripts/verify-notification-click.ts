@@ -454,6 +454,8 @@ try {
     `location.hash === ${JSON.stringify(`#/inbox/c/${convWarm.id}`)} && [...document.querySelectorAll('.timeline-scroll .msg')].some((e) => e.textContent.includes(${JSON.stringify(notifyEv.body!)}))`,
     10_000,
   );
+  await p.until(`!!document.querySelector('#m-${notifyEv.messageId} .msg-main > .msg-bell')`);
+  check(await p.eval<boolean>(`document.querySelectorAll('.msg-main > .msg-bell').length === 1`), 'only the tapped reply has inline notification feedback');
   const completedMsgFetchesAfterClick = (await fetches()).filter((f) => isWarmFetch(f) && f.end > 0).length;
   check(
     completedMsgFetchesAfterClick === completedMsgFetchesBeforeClick,

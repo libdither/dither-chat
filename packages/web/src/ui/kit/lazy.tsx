@@ -12,7 +12,6 @@ export function LazyPicker<T>(props: PickerProps<T>) {
   const { mod } = kitChunk.use(true);
   if (!mod) {
     const sel = props.options.find((o) => Object.is(o.value, props.value));
-    const label = sel ? (sel.shortLabel ?? sel.label) : (props.placeholder ?? 'Select…');
     return (
       <button
         id={props.id}
@@ -23,7 +22,7 @@ export function LazyPicker<T>(props: PickerProps<T>) {
         disabled={props.disabled}
       >
         {sel?.leading}
-        <span>{label}</span>
+        {props.variant !== 'icon' && <span>{sel ? (sel.shortLabel ?? sel.label) : (props.placeholder ?? 'Select…')}</span>}
       </button>
     );
   }
