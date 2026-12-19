@@ -25,7 +25,7 @@ import { askConfirm } from '../confirm.ts';
 import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openMessage, openProfile, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
-import { DecisionVotes, MarkToggles, tierHeading, tierIcon } from './Marks.tsx';
+import { DecisionVotes, MarkToggles, TriageWhy, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
 import { closeMenu, copy, groups, menuPoint, openMenu, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
@@ -333,7 +333,7 @@ function MessageHead({ m }: { m: P.MessageView }) {
 /** A message from someone else that triage put in a tier: it can be marked. */
 const markable = (m: P.MessageView) => !!m.triage && isTier(m.triage.decision) && !isSelfIdentity(m.authorId);
 
-/** Which tier it landed in and why, on the phone, where there is no bell to hover: the reasons, then the two marks. */
+/** Which tier it landed in and why, on the phone: the reasons, then the two marks. */
 function TriageFoot({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
@@ -358,13 +358,22 @@ function TriageFoot({ m }: { m: P.MessageView }) {
   );
 }
 
-/** Louder and Quieter as ticked entries (they stand as the old marks: loudness.ts `markOf`). */
+/** Notification details and full-size alternatives to the two hover buttons. */
 function markEntries(m: P.MessageView): MenuEntry[] {
   if (!markable(m)) return [];
   const said = saidOf(m.triage);
   return [
-    { label: 'Louder', checked: said === 'louder', track: 'mark louder', run: () => void answer(m, 'louder', 'sheet') },
-    { label: 'Quieter', checked: said === 'quieter', track: 'mark quieter', run: () => void answer(m, 'quieter', 'sheet') },
+    {
+      label: 'Notification',
+      icon: tierIcon(m.triage!.decision),
+      track: 'triage note',
+      run: () => openMenu(menuPoint(), {
+        label: 'Notification',
+        items: [{ kind: 'row', render: (close) => <TriageWhy m={m} onDone={close} /> }],
+      }),
+    },
+    { label: 'Louder', checked: said === 'louder', track: 'mark louder', run: () => void answer(m, 'louder') },
+    { label: 'Quieter', checked: said === 'quieter', track: 'mark quieter', run: () => void answer(m, 'quieter') },
   ];
 }
 

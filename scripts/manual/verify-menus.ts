@@ -268,7 +268,7 @@ await holds(`[...document.querySelectorAll('.cm .cm-item .cm-text')].some((e) =>
 const withMarks = await labels();
 console.log('     triaged message menu:', withMarks.join(' | '));
 const mi = withMarks.indexOf('Louder');
-check(mi > 0 && withMarks[mi - 1] === '—' && withMarks[mi + 1] === 'Quieter' && withMarks[mi + 2] === '—', 'a triaged message has "Louder" and "Quieter" in a group of their own');
+check(mi > 0 && withMarks[mi - 1] === 'Notification' && withMarks[mi + 1] === 'Quieter' && withMarks[mi + 2] === '—', 'a triaged message groups Notification with Louder and Quieter');
 check((await marksShown()).join() === 'Louder,Quieter', 'neither is ticked at first');
 check(!withMarks.some((l) => /Important|Active|Digest|Not interesting|Should have alerted|Less like this/.test(l)), 'and no level or old mark to pick');
 await p.shot(join(shots, 'desktop-message-marks.png'));
@@ -293,7 +293,21 @@ await holds(`document.querySelectorAll('.cm').length === 0`);
 await answered(2);
 await rightClick(markAt.x, markAt.y);
 check(await marksAre('Louder ✓,Quieter'), 'and shows ticked');
-await p.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+await key('Escape');
+await p.until(`!document.querySelector('.cm')`);
+await mouse('mouseMoved', markAt.x, markAt.y);
+const bar = `#m-${triaged.id} .msg-actions`;
+await p.until(`!!document.querySelector('${bar} [data-mark=louder][aria-pressed=true]')`);
+check(await p.eval<boolean>(`(() => {
+  const box = document.querySelector('${bar} [data-track=more]').getBoundingClientRect();
+  const [up, down] = [...document.querySelectorAll('${bar} [data-mark]')].map(b => b.getBoundingClientRect());
+  return up.width === box.width && down.width === box.width && up.bottom === down.top && down.bottom - up.top === box.height
+    && !document.querySelector('${bar} [data-vote], ${bar} [data-track="triage note"]');
+})()`), 'Louder and Quieter share one toolbar slot');
+const louder = (await center(`${bar} [data-mark=louder]`))!;
+await click(louder.x, louder.y);
+const clear = (m: any) => m.alert == null && !m.less;
+check(clear(await hubHolds(marksOf, clear)), 'clicking the selected arrow again undoes the correction on the hub');
 await openConv(`/s/${dither.id}/c/${general.id}`, general.id);
 
 // the server in the rail, the accounts button

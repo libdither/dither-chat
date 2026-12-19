@@ -6,7 +6,7 @@ import { expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
 import type { VNode } from 'preact';
-import { stateMock } from './fixtures/state.ts';
+import { answers, resetStateMock, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 
@@ -54,6 +54,40 @@ test('MarkToggles renders unified grouped Louder/Quieter buttons across chat, ma
       ['button', 'louder', 'Louder', c.pressed[0]],
       ['button', 'quieter', 'Quieter', c.pressed[1]],
     ]);
+  }
+});
+
+test('rapid changes send one direction at a time and pressing the selected arrow undoes it', async () => {
+  resetStateMock();
+  const { answer } = await import('../src/loudness.ts');
+  const { inbox } = stateMock();
+  const id = 'msg_example';
+  inbox.value = [{ id, triage: triage('quiet') } as P.MessageView];
+  const sent: unknown[] = [];
+  const first = Promise.withResolvers<void>();
+  answers.set('/api/loudness/answers', (o) => {
+    sent.push(o?.body);
+    return first.promise;
+  });
+  answers.set(`/api/messages/${id}/feedback`, (o) => sent.push(o?.body));
+  answers.set('/api/triage/policy', () => null);
+  try {
+    const up = answer(inbox.value[0]!, 'louder');
+    expect(inbox.value[0]!.triage?.marks).toEqual({ alert: true });
+    const down = answer(inbox.value[0]!, 'quieter');
+    expect(inbox.value[0]!.triage?.marks).toEqual({ less: true });
+    const undo = answer(inbox.value[0]!, 'quieter');
+    expect(inbox.value[0]!.triage?.marks).toEqual({});
+    expect(sent).toHaveLength(1);
+    first.resolve();
+    await Promise.all([up, down, undo]);
+    expect(sent).toEqual([
+      { messageId: id, answer: 'louder', source: 'sheet' },
+      { messageId: id, answer: 'quieter', source: 'sheet' },
+      { alert: null, less: false },
+    ]);
+  } finally {
+    resetStateMock();
   }
 });
 

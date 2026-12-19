@@ -66,7 +66,7 @@ function PhysicalBalance({ val }: { val: P.ValueBreakdown }) {
 }
 
 /**
- * A message's loudness and why, under its tier's reasons on the bell: fetched when the bell opens. `marks` false
+ * A message's loudness and why, under its tier's reasons in notification details: fetched on open. `marks` false
  * leaves Louder / Quieter out (your own message).
  */
 export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?: P.TriageView | null }; marks?: boolean; onDone?: () => void }) {
@@ -75,7 +75,7 @@ export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?:
   if (v === undefined) return <div class="loud-why loading" aria-busy="true" />;
   const say = (a: 'louder' | 'quieter', scope: 'person' | 'chat') => (e: Event) => {
     e.stopPropagation();
-    void answer(m, a, 'sheet', scope);
+    void answer(m, a, scope);
     onDone?.();
   };
   return (
@@ -191,7 +191,7 @@ export function LoudnessSettings() {
       )}
       <b>Notification feedback</b>
       <small>
-        Vote on a message with the thumbs beside its bell. Tap the same thumb again to undo.{' '}
+        Choose Louder or Quieter on a chat message. Press the same arrow again to undo. To rate the decision, open More → Notification.{' '}
         <button class="link-btn" data-track="loud open calibration" onClick={() => go({ view: 'calibration' })}>
           Review past notifications
         </button>
@@ -226,7 +226,7 @@ export function LoudnessSettings() {
           ))}
         </ul>
       ) : (
-        <small>Nothing yet beyond where it starts. Vote beside a message’s bell or choose Louder or Quieter.</small>
+        <small>Nothing yet beyond where it starts. Choose Louder or Quieter on a message.</small>
       )}
     </div>
   );

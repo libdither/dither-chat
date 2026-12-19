@@ -1,6 +1,6 @@
 /**
  * The loudness scale's side of the page (docs/notifications.md): your answers about a message (Louder / Quieter on
- * its bell, Sound / Show / Inbox on the calibration feed, a notification's action), message votes, the settings, and what it learned. The hub keeps it all (loudlearn.ts); this holds what is shown.
+ * the message, Sound / Show / Inbox on the calibration feed, a notification's action), message votes, the settings, and what it learned. The hub keeps it all (loudlearn.ts); this holds what is shown.
  */
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
@@ -70,13 +70,7 @@ export async function skipFeed(it: P.CalItem, skip: boolean) {
 
 const failed = (title: string) => (e: Error) => toast({ kind: 'error', title, body: e.message });
 
-/** The marks Louder / Quieter stand as (the hub keeps the same: loudlearn.ts `answer`). */
-function markOf(answer: 'louder' | 'quieter', t: Pick<P.TriageView, 'decision' | 'marks'>): P.TriageMarks {
-  if (answer === 'louder') return { ...t.marks, alert: true };
-  return t.decision === 'push' ? { ...t.marks, alert: false } : { ...t.marks, less: true };
-}
-
-/** Whether a message's bell shows Louder or Quieter as said, from its marks. */
+/** Which direction is selected on the message. */
 export function saidOf(t: Pick<P.TriageView, 'decision' | 'marks'> | null | undefined): 'louder' | 'quieter' | null {
   if (!t?.marks) return null;
   if (t.marks.alert === true) return 'louder';
@@ -93,45 +87,53 @@ function showMarks(id: string, marks: P.TriageMarks) {
   setMarks(id, marks);
 }
 
-/** A vote is private to the hub. Nothing is sent to the chat network. */
+/** Send votes, corrections and undo in click order, even when the previous request is still in flight. */
 const voting = new Map<string, Promise<void>>();
-export async function rateDecision(id: string, vote: 'up' | 'down' | null) {
+async function inOrder(id: string, send: () => Promise<void>) {
   const prior = voting.get(id);
-  const post = (async () => {
-    if (prior) await prior;
-    await saveDecision(id, vote);
-  })();
+  const post = prior ? prior.then(send, send) : send();
   voting.set(id, post);
-  await post;
-  if (voting.get(id) === post) voting.delete(id);
-}
-
-async function saveDecision(id: string, vote: 'up' | 'down' | null) {
   try {
-    const r = await api<{ conflict: string | null }>('/api/loudness/vote', { body: { messageId: id, vote } });
-    const put = (m: P.MessageView) => m.triage ? { ...m, triage: { ...m.triage, rating: vote ?? undefined } } : m;
-    inbox.value = inbox.value.map((m) => m.id === id ? put(m) : m);
-    patchMessage(id, put);
-    if (r.conflict) toast({ kind: 'info', title: 'Vote saved', body: `Your “${r.conflict}” rule still takes priority.` });
-  } catch (e) {
-    failed('Could not save vote')(e as Error);
+    await post;
+  } finally {
+    if (voting.get(id) === post) voting.delete(id);
   }
 }
 
-export async function answer(m: { id: string; triage?: P.TriageView | null }, a: P.AttnAnswer, source: P.AttnSource, scope?: 'person' | 'chat'): Promise<P.AttnAnswerResult | null> {
+/** A vote is private to the hub. Nothing is sent to the chat network. */
+export function rateDecision(id: string, vote: 'up' | 'down' | null) {
+  return inOrder(id, async () => {
+    try {
+      const r = await api<{ conflict: string | null }>('/api/loudness/vote', { body: { messageId: id, vote } });
+      const put = (m: P.MessageView) => m.triage ? { ...m, triage: { ...m.triage, rating: vote ?? undefined } } : m;
+      inbox.value = inbox.value.map((m) => m.id === id ? put(m) : m);
+      patchMessage(id, put);
+      if (r.conflict) toast({ kind: 'info', title: 'Vote saved', body: `Your “${r.conflict}” rule still takes priority.` });
+    } catch (e) {
+      failed('Could not save vote')(e as Error);
+    }
+  });
+}
+
+/** A chat message has one direction. Clicking it again removes the mirrored marks and the answer together. */
+export function answer(m: { id: string; triage?: P.TriageView | null }, a: 'louder' | 'quieter', scope?: 'person' | 'chat') {
   const t = m.triage;
   const before = t?.marks ?? {};
-  if (t && (a === 'louder' || a === 'quieter') && t.decision !== 'silent') showMarks(m.id, markOf(a, t));
-  try {
-    const r = await api<P.AttnAnswerResult>('/api/loudness/answers', { body: { messageId: m.id, answer: a, source, ...(scope ? { scope } : {}) } });
-    // Louder / Quieter stand as marks: what the tiers learned from them, for How it sorts.
-    if (a === 'louder' || a === 'quieter') void loadPolicy();
-    return r;
-  } catch (e) {
-    if (t) showMarks(m.id, before);
-    failed('Could not send that')(e as Error);
-    return null;
-  }
+  const correction = !scope && m.id.startsWith('msg_');
+  const undo = correction && saidOf(t) === a;
+  const mark = a === 'louder' ? { alert: true } : t?.decision === 'push' ? { alert: false } : { less: true };
+  const next = undo ? {} : correction ? mark : { ...before, ...mark };
+  if (t && t.decision !== 'silent') showMarks(m.id, next);
+  return inOrder(m.id, async () => {
+    try {
+      if (undo) await api(`/api/messages/${m.id}/feedback`, { body: { alert: null, less: false } });
+      else await api('/api/loudness/answers', { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
+      void loadPolicy();
+    } catch (e) {
+      if (t) showMarks(m.id, before);
+      failed('Could not send that')(e as Error);
+    }
+  });
 }
 
 export async function setAttentionPrefs(patch: Partial<P.AttentionPrefs>) {

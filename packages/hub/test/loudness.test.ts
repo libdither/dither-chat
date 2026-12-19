@@ -442,6 +442,35 @@ describe('through the hub', () => {
   };
   const marksOn = (id: string) => store.raw<{ id: string; answer: string; source: string }>('SELECT id, answer, source FROM attn_answer WHERE message_id = ? ORDER BY id', id);
 
+  test('a chat correction switches direction, replaces a thumb and undoes without losing a person preference', async () => {
+    const now = Date.now();
+    const id = post('g', 'ann', now, 'club schedule');
+    await decide(id, now);
+    store.db.query("UPDATE triage SET decision = 'quiet' WHERE message_id = ?").run(id);
+    const say = (answer: 'louder' | 'quieter') => loud.answer({ messageId: id, answer, source: 'sheet' });
+    const answers = () => marksOn(id).map((x) => x.answer);
+    const view = () => store.messageView(id)!.triage!;
+    say('louder');
+    expect(view().marks).toEqual({ alert: true });
+    say('quieter');
+    expect(view().marks).toEqual({ less: true });
+    expect(answers()).toEqual(['quieter']);
+    say('louder');
+    expect(view().marks).toEqual({ alert: true });
+    expect(answers()).toEqual(['louder']);
+    loud.vote(id, 'up');
+    expect(answers()).toEqual(['show']);
+    expect(view().marks ?? {}).toEqual({});
+    say('quieter');
+    expect(view().rating).toBeUndefined();
+    expect(answers()).toEqual(['quieter']);
+    loud.answer({ messageId: id, answer: 'louder', source: 'sheet', scope: 'person' });
+    say('quieter');
+    mark(id, { alert: null, less: false });
+    expect(view().marks ?? {}).toEqual({});
+    expect(answers()).toEqual(['louder']);
+  });
+
   test('each old mark is kept as the answer it is; a mark taken back takes it back', async () => {
     const T = Date.now();
     const a = post('dm', 'ann', T - 18 * MIN);
