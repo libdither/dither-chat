@@ -3,7 +3,7 @@
  * words, in a real browser against a demo hub:
  *
  *   - four sections in this order: Alerts, Conversations, List, Below the list; one line per conversation in each,
- *     with its importance and Louder and Quieter (mail: Less like this), its messages under Why; the counts at the top are the sections'
+ *     with its importance and Louder and Quieter, its messages under Why; the counts at the top are the sections'
  *     lengths, said plainly, and no "need you" among them;
  *   - the badge on the inbox button is the unread alerts and the unread Conversation messages plus accounts that need
  *     you; the list does not count;
@@ -11,10 +11,9 @@
  *     (Louder "Should have alerted", Quieter "Alert was wrong" on an alert and "Less like this" elsewhere), and
  *     nothing moves: every count and the badge stay;
  *   - the same on a phone, reached from For you's header;
- *   - tiers are named Alert, Conversation and List everywhere, with no level name from before them; what it learned
- *     says the two bars, the list's level with its preview, and the marks;
- *   - More → Notification says its tier, its importance, and the local model's answer against the hub's bar;
- *   - Settings: the list's slider shows the level and the preview for the step under the thumb, and saves it.
+ *   - the four tiers precede the explanation of what Louder and Quieter teach across chat, mail and notices;
+ *   - More → Notification shows the tier, its importance and the local model's answer against the hub's bar;
+ *   - Settings explains the loudness scale.
  *
  *   DITHER_DEMO_CHATTER=0 bun packages/hub/src/main.ts --demo --data <fresh dir> --port <port> --web <built web>
  *   bun scripts/manual/verify-triage.ts http://127.0.0.1:<port> [screenshot dir]
@@ -25,6 +24,7 @@
  */
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';
+import { until as waitForHub } from '../demo-harness.ts';
 
 const base = process.argv[2];
 const shots = process.argv[3];
@@ -41,8 +41,12 @@ const hub = async <T = any>(path: string, body?: unknown): Promise<T> => {
   if (!r.ok) throw new Error(`${path}: ${r.status}`);
   return r.json() as Promise<T>;
 };
-/** A message's marks as the hub has them. */
-const marksOf = async (id: string) => (await hub('/api/inbox')).items.find((i: any) => i.message.id === id)?.message.triage.marks ?? {};
+/** The page updates optimistically. Check the specific mark persisted on this message before reading the counts. */
+const savedMark = (id: string, key: 'less' | 'alert', value: boolean) =>
+  waitForHub(async () => {
+    const marks = (await hub('/api/inbox')).items.find((i: any) => i.message.id === id)?.message.triage.marks;
+    return marks?.[key] === value && marks;
+  }, `${key}=${value} on ${id}`);
 
 const boot = await hub('/api/bootstrap');
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
@@ -84,11 +88,11 @@ const state = async () => {
     return {
       alerts: n('alerts'), alertsUnread: unread('alerts'), conversations: n('conversations'), conversationsUnread: unread('conversations'), list: n('list'),
       rail: badge('.rail-item:has(.rail-logo) .rail-count .count'),
-      tab: badge('.tabbar .tab:nth-child(2) .tab-badge'),
+      forYou: badge('.tabbar [data-track="tabs: For you"] .tab-badge'),
       heads: [...document.querySelectorAll('.board-block[data-tier]')].map((b) => (b.querySelector(':scope > h3') ?? b.querySelector(':scope > summary')).childNodes[1].textContent.trim()),
       lists: by(ids), lines: by(lines), unreadCards: by(unreadCards), allShown: by(shownAll),
-      // Every line has its importance and its buttons: Louder and Quieter for chat, "Less like this" alone for mail.
-      bare: [...document.querySelectorAll('.board-block[data-tier] .model-line')].filter((l) => !l.querySelector('.model-line-row [data-importance]') || (l.dataset.mail ? !l.querySelector('.model-line-row [data-mark=less]') : !l.querySelector('.model-line-row [data-mark=louder]') || !l.querySelector('.model-line-row [data-mark=quieter]'))).map((l) => l.dataset.line),
+      // Chat and mail both show importance, Louder and Quieter.
+      bare: [...document.querySelectorAll('.board-block[data-tier] .model-line')].filter((l) => !l.querySelector('.model-line-row [data-importance]') || !l.querySelector('.model-line-row [data-mark=louder]') || !l.querySelector('.model-line-row [data-mark=quieter]')).map((l) => l.dataset.line),
       words: [...document.querySelectorAll('.model-intro, .model-stats, .board-block > h3, .board-block > summary, .board-block > p.muted, .learned > p')].map((e) => e.innerText).join('\\n'),
     };
   })()`);
@@ -109,7 +113,7 @@ const agree = (s: any, where: string, badge: number) => {
 };
 
 /** A mark's button: on a line (its row) or on one message under Why. */
-type Mark = 'louder' | 'quieter' | 'less';
+type Mark = 'louder' | 'quieter';
 const lineMark = (tier: Tier, key: string, mark: Mark) => `.board-block[data-tier=${tier}] .model-line[data-line="${key}"] .model-line-row [data-mark=${mark}]`;
 const msgMark = (id: string, mark: Mark) => `.model-msg[data-mid="${id}"] [data-mark=${mark}]`;
 const pressed = (sel: string) => page.eval<boolean>(`document.querySelector(${JSON.stringify(sel)})?.getAttribute('aria-pressed') === 'true'`);
@@ -157,20 +161,18 @@ try {
     return { reasons: rs, dupes: new Set(rs).size !== rs.length };
   })()`);
   check("Why lists the line's reasons once each", why.reasons.length > 0 && !why.dupes, why.reasons);
-  /** The follow-up "Why?" may open after an answer: skipped here (verify-loudness is about it). */
-  const skipWhy = () => page.eval(`[...document.querySelectorAll('.loud-actions .btn')].find((b) => b.textContent.includes('Skip'))?.click()`);
   check('on a Conversation, Louder is not ticked', !(await pressed(lineMark('quiet', line.key, 'louder'))));
   await click(lineMark('quiet', line.key, 'louder'));
   await until(`document.querySelector(${JSON.stringify(lineMark('quiet', line.key, 'louder'))})?.getAttribute('aria-pressed') === 'true'`);
-  await skipWhy();
   check('Louder on a line: ticked at once, on the line and on its newest message', (await pressed(lineMark('quiet', line.key, 'louder'))) && (await pressed(msgMark(line.newest, 'louder'))), line);
-  await Bun.sleep(600);
+  const louder = await savedMark(line.newest, 'alert', true);
   const marked = await state();
   check('…and nothing moved: every count, every section and the badge as they were', same(before, marked), { before: counts(before), now: counts(marked) });
   agree(marked, 'after the answer', marked.rail);
-  check('…the hub has it as "Should have alerted", on that message', (await marksOf(line.newest)).alert === true, await marksOf(line.newest));
+  check('…the hub has it as "Should have alerted", on that message', louder.alert === true, louder);
   const policy1 = await hub('/api/triage/policy');
   check('…and counts it', policy1.votes === policy0.votes + 1, { before: policy0.votes, after: policy1.votes });
+  await page.until(`document.querySelector('.learned [data-learned=marks]')?.innerText.startsWith('${policy1.votes} mark')`);
   const learnedNow = await page.eval<string>(`document.querySelector('.learned [data-learned=marks]')?.innerText ?? ''`);
   check('…what it learned says so: the marks, how many the model gets wrong, and how many without what it learned', learnedNow.includes(`${policy1.votes} mark${policy1.votes === 1 ? '' : 's'}; the model gets ${policy1.errors} of them wrong, ${policy1.baseline} without what it learned.`), learnedNow);
   check('…and Quieter on it is not ticked', !(await pressed(msgMark(line.newest, 'quieter'))));
@@ -180,9 +182,8 @@ try {
   if (listed) {
     await click(lineMark('digest', listed.key, 'quieter'));
     await until(`document.querySelector(${JSON.stringify(lineMark('digest', listed.key, 'quieter'))})?.getAttribute('aria-pressed') === 'true'`);
-    await skipWhy();
-    await Bun.sleep(400);
-    check('Quieter on a list line: ticked, and the hub has it as "Less like this"', (await pressed(msgMark(listed.newest, 'quieter'))) && (await marksOf(listed.newest)).less === true, await marksOf(listed.newest));
+    const quieter = await savedMark(listed.newest, 'less', true);
+    check('Quieter on a list line: ticked, and the hub has it as "Less like this"', (await pressed(msgMark(listed.newest, 'quieter'))) && quieter.less === true, quieter);
     check('…beside it Louder stays as it was', !(await pressed(msgMark(listed.newest, 'louder'))));
     const less = await state();
     check('…and it stays on the list', less.lists.digest.includes(listed.newest) && same(before, less), counts(less));
@@ -193,16 +194,20 @@ try {
   if (alerted) {
     await click(lineMark('push', alerted.key, 'quieter'));
     await until(`document.querySelector(${JSON.stringify(lineMark('push', alerted.key, 'quieter'))})?.getAttribute('aria-pressed') === 'true'`);
-    await skipWhy();
-    await Bun.sleep(400);
-    check('Quieter on an alert: ticked, the hub has "the alert was wrong", and it stays under Alerts', (await pressed(msgMark(alerted.newest, 'quieter'))) && (await marksOf(alerted.newest)).alert === false && (await state()).lists.push.includes(alerted.newest), await marksOf(alerted.newest));
+    const quieter = await savedMark(alerted.newest, 'alert', false);
+    check('Quieter on an alert: ticked, the hub has "the alert was wrong", and it stays under Alerts', (await pressed(msgMark(alerted.newest, 'quieter'))) && quieter.alert === false && (await state()).lists.push.includes(alerted.newest), quieter);
   } else console.log('      no alert on this hub: Quieter on an alert is not checked');
+  check('no answer asks for an explanation', await page.eval<boolean>(`!document.querySelector('.loud-follow-body')`));
   const back = await state();
   check('after the answers, every count and every section is as it was', same(before, back), { before: counts(before), now: counts(back), moved: moved(before, back).map((t) => [t, before.lists[t], back.lists[t]]) });
 
-  // ------------------------------------------------------------------ what it learned stays at the bottom
+  // ------------------------------------------------------------------ what it learned follows the tiers
 
-  check('what it learned is at the bottom', await page.eval<boolean>(`(() => { const l = document.querySelector('.model-page .learned'); return !!l && !l.nextElementSibling; })()`));
+  check('what it learned follows all four tiers', await page.eval<boolean>(`(() => {
+    const learned = document.querySelector('.model-page .learned');
+    const tiers = [...document.querySelectorAll('.model-page [data-tier]')];
+    return !!learned && tiers.length === 4 && tiers.every(t => t.compareDocumentPosition(learned) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })()`));
   if (shots) {
     await page.size(1400, 900);
     await page.goto(`${base}/#/model`);
@@ -230,7 +235,9 @@ try {
   await Bun.sleep(800);
   const phone = await state();
   check('on a phone, How it sorts opens from For you', (await page.eval<string>('location.hash')) === '#/model');
-  agree(phone, 'on a phone', phone.tab);
+  // The rail counts notification tiers on both layouts. Home counts all unread, and For you has no badge.
+  agree(phone, 'on a phone', phone.rail);
+  check('For you has no notification badge', phone.forYou === 0);
   check('…with every line its importance and its marks', phone.bare.length === 0, phone.bare);
   check('…and nothing runs off the side', await page.eval<boolean>(`document.querySelector('.model-page .board-scroll').scrollWidth <= document.querySelector('.model-page .board-scroll').clientWidth + 1`));
   if (shots) {
@@ -259,7 +266,7 @@ try {
   check('…and says nothing of three chances, thresholds, a prompt or exploring', !/three chances|threshold|prompt|explor/i.test(said.words));
   const policy = await hub('/api/triage/policy');
   const learned = await page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll('.learned [data-learned]')].map((e) => [e.dataset.learned, e.innerText]))`);
-  check('what it learned explains chat uses loudness and mail/notices use marks', !!learned.bars && learned.bars.includes('loudness scale'), learned.bars);
+  check('what it learned explains shared feedback for chat, mail and notices', !!learned.bars && learned.bars.includes('Chat, mail, and notices') && learned.bars.includes('Louder and Quieter'), learned.bars);
 
   // ------------------------------------------------------------------ a message's notification details
 
@@ -268,8 +275,7 @@ try {
   const alertedMsg = inbox.find((m: any) => m.triage?.decision === 'push' && typeof m.triage.judge === 'number');
   const groupMsg = inbox.find((m: any) => m.triage?.decision === 'quiet' && typeof m.triage.judge === 'number' && shape.get(m.conversationId) !== 'direct' && !m.triage.reasons.includes('About you'));
   for (const [m, tier, bar] of [
-    // An alert's first reason says the bar the hub held it to.
-    [alertedMsg, 'Alert', Number(alertedMsg?.triage.reasons.join(' ').match(/against a bar of ([\d.]+)/)?.[1])],
+    [alertedMsg, 'Alert', alertedMsg?.triage.bar],
     [groupMsg, 'Conversation', policy.bars.other],
   ] as const) {
     if (!m) {
@@ -291,7 +297,7 @@ try {
     const bell = await page.eval<{ title: string; importance: string; judge: string; marks: string[] }>(`(() => { const p = document.querySelector('.triage-pop'); return { title: p?.querySelector('.menu-title')?.textContent ?? '', importance: p?.querySelector('[data-importance]')?.textContent ?? '', judge: p?.querySelector('[data-judge]')?.textContent ?? '', marks: [...(p?.querySelectorAll('[data-mark]') ?? [])].map((b) => b.textContent.trim()) }; })()`);
     check(`…it opens on the tier's name and why`, bell.title.startsWith(`${tier}:`), bell.title);
     check('…its importance as a percentage', bell.importance.startsWith(`Importance ${Math.round(m.triage.score * 100)}%`), bell.importance);
-    check("…the local model's answer, against the hub's bar for it", bell.judge === `The local model's answer: ${m.triage.judge} (the bar here is ${bar})`, bell.judge);
+    check("…the local model's answer, against the hub's bar for it", typeof bar === 'number' && bell.judge === `The local model's answer: ${m.triage.judge} (the bar here is ${bar})`, bell.judge);
     check('…and Louder and Quieter, by name', bell.marks.join() === 'Louder,Quieter', bell.marks);
     if (shots) await page.shot(`${shots}/desk-bell-${tier.toLowerCase()}.png`);
     await page.eval(`document.querySelector('.cm')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
