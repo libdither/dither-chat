@@ -170,11 +170,16 @@ try {
   check('…and nothing moved: every count, every section and the badge as they were', same(before, marked), { before: counts(before), now: counts(marked) });
   agree(marked, 'after the answer', marked.rail);
   check('…the hub has it as "Should have alerted", on that message', louder.alert === true, louder);
-  const policy1 = await hub('/api/triage/policy');
+  // Saving the mark updates the count before the background fit updates its error totals.
+  const policy1 = await waitForHub(async () => {
+    const policy = await hub('/api/triage/policy');
+    return policy.votes === policy0.votes + 1 && policy.lastReason === 'a mark' && policy.learnedAt > (policy0.learnedAt ?? 0) && policy;
+  }, 'the policy fitted after the Louder correction');
   check('…and counts it', policy1.votes === policy0.votes + 1, { before: policy0.votes, after: policy1.votes });
-  await page.until(`document.querySelector('.learned [data-learned=marks]')?.innerText.startsWith('${policy1.votes} mark')`);
+  const summary = `${policy1.votes} mark${policy1.votes === 1 ? '' : 's'}; the model gets ${policy1.errors} of them wrong, ${policy1.baseline} without what it learned.`;
+  await page.until(`document.querySelector('.learned [data-learned=marks]')?.innerText.includes(${JSON.stringify(summary)})`);
   const learnedNow = await page.eval<string>(`document.querySelector('.learned [data-learned=marks]')?.innerText ?? ''`);
-  check('…what it learned says so: the marks, how many the model gets wrong, and how many without what it learned', learnedNow.includes(`${policy1.votes} mark${policy1.votes === 1 ? '' : 's'}; the model gets ${policy1.errors} of them wrong, ${policy1.baseline} without what it learned.`), learnedNow);
+  check('…the mark count and both error totals match the fitted model', learnedNow.includes(summary), learnedNow);
   check('…and Quieter on it is not ticked', !(await pressed(msgMark(line.newest, 'quieter'))));
 
   // Quieter, on the list: "Less like this".
