@@ -485,6 +485,7 @@ export class HubServer {
     this.clocks = new Clocks({
       db: store.db,
       pins: { get: store.zonePins, set: store.setZonePins },
+      acks: { get: store.zoneAck, set: store.setZoneAck },
       askProfile: (id) => this.people.get(id),
       logged: () => ({ presence: store.logsPresence(), statuses: store.logsStatuses() }),
     });

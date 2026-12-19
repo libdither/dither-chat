@@ -795,6 +795,8 @@ export class Store {
   setMetaValue = (key: string, value: unknown) => this.setMetaJson(key, value);
   zonePins = () => this.metaJson<Record<string, string>>('zone_pins') ?? {};
   setZonePins = (m: Record<string, string>) => this.setMetaJson('zone_pins', m);
+  zoneAck = () => this.metaJson<Record<string, { kind: 'confirm' | 'travel'; at: number; until?: number; zone?: string; quietMidUtc?: number }>>('zone_ack') ?? {};
+  setZoneAck = (m: Record<string, { kind: 'confirm' | 'travel'; at: number; until?: number; zone?: string; quietMidUtc?: number }>) => this.setMetaJson('zone_ack', m);
   privacy = (): P.PrivacySettings => ({ shareTyping: this.metaJson<P.PrivacySettings>('privacy')?.shareTyping ?? true });
   setPrivacy = (p: P.PrivacySettings) => this.setMetaJson('privacy', p);
   cutSettings = (): P.CutSettings => ({ ...CUT_SETTINGS_DEFAULT, ...this.metaJson<P.CutSettings>('cutUploads') });

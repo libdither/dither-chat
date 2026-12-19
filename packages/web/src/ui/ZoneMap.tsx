@@ -12,6 +12,9 @@ import { CITIES, LAND, MAP_H, MAP_NORTH, MAP_SCALE, MAP_W } from './zonemap-data
 import './zonemap.css';
 
 const DEG = Math.PI / 180;
+const mod = (a: number, n: number) => ((a % n) + n) % n;
+const signedDiff = (a: number, b: number) => mod(a - b + 12, 24) - 12;
+const offsetIdx = (min: number) => Math.max(0, Math.min(23, Math.round(min / 60) + 11));
 /** "Asia/Ho_Chi_Minh" → "Ho Chi Minh". */
 const cityOf = (zone: string) => zone.slice(zone.lastIndexOf('/') + 1).replace(/_/g, ' ');
 /** "UTC+5:30", "UTC−3", "UTC". */
@@ -19,6 +22,15 @@ function utcLabel(min: number): string {
   if (!min) return 'UTC';
   const a = Math.abs(min);
   return `UTC${min < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
+}
+/** What sleep schedule their quiet midpoint implies if they live at `offsetMin`. */
+function impliedSchedule(quietUtcMid: number, offsetMin: number): string {
+  const localMid = mod(quietUtcMid + offsetMin / 60, 24);
+  const d = signedDiff(localMid, 4);
+  if (Math.abs(d) <= 1.8) return 'typical schedule';
+  if (d < -1.8 && d >= -5) return 'early schedule';
+  if (d > 1.8 && d <= 5) return 'late schedule';
+  return 'daytime quiet';
 }
 
 /**
@@ -45,6 +57,9 @@ export function ZoneMap({
   current,
   pinned,
   guess,
+  post,
+  suggested,
+  quietUtcMid,
   onPick,
 }: {
   /** The zone they have now, if it is a named one (set by you or from a profile). */
@@ -52,6 +67,12 @@ export function ZoneMap({
   pinned: boolean;
   /** Their clock as guessed from when they are around: its cities are lit. */
   guess: Extract<P.TheirClock, { source: 'rhythm' }> | null;
+  /** 24-offset Bayesian posterior (-11..+12) to shade likely zones across the map. */
+  post?: number[];
+  /** Suggested whole-hour offset (minutes east of UTC) when feedback flags a shift/mismatch. */
+  suggested?: number;
+  /** Observed UTC quiet midpoint (hours 0..24), to explain what schedule a hovered city implies. */
+  quietUtcMid?: number;
   onPick: (zone: string | null) => void;
 }) {
   const now = Date.now();
@@ -67,8 +88,9 @@ export function ZoneMap({
 
   const shown = hover ?? chosen;
   const shownOffset = shown ? zoneOffset(shown, now) : null;
-  // Lit: the cities on the same clock as the one pointed at or picked, else those on the guessed clock.
-  const lit = shownOffset ?? guess?.offset ?? null;
+  const maxPost = post?.length === 24 ? Math.max(...post, 0.01) : 0;
+  // Lit: the cities on the same clock as the one pointed at or picked, else suggested/guessed clock.
+  const lit = shownOffset ?? suggested ?? guess?.offset ?? null;
 
   const matches = useMemo(() => {
     const q = query.trim().toLowerCase().replace(/[\s_]+/g, ' ');
@@ -100,6 +122,9 @@ export function ZoneMap({
   };
 
   const mark = shown ? where.get(shown) : undefined;
+  const shownProb = shownOffset !== null && post?.length === 24 ? Math.round(post[offsetIdx(shownOffset)] * 100) : null;
+  const shownSchedule = shownOffset !== null && quietUtcMid !== undefined ? impliedSchedule(quietUtcMid, shownOffset) : null;
+
   return (
     <div class="td-zone">
       <svg
@@ -117,16 +142,40 @@ export function ZoneMap({
       >
         <path class="zm-land" d={LAND} />
         <path class="zm-night" d={night} />
-        {CITIES.map(([z, x, y]) => (
-          <circle key={z} class={`zm-city${lit !== null && offsets.get(z) === lit ? ' lit' : ''}`} cx={x} cy={y} r={lit !== null && offsets.get(z) === lit ? 4 : 2.6} />
-        ))}
+        {CITIES.map(([z, x, y]) => {
+          const off = offsets.get(z) ?? 0;
+          if (shownOffset !== null) {
+            const on = off === shownOffset;
+            return <circle key={z} class={`zm-city${on ? ' lit' : ''}`} cx={x} cy={y} r={on ? 4 : 2.5} />;
+          }
+          if (suggested !== undefined && off === suggested) {
+            return <circle key={z} class="zm-city suggested" cx={x} cy={y} r={4.2} />;
+          }
+          if (post?.length === 24 && maxPost > 0.05) {
+            const p = post[offsetIdx(off)] ?? 0;
+            const rel = p / maxPost;
+            const hot = p >= 0.04;
+            return <circle key={z} class={`zm-city${hot ? ' lit' : ''}`} cx={x} cy={y} r={hot ? 2.4 + 2.2 * rel : 2.2} style={hot ? { opacity: 0.35 + 0.65 * rel } : undefined} />;
+          }
+          const on = lit !== null && off === lit;
+          return <circle key={z} class={`zm-city${on ? ' lit' : ''}`} cx={x} cy={y} r={on ? 4 : 2.6} />;
+        })}
         {mark && <circle class="zm-mark" cx={mark[0]} cy={mark[1]} r={9} />}
       </svg>
       <div class="zm-status" aria-live="polite">
         {shown ? (
           <>
-            <b>{cityOf(shown)}</b> {wallClock(now, shownOffset ?? 0, true)} <span>· {utcLabel(shownOffset ?? 0)}</span>
+            <b>{cityOf(shown)}</b> {wallClock(now, shownOffset ?? 0, true)}{' '}
+            <span>
+              · {utcLabel(shownOffset ?? 0)}
+              {shownSchedule ? ` · ${shownSchedule}` : ''}
+              {shownProb != null && shownProb >= 1 ? ` (${shownProb}%)` : ''}
+            </span>
           </>
+        ) : suggested !== undefined ? (
+          <span>Highlighted: {utcLabel(suggested)}, closest to recent activity. Point at a city, or search.</span>
+        ) : post?.length === 24 && maxPost > 0.05 ? (
+          <span>Shaded by likely time zone. Point at a city to see its implied schedule, or search.</span>
         ) : guess ? (
           <span>Lit: cities on the guessed clock, {utcLabel(guess.offset)}. Point at one, or search.</span>
         ) : (

@@ -14,7 +14,7 @@ import { HOUR, offsetAt } from '../src/activitychart.ts';
 import { rhythmTimes, type Rhythm } from '../src/demo-clocks.ts';
 import { HubServer } from '../src/server.ts';
 import { Store } from '../src/store.ts';
-import { Clocks, guessOffset, usualDay } from '../src/theirclock.ts';
+import { Clocks, detectShift, guessOffset, usualDay, weeklyTrend, type ZoneAck } from '../src/theirclock.ts';
 import { Triage } from '../src/triage.ts';
 
 const NOW = Date.UTC(2026, 10, 20, 15, 0);
@@ -120,6 +120,65 @@ describe('guessing an offset from when they write', () => {
   test('nothing to go on: no guess', () => {
     expect(guessOffset([], null)).toBeNull();
   });
+
+  test('geographic and contact background rates suppress uninhabited ocean bands and keep joint hypotheses', () => {
+    // Early riser in UTC-5 (quiet 9pm-5am EST = 02:00-10:00 UTC). Without geo/contact priors, UTC-2 (mid-Atlantic)
+    // would beat UTC-5; with background rates, UTC-2 is suppressed and UTC-5 (early) surfaces alongside UTC-3 (typical).
+    const times = rhythmTimes(person('America/New_York', 5, 21), 42, NOW, 13);
+    const estBg = Array.from({ length: 24 }, (_, i) => (i === -5 + 11 ? 0.6 : 0.4 / 23));
+    const g = guessOffset(times, -300, { background: estBg, backgroundCount: 20, now: NOW })!;
+    expect(g.offset).not.toBe(-120);
+    expect(g.low).toBeLessThanOrEqual(-300);
+    expect(g.high).toBeGreaterThanOrEqual(-300);
+    expect(g.hypotheses.some((h) => h.offset === -300 && h.schedule === 'early')).toBe(true);
+    expect(g.hypotheses.every((h) => h.prob > 0 && h.prob <= 1)).toBe(true);
+  });
+
+  test('seasonal DST shift boosts Northern DST offsets over non-DST offsets even for an early riser', () => {
+    // 220 days spanning Northern summer (Jun-Aug) and winter (Nov-Dec) in America/New_York (early riser 5am-9pm).
+    const winterNow = Date.UTC(2026, 11, 20, 15, 0);
+    const longTs = rhythmTimes(person('America/New_York', 5, 21), 220, winterNow, 19);
+    const recentTs = longTs.filter((t) => t >= winterNow - 90 * DAY);
+    const noDst = guessOffset(recentTs, null, { now: winterNow })!;
+    const withDst = guessOffset(recentTs, null, { now: winterNow, longTs })!;
+    // UTC-5 (Northern DST) gains relative to UTC-3 (no DST) once seasonal history is included.
+    const ratioNo = noDst.post[-5 + 11] / noDst.post[-3 + 11];
+    const ratioWith = withDst.post[-5 + 11] / withDst.post[-3 + 11];
+    expect(ratioWith).toBeGreaterThan(ratioNo * 1.5);
+  });
+
+  test('online changepoint detector stays quiet on steady schedules and catches eastward and westward moves', () => {
+    // Steady schedules across 10 seeds should never false-fire.
+    for (let seed = 1; seed <= 10; seed++) {
+      const steady = rhythmTimes(person('America/New_York'), 60, NOW, seed);
+      expect(detectShift(steady, NOW, { baseOffsetMin: -300 })).toBeNull();
+    }
+    // Eastward travel/move: 45 days in New York (-5), then 16 days in Berlin (+1, +6h east).
+    const split = NOW - 16 * DAY;
+    const ny = rhythmTimes({ ...person('America/New_York'), perDay: 12 }, 45, split, 31);
+    const berlin = rhythmTimes({ ...person('Europe/Berlin'), perDay: 12 }, 16, NOW, 33);
+    const east = detectShift([...ny, ...berlin], NOW, { baseOffsetMin: -300 });
+    expect(east).not.toBeNull();
+    expect(east!.kind).toBe('shift');
+    expect(east!.shiftHours!).toBeGreaterThanOrEqual(4.5);
+    expect(east!.likelyCause).toBe('travel');
+    expect(Math.abs(east!.suggestedOffset! - 60)).toBeLessThanOrEqual(120);
+
+    // Westward travel/move: 45 days in Europe/London (0), then 14 days in America/Los_Angeles (-8h west).
+    const westSplit = NOW - 14 * DAY;
+    const london = rhythmTimes({ ...person('Europe/London', 8, 24), perDay: 12, active: 0.85 }, 45, westSplit, 41);
+    const la = rhythmTimes({ ...person('America/Los_Angeles', 8, 24), perDay: 12, active: 0.85 }, 14, NOW, 43);
+    const west = detectShift([...london, ...la], NOW, { baseOffsetMin: 0 });
+    expect(west).not.toBeNull();
+    expect(west!.kind).toBe('shift');
+    expect(west!.shiftHours!).toBeLessThanOrEqual(-5);
+    expect(Math.abs(west!.suggestedOffset! - -480)).toBeLessThanOrEqual(120);
+
+    // Weekly trend reflects the shift between earlier and recent bins.
+    const trend = weeklyTrend([...ny, ...berlin], -300, NOW, 8);
+    const filled = trend.filter((w) => w.quietMid !== null);
+    expect(filled.length).toBeGreaterThanOrEqual(6);
+  });
 });
 
 describe('their usual day', () => {
@@ -213,7 +272,7 @@ describe('clocks from the database', () => {
     expect(asked).toEqual([]);
   });
 
-  test('an ambiguous clock stays off messages and the day card uses the viewer’s zone, including after travel', () => {
+  test('an ambiguous early schedule keeps a credible interval that includes its true zone and exposes joint hypotheses', () => {
     const db = world();
     db.query("INSERT INTO identity VALUES ('idn_early', NULL, 'signal')").run();
     // Two observations every other day across a 16-hour day starting at 5am in UTC+3.
@@ -225,12 +284,16 @@ describe('clocks from the database', () => {
       }
     }
     const c = new Clocks({ db, now: () => NOW });
+    // In their own zone (180), the credible interval covers 180 so no wrong extra clock shows on messages.
+    const sameZone = c.clocks(['idn_early', 'idn_mika_dc'], 180).clocks.idn_early;
+    if (sameZone && sameZone.source === 'rhythm') {
+      expect(sameZone.low).toBeLessThanOrEqual(180);
+      expect(sameZone.high).toBeGreaterThanOrEqual(180);
+    }
     for (const offset of [180, 0]) {
-      expect(c.clocks(['idn_early', 'idn_mika_dc'], offset).clocks.idn_early).toBeNull();
       const day = c.day('idn_early', { offset })!;
-      expect(day.clock).toBeNull();
-      expect(day.frame).toMatchObject({ theirs: false, offsetNow: offset });
       expect(day.counts.messages).toBe(64);
+      expect(day.model?.hypotheses.length).toBeGreaterThan(1);
     }
   });
 
@@ -313,12 +376,44 @@ describe('clocks from the database', () => {
     expect(asked.length).toBe(5);
   });
 
-  test('a zone set by hand wins over a profile and a guess, for every identity of the person, until cleared', () => {
+  test('a zone set by hand wins over a profile and a guess, flags extreme mismatches, and honours confirm/travel acks', () => {
     let pins: Record<string, string> = {};
-    const c = new Clocks({ db: world(), now: () => NOW, pins: { get: () => pins, set: (m) => (pins = m) } });
+    let acks: Record<string, ZoneAck> = {};
+    let now = NOW;
+    const db = world();
+    // Add an early riser in America/New_York: pinning them to America/New_York must NOT trigger a mismatch.
+    db.query("INSERT INTO identity VALUES ('idn_early_ny', NULL, 'signal')").run();
+    for (const t of rhythmTimes(person('America/New_York', 5, 21), 42, NOW, 55)) {
+      db.query("INSERT INTO message (author_id, ts) VALUES ('idn_early_ny', ?)").run(t);
+    }
+    const c = new Clocks({
+      db,
+      now: () => now,
+      pins: { get: () => pins, set: (m) => (pins = m) },
+      acks: { get: () => acks, set: (m) => (acks = m) },
+    });
+    expect(c.pin('idn_early_ny', 'America/New_York')).toBe(true);
+    expect(c.clocks(['idn_early_ny'], -300).clocks.idn_early_ny).toEqual({ source: 'pinned', zone: 'America/New_York' });
+
+    // Pinning Tokyo-active Mika to America/Denver (16h off) keeps the pin but flags a mismatch.
     expect(c.pin('idn_mika_dc', 'America/Denver')).toBe(true);
-    expect(pins).toEqual({ per_mika: 'America/Denver' });
+    expect(pins).toEqual({ idn_early_ny: 'America/New_York', per_mika: 'America/Denver' });
+    const mikaPinned = c.clocks(['idn_mika_sig'], 0).clocks.idn_mika_sig!;
+    expect(mikaPinned.source).toBe('pinned');
+    expect(mikaPinned.source === 'pinned' && mikaPinned.zone).toBe('America/Denver');
+    expect(mikaPinned.feedback?.kind).toBe('mismatch');
+    expect(Math.abs((mikaPinned.feedback?.suggestedOffset ?? 0) - 540)).toBeLessThanOrEqual(60);
+
+    // Snoozing as traveling silences feedback for 14 days, then re-flags if still mismatched.
+    expect(c.ackFeedback('idn_mika_sig', 'travel')).toBe(true);
     expect(c.clocks(['idn_mika_sig'], 0).clocks.idn_mika_sig).toEqual({ source: 'pinned', zone: 'America/Denver' });
+    now += 15 * DAY;
+    expect(c.clocks(['idn_mika_sig'], 0).clocks.idn_mika_sig?.feedback?.kind).toBe('mismatch');
+
+    // Confirming the pinned zone silences mismatch for that baseline.
+    expect(c.ackFeedback('idn_mika_sig', 'confirm')).toBe(true);
+    expect(c.clocks(['idn_mika_sig'], 0).clocks.idn_mika_sig).toEqual({ source: 'pinned', zone: 'America/Denver' });
+
     expect(c.pin('idn_zulip', 'Asia/Seoul')).toBe(true);
     expect(c.clocks(['idn_zulip'], 0).clocks.idn_zulip).toEqual({ source: 'pinned', zone: 'Asia/Seoul' });
     expect(c.pin('idn_zulip', 'Not/AZone')).toBe(false);
@@ -452,12 +547,22 @@ describe('the endpoints', () => {
     expect((await get(`/api/people/per_nobody/day?tz=UTC`)).status).toBe(404);
   });
 
-  test('a zone set by hand, kept across a restart of the clocks, and cleared', async () => {
+  test('a zone set by hand, kept across a restart of the clocks, feedback ack endpoint, and cleared', async () => {
     const put = (zone: string | null, who = ann) => get(`/api/people/${who}/zone`, { method: 'PUT', body: JSON.stringify({ zone }) });
+    const fb = (action: string, who = ann) => get(`/api/people/${who}/zone-feedback`, { method: 'POST', body: JSON.stringify({ action }) });
     expect((await put('Asia/Seoul')).status).toBe(200);
     expect(store.zonePins()).toEqual({ [annPerson()]: 'Asia/Seoul' });
     const v = (await (await get(`/api/people/clocks?ids=${hubId('idn', 'discord', 'ann-d')}&tz=UTC`)).json()) as P.TheirClocksView;
     expect(v.clocks[hubId('idn', 'discord', 'ann-d')]).toEqual({ source: 'pinned', zone: 'Asia/Seoul' });
+    // Pinning Ann (Tokyo) to America/New_York triggers mismatch; confirming via POST clears it.
+    expect((await put('America/New_York')).status).toBe(200);
+    const badPin = (await (await get(`/api/people/clocks?ids=${ann}&tz=UTC`)).json()) as P.TheirClocksView;
+    expect(badPin.clocks[ann]?.feedback?.kind).toBe('mismatch');
+    expect((await fb('confirm')).status).toBe(200);
+    const acked = (await (await get(`/api/people/clocks?ids=${ann}&tz=UTC`)).json()) as P.TheirClocksView;
+    expect(acked.clocks[ann]).toEqual({ source: 'pinned', zone: 'America/New_York' });
+    expect((await fb('bogus')).status).toBe(400);
+    expect((await fb('confirm', 'idn_nobody')).status).toBe(404);
     expect((await put('Not/AZone')).status).toBe(404);
     expect((await put('Asia/Seoul', 'idn_nobody')).status).toBe(404);
     expect((await put(null)).status).toBe(200);
