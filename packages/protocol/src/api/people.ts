@@ -454,7 +454,7 @@ export type TheirClock =
       source: 'rhythm';
       /** Minutes east of UTC, a whole hour. */
       offset: number;
-      /** The chance the true offset is within an hour of it, 0 to 1. */
+      /** The model’s weight within one hour of the estimated offset, 0 to 1. */
       sure: number;
       /** Days they were around (wrote, reacted, read, came online…) that it was guessed from. */
       days: number;

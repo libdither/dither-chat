@@ -33,6 +33,8 @@ describe('guessing an offset from when they write', () => {
         const g = guessOffset(rhythmTimes(person(zone), 42, NOW, seed), null)!;
         expect(Math.abs(err(g.offset, zone))).toBeLessThanOrEqual(1.5);
         expect(g.sure).toBeGreaterThanOrEqual(0.65);
+        expect(g.post[g.offset / 60 + 11]).toBe(Math.max(...g.post));
+        expect(Math.max(...g.post)).toBeGreaterThanOrEqual(0.25);
       }
     });
 
@@ -47,6 +49,57 @@ describe('guessing an offset from when they write', () => {
   test("an owl's late night reads as a zone or more west: rhythm alone cannot tell them apart", () => {
     const owl = guessOffset(rhythmTimes(person('America/New_York', 11, 27), 42, NOW, 9), null)!;
     expect(err(owl.offset, 'America/New_York')).toBeLessThanOrEqual(-2);
+  });
+
+  test('early and late schedules in your own zone compete with an ordinary day elsewhere', () => {
+    for (const zone of ['Asia/Tokyo', 'Europe/Berlin', 'America/Chicago']) {
+      const near = offsetAt({ tz: zone }, NOW) / 60_000;
+      for (const wake of [5, 11]) {
+        const times = rhythmTimes(person(zone, wake, wake + 16), 42, NOW, 1);
+        const g = guessOffset(times, near)!;
+        expect(g.days).toBeGreaterThanOrEqual(10);
+        expect(g.sure).toBeLessThan(0.65);
+      }
+    }
+  });
+
+  test('a weekday gap that weekends fill can place an early schedule independently of the viewer', () => {
+    const monday = Date.UTC(2026, 0, 5);
+    for (const offset of [-6, 6]) {
+      const all: number[] = [];
+      const awayAtWork: number[] = [];
+      for (let d = 0; d < 56; d++) {
+        for (let h = 6; h < 22; h++) {
+          const t = monday + d * DAY + (h - offset) * HOUR;
+          all.push(t);
+          if (d % 7 >= 5 || h < 9 || h >= 17) awayAtWork.push(t);
+        }
+      }
+      // Identical nights, different evidence about local daytime.
+      expect(guessOffset(all, null)!.offset).toBe((offset + 2) * 60);
+      const g = guessOffset(awayAtWork, null)!;
+      expect(g.offset).toBe(offset * 60);
+      expect(g.sure).toBeGreaterThanOrEqual(0.65);
+    }
+  });
+
+  test('activity round the clock stays uncertain, and repeated events in an hour add no weight', () => {
+    const times = Array.from({ length: 90 * 24 }, (_, i) => NOW - i * HOUR);
+    const g = guessOffset(times, 60)!;
+    expect(g.sure).toBeLessThan(0.65);
+    expect(g.post.reduce((a, b) => a + b, 0)).toBeCloseTo(1, 6);
+    const bursts = rhythmTimes(person('Europe/London'), 42, NOW, 2);
+    expect(guessOffset([...bursts, ...bursts], 0)).toEqual(guessOffset(bursts, 0));
+  });
+
+  test('neighbouring wall hours on different dates do not count towards confidence', () => {
+    // 08:00 to midnight at UTC+12 starts at 20:00 UTC the previous day.
+    const midnight = Math.floor(NOW / DAY) * DAY;
+    const times = Array.from({ length: 42 * 16 }, (_, i) => midnight - Math.floor(i / 16) * DAY + (i % 16 - 4) * HOUR);
+    const g = guessOffset(times, null)!;
+    expect(g.offset).toBe(12 * 60);
+    expect(g.sure).toBeCloseTo(g.post[22] + g.post[23], 6);
+    expect(g.sure).toBeLessThan(0.65);
   });
 
   test('a few days are less sure than six weeks', () => {
@@ -158,6 +211,27 @@ describe('clocks from the database', () => {
     expect(v.clocks.idn_me).toBeNull();
     expect(v.clocks.idn_nobody).toBeNull();
     expect(asked).toEqual([]);
+  });
+
+  test('an ambiguous clock stays off messages and the day card uses the viewer’s zone, including after travel', () => {
+    const db = world();
+    db.query("INSERT INTO identity VALUES ('idn_early', NULL, 'signal')").run();
+    // Two observations every other day across a 16-hour day starting at 5am in UTC+3.
+    const midnight = Math.floor(NOW / DAY) * DAY;
+    for (let d = 1; d <= 32; d++) {
+      for (const h of [0, 7]) {
+        const t = midnight - 2 * d * DAY + (2 + ((5 * d + h) % 16)) * HOUR;
+        db.query("INSERT INTO message (author_id, ts) VALUES ('idn_early', ?)").run(t);
+      }
+    }
+    const c = new Clocks({ db, now: () => NOW });
+    for (const offset of [180, 0]) {
+      expect(c.clocks(['idn_early', 'idn_mika_dc'], offset).clocks.idn_early).toBeNull();
+      const day = c.day('idn_early', { offset })!;
+      expect(day.clock).toBeNull();
+      expect(day.frame).toMatchObject({ theirs: false, offsetNow: offset });
+      expect(day.counts.messages).toBe(64);
+    }
   });
 
   test("a Matrix author with no kept profile: its profile is asked once, and the answer's zone is used after", async () => {

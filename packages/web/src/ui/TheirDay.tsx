@@ -52,10 +52,10 @@ const total = (counts: P.TheirDayView['counts']) => Object.values(counts).reduce
 
 /** Where their clock comes from, in a line. */
 function sourceLine(c: P.TheirClock | null, frame: P.TheirDayView['frame']): string {
-  if (!c) return 'Their time zone is not known: what they say on a profile, or enough days of them around, would tell.';
+  if (!c) return 'Time zone unknown. Times are shown in your zone.';
   if (c.source === 'pinned') return `${c.zone}, set by you`;
   if (c.source === 'profile') return `${c.zone}, from their ${NETWORK_META[c.network]?.name ?? c.network} profile`;
-  return `Guessed from when they are around (${frame.zone}): ${Math.round(c.sure * 100)}% likely within an hour, from ${c.days} days`;
+  return `Guessed from when they are around (${frame.zone}, ${c.days} active days). Model confidence within an hour is ${Math.round(c.sure * 100)}%.`;
 }
 
 export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void }) {

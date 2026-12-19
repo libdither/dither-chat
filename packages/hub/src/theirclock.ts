@@ -25,17 +25,11 @@ const ASKED_FRESH = 7 * DAY;
  */
 const RETRY_MS = 5_000;
 const TRIES = 5;
-/** A guess is shown only when the offset is this likely to be within an hour of it, from at least this many days. */
+/** Require support for both the mode itself and its one-hour neighbourhood before showing a guess. */
+const SHOW_MODE = 0.25;
 const SHOW_SURE = 0.65;
 const SHOW_DAYS = 10;
 
-/** Where most adults' nights are centred, in local hours after midnight, and how far one person's may be from it (one standard deviation). */
-const NIGHT_MIDDLE = 4;
-const NIGHT_SPREAD = 1.2;
-/** A night is the hours they are around in at most this share of their usual hour's rate. */
-const QUIET = 0.3;
-/** A quiet stretch longer than a night (a day they don't write in, as well as the night) holds the night somewhere in it. */
-const NIGHT_HOURS = 8;
 /**
  * A minute with this many presence changes, across everyone, is an account's fresh snapshot after a restart (each
  * person's state heard again at once), not people coming and going: about 6 a minute is usual.
@@ -74,67 +68,127 @@ function statedZone(db: Database, ids: string[]): { zone: string; network: P.Net
   return null;
 }
 
+const OFFSETS = Array.from({ length: 24 }, (_, i) => i - 11);
+const PHASES = 48;
+const DAY_CAP = 6;
+const distance = (a: number, b: number) => Math.abs(mod(a - b + 12, 24) - 12);
+const bell = (x: number, sd: number) => Math.exp(-0.5 * (x / sd) ** 2) / sd;
+
 /**
- * The offset (whole hours, as minutes east of UTC) their nights put them at, from the times they were around (their
- * messages, and what else they did). What places someone is where they never are: work leaves a gap on weekdays that weekends fill, but nothing fills a night. So: the
- * share of their days with a message in each UTC hour (recent days counting more, halved every three weeks back, so a
- * change of clocks for summer or winter is soon outweighed); the stretch of hours around the quietest that stays
- * under a third of their usual rate; its middle taken as about 4 in the morning for them. How sure that is comes from
- * how far people's nights differ, how much longer than a night the stretch is (someone who writes only in the evening,
- * or only at work, has a long one, and could be anywhere in it), how few days there are, and how quiet it really is.
- * `near`: your own offset, a little likelier, as the people you talk to tend to be near you. The answer's `sure` is
- * the chance the true offset is within an hour of `offset`; `post` the chance of each offset from -11 to +12 hours.
+ * A quiet interval places the middle of their night in UTC. The same interval could be an early night here or
+ * ordinary hours farther east. Give ordinary, early and late schedules separate weight, even with unlimited data.
+ * These are modelling assumptions about chat activity. Sleep itself is unobserved.
+ */
+function scheduleWeight(localMiddle: number): number {
+  return 0.8 * bell(distance(localMiddle, 4), 0.9) + 0.1 * bell(distance(localMiddle, 1), 1) + 0.1 * bell(distance(localMiddle, 7), 1);
+}
+
+// Each pair is quiet hours and prior weight. Reserve 20% for a flat day and another 20% for someone who only
+// posts in a narrow window. Such a window can be very regular without telling us where their night falls.
+const FLAT = 0.2;
+const DURATIONS = [[4, 0.05], [6, 0.15], [8, 0.3], [10, 0.1], [12, 0.05], [15, 0.05], [18, 0.05], [21, 0.05]];
+
+/** Precompute the same half-hour grid for everyone. At a given UTC phase every offset shares the hourly fit. */
+const phases = Array.from({ length: PHASES }, (_, i) => {
+  const middle = i / 2;
+  const weights = OFFSETS.map((o) => scheduleWeight(middle + o));
+  const total = weights.reduce((a, b) => a + b, 0);
+  const curves = DURATIONS.map(([hours, prior]) => {
+    // Smooth the edges and allow occasional overnight activity. Score each occupied hour relative to a flat
+    // day, normalizing each curve so a short night gets no advantage just for having more hours awake.
+    const rates = Array.from({ length: 24 }, (_, h) => 0.025 + 0.975 / (1 + Math.exp((hours / 2 - distance(h + 0.5, middle)) / 0.4)));
+    const mean = rates.reduce((a, b) => a + b, 0) / 24;
+    return { night: hours < 12, logPrior: Math.log(prior / PHASES), logRate: rates.map((x) => Math.log(x / mean)) };
+  });
+  return { offsets: weights.map((w) => w / total), curves };
+});
+
+/**
+ * A second clue tied to local time. Does the share of activity between 9 and 5 rise or fall on weekdays?
+ * Compare fitting two shares to one pooled share, so simply writing less at weekends doesn't favour a zone.
+ * Half an observation per cell smooths empty counts. Penalize the extra parameter (BIC) and give a regular
+ * work schedule 1:4 prior odds against no such pattern.
+ */
+function workdayWeight(week: Float64Array, offset: number): number {
+  let weekdayIn = 0.5;
+  let weekdayOut = 0.5;
+  let weekendIn = 0.5;
+  let weekendOut = 0.5;
+  for (let i = 0; i < week.length; i++) {
+    const local = mod(i + offset, 168);
+    const inside = local % 24 >= 9 && local % 24 < 17;
+    if (local < 5 * 24) {
+      if (inside) weekdayIn += week[i];
+      else weekdayOut += week[i];
+    } else if (inside) weekendIn += week[i];
+    else weekendOut += week[i];
+  }
+  const logFit = (a: number, b: number) => a * Math.log(a / (a + b)) + b * Math.log(b / (a + b));
+  const gain = logFit(weekdayIn, weekdayOut) + logFit(weekendIn, weekendOut) - logFit(weekdayIn + weekendIn, weekdayOut + weekendOut);
+  return Math.exp(gain) / (4 * Math.sqrt(weekdayIn + weekdayOut + weekendIn + weekendOut));
+}
+
+/**
+ * Sum over quiet intervals and schedules before picking the most supported whole-hour offset. `post` is the
+ * model's weight for each offset from -11 through +12, `sure` the mass within one hour of the mode. The viewer's
+ * offset (`near`, minutes east) is a prior only. Neither it nor a work pattern can turn a flat day into a night.
  */
 export function guessOffset(ts: number[], near: number | null): { offset: number; sure: number; days: number; post: number[] } | null {
   if (!ts.length) return null;
-  const newest = Math.floor(Math.max(...ts) / DAY);
   const perDay = new Map<number, Set<number>>();
+  let newest = -Infinity;
   for (const t of ts) {
     const d = Math.floor(t / DAY);
+    newest = Math.max(newest, d);
     let s = perDay.get(d);
     if (!s) perDay.set(d, (s = new Set()));
     s.add(Math.floor((t - d * DAY) / HOUR));
   }
-  const rate = new Array(24).fill(0) as number[];
-  let weight = 0;
+
+  // Count a burst just once per UTC hour. Cap a busy day's influence and halve it every four weeks back.
+  const counts = new Float64Array(24);
+  const week = new Float64Array(168);
   for (const [d, hs] of perDay) {
-    const w = 0.5 ** ((newest - d) / 21);
-    weight += w;
-    for (const h of hs) rate[h] += w;
+    const w = 0.5 ** ((newest - d) / 28) * Math.min(1, DAY_CAP / hs.size);
+    const weekday = mod(d + 3, 7); // Monday first, epoch Thursday.
+    for (const h of hs) {
+      counts[h] += w;
+      week[weekday * 24 + h] += w;
+    }
   }
-  for (let h = 0; h < 24; h++) rate[h] /= weight;
-  const usual = rate.reduce((a, b) => a + b, 0) / 24;
-  // The quietest five hours; then the stretch around their middle that stays quiet.
-  let low = 0;
-  let lowSum = Infinity;
-  for (let h = 0; h < 24; h++) {
-    const sum = [0, 1, 2, 3, 4].reduce((n, k) => n + rate[mod(h + k, 24)], 0);
-    if (sum < lowSum) (lowSum = sum), (low = h);
-  }
-  const quiet = (h: number) => rate[mod(h, 24)] <= QUIET * usual;
-  let from = low + 2;
-  let to = low + 2;
-  while (quiet(from - 1) && to - from < 23) from--;
-  while (quiet(to + 1) && to - from < 23) to++;
-  const span = quiet(low + 2) ? to - from + 1 : 0;
-  const middle = span ? from + span / 2 : low + 2.5;
-  // How plainly it is a night: 1 when its hours have under 15% of their usual hour's rate (a night with the odd late
-  // message), down to 0 at half of it.
-  const contrast = Math.max(0, Math.min(1, (0.5 - lowSum / 5 / usual) / 0.35));
-  const spread = Math.sqrt(NIGHT_SPREAD ** 2 + (Math.max(0, span - NIGHT_HOURS) / 2.5) ** 2 + 0.25 * (14 / perDay.size));
-  const offsets = Array.from({ length: 24 }, (_, i) => i - 11);
-  const nearH = near === null ? null : Math.round(near / 60);
-  const prior = (o: number) => (nearH === null ? 1 : o === nearH ? 3 : Math.abs(o - nearH) === 1 ? 1.5 : 1);
-  // Their night's middle, in UTC, is 4 in the morning for them: offset 4 - middle, give or take `spread`, round the clock.
-  const want = NIGHT_MIDDLE - middle;
-  const fit = offsets.map((o) => [-24, 0, 24].reduce((n, k) => n + Math.exp(-((o - want + k) ** 2) / (2 * spread ** 2)), 0));
-  const fitSum = fit.reduce((a, b) => a + b, 0);
-  const raw = offsets.map((o, i) => prior(o) * (contrast * (fit[i] / fitSum) + (1 - contrast) / 24));
-  const total = raw.reduce((a, b) => a + b, 0);
-  const post = raw.map((x) => x / total);
+
+  let unknown = FLAT;
+  const nights = phases.map(({ curves }) => {
+    let weight = 0;
+    for (const curve of curves) {
+      let log = curve.logPrior;
+      for (let h = 0; h < 24; h++) log += counts[h] * curve.logRate[h];
+      if (curve.night) weight += Math.exp(log);
+      else unknown += Math.exp(log);
+    }
+    return weight;
+  });
+
+  // Work hours vary. Bound the strongest workday hint while preserving the relative fits of nearby offsets.
+  const work = OFFSETS.map((o) => workdayWeight(week, o));
+  const scale = Math.max(1, Math.max(...work) / 40);
+  const fit = OFFSETS.map((o, j) => {
+    const rhythm = nights.reduce((sum, w, i) => sum + w * phases[i].offsets[j], 0);
+    const delta = near === null ? Infinity : Math.abs(o - Math.round(near / 60));
+    const prior = delta === 0 ? 6 : delta === 1 ? 2 : 1;
+    return rhythm * prior * (1 + work[j] / scale);
+  });
+
+  // Spread the unknown part uniformly. Shrink sparse samples by one busy day's worth of observations.
+  const evidence = nights.reduce((a, b) => a + b, 0);
+  const samples = counts.reduce((a, b) => a + b, 0);
+  const known = (evidence / (evidence + unknown)) * (samples / (samples + DAY_CAP));
+  const total = fit.reduce((a, b) => a + b, 0);
+  const post = fit.map((x) => known * (x / total) + (1 - known) / OFFSETS.length);
   const best = post.indexOf(Math.max(...post));
-  const sure = post[best] + post[mod(best - 1, 24)] + post[mod(best + 1, 24)];
-  return { offset: offsets[best] * 60, sure: Math.round(sure * 100) / 100, days: perDay.size, post };
+  // Across the date line the wall clocks are close but the dates differ by a day.
+  const sure = post[best] + (post[best - 1] ?? 0) + (post[best + 1] ?? 0);
+  return { offset: OFFSETS[best] * 60, sure, days: perDay.size, post };
 }
 
 /**
@@ -427,8 +481,11 @@ export class Clocks {
     let clock: P.TheirClock | null = stated ? { source: 'profile', zone: stated.zone, network: stated.network } : null;
     const asking = !stated && this.askForZone(who.ids);
     if (!clock) {
-      const g = guessOffset(this.around(who.ids, this.now() - DAY_WINDOW * DAY).times, near);
-      if (g && g.sure >= SHOW_SURE && g.days >= SHOW_DAYS) clock = { source: 'rhythm', offset: g.offset, sure: g.sure, days: g.days };
+      const { times } = this.around(who.ids, this.now() - DAY_WINDOW * DAY);
+      const g = times.length < SHOW_DAYS ? null : guessOffset(times, near);
+      if (g && g.days >= SHOW_DAYS && g.sure >= SHOW_SURE && Math.max(...g.post) >= SHOW_MODE) {
+        clock = { source: 'rhythm', offset: g.offset, sure: Math.round(g.sure * 100) / 100, days: g.days };
+      }
     }
     if (!asking) {
       if (this.kept.size >= 1000) {
