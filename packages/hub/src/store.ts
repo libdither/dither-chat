@@ -82,7 +82,7 @@ export {
  * migration steps (mail/store.ts) count here too, when no mail schema file changes with them.
  * Kept here with `mailSchemaText()` so `packages/deploy`'s `hubSchemaSig` stays in sync with `Store`.
  */
-const MIGRATIONS = 12;
+const MIGRATIONS = 13;
 
 /** mail/schema*.sql as MailStore runs them (mail/store.ts mailSchemas), read here without importing mail's store. */
 function mailSchemaText(): string {
@@ -108,6 +108,10 @@ export class Store {
   readonly callSetup = new CallSetup();
   private graphSeq = 0;
   private personMergeSeq = 0;
+  private _originTrackedSince = Number.MAX_SAFE_INTEGER;
+  private sendingConvs = new Map<string, number>();
+  private pendingSelfMsgs = new Map<string, Set<string>>();
+  private pendingSelfIndex = new Set<string>();
 
   /** Monotonic token bumped whenever accounts, identities, persons, spaces, or retention change. */
   get graphRev(): string {
@@ -181,6 +185,7 @@ export class Store {
       this.journal = null!;
       this.presenceNow = null!;
       this.beforeRead();
+      this.loadOriginTrackedSince();
       return;
     }
 
@@ -210,6 +215,7 @@ export class Store {
       timer.step('search backfill');
     }
     this.refreshSelf();
+    this.loadOriginTrackedSince();
     if (!this.db.query('SELECT 1 FROM message LIMIT 1').get())
       this.db.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('search_time_ready', '1'), ('search_detail_ready', '1')`);
     this.searchTimeReady = !!this.db.query(`SELECT 1 FROM meta WHERE key = 'search_time_ready'`).get();
@@ -233,6 +239,15 @@ export class Store {
       get leavePolicies() { return self.leavePolicies; },
       get binCache() { return self.binCache; },
       get reader() { return self.reader; },
+      get originTrackedSince() { return self._originTrackedSince; },
+      isSending: (cid) => (self.sendingConvs.get(cid) ?? 0) > 0,
+      notePendingSend: (cid, mid) => {
+        let set = self.pendingSelfMsgs.get(cid);
+        if (!set) self.pendingSelfMsgs.set(cid, (set = new Set()));
+        set.add(mid);
+        self.pendingSelfIndex.add(mid);
+      },
+      isPendingSend: (mid) => self.pendingSelfIndex.has(mid),
       get sizelessPictures() { return self.sizelessPictures; },
       set sizelessPictures(v) { self.sizelessPictures = v; },
       get searchTimeReady() { return self.searchTimeReady; },
@@ -1099,6 +1114,42 @@ export class Store {
   }
   recordForward(messageId: string, view: P.ForwardView, now = Date.now()) {
     msgsMod.recordForward(this.host, messageId, view, now);
+  }
+  /** Mark a conversation as having an outgoing hub send in flight so echoes do not flash as external sends. */
+  beginSend(conversationId: string) {
+    this.sendingConvs.set(conversationId, (this.sendingConvs.get(conversationId) ?? 0) + 1);
+  }
+  /** Finish an in-flight outgoing send; any self echo ingested during it that wasn't ours is dirtied to flush its origin. */
+  endSend(conversationId: string) {
+    const next = (this.sendingConvs.get(conversationId) ?? 0) - 1;
+    if (next > 0) {
+      this.sendingConvs.set(conversationId, next);
+      return;
+    }
+    this.sendingConvs.delete(conversationId);
+    const pending = this.pendingSelfMsgs.get(conversationId);
+    if (!pending) return;
+    this.pendingSelfMsgs.delete(conversationId);
+    for (const mid of pending) {
+      this.pendingSelfIndex.delete(mid);
+      if (!this.db.query('SELECT 1 FROM message_sent_here WHERE message_id = ?').get(mid)) this.dirty.messages.set(mid, false);
+    }
+  }
+  /** Record that `messageId` was sent through this hub (dither-chat), whether or not its echo has landed yet. */
+  recordSentHere(messageId: string, now = Date.now()) {
+    const wasPending = this.pendingSelfIndex.delete(messageId);
+    for (const set of this.pendingSelfMsgs.values()) set.delete(messageId);
+    msgsMod.recordSentHere(this.host, messageId, now, wasPending);
+  }
+  /** Override when origin tracking began (demo world and tests). */
+  setOriginTrackedSince(ts: number) {
+    this._originTrackedSince = ts;
+    this.db.query(`INSERT INTO meta (key, value) VALUES ('origin_tracked_since', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(String(ts));
+  }
+  private loadOriginTrackedSince() {
+    const r = this.db.query(`SELECT value FROM meta WHERE key = 'origin_tracked_since'`).get() as Row | null;
+    const n = r ? Number(r.value) : NaN;
+    this._originTrackedSince = Number.isFinite(n) ? n : Number.MAX_SAFE_INTEGER;
   }
   forwardSource(messageId: string) {
     return msgsMod.forwardSource(this.host, messageId);

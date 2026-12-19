@@ -241,6 +241,8 @@ export interface MessageView {
   storyReply?: StoryReplyView;
   /** Sent as a text message (SMS or MMS), not over the network: from a Signal backup (extra.ts MessageExtra.sms). */
   sms?: 'sms' | 'mms';
+  /** Your own message sent outside dither-chat (from the platform's own app, after origin tracking started). */
+  sentFrom?: 'platform';
   /** Your message did not reach these people (it reached the others). */
   failed?: SendFailureView[];
   /** Files it had that the account could not download. */

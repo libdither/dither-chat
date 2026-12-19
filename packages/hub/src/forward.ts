@@ -126,6 +126,7 @@ export async function forwardMessage(deps: ForwardDeps, messageId: string, req: 
       results.push({ conversationId: t.conversationId, ok: false, accountId: plan.accountId, error: refused });
       continue;
     }
+    store.beginSend(t.conversationId);
     try {
       let mode = plan.mode;
       let nativeId: string | null = null;
@@ -161,12 +162,16 @@ export async function forwardMessage(deps: ForwardDeps, messageId: string, req: 
         }
       }
       if (nativeId) {
+        const mid = hubId('msg', conv.network, nativeId);
         const view: P.ForwardView = { ...origin, sentAs: mode, ...(mode === 'native' ? {} : { text: plain, ...(note ? { note } : {}) }) };
-        store.recordForward(hubId('msg', conv.network, nativeId), view);
+        store.recordSentHere(mid);
+        store.recordForward(mid, view);
       }
       results.push({ conversationId: t.conversationId, ok: true, mode, accountId: plan.accountId, ...(skipped.length ? { skipped } : {}) });
     } catch (e: any) {
       results.push({ conversationId: t.conversationId, ok: false, mode: plan.mode, accountId: plan.accountId, error: String(e?.message ?? e) });
+    } finally {
+      store.endSend(t.conversationId);
     }
   }
   return results;

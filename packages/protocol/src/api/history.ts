@@ -158,5 +158,7 @@ export interface MessageHistoryView {
   reactions: { identityId: HubId; key: string; style: ReactionStyle; at: number; seen?: true }[];
   /** Your message: who got it, read it, played it, and when. */
   receipts: { identityId: HubId; state: ReceiptState; at: number }[];
+  /** Where your own message was sent from, when known: dither-chat (`dither`) or the platform's own app (`platform`). */
+  sentFrom?: 'dither' | 'platform';
   identities: IdentityView[];
 }

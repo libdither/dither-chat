@@ -121,6 +121,7 @@ function deleteNonFkAccountRows(db: Database, id: string): void {
 function deleteOrphanConversation(db: Database, cid: string): void {
   // Message-scoped non-FK tables must be removed before deleting conversation cascades `message`.
   db.query('DELETE FROM forward_sent WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
+  db.query('DELETE FROM message_sent_here WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query('DELETE FROM triage_input WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query('DELETE FROM post_group WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query(`DELETE FROM reply_mark WHERE target_kind = 'message' AND conversation_id = ?`).run(cid);

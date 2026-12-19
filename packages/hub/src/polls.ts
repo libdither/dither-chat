@@ -226,11 +226,17 @@ export async function pollRoute(d: PollRouteDeps, req: Request, path: string): P
     if (!acc || !caps(acc).includes('pollCreate')) return bad('No account here can make polls', 409);
     if (!d.online(acc.id)) return bad(`${acc.label} is not connected`, 409);
     if (requestHeld(s.db, m[1])) return bad('Accept this message request first');
+    s.beginSend(m[1]!);
     try {
       const r = await d.command<{ nativeId?: string }>(acc.id, { t: 'pollCreate', conversation: conv.nativeId, poll: draft }, 60_000);
+      const messageId = r?.nativeId ? hubId('msg', conv.network, r.nativeId) : undefined;
+      if (messageId) s.recordSentHere(messageId);
+      s.endSend(m[1]!);
       d.flush();
-      return ok({ ok: true, accountId: acc.id, ...(r?.nativeId ? { messageId: hubId('msg', conv.network, r.nativeId) } : {}) });
+      return ok({ ok: true, accountId: acc.id, ...(messageId ? { messageId } : {}) });
     } catch (e) {
+      s.endSend(m[1]!);
+      d.flush();
       return failed(e, 'make the poll');
     }
   }

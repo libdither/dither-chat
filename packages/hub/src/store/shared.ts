@@ -351,6 +351,10 @@ export interface StoreHost {
   readonly leavePolicies: Map<string, boolean>;
   readonly binCache: Map<string, number[]>;
   readonly reader: boolean;
+  readonly originTrackedSince: number;
+  isSending(conversationId: string): boolean;
+  notePendingSend(conversationId: string, messageId: string): void;
+  isPendingSend(messageId: string): boolean;
   sizelessPictures: boolean;
   searchTimeReady: boolean;
   categoryProvider: string;
