@@ -1361,14 +1361,21 @@
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
   }
   /* Float alongside the first line, including messages grouped under the preceding author. */
+  .bell-space:not(:has(> .msg-bell))::before,
   .msg-bell {
     position: relative;
     float: right;
     margin: -4px -5px -4px 6px;
   }
-  .msg:not(:hover) .msg-bell[data-hidden]:not(:focus-within) {
-    opacity: 0;
-    pointer-events: none;
+  /* Keep the first line from wrapping differently when a held-back message reveals its bell. */
+  .bell-space:not(:has(> .msg-bell))::before {
+    content: '';
+    width: 36px;
+    height: 30px;
+  }
+  /* Dismissing the portaled menu can leave its row without another focus or pointer event. */
+  .msg:not(:hover, :focus-within) > .bell-space > .msg-bell[data-feedback=""] {
+    visibility: hidden;
   }
   .msg-bell[data-feedback="louder"]::after,
   .msg-bell[data-feedback="quieter"]::after {
@@ -1394,6 +1401,11 @@
     right: 54px;
   }
   @media (pointer: coarse) {
+    .bell-space:not(:has(> .msg-bell))::before {
+      width: 44px;
+      height: 36px;
+    }
+    .bell-space:not(:has(> .msg-bell))::before,
     .msg-bell {
       margin-block: -6px;
     }

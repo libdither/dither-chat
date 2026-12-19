@@ -119,7 +119,7 @@
   color: var(--text);
 }
 
-.kit-icon .kit-trigger-main,
+.kit-trigger.kit-icon,
 .kit-icon-pop .kit-wheel-row-main {
   justify-content: center;
   gap: 0;

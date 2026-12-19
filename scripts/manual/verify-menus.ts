@@ -245,7 +245,27 @@ await clickItem('Unmute Channel');
 check((await hubHolds(ruleOf, (r) => r === null)) === null, 'Unmute takes the rule away: Automatic again');
 
 // a triaged message from someone else: the two marks, ticked entries in a group of their own
-const triaged = ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.map((i: any) => i.message).find((m: any) => m.triage?.decision === 'quiet' && !m.triage.marks);
+const inbox = ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.map((i: any) => i.message);
+const triaged = inbox.find((m: any) => m.triage?.decision === 'quiet' && !m.triage.marks);
+const missed = inbox.find((m: any) => m.triage?.decision === 'drop' && !m.triage.marks && !m.triage.rating);
+async function revealMissed(touch: boolean) {
+  const row = `#m-${missed.id}`;
+  if (!touch) await mouse('mouseMoved', 1, 1);
+  await go(`${hub}/#/inbox/c/${missed.conversationId}?m=${missed.id}`);
+  await p.until(`!!document.querySelector('${row} .msg-body')`);
+  await still(row);
+  const { x, y } = (await center(row + ' .msg-body'))!;
+  const present = `!!document.querySelector('${row} .msg-bell [role=combobox]')`;
+  const height = () => p.eval<number>(`document.querySelector('${row}').offsetHeight`);
+  const before = await height();
+  check(!(await p.eval(present)), 'a held-back message starts without a mounted picker');
+  if (touch) {
+    await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+    await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else await mouse('mouseMoved', x, y);
+  check((await holds(present)) && (await height()) === before, `${touch ? 'tapping' : 'hovering'} reveals the missed bell without reflow`);
+}
+await revealMissed(false);
 const marksOf = async () => ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.find((i: any) => i.message.id === triaged.id)?.message.triage.marks ?? {};
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
@@ -423,6 +443,7 @@ check(await holds(`!!document.querySelector('.cm-sheet-back')`), 'a submenu open
 await p.shot(join(shots, 'phone-submenu.png'));
 
 // A triaged message's sheet: which tier and why, then the two marks, once.
+await revealMissed(true);
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
 await still(`#m-${triaged.id} .msg-body`);

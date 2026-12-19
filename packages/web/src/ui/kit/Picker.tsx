@@ -1463,14 +1463,16 @@ export function Picker<T>({
             ))}
           </span>
         )}
-        <span class={`kit-trigger-face ${effectiveFit ? 'kit-trigger-live' : ''}`}>
-          <span class="kit-trigger-main">
-            {selectedOpt?.leading && <span class="kit-opt-lead">{selectedOpt.leading}</span>}
-            {variant !== 'icon' && <span class="kit-trigger-lbl">{triggerText}</span>}
+        {variant === 'icon' ? selectedOpt?.leading : (
+          <span class={`kit-trigger-face ${effectiveFit ? 'kit-trigger-live' : ''}`}>
+            <span class="kit-trigger-main">
+              {selectedOpt?.leading && <span class="kit-opt-lead">{selectedOpt.leading}</span>}
+              <span class="kit-trigger-lbl">{triggerText}</span>
+            </span>
+            {selectedOpt?.trailing && <span class="kit-opt-trail">{selectedOpt.trailing}</span>}
+            {renderIndicator()}
           </span>
-          {selectedOpt?.trailing && <span class="kit-opt-trail">{selectedOpt.trailing}</span>}
-          {renderIndicator()}
-        </span>
+        )}
       </button>
 
       {renderWheelPopup()}

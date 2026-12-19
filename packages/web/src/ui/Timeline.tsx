@@ -1244,6 +1244,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
+  const bellRevealed = useSignal(false);
   const author = m.authorId ? db.identities.get(m.authorId) : null;
   const self = isSelfIdentity(m.authorId);
   const selfHead = self && who === undefined ? selfNameParts(m.authorId) : null;
@@ -1327,23 +1328,30 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const ticks = m.receipts && isSelfIdentity(m.authorId) ? <Ticks m={m} /> : null;
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
-  const bell = !mail && !self && !m.deleted && m.triage && m.triage.decision !== 'silent';
-  const revealBell = bell && !hover && (m.triage?.decision === 'digest' || m.triage?.decision === 'drop');
+  const tier = !mail && !self && !m.deleted && m.triage?.decision;
+  const held = tier === 'digest' || tier === 'drop';
+  // A tap focuses the row on touch screens. Keep the bell when the pointer moves to its portaled picker.
+  const syncBell = held ? (e: Event) => {
+    bellRevealed.value = (e.currentTarget as HTMLElement).matches(':hover, :focus-within, :has(.msg-bell [aria-expanded=true])');
+  } : undefined;
   const onMsgClick =
-    (referenced && onUnshade) || revealBell
+    referenced && onUnshade
       ? (e: MouseEvent) => {
           if (window.getSelection()?.toString()) return;
           const el = e.target as HTMLElement | null;
           if (el?.closest('a, button, img, video, audio, input, textarea, .spoiler, .media-morph, .embed, .reaction, .msg-actions, [data-att], .reply-quote, .msg-author, .msg-time-opens, .msg-changed')) return;
-          if (referenced && onUnshade) onUnshade(m.id);
-          else (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('.msg-bell button')?.focus({ preventScroll: true });
+          onUnshade(m.id);
         }
       : undefined;
   return (
     <div
       class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${isEditing ? 'editing' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`}
       id={`m-${m.id}`}
-      tabIndex={hover ? -1 : undefined}
+      tabIndex={hover || held ? -1 : undefined}
+      onPointerEnter={hover ? syncBell : undefined}
+      onPointerLeave={hover ? syncBell : undefined}
+      onFocusIn={syncBell}
+      onFocusOut={syncBell}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
       {...menuProps}
@@ -1362,8 +1370,8 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
           </button>
         )}
       </div>
-      <div class={chip ? 'msg-main has-pchip' : 'msg-main'}>
-        {bell && <MessageBell m={m} />}
+      <div class={`msg-main${chip ? ' has-pchip' : ''}${held ? ' bell-space' : ''}`}>
+        {tier && tier !== 'silent' && <MessageBell m={m} tier={tier} reveal={held ? bellRevealed : undefined} />}
         {/* A phone's switch for a run of pictures: top right, the words wrap round it (ui/PictureSwitch.tsx). */}
         {chip && <PictureChip runKey={chipOn![0].id} convId={m.conversationId} layout={pictures} />}
         {!grouped && (
