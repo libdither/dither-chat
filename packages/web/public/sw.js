@@ -860,7 +860,7 @@ async function show(d) {
     badge: look.badge,
     // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
     // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
+    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
     actions: actions.slice(0, self.Notification?.maxActions ?? 2),
   });
   // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
@@ -1158,10 +1158,15 @@ self.addEventListener('notificationclick', (e) => {
   const approvalChat = e.notification.data?.approvalChat;
   // A group of notices without its notice (quiet hours' summary from an older hub) opens Notices too.
   const noticesOnly = !notice && !approvalChat && typeof conv === 'string' && conv.startsWith('ntg_');
+  // The message belongs to this tap only. Ordinary message links (?m=) and summaries have no inline bell.
+  const query = new URLSearchParams();
+  if (nid && (approvalChat || notice || conv || request || inbox)) query.set('n', nid);
+  if (conv && !notice && !approvalChat && !noticesOnly && !e.notification.data.keep && typeof mid === 'string' && mid.startsWith('msg_')) query.set('nm', mid);
+  const params = query.toString();
   const target = cal
     ? '/#/calendar/' + String(cal.open).replace(/^#\/?/, '')
     : (approvalChat ? `/#/inbox/c/${encodeURIComponent(approvalChat)}` : notice ? `/#/notices/${notice}` : noticesOnly ? '/#/notices' : conv ? `/#/inbox/c/${conv}` : request ? `/#/requests/${request}` : inbox ? '/#/inbox' : '/') +
-      (nid && (approvalChat || notice || conv || request || inbox) ? `?n=${encodeURIComponent(nid)}` : '');
+      (params ? '?' + params : '');
   const open = self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (cs) => {
     const answer = ringing && conv && e.action === 'answer';
     const existing = pickAppWindow(cs);

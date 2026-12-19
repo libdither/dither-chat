@@ -98,6 +98,8 @@ export interface PickerProps<T> {
   variant?: 'box' | 'line' | 'chip' | 'ghost' | 'icon';
   /** Double-click or double-tap the unchanged selection without delaying the first click. */
   onDoubleActivate?: () => void;
+  /** Lets a transient toolbar stay mounted while its picker is open outside it. */
+  onOpenChange?: (open: boolean) => void;
   /** Lock trigger width to the widest option via invisible CSS grid sizer (defaults true for `'chip'`). */
   fitWidth?: boolean;
   /** Highlight the closed trigger with a subtle accent tint when a non-default option is active. */
@@ -174,6 +176,7 @@ export function Picker<T>({
   columns,
   variant = 'box',
   onDoubleActivate,
+  onOpenChange,
   fitWidth,
   accented = false,
   indicator,
@@ -459,6 +462,13 @@ export function Picker<T>({
     if (modeRef.current === 'menu') unmountWheel(false);
     else if (modeRef.current === 'drum') unmountWheel(false);
   };
+
+  const open = customOpen || mode !== 'idle';
+  useLayoutEffect(() => {
+    if (!open || !onOpenChange) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [open, onOpenChange]);
 
   // Ensure only one Picker is open at a time across the app.
   const anyMenuOpen = customOpen || mode === 'menu';

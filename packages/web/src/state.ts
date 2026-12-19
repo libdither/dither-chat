@@ -188,6 +188,9 @@ export function setPrefs(p: Partial<Prefs>) {
 export { href, parseHash, type Route };
 
 export const route = signal<Route>(parseHash());
+/** Only the message whose notification opened this visit. A normal link, back or a new open clears it. */
+export const notificationMessage = signal<string | null>(null);
+route.subscribe(() => { notificationMessage.value = null; });
 /** The chat open now, by the route's `conv`: what a toast about it is tied to (`Toast.chat`). */
 const openChat = (): string | undefined => {
   const r = route.value;
@@ -243,6 +246,7 @@ export function openFromNotification(hash: string, o: { wake?: boolean } = {}) {
   const r = parseHash(hash);
   instantNavAt = performance.now();
   go(r, false);
+  if (r.view === 'inbox' && r.conv) notificationMessage.value = new URLSearchParams(hash.split('?')[1]).get('nm');
   for (const h of openRouteHooks) h(r);
 }
 
@@ -854,13 +858,19 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   // A notice (docs/notices.md) opens under Notices; approval notices open their own approval chat in the inbox.
   const notice = ev.noticeId;
   const approvalChat = ev.approvalChat;
+  const messageId = !ev.keep && ev.messageId?.startsWith('msg_') ? ev.messageId : undefined;
   const open = cal
     ? () => go({ view: 'calendar', at: calendarAt(cal.open) })
     : approvalChat
       ? () => go({ view: 'inbox', conv: approvalChat })
       : notice
         ? () => go({ view: 'notices', notice })
-        : undefined;
+        : messageId && ev.conversationId
+          ? () => {
+              go({ view: 'inbox', conv: ev.conversationId });
+              notificationMessage.value = messageId;
+            }
+          : undefined;
   const conversationId = notice ? undefined : ev.conversationId;
   toast({ kind: 'notify', title: ev.title, body: ev.body, conversationId, reasons: ev.reasons, icon: ev.icon, network: ev.network, ...(open ? { action: open } : {}) }, 8000);
   if (!pref('pushEnabled') && pref('notifications') && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
@@ -872,9 +882,10 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
     const show = (reg?: ServiceWorkerRegistration) => {
       // The worker draws the picture and the network's badge, as it does for a push (sw.js).
       // `keep`: a reminder or a held summary, which no read closes (shade.ts).
-      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } });
+      // This fallback knows where to open, but has no push tier from which to offer notification actions.
+      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, tapMessageId: messageId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } });
       const tag = cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox');
-      const data = { conversationId: ev.conversationId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(approvalChat ? { approvalChat } : {}), ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
+      const data = { conversationId: ev.conversationId, messageId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(approvalChat ? { approvalChat } : {}), ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
       const opts = { body: ev.body, tag, icon: conv?.icon ?? ev.icon, silent, data };
       if (reg) reg.showNotification(ev.title, opts);
       else {
@@ -882,6 +893,7 @@ function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
         n.onclick = () => {
           window.focus();
           if (open) {
+            if (messageId) wakeLink('wake');
             instantNavAt = performance.now();
             open();
             for (const h of openRouteHooks) h(route.peek());

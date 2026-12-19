@@ -1,4 +1,3 @@
-import type { Signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { answer, rateDecision, saidOf } from '../loudness.ts';
 import { Icon } from './icons.tsx';
@@ -9,11 +8,9 @@ const directions = { louder: 'Louder', quieter: 'Quieter' };
 type Direction = keyof typeof directions;
 
 /** The middle row is always the original decision. A vote never changes what the bell describes. */
-export function MessageBell({ m, tier, reveal }: { m: P.MessageView; tier: P.NotifyTier; reveal?: Signal<boolean> }) {
+export function MessageBell({ m, tier, onOpenChange }: { m: P.MessageView; tier: P.NotifyTier; onOpenChange?: (open: boolean) => void }) {
   const good = m.triage?.rating === 'up';
   const said = saidOf(m.triage);
-  // Most long timelines have many held-back messages. Only the row in use needs a picker.
-  if (reveal && !good && !said && !reveal.value) return null;
   const icon = good || tier === 'quiet' ? 'bell' : tier === 'push' ? 'bellRing' : 'bellOff';
   const decision = DECISION_LEVEL[tier];
   const state = good ? 'Good decision' : said && directions[said];
@@ -45,6 +42,7 @@ export function MessageBell({ m, tier, reveal }: { m: P.MessageView; tier: P.Not
           arrow('quieter'),
         ]}
         onChange={(value) => { if (value !== 'original') void answer(m, value); }}
+        onOpenChange={onOpenChange}
         onDoubleActivate={() => void rateDecision(m, good ? null : 'up')}
       />
     </span>

@@ -82,6 +82,7 @@ import {
   savingIds,
   startEditing,
   loadNewer,
+  notificationMessage,
   openMessage,
   openProfile,
   toLatest,
@@ -1060,7 +1061,7 @@ function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boolean })
   );
 }
 
-/** Keep the hover details button only for rows without an inline bell. */
+/** Keep the hover details button for decisions without a feedback picker. */
 function TriageNote({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
@@ -1108,6 +1109,7 @@ const MsgActionsSlotContext = createContext<ActionSlots | null>(null);
 // redraws: subscribes only to its own local hover/focus toggle; message/prop changes come from memoized MessageItem.
 function MsgActionsSlot({
   m,
+  bell,
   mail,
   saving,
   deleting,
@@ -1118,6 +1120,7 @@ function MsgActionsSlot({
   onUnshade,
 }: {
   m: P.MessageView;
+  bell?: P.NotifyTier;
   mail: P.MessageView['mail'];
   saving?: boolean;
   deleting?: boolean;
@@ -1129,6 +1132,8 @@ function MsgActionsSlot({
 }) {
   const slots = useContext(MsgActionsSlotContext);
   const [shown, setShown] = useState(!slots);
+  // The picker lives in a portal. Keep its trigger mounted and in place while the pointer leaves the row.
+  const [picking, setPicking] = useState(false);
   const barRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!slots) return;
@@ -1140,9 +1145,9 @@ function MsgActionsSlot({
   useLayoutEffect(() => {
     if (shown && barRef.current) syncActionBar(barRef.current);
   }, [shown]);
-  if (!shown) return null;
+  if (!shown && !picking) return null;
   return (
-    <div ref={barRef} class="msg-actions" role="toolbar" aria-label="Message actions" data-track-area="message">
+    <div ref={barRef} class={picking ? 'msg-actions picking' : 'msg-actions'} role="toolbar" aria-label="Message actions" data-track-area="message">
       {!mail && <HoverReactions m={m} />}
       {canEdit(m) && (
         <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
@@ -1175,7 +1180,7 @@ function MsgActionsSlot({
       >
         <Icon name="more" size={15} />
       </button>
-      <TriageNote m={m} />
+      {bell ? <MessageBell m={m} tier={bell} onOpenChange={setPicking} /> : <TriageNote m={m} />}
       {referenced && onUnshade && (
         <button
           class="icon-btn small"
@@ -1236,7 +1241,7 @@ function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | '
   );
 }
 
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean; originCue?: OriginCue }) {
+const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean; originCue?: OriginCue }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -1244,7 +1249,6 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
-  const bellRevealed = useSignal(false);
   const author = m.authorId ? db.identities.get(m.authorId) : null;
   const self = isSelfIdentity(m.authorId);
   const selfHead = self && who === undefined ? selfNameParts(m.authorId) : null;
@@ -1329,11 +1333,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
   const tier = !mail && !self && !m.deleted && m.triage?.decision;
-  const held = tier === 'digest' || tier === 'drop';
-  // A tap focuses the row on touch screens. Keep the bell when the pointer moves to its portaled picker.
-  const syncBell = held ? (e: Event) => {
-    bellRevealed.value = (e.currentTarget as HTMLElement).matches(':hover, :focus-within, :has(.msg-bell [aria-expanded=true])');
-  } : undefined;
+  const bell = tier && tier !== 'silent' ? tier : undefined;
   const onMsgClick =
     referenced && onUnshade
       ? (e: MouseEvent) => {
@@ -1347,11 +1347,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
     <div
       class={`msg ${grouped ? 'grouped' : target || m.quote ? '' : 'head'} ${m.mentionsSelf ? 'mentioned' : ''} ${highlight ? 'flash' : ''} ${isEditing ? 'editing' : ''} ${referenced ? 'referenced' : ''} ${m.blast ? 'blast' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`}
       id={`m-${m.id}`}
-      tabIndex={hover || held ? -1 : undefined}
-      onPointerEnter={hover ? syncBell : undefined}
-      onPointerLeave={hover ? syncBell : undefined}
-      onFocusIn={syncBell}
-      onFocusOut={syncBell}
+      tabIndex={hover ? -1 : undefined}
       ref={(el) => void (el && swipeReply.set(el, () => onReply(m)))}
       onClick={onMsgClick}
       {...menuProps}
@@ -1370,8 +1366,8 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
           </button>
         )}
       </div>
-      <div class={`msg-main${chip ? ' has-pchip' : ''}${held ? ' bell-space' : ''}`}>
-        {tier && tier !== 'silent' && <MessageBell m={m} tier={tier} reveal={held ? bellRevealed : undefined} />}
+      <div class={chip ? 'msg-main has-pchip' : 'msg-main'}>
+        {opened && bell && <MessageBell m={m} tier={bell} />}
         {/* A phone's switch for a run of pictures: top right, the words wrap round it (ui/PictureSwitch.tsx). */}
         {chip && <PictureChip runKey={chipOn![0].id} convId={m.conversationId} layout={pictures} />}
         {!grouped && (
@@ -1482,6 +1478,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
       {hover && (
         <MsgActionsSlot
           m={m}
+          bell={opened ? undefined : bell}
           mail={mail}
           saving={saving}
           deleting={deleting}
@@ -1857,6 +1854,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const editingId = editing.value?.id;
   const scroller = useRef<HTMLDivElement>(null);
   const t = timelines.get(tkey);
+  const openedId = notificationMessage.value;
   const placeKeys = convIds.length ? [...convIds, tkey] : [tkey];
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
@@ -2881,6 +2879,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const el = (
       <MessageItem
         key={m.id}
+        opened={m.id === openedId}
         m={m}
         grouped={grouped}
         onReply={onReply}

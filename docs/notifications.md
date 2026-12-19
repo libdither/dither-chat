@@ -181,9 +181,13 @@ An answer from a notification's button takes the notification's place with a sil
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
-The bell on the right of an incoming message shows the hub's decision. A ringing bell means Sound and a plain
-bell means Show. Device settings and grouped delivery can still keep a phone quiet. For Inbox and Unread, hover
-over the message or tap it on a phone to reveal the crossed-out bell.
+Opening a chat notification puts a bell beside the exact message it was for, just for that visit. For a grouped
+notification this is the message that updated it. Opening the chat from the inbox, search or a link leaves the
+timeline clear, even for messages you already rated. Hover over a message on desktop to find the bell in its
+toolbar. On a phone, long-press the message for the thumbs and **Louder** and **Quieter**.
+
+A ringing bell means Sound, a plain bell means Show, and a crossed-out bell means Inbox or Unread. The icon shows
+the hub's decision. Device settings and grouped delivery can still keep a phone quiet.
 
 Double-click or double-tap the bell to say **Good decision**. The highlighted plain bell means the same as thumbs
 up on the original decision. Repeat to undo. For a correction, drag the bell to roll through the choices or click

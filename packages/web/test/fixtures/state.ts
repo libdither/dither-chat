@@ -78,6 +78,7 @@ const loaded = signal(false);
 const noticesBoot = signal<P.NoticesBoot | null>(null);
 // Share stream.test.ts's route signal when running in the same process so stream.ts's route effect always watches the same signal.
 const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
+export const notificationMessage = signal<string | null>(null);
 export const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
 export const editing = signal<P.MessageView | null>(null);
 export const savingIds = signal<ReadonlySet<string>>(new Set());
@@ -127,6 +128,7 @@ export function resetStateMock() {
   mailTriage.value = [];
   loaded.value = false;
   noticesBoot.value = null;
+  notificationMessage.value = null;
   route.value = { view: 'inbox' };
   editing.value = null;
   savingIds.value = new Set();
@@ -193,6 +195,7 @@ export const stateMock = () => ({
   readMinute,
   timelineRev,
   route,
+  notificationMessage,
   href,
   parseHash,
   go: (r: Route) => {

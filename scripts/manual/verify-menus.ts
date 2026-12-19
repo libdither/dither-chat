@@ -248,24 +248,28 @@ check((await hubHolds(ruleOf, (r) => r === null)) === null, 'Unmute takes the ru
 const inbox = ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.map((i: any) => i.message);
 const triaged = inbox.find((m: any) => m.triage?.decision === 'quiet' && !m.triage.marks);
 const missed = inbox.find((m: any) => m.triage?.decision === 'drop' && !m.triage.marks && !m.triage.rating);
-async function revealMissed(touch: boolean) {
+async function checkMissed(touch: boolean) {
   const row = `#m-${missed.id}`;
   if (!touch) await mouse('mouseMoved', 1, 1);
   await go(`${hub}/#/inbox/c/${missed.conversationId}?m=${missed.id}`);
   await p.until(`!!document.querySelector('${row} .msg-body')`);
   await still(row);
   const { x, y } = (await center(row + ' .msg-body'))!;
-  const present = `!!document.querySelector('${row} .msg-bell [role=combobox]')`;
+  const present = `!!document.querySelector('${row} .msg-actions .msg-bell [role=combobox]')`;
   const height = () => p.eval<number>(`document.querySelector('${row}').offsetHeight`);
   const before = await height();
-  check(!(await p.eval(present)), 'a held-back message starts without a mounted picker');
+  check(await p.eval(`!document.querySelector('.msg-main > .msg-bell')`), 'a direct message link leaves all the bells out of the timeline');
   if (touch) {
     await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
     await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-  } else await mouse('mouseMoved', x, y);
-  check((await holds(present)) && (await height()) === before, `${touch ? 'tapping' : 'hovering'} reveals the missed bell without reflow`);
+    await drawn();
+    check(await p.eval(`!document.querySelector('${row} .msg-bell')`), 'tapping a message leaves feedback in the long-press sheet');
+  } else {
+    await mouse('mouseMoved', x, y);
+    check((await holds(present)) && (await height()) === before, 'hovering shows feedback in the toolbar without reflow');
+  }
 }
-await revealMissed(false);
+await checkMissed(false);
 const marksOf = async () => ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.find((i: any) => i.message.id === triaged.id)?.message.triage.marks ?? {};
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
@@ -316,6 +320,7 @@ check(await marksAre('Louder ✓,Quieter'), 'and shows ticked');
 await key('Escape');
 await p.until(`!document.querySelector('.cm')`);
 await mouse('mouseMoved', markAt.x, markAt.y);
+check(await p.eval(`!document.querySelector('.msg-main > .msg-bell')`), 'voting keeps the bell in the toolbar');
 const bell = `#m-${triaged.id} .msg-bell`;
 const picker = bell + ' [role=combobox]';
 await p.until(`!!document.querySelector('${bell}[data-feedback=louder] [role=combobox]')`);
@@ -325,12 +330,15 @@ const up = '.kit-icon-pop [role=option][aria-label="Undo Louder"]';
 await p.until(`!!document.querySelector('${up}')`);
 await still(up);
 const louder = (await center(up))!;
+await mouse('mouseMoved', louder.x, louder.y);
+await drawn();
 await click(louder.x, louder.y);
 const clear = (m: any) => m.alert == null && !m.less;
 check(clear(await hubHolds(marksOf, clear)), 'choosing the selected arrow again undoes the correction on the hub');
 async function confirmBell(touch: boolean) {
   const rating = async () => ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.find((i: any) => i.message.id === triaged.id).message.triage.rating;
   for (const good of [true, false]) {
+    if (!touch) await mouse('mouseMoved', markAt.x, markAt.y);
     await p.until(`!document.querySelector('.kit-wheel-pop') && !!document.querySelector('${picker}')`);
     const { x, y } = (await center(picker))!;
     for (let i = 0; i < 2; i++) {
@@ -340,11 +348,19 @@ async function confirmBell(touch: boolean) {
       } else await click(x, y);
     }
     const expected = good ? 'up' : undefined;
+    if (!touch) await mouse('mouseMoved', markAt.x, markAt.y);
     const shown = await holds(`!!document.querySelector('${bell}[data-feedback="${good ? 'good' : ''}"]')`);
     check(shown && (await hubHolds(rating, (r) => r === expected)) === expected, `${touch ? 'double-tap' : 'double-click'} ${good ? 'confirms' : 'undoes'} the original decision`);
   }
 }
 await confirmBell(false);
+const tapped = `#/inbox/c/${triaged.conversationId}?nm=${triaged.id}`;
+const onlyTapped = `document.querySelectorAll('.msg-main > .msg-bell').length === 1 && !!document.querySelector('#m-${triaged.id} .msg-main > .msg-bell [role=combobox]')`;
+await p.eval(`navigator.serviceWorker.dispatchEvent(new MessageEvent('message', { data: { t: 'open', hash: '${tapped}' } }))`);
+await p.until(onlyTapped);
+await mouse('mouseMoved', markAt.x, markAt.y);
+await p.until(`!!document.querySelector('#m-${triaged.id} .msg-actions')`);
+check(await p.eval(`document.querySelectorAll('${bell}').length === 1`), 'hovering the notification target leaves just its inline bell');
 await openConv(`/s/${dither.id}/c/${general.id}`, general.id);
 
 // the server in the rail, the accounts button
@@ -443,12 +459,18 @@ check(await holds(`!!document.querySelector('.cm-sheet-back')`), 'a submenu open
 await p.shot(join(shots, 'phone-submenu.png'));
 
 // A triaged message's sheet: which tier and why, then the two marks, once.
-await revealMissed(true);
+await checkMissed(true);
+// A cold notification launch. The ordinary chat link must be clean after the app consumes the tap.
+await go(`${hub}/?phone${tapped}`);
+await p.until(onlyTapped);
+check(await p.eval(`location.hash === '#/inbox/c/${triaged.conversationId}'`), 'the notification leaves a normal chat address');
+await still(picker);
+await confirmBell(true);
+await p.until(`!document.querySelector('.kit-wheel-pop')`);
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
 await still(`#m-${triaged.id} .msg-body`);
-await confirmBell(true);
-await p.until(`!document.querySelector('.kit-wheel-pop')`);
+check(await p.eval(`!document.querySelector('.msg-main > .msg-bell')`), 'a regular visit to the same message has no inline bell');
 at = (await center(`#m-${triaged.id} .msg-body`))!;
 await longPress(at.x, at.y);
 await holds(`!!document.querySelector('.cm-sheet .sheet-triage [data-mark]')`);

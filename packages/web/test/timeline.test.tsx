@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { db, deletingIds, loadedTimelines, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
+import { db, deletingIds, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -96,6 +96,32 @@ test('Timeline renders empty state and requests loadTimeline on mount', async ()
 
   expect(loadedTimelines).toEqual(['c:cnv_1']);
   expect(dom.container.textContent).toContain('No messages yet');
+});
+
+test('only the tapped message has an inline bell, even beside other alerts and earlier votes', async () => {
+  const messages = (['push', 'quiet', 'push'] as const).map((decision, i) =>
+    makeMsg('msg_' + i, 'idn_alice', 'Message ' + i, Date.now() + i, {
+      triage: { decision, score: 0.5, reasons: [], decidedBy: 'model', feedback: null, ...(i === 2 ? { rating: 'up' } : {}) },
+    }),
+  );
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading: false });
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  const inline = () => [...dom.container.querySelectorAll('.msg-main > .msg-bell')].map((b) => b.closest('.msg')?.id);
+  expect(inline()).toEqual([]);
+  const row = dom.container.querySelector<HTMLElement>('#m-msg_1')!;
+  row.focus();
+  await dom.flush();
+  expect(row.querySelector('.msg-actions .msg-bell')).not.toBeNull();
+  notificationMessage.value = 'msg_1';
+  await dom.flush();
+  expect(inline()).toEqual(['m-msg_1']);
+  expect(row.querySelector('.msg-actions .msg-bell')).toBeNull();
+  notificationMessage.value = 'msg_0';
+  await dom.flush();
+  expect(inline()).toEqual(['m-msg_0']);
+  notificationMessage.value = null;
+  await dom.flush();
+  expect(inline()).toEqual([]);
 });
 
 test('Timeline groups consecutive same-author messages, breaks grouping on author change or reply, and renders edited/reply markers and separators', async () => {

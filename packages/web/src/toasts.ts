@@ -11,7 +11,7 @@ export interface Toast {
   /** A notification's sender picture (a hub media path) and network. */
   icon?: string;
   network?: P.Network;
-  /** Where a tap goes, for a toast that is not about a conversation. */
+  /** What a tap does when opening the conversation alone would not be enough. */
   action?: () => void;
   /** What the tap does, shown on the toast ("Undo"). */
   actionLabel?: string;
