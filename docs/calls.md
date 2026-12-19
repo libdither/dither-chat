@@ -514,6 +514,9 @@ own picture when nobody else is in it), with the call's phase as a dot in the co
 
 - **No account online.** When a call needs an offline account, the header keeps Call or Join greyed out.
   Press it to see which account is offline. Where no account can call, the button stays hidden.
+- **Voice channels in the sidebar** (`Sidebars.tsx` → `VoicePeople`) list each member with their avatar, name and
+  badges; when you are connected to a voice channel, its row also merges `activeCall.participants` even if the
+  adversarial `voice` setting is off.
 - **The call mark** shows three small bars on the chat or voice channel in the list. They turn green when you
   join and move while anyone talks. A conversation with a call going on that you aren't in (the hub's calls,
   `callIn`) gets them in grey.
@@ -661,7 +664,9 @@ pieces, so none works these out again:
   `canOn`): a hand to raise or lower, Speak, Move to the audience (Stay in the audience when invited). The audience
   never gets the microphone, a camera or a screen, and leaves quietly. The status line shows the pending step,
   Calling… or Ringing… for outgoing one-to-one Signal calls, the time
-  (1:15:03 past the hour) or why it ended, with "The account is still muted: tap to try again" when it is.
+  (1:15:03 past the hour) or why it ended, with a clickable "The account is still muted: tap to try again" retry button
+  (and the Mute button itself retrying unmute rather than toggling muted) when the account's own client stayed muted.
+  Incoming soundboard sounds and emoji bursts (`CallEffects`) render in both the Main Call Page and the minimized dock.
 
 ### The room view
 

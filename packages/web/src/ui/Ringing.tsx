@@ -147,20 +147,35 @@ export function RingCards() {
 export function VoicePeople({ conversationId, size = 18, names, class: cls = '', style }: { conversationId: string; size?: number; names?: boolean; class?: string; style?: Record<string, string> }) {
   metaRev.value; // names and pictures change without the channel's members changing
   const v = voice.value.get(conversationId);
-  if (!v || (!v.members.length && !v.status)) return null;
   const call = activeCall.value?.conversationId === conversationId && activeCall.value.phase !== 'ended' ? activeCall.value : null;
+  // When in the call here, fall back to or merge the call's own participants (so the channel stays accurate even with adversarial voice presence off).
+  const members: P.VoiceChannelView['members'][number][] = v ? [...v.members] : [];
+  if (call) {
+    const seen = new Set(members.map((m) => m.identityId));
+    for (const p of call.participants) {
+      if (seen.has(p.id)) continue;
+      seen.add(p.id);
+      members.push({ identityId: p.id, muted: p.muted, deafened: p.deafened, video: !!p.video, streaming: !!p.streaming });
+    }
+  }
+  const status = v?.status ?? null;
+  if (!members.length && !status) return null;
   return (
     <span class={`voice-people ${cls}`} style={style} data-voice={conversationId}>
-      {v.status && <span class="voice-status">{v.status}</span>}
-      {v.members.map((m) => {
+      {status && <span class="voice-status">{status}</span>}
+      {members.map((m) => {
         // In the call you're in here, the call's own word on them (speaking, held); else what the channel says.
         const inCall = call?.participants.find((p) => p.id === m.identityId);
         const marks = callMarks(inCall ? call : null, inCall ?? { id: m.identityId, muted: m.muted, deafened: m.deafened });
+        const muted = inCall ? inCall.muted : m.muted;
+        const deafened = inCall ? inCall.deafened : m.deafened;
+        const video = inCall ? !!inCall.video : m.video;
+        const streaming = inCall ? !!inCall.streaming : m.streaming;
         return (
-          <span class="voice-person" title={`${marks.name}${m.muted ? ' (muted)' : ''}${m.deafened ? ' (deafened)' : ''}${m.video ? ' (camera on)' : ''}${m.streaming ? ' (live)' : ''}`}>
+          <span key={m.identityId} class="voice-person" title={`${marks.name}${muted ? ' (muted)' : ''}${deafened ? ' (deafened)' : ''}${video ? ' (camera on)' : ''}${streaming ? ' (live)' : ''}`}>
             <CallAvatar {...marks} size={size} />
             {names && <span class="voice-name">{marks.name}</span>}
-            {m.streaming && <span class="live-tag">LIVE</span>}
+            {streaming && <span class="live-tag">LIVE</span>}
           </span>
         );
       })}
