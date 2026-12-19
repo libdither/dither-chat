@@ -296,8 +296,8 @@ try {
     const row = `#m-${m.id}`;
     await page.until(`!!document.querySelector('${row} .msg-body')`, 15000);
     await page.eval(`document.querySelector('${row} .msg-body').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
-    await page.until(`document.querySelectorAll('${row} .msg-actions [data-mark]').length === 2`);
-    check(`a ${tier}'s arrows name its tier`, await page.eval<boolean>(`[...document.querySelectorAll('${row} .msg-actions [data-mark]')].every(b => b.title.startsWith('${tier} · '))`));
+    await page.until(`!!document.querySelector('${row} .msg-bell [role=combobox]') && !!document.querySelector('${row} [data-track="more"]')`);
+    check(`a ${tier}'s bell names its tier`, await page.eval<boolean>(`document.querySelector('${row} .msg-bell').dataset.tip.startsWith('${tier === 'Alert' ? 'Sound' : 'Show silently'}')`));
     await page.eval(`document.querySelector('${row} [data-track="more"]').click()`);
     await page.until(`!!document.querySelector('.cm [data-track="triage note"]')`);
     await page.eval(`document.querySelector('.cm [data-track="triage note"]').click()`);

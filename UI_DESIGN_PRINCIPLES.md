@@ -101,9 +101,11 @@ Key props:
 - `stepPx?: number`: drag distance in CSS pixels per step (defaults `32` vertical / `26` horizontal).
 - `columns?: number`: renders the popover/sheet options as a compact grid (e.g. `columns={6}` for hours `00–23`,
   `columns={4}` for minutes `00–55`, `columns={7}` for day-of-month `1–31`).
-- `variant?: 'box' | 'line' | 'chip' | 'ghost'` (default `'box'`): `'box'` for settings/forms, `'line'` for inline
+- `variant?: 'box' | 'line' | 'chip' | 'ghost' | 'icon'` (default `'box'`): `'box'` for settings/forms, `'line'` for inline
   `.mc-field` composer shelves, `'chip'` for compact switchers (`PictureChip`, `OrderButton`), `'ghost'` for minimal
-  inline wheels (`ScopeWheel`, `TimerLabel`, `Pairs`).
+  inline wheels (`ScopeWheel`, `TimerLabel`, `Pairs`), and `'icon'` for a leading icon with a popup label to the left.
+- `onDoubleActivate?: () => void` handles a quick second click or tap on the selected row directly over the
+  trigger. A single click still opens the picker immediately.
 - `fitWidth?: boolean`: invisible CSS-grid sizer locks chip width across all options (defaults `true` for `'chip'`).
 - `scrubAxis?: 'auto' | 'vertical'`: `'vertical'` captures vertical touch drags directly (`PictureChip`, `ScopeWheel`);
   `'auto'` uses horizontal touch scrub on scrollable pages so vertical scrolling stays native.

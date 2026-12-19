@@ -9,6 +9,7 @@ import {
   buildMinuteOptions,
   clampPopover,
   classifyDrag,
+  doubleActivation,
   combineDateAndTime,
   formatLocalISODate,
   formatShortDate,
@@ -131,4 +132,11 @@ describe('time and date helpers', () => {
     expect(parseLocalISODate('')).toBeNull();
     expect(parseLocalISODate('2026-02-31')).toBeNull();
   });
+});
+
+test('only a second activation close to the opening click in both time and position counts', () => {
+  const tap = { timeStamp: 500, clientX: 100, clientY: 80 };
+  expect(doubleActivation(tap, { ...tap, timeStamp: 680, clientY: 84 })).toBe(true);
+  expect(doubleActivation(tap, { ...tap, timeStamp: 901 })).toBe(false);
+  expect(doubleActivation(tap, { ...tap, clientX: 113 })).toBe(false);
 });

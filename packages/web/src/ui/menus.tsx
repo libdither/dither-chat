@@ -358,7 +358,7 @@ function TriageFoot({ m }: { m: P.MessageView }) {
   );
 }
 
-/** Notification details and full-size alternatives to the two hover buttons. */
+/** Notification details and full-size alternatives to the message bell. */
 function markEntries(m: P.MessageView): MenuEntry[] {
   if (!markable(m)) return [];
   const said = saidOf(m.triage);

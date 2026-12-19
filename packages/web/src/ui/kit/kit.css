@@ -103,6 +103,56 @@
   color: var(--text);
 }
 
+/* Icon actions keep the selected glyph directly over its trigger, including on the taller touch drum. */
+.kit-trigger.kit-icon {
+  width: 36px;
+  height: 30px;
+  padding: 0;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--text-faint);
+}
+
+.kit-trigger.kit-icon:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.kit-icon .kit-trigger-main,
+.kit-icon-pop .kit-wheel-row-main {
+  justify-content: center;
+  gap: 0;
+}
+
+.kit-icon-pop .kit-opt-main,
+.kit-icon-pop .kit-opt-lbl {
+  display: none;
+}
+
+/* The leading icon's label floats beside the wheel, outside its clipping box. */
+.kit-icon-pop .kit-opt.kit-hot .kit-opt-main,
+.kit-icon-pop:not(:has(.kit-hot)) .kit-opt.active:not(.selected) .kit-opt-main,
+.kit-icon-pop.kit-drum-mode .kit-opt.kit-cur .kit-opt-lbl {
+  display: block;
+  position: fixed;
+  translate: calc(-50% - 30px) 0;
+  width: max-content;
+  max-width: none;
+  background: var(--bg-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  box-shadow: var(--shadow);
+  padding: 4px 8px;
+  color: var(--text);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+.kit-icon-pop .kit-opt-main .kit-opt-lbl {
+  display: block;
+}
+
 .kit-trigger.kit-accented {
   color: var(--accent);
   border-color: color-mix(in oklab, var(--accent) 46%, transparent);
@@ -735,6 +785,10 @@
 /* ------------------------------------------------------------------ Touch & Reduced Motion */
 
 @media (pointer: coarse) {
+  .kit-trigger.kit-icon {
+    width: 44px;
+    height: 36px;
+  }
   .kit-trigger.kit-ghost::after,
   .kit-trigger.kit-chip::after {
     content: '';

@@ -11,6 +11,7 @@ import type { Markable } from '../triage.ts';
 import { Icon } from './icons.tsx';
 
 export const TIER_ICON: Record<P.NotifyTier, string> = { push: 'bell', quiet: 'groups', digest: 'layers', drop: 'chevronDown' };
+export const DECISION_LEVEL = { push: 'Sound', quiet: 'Show silently', digest: 'Inbox', drop: 'Unread only' };
 export const tierIcon = (d: P.TriageDecision) => (d === 'silent' ? 'bellOff' : TIER_ICON[d]);
 export const tierName = (d: P.TriageDecision) => (d === 'silent' ? 'Silent' : TIER_LABEL[d]);
 
@@ -33,7 +34,7 @@ export const percent = (x: number) => `${Math.round(x * 100)}%`;
 export function DecisionVotes({ m, onDone }: { m: Markable; onDone?: () => void }) {
   const t = m.triage;
   if (!t || !isTier(t.decision) || /^(mml|ntc)_/.test(m.id)) return null;
-  const level = { push: 'Sound', quiet: 'Show silently', digest: 'Inbox', drop: 'Unread only' }[t.decision];
+  const level = DECISION_LEVEL[t.decision];
   const button = (dir: 'up' | 'down') => {
     const on = t.rating === dir;
     const label = `${level} · ${on ? 'Undo' : dir === 'up' ? 'Good decision' : 'Wrong decision'}`;
@@ -41,7 +42,7 @@ export function DecisionVotes({ m, onDone }: { m: Markable; onDone?: () => void 
       <button type="button" class={`icon-btn${on ? ' on' : ''}`} data-vote={dir} aria-label={label} aria-pressed={on} title={label}
         onClick={(e) => {
           e.stopPropagation();
-          void rateDecision(m.id, on ? null : dir);
+          void rateDecision(m, on ? null : dir);
           onDone?.();
         }}>
         <Icon name={dir === 'up' ? 'thumbUp' : 'thumbDown'} size={18} />

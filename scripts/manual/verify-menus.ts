@@ -296,18 +296,35 @@ check(await marksAre('Louder ✓,Quieter'), 'and shows ticked');
 await key('Escape');
 await p.until(`!document.querySelector('.cm')`);
 await mouse('mouseMoved', markAt.x, markAt.y);
-const bar = `#m-${triaged.id} .msg-actions`;
-await p.until(`!!document.querySelector('${bar} [data-mark=louder][aria-pressed=true]')`);
-check(await p.eval<boolean>(`(() => {
-  const box = document.querySelector('${bar} [data-track=more]').getBoundingClientRect();
-  const [up, down] = [...document.querySelectorAll('${bar} [data-mark]')].map(b => b.getBoundingClientRect());
-  return up.width === box.width && down.width === box.width && up.bottom === down.top && down.bottom - up.top === box.height
-    && !document.querySelector('${bar} [data-vote], ${bar} [data-track="triage note"]');
-})()`), 'Louder and Quieter share one toolbar slot');
-const louder = (await center(`${bar} [data-mark=louder]`))!;
+const bell = `#m-${triaged.id} .msg-bell`;
+const picker = bell + ' [role=combobox]';
+await p.until(`!!document.querySelector('${bell}[data-feedback=louder] [role=combobox]')`);
+const point = (await center(picker))!;
+await click(point.x, point.y);
+const up = '.kit-icon-pop [role=option][aria-label="Undo Louder"]';
+await p.until(`!!document.querySelector('${up}')`);
+await still(up);
+const louder = (await center(up))!;
 await click(louder.x, louder.y);
 const clear = (m: any) => m.alert == null && !m.less;
-check(clear(await hubHolds(marksOf, clear)), 'clicking the selected arrow again undoes the correction on the hub');
+check(clear(await hubHolds(marksOf, clear)), 'choosing the selected arrow again undoes the correction on the hub');
+async function confirmBell(touch: boolean) {
+  const rating = async () => ((await fetch(`${hub}/api/inbox`).then((r) => r.json())) as any).items.find((i: any) => i.message.id === triaged.id).message.triage.rating;
+  for (const good of [true, false]) {
+    await p.until(`!document.querySelector('.kit-wheel-pop') && !!document.querySelector('${picker}')`);
+    const { x, y } = (await center(picker))!;
+    for (let i = 0; i < 2; i++) {
+      if (touch) {
+        await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+        await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      } else await click(x, y);
+    }
+    const expected = good ? 'up' : undefined;
+    const shown = await holds(`!!document.querySelector('${bell}[data-feedback="${good ? 'good' : ''}"]')`);
+    check(shown && (await hubHolds(rating, (r) => r === expected)) === expected, `${touch ? 'double-tap' : 'double-click'} ${good ? 'confirms' : 'undoes'} the original decision`);
+  }
+}
+await confirmBell(false);
 await openConv(`/s/${dither.id}/c/${general.id}`, general.id);
 
 // the server in the rail, the accounts button
@@ -409,6 +426,8 @@ await p.shot(join(shots, 'phone-submenu.png'));
 await go(`${hub}/#/inbox/c/${triaged.conversationId}?m=${triaged.id}`);
 await p.until(`!!document.querySelector('#m-${triaged.id} .msg-body')`, 15000);
 await still(`#m-${triaged.id} .msg-body`);
+await confirmBell(true);
+await p.until(`!document.querySelector('.kit-wheel-pop')`);
 at = (await center(`#m-${triaged.id} .msg-body`))!;
 await longPress(at.x, at.y);
 await holds(`!!document.querySelector('.cm-sheet .sheet-triage [data-mark]')`);

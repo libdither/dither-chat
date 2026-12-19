@@ -91,6 +91,39 @@ test('rapid changes send one direction at a time and pressing the selected arrow
   }
 });
 
+test('the bell shows a good vote, a replacement direction or undo, restoring the last choice on failure', async () => {
+  resetStateMock();
+  const { answer, rateDecision } = await import('../src/loudness.ts');
+  const { inbox } = stateMock();
+  const id = 'msg_bell';
+  inbox.value = [{ id, triage: triage('quiet', { less: true }) } as P.MessageView];
+  const message = () => inbox.value[0]!;
+  const votes: unknown[] = [];
+  answers.set('/api/loudness/vote', (o) => {
+    votes.push(o?.body);
+    return { conflict: null };
+  });
+  answers.set('/api/loudness/answers', () => ({ ok: true }));
+  answers.set('/api/triage/policy', () => null);
+  try {
+    await rateDecision(message(), 'up');
+    expect(message().triage).toMatchObject({ decision: 'quiet', rating: 'up', marks: {} });
+    await rateDecision(message(), null);
+    expect(message().triage?.rating).toBeUndefined();
+    expect(votes).toEqual([{ messageId: id, vote: 'up' }, { messageId: id, vote: null }]);
+    await rateDecision(message(), 'up');
+    await answer(message(), 'louder');
+    expect(message().triage?.rating).toBeUndefined();
+    expect(message().triage?.marks).toEqual({ alert: true });
+    answers.delete('/api/loudness/vote');
+    await rateDecision(message(), 'up');
+    expect(message().triage?.rating).toBeUndefined();
+    expect(message().triage?.marks).toEqual({ alert: true });
+  } finally {
+    resetStateMock();
+  }
+});
+
 test('How it sorts copy stays unified on Louder/Quieter and distinguishes Why from vote chevrons', () => {
   const src = readFileSync(new URL('../src/ui/HowItSorts.tsx', import.meta.url), 'utf8');
   expect(src).not.toContain('Catch up');

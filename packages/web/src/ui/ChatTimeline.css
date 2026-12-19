@@ -1360,25 +1360,43 @@
     border-radius: 8px;
     box-shadow: 0 2px 8px rgb(0 0 0 / 0.18);
   }
-  /* The two directions share the footprint of the other hover actions. */
-  .msg-actions .mark-toggles.small {
-    display: grid;
-    width: 28px;
-    gap: 0;
-    padding: 0;
-    border: 0;
-    background: none;
+  /* Float alongside the first line, including messages grouped under the preceding author. */
+  .msg-bell {
+    position: relative;
+    float: right;
+    margin: -4px -5px -4px 6px;
   }
-  .msg-actions .mark-toggles .icon-btn.small {
-    height: 14px;
-    grid-template-rows: 100%;
-    border-radius: 4px;
-  }
-  .msg-actions .mark-toggles .icon {
-    width: 18px;
-    height: 18px;
-    stroke-width: 2.5;
+  .msg:not(:hover) .msg-bell[data-hidden]:not(:focus-within) {
+    opacity: 0;
     pointer-events: none;
+  }
+  .msg-bell[data-feedback="louder"]::after,
+  .msg-bell[data-feedback="quieter"]::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: calc(50% - 3px);
+    width: 5px;
+    height: 5px;
+    border: solid var(--accent);
+    border-width: 1.5px 1.5px 0 0;
+    transform: rotate(-45deg);
+    pointer-events: none;
+  }
+  .msg-bell[data-feedback="quieter"]::after {
+    transform: rotate(135deg);
+  }
+  .bell-selected {
+    color: var(--accent);
+    stroke-width: 3;
+  }
+  .msg:has(.msg-bell) > .msg-actions {
+    right: 54px;
+  }
+  @media (pointer: coarse) {
+    .msg-bell {
+      margin-block: -6px;
+    }
   }
   .msg[data-msg-focus] > .msg-actions {
     display: flex;

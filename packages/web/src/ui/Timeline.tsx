@@ -104,7 +104,8 @@ import { useLongPress } from './longpress.ts';
 import { DitherMark, Icon } from './icons.tsx';
 import { createOriginTracker, nextOriginCue, resetOriginTracker, type OriginCue } from '../originCue.ts';
 import { Video } from './Video.tsx';
-import { MarkToggles, TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { MessageBell } from './MessageBell.tsx';
 import { Ticks } from './Ticks.tsx';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { markChanged } from '../wordDiff.ts';
@@ -1059,11 +1060,11 @@ function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boolean })
   );
 }
 
-/** Chat corrections share one hover slot. Keep the details button where there are no quick corrections. */
+/** Keep the hover details button only for rows without an inline bell. */
 function TriageNote({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
-  if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return <MarkToggles m={m} small />;
+  if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return null;
   const label = tierName(t.decision);
   const spec = (): MenuSpec => ({
     label: 'Notification',
@@ -1326,13 +1327,16 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
   const ticks = m.receipts && isSelfIdentity(m.authorId) ? <Ticks m={m} /> : null;
   // A Discord GIF: just the GIF, with no link or card (docs/media-kinds.md "GIFs").
   const gif = !m.deleted && !m.forward && !m.poll ? gifLinkOf(m) : null;
+  const bell = !mail && !self && !m.deleted && m.triage && m.triage.decision !== 'silent';
+  const revealBell = bell && !hover && (m.triage?.decision === 'digest' || m.triage?.decision === 'drop');
   const onMsgClick =
-    referenced && onUnshade
+    (referenced && onUnshade) || revealBell
       ? (e: MouseEvent) => {
           if (window.getSelection()?.toString()) return;
           const el = e.target as HTMLElement | null;
           if (el?.closest('a, button, img, video, audio, input, textarea, .spoiler, .media-morph, .embed, .reaction, .msg-actions, [data-att], .reply-quote, .msg-author, .msg-time-opens, .msg-changed')) return;
-          onUnshade(m.id);
+          if (referenced && onUnshade) onUnshade(m.id);
+          else (e.currentTarget as HTMLElement).querySelector<HTMLButtonElement>('.msg-bell button')?.focus({ preventScroll: true });
         }
       : undefined;
   return (
@@ -1359,6 +1363,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
         )}
       </div>
       <div class={chip ? 'msg-main has-pchip' : 'msg-main'}>
+        {bell && <MessageBell m={m} />}
         {/* A phone's switch for a run of pictures: top right, the words wrap round it (ui/PictureSwitch.tsx). */}
         {chip && <PictureChip runKey={chipOn![0].id} convId={m.conversationId} layout={pictures} />}
         {!grouped && (
