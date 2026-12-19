@@ -265,6 +265,11 @@ export function callTime(ms: number): string {
   return h ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
 }
 
+export interface CallProgress {
+  step: 'opening' | 'hub' | Extract<P.CallServerMessage, { t: 'progress' }>['step'] | 'microphone' | 'voice' | 'audio' | 'network';
+  since: number;
+}
+
 /** What the status line and the buttons read from a call (call.ts ActiveCall has all of it). */
 interface CallLike {
   mode: P.CallMode;
@@ -272,6 +277,7 @@ interface CallLike {
   muted: boolean;
   deafened: boolean;
   since: number;
+  progress?: CallProgress;
   note?: string;
   self?: Pick<P.CallSelf, 'connected' | 'muted' | 'outgoingState'>;
   stage?: Pick<P.CallStage, 'can' | 'canOn'>;
@@ -291,9 +297,27 @@ export interface CallStatus {
 
 export function statusFor(call: CallLike, now: number, networkName: string): CallStatus {
   if (call.phase === 'ended') return { text: call.note ?? 'Call ended', phase: 'ended' };
+  const p = call.progress;
+  const waiting = p && ({
+    opening: 'Connecting to Dither',
+    hub: 'Waiting for Dither',
+    account: `Waiting for ${networkName}`,
+    relay: 'Waiting for the audio relay',
+    microphone: 'Waiting for the microphone',
+    voice: `Connecting to ${networkName} voice`,
+    audio: 'Connecting audio',
+    network: `Connecting to ${networkName}`,
+  })[p.step];
+  const seconds = Math.floor((now - (p?.since ?? call.since)) / 1000);
+  const elapsed = seconds >= 3 ? ` · ${seconds}s` : '';
   // The other device can already be ringing while our microphone or bridge is still starting.
   if (call.self?.outgoingState && !call.self.connected) {
-    return { text: call.self.outgoingState === 'ringing' ? 'Ringing…' : 'Calling…', phase: 'reaching' };
+    const hint = waiting && elapsed && p?.step !== 'network' ? waiting + elapsed : undefined;
+    return { text: call.self.outgoingState === 'ringing' ? 'Ringing…' : 'Calling…', phase: 'reaching', ...(hint ? { hint } : {}) };
+  }
+  if (waiting) {
+    const hint = p?.step === 'microphone' && elapsed ? 'Check microphone permission on this device.' : undefined;
+    return { text: waiting + '…' + elapsed, phase: p?.step === 'network' ? 'reaching' : 'connecting', ...(hint ? { hint } : {}) };
   }
   if (call.phase === 'connecting') return { text: 'Connecting…', phase: 'connecting' };
   // Bridge mode: live once the bridge is, but people hear you only once the account's own client has connected.

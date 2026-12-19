@@ -378,6 +378,7 @@ export class Triage {
     const d = this.decideByRules(messageId);
     if (!d) return null;
     if (d.decision !== 'silent') await this.withActivity(d, messageId, now);
+    await this.store.callSetup.wait();
     const silently = d.decision !== 'silent' && this.sentSilently(messageId);
     await this.withLoudness(d, messageId, now, silently);
     return d;
@@ -467,6 +468,7 @@ export class Triage {
         (!!f.author && marked.authors.has(f.author)));
     if (eligible) {
       const j = await this.ask(m.body ?? '');
+      await this.store.callSetup.wait();
       if (j === undefined) d.unjudged = true;
       else if (j !== null) f.judge = Math.round(j * 1000) / 1000;
     }
@@ -727,6 +729,7 @@ export class Triage {
     const cid = this.store.one<Row>('SELECT conversation_id FROM message WHERE id = ?', messageId)?.conversation_id;
     const f = cid ? await a.featuresInBudget(cid, now, this.activityTimeoutMs) : null;
     if (!f) return;
+    await this.store.callSetup.wait();
     const m = this.store.one<Row>('SELECT m.ts, COALESCE(i.person_id, m.author_id) AS author FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?', messageId);
     this.interactions ??= new InteractionLog(this.store.db);
     d.features = m ? { ...f, x: this.interactions.features(cid!, m.author, m.ts) } : f;

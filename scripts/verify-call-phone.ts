@@ -149,12 +149,29 @@ try {
   check(!!ringRect && ringRect.w >= 388 && ringRect.h >= 840 && !!ansRect && ansRect.w >= 68 && ansRect.y > 600, 'full-screen ring covers viewport with big bottom Answer button', { ringRect, ansRect });
   await shoot(q, '01-phone-ring-full');
 
-  // 2. Answering goes straight to the Main Call Page with big bottom controls and bottom End call.
+  // Keep the hub from seeing Answer until we have checked what the phone shows in the meantime.
+  await q.eval(`(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function(data) {
+      if (new URL(this.url).pathname === '/api/call' && typeof data === 'string' && JSON.parse(data).op === 'join') {
+        WebSocket.prototype.send = send;
+        window.sendAnswer = () => send.call(this, data);
+      } else send.call(this, data);
+    };
+  })()`);
   await q.eval(`document.querySelector('[data-track="answer call"]').click()`);
+  await q.until(`!!window.sendAnswer && !!document.querySelector('.call-page-hero-state')`);
+  check(await wait(q, `!document.querySelector('.ring-card') && document.querySelector('.call-page-hero-state')?.textContent.startsWith('Waiting for Dither')`), 'the answer replaces the ring card before the hub responds');
+  await q.eval('window.sendAnswer()');
   check(
     await wait(q, `!!document.querySelector('.call-page[data-call-kind="dm"]') && window.__activeCall.value?.timing.firstAudio !== undefined && window.__activeCall.value.phase === 'connecting' && !!document.querySelector('[data-call-connected]')`, 20_000),
     'answering opens Main Call Page immediately while audio starts ahead of mic permission',
   );
+  check(await wait(q, `(() => {
+    const label = document.querySelector('.call-page-hero-state') ?? document.querySelector('.call-page-sub-text');
+    return label?.textContent.startsWith('Waiting for the microphone') && label.scrollWidth <= label.clientWidth;
+  })()`), 'the call says which permission is pending even when incoming audio is playing');
+  await shoot(q, '01-phone-mic-pending');
   const endSel = '.call-page .call-page-end';
   const startEnd = await rectOf(q, endSel);
   const micRect = await rectOf(q, '.call-page .call-page-controls .call-btn.mic');
@@ -170,6 +187,7 @@ try {
     'phone joins the multi-route DM call with its microphone',
   );
   check(JSON.stringify(await rectOf(q, endSel)) === JSON.stringify(startEnd), 'End call stays in place when the call connects');
+  check(await wait(q, `window.__activeCall.value?.timing.audio !== undefined && !window.__activeCall.value.progress && !!document.querySelector('.call-page-sub.live')`), 'the call clock appears after the device and the account have connected');
   await shoot(q, '02-phone-dm-callpage-audio');
   const headerDeafen = '.call-page-head .call-btn.deafen';
   const tapDeafen = async (selector: string, off: boolean) => {

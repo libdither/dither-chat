@@ -225,7 +225,9 @@ export interface DeviceCall {
 /** Device -> hub, on /api/call. One socket is one call; closing it leaves. */
 export type CallClientMessage =
   /** `ring` starts a ring. `answer` accepts only that incoming call. `move` takes over only that DeviceCall. */
-  | { op: 'join'; account: string; conversation: string; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; answer?: string; move?: string; input?: CallInput }
+  | { op: 'join'; account: string; conversation: string; mode: CallMode; muted?: boolean; deafened?: boolean; ring?: boolean; answer?: string; move?: string; input?: CallInput; progress?: boolean }
+  /** This device has connected its audio for this particular join. */
+  | { op: 'ready'; key: string }
   | { op: 'leave' }
   /**
    * Carry this call the other way from now on (docs/calls.md "Switching mid-call"): the account leaves and joins again
@@ -261,6 +263,8 @@ export interface IceServer {
 
 /** Hub -> device, on /api/call. */
 export type CallServerMessage =
+  /** Opted into on join. The hub has processed the request and is waiting on this step. */
+  | { t: 'progress'; step: 'account' | 'relay' }
   /**
    * Also sent again after a `switch`, with the call's new id and mode: the device drops its old media and starts anew.
    * `note`: why the call is not in the mode asked for (a direct join that failed and went through the account instead).

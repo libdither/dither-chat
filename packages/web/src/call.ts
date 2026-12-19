@@ -21,6 +21,7 @@ import { type Cam, nextCamera } from './camera.ts';
 import { requestsOf } from './room.ts';
 import { playCallSound, preloadCallSounds, soundLog } from './callsounds.ts';
 import { selfName } from './model.ts';
+import { dismissToast } from './toasts.ts';
 import { absorbIdentities, db, isSelfIdentity, pref, toast } from './state.ts';
 
 /** The media that goes with the call: this device's own camera and screen, and the bridge's video slots (mid -> stream). */
@@ -134,6 +135,8 @@ export interface TransportHost {
   setSlot?(mid: string, track: MediaStreamTrack): void;
   /** The first audio from the call arrived. */
   heard?(): void;
+  /** Actual peer connection state, independent of the account joining the call. */
+  audioConnected?(): void;
   /**
    * The media failed. `retry`: the account's own connection may still carry the call (direct mode's socket or media
    * link failed, not Discord putting this account out of the channel), so the call switches to it once.
@@ -170,6 +173,16 @@ const patch = (p: Partial<ActiveCall>) => {
   activeCall.value = { ...activeCall.value, ...p, ...(p.participants ? { participants: withHeld(p.participants) } : {}) };
   if (p.participants || p.phase) feature();
 };
+
+function progress(step?: NonNullable<ActiveCall['progress']>['step']) {
+  if (activeCall.value?.progress?.step !== step) patch({ progress: step && { step, since: Date.now() } });
+}
+
+/** Once this device's audio is up, a bridge may still be joining the network. */
+function networkProgress() {
+  const a = activeCall.value;
+  progress(a?.mode === 'bridge' && a.self && !a.self.connected ? 'network' : undefined);
+}
 
 /** The network a call goes over, from its account. */
 export function callNetwork(call: Pick<ActiveCall, 'accountId'>): P.Network {
@@ -225,11 +238,22 @@ function silentMic(): MediaStream {
 export async function answerNotification(d: { call?: string; conversationId?: string; accountId?: string }) {
   const conv = d.conversationId;
   if (!conv || !d.call || !callOver()) return;
-  const r = await api<{ calls: P.CallView[] }>(`/api/calls/ringing?conversation=${encodeURIComponent(conv)}`).catch(() => null);
+  const seq = callSeq;
+  let waiting: number | undefined;
+  const timer = setTimeout(() => {
+    if (seq === callSeq) waiting = toast({ kind: 'info', title: 'Answering', body: 'Waiting for Dither to check the incoming call…' });
+  }, 3000);
+  const r = await api<{ calls: P.CallView[] }>(`/api/calls/ringing?conversation=${encodeURIComponent(conv)}`, { quiet: 15_000 }).catch(() => null);
+  clearTimeout(timer);
+  if (waiting !== undefined) dismissToast(waiting);
+  if (seq !== callSeq) return;
   const call = answerable(r?.calls ?? [], d.call);
-  if (!call || call.conversationId !== conv || (d.accountId && d.accountId !== call.accountId)) return;
+  if (!call || call.conversationId !== conv || (d.accountId && d.accountId !== call.accountId)) {
+    toast({ kind: 'info', title: 'Could not answer', body: r ? 'That call is no longer ringing.' : 'Could not reach Dither to check the call.' });
+    return;
+  }
   onceListed(() => db.accounts.has(call.accountId), () => {
-    if (callOver()) void startCall(conv, call.accountId, pref('callMode'), { answer: call.id });
+    if (seq === callSeq && callOver()) void startCall(conv, call.accountId, pref('callMode'), { answer: call.id });
   }, 60_000);
 }
 
@@ -238,6 +262,7 @@ export async function answerNotification(d: { call?: string; conversationId?: st
  * group). The call's socket opens while the browser asks for the microphone, so the account starts joining at once.
  */
 export async function startCall(conversationId: string, accountId: string, mode: P.CallMode, intent: { ring?: boolean; answer?: string; move?: string } = {}) {
+  if (intent.answer && activeCall.value?.answer === intent.answer && !callOver()) return;
   if (activeCall.value && activeCall.value.phase !== 'ended') leaveCall();
   // A voice message or video playing stops for the call (nowplaying.ts).
   pauseNowPlaying();
@@ -255,7 +280,12 @@ export async function startCall(conversationId: string, accountId: string, mode:
   } catch {
     ctx = null;
   }
-  activeCall.value = { conversationId, accountId, mode, phase: 'connecting', muted: false, deafened: false, participants: [], since: Date.now(), effects: [], video: [], camera: false, screen: false, timing: {} };
+  const since = Date.now();
+  activeCall.value = {
+    conversationId, accountId, mode, answer: intent.answer, phase: 'connecting', muted: false, deafened: false,
+    participants: [], since, effects: [], video: [], camera: false, screen: false, timing: {},
+    progress: { step: intent.move ? 'microphone' : 'opening', since },
+  };
   openCallPageFor(conversationId);
   callMedia.value = { camera: null, screen: null, slots: new Map() };
   stageWas = null;
@@ -286,19 +316,23 @@ export async function startCall(conversationId: string, accountId: string, mode:
   if (intent.move) {
     await micReady;
     if (seq !== callSeq || callOver()) return;
+    progress('opening');
   }
   const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/call`);
   ws = sock;
   sock.onopen = () => {
     if (ws !== sock) return;
     mark('socket');
-    sock.send(JSON.stringify({ op: 'join', account: accountId, conversation: conversationId, mode, ...intent, input } satisfies P.CallClientMessage));
+    progress('hub');
+    sock.send(JSON.stringify({ op: 'join', account: accountId, conversation: conversationId, mode, ...intent, input, progress: true } satisfies P.CallClientMessage));
   };
   sock.onmessage = (e) => {
     if (ws === sock) void onServer(JSON.parse(e.data) as P.CallServerMessage, micReady);
   };
   sock.onclose = () => {
-    if (ws === sock) end();
+    if (ws !== sock) return;
+    const a = activeCall.value;
+    end(a?.note ? undefined : a?.timing.socket === undefined ? 'Could not reach Dither.' : 'Lost the call connection to Dither.');
   };
 }
 
@@ -323,6 +357,10 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
   const cur = activeCall.value;
   if (!cur) return;
   switch (m.t) {
+    case 'progress':
+      mark('accepted');
+      progress(m.step);
+      return;
     case 'joined': {
       const seq = callSeq;
       const again = cur.timing.live !== undefined;
@@ -340,9 +378,13 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       // The bridge can offer its audio slot and start receiving while Android opens the microphone.
       // Direct mode needs the track itself to start.
       const openingMic = m.mode === 'bridge' && !mic;
+      const mediaStep = m.mode === 'direct' ? 'voice' : 'audio';
+      progress(mic ? mediaStep : 'microphone');
       if (openingMic) mic = new MediaStream();
       else await micReady;
       if (seq !== callSeq || callOver()) return;
+      if (!openingMic) progress(mediaStep);
+      let audioUp = false;
       const host: TransportHost = {
         get mic() {
           return mic!;
@@ -358,6 +400,14 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
           callMedia.value = { ...callMedia.value, slots };
         },
         heard: () => mark('firstAudio'),
+        audioConnected: () => {
+          if (transport !== mine || audioUp) return;
+          audioUp = true;
+          mark('audio');
+          if (m.key) send({ op: 'ready', key: m.key });
+          if (m.mode === 'direct') connected();
+          if (activeCall.value?.progress?.step !== 'microphone') networkProgress();
+        },
         setSpeaking: (id, on) => {
           speakingLocal.set(id, on);
           const a = activeCall.value;
@@ -393,6 +443,10 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
           if (transport !== mine) return;
           if (activeCall.value?.muted) mine.setMuted(true);
           await mine.setMic?.();
+          if (transport === mine) {
+            if (audioUp) networkProgress();
+            else progress(mediaStep);
+          }
         }
       } catch (e: any) {
         host.fail(String(e?.message ?? e), { retry: true });
@@ -402,8 +456,6 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       // A switch keeps the call's clock: it is the same call.
       patch({ phase: 'live', ...(activeCall.value?.timing.live === undefined ? { since: m.moved?.since ?? Date.now() } : {}) });
       mark('live');
-      // Direct mode is connected once its own transport is; bridge mode waits for the account's client to say so.
-      if (m.mode === 'direct') connected();
       startMeter();
       watchMutedMic();
       transport.setVolumes?.(volumesOf(activeCall.value?.participants ?? []));
@@ -432,6 +484,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       const before = cur.participants;
       heard(new Set(participants.filter((p) => p.speaking).map((p) => p.id)));
       patch({ participants, stage: st.stage, video: st.video ?? [], ...(st.self ? { self: st.self } : {}) });
+      if (st.self && (!cur.progress || cur.progress.step === 'network')) networkProgress();
       followStageRole();
       // Direct mode carries no video: someone's camera coming on moves the call to the account's connection, which
       // shows it (once a call; never back by itself). Only once this device carries the call: a state before `joined`
@@ -442,7 +495,7 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
         void switchCall('bridge', `${callName(camera.id)} turned their camera on: switched to the account's connection for video.`);
       }
       transport?.setVolumes?.(volumesOf(participants));
-      if (st.self?.connected) connected();
+      if (cur.mode === 'bridge' && st.self?.connected) connected();
       // Others coming and going, once this account is in (the list it finds on joining plays nothing).
       if (activeCall.value?.timing.connected !== undefined && before.length) {
         const was = new Set(before.map((p) => p.id));
@@ -522,6 +575,7 @@ function switchCall(mode: P.CallMode, why: string): Promise<boolean> {
   if (switching) return switching;
   if (a.mode === mode) return Promise.resolve(true);
   dropTransport();
+  progress('hub');
   // Bridge mode says "Connecting to Discord…" until the account's own client is in again.
   patch({ mode, video: [], note: why, ...(mode === 'bridge' ? { self: { connected: false, muted: a.muted, deafened: a.deafened } } : {}) });
   toast({ kind: 'info', title: 'Call', body: why });
@@ -1093,7 +1147,7 @@ function end(reason?: string, moved = false) {
   speakingLocal.clear();
   callPageOpen.value = false;
   if (activeCall.value && activeCall.value.phase !== 'ended') {
-    patch({ phase: 'ended', note });
+    patch({ phase: 'ended', note, progress: undefined });
     // Phones lose the dock at hang-up. Only show a new explanation, never replay a note on socket close.
     if (phone.peek() && !moved && reason && reason !== 'You left' && reason !== 'Call ended') toast({ kind: 'info', title: 'Call', body: reason });
     const ended = activeCall.value;
@@ -1135,7 +1189,10 @@ function bridgeTransport(host: TransportHost): Transport {
       };
       pc.onicecandidate = (e) => host.sendSignal({ candidate: e.candidate ? e.candidate.toJSON() : null });
       pc.onconnectionstatechange = () => {
-        if (pc?.connectionState === 'connected') up();
+        if (pc?.connectionState === 'connected') {
+          up();
+          host.audioConnected?.();
+        }
         if (pc?.connectionState === 'failed') host.fail('The audio link to the account dropped.');
       };
       await pc.setLocalDescription(await pc.createOffer());

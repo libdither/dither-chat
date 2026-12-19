@@ -267,10 +267,16 @@ function triageLater(ids: string[]) {
   });
 }
 async function triageNow(ids: string[]) {
+  await store.callSetup.wait();
   // The new messages' content features, if jev answers quickly; else triage goes on without them (embeddings.ts
   // stops waiting for a minute after jev was slow, so a hung jev cannot hold notifications up).
   await embeddings?.prepare(ids, 800).catch(() => {});
-  for (const id of ids) await span('triage', {}, (sp) => triageOne(id, sp));
+  for (const id of ids) {
+    // Give pending socket events a turn even when a whole batch hits warm caches.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await store.callSetup.wait();
+    await span('triage', {}, (sp) => triageOne(id, sp));
+  }
 }
 async function triageOne(id: string, sp: Span) {
   let done = false;
@@ -315,6 +321,7 @@ const LATE_JUDGE_MS = 20_000;
 /** A message the local model was too slow for, read again: if it is an alert after all, it goes out as one. */
 async function judgeLate(id: string) {
   try {
+    await store.callSetup.wait();
     const was = store.one<{ decision: string }>('SELECT decision FROM triage WHERE message_id = ?', id)?.decision;
     const conversationId = store.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', id)?.conversation_id;
     if (!conversationId || was === 'push' || was === 'silent') return;

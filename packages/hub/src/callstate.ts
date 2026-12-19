@@ -188,6 +188,11 @@ function changed(store: Store, id: string, before: Row | null, now: number) {
     after.alerted_at = now;
   }
   const view = callView(store, after);
+  if (!view.ringing) store.callSetup.release(id);
+  else if (view.canAnswer && !ringingNow(before) && now - view.startedAt <= RING.freshMs) {
+    // Includes a restored invitation after a failed answer. Repeated facts never extend the hold.
+    store.callSetup.hold(id, RING.freshMs - Math.max(0, now - view.startedAt));
+  }
   store.dirty.extra.push({ t: 'calls', calls: [view] });
   if (step) listeners.get(store)?.({ kind: step, call: view });
 }

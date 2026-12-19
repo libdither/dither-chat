@@ -20,6 +20,7 @@ import { ingestRelationships, ingestRequests, requestViews } from './add.ts';
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { lateNews } from './latenews.ts';
 import { ingestCallEvent } from './callstate.ts';
+import { CallSetup } from './callsetup.ts';
 import { ingestSurfaceEvent, surfaceAccountChanged } from './surfaces.ts';
 import { ingestStories } from './media.ts';
 import { applyPollUpdate } from './polls.ts';
@@ -104,6 +105,7 @@ export interface ReplyMarkChange {
 export class Store {
   readonly db: Database;
   readonly dirty = new Dirty();
+  readonly callSetup = new CallSetup();
   private graphSeq = 0;
   private personMergeSeq = 0;
 

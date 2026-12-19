@@ -5,6 +5,7 @@
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { barShows } from './callbar.ts';
+import type { CallProgress } from './callmarks.ts';
 import { inboxKeyOf } from './model.ts';
 import { convById } from './mail/chats.ts';
 import { PANE_DEFAULT, paneWidths } from './panes.ts';
@@ -34,6 +35,8 @@ export interface ActiveCall {
   conversationId: string;
   /** This device's current ownership of the call. Changes on a move or rejoin. */
   key?: string;
+  /** Hide only this invitation while our answer travels to the hub. */
+  answer?: string;
   /** Deafen muted a microphone that was on. */
   unmuteOnListen?: boolean;
   accountId: string;
@@ -43,6 +46,8 @@ export interface ActiveCall {
   deafened: boolean;
   participants: P.CallParticipant<P.HubId>[];
   since: number;
+  /** Current setup step, timed independently of the duration of the call. */
+  progress?: CallProgress;
   note?: string;
   stats?: CallStats;
   /** Present when the call is a stage. */
@@ -61,7 +66,7 @@ export interface ActiveCall {
   /** No microphone: the call goes on listening only. */
   listenOnly?: boolean;
   /** How long joining took, ms from the click (for the call lab and the perf checks). */
-  timing: { socket?: number; mic?: number; joined?: number; live?: number; connected?: number; firstAudio?: number };
+  timing: { socket?: number; accepted?: number; mic?: number; joined?: number; live?: number; audio?: number; connected?: number; firstAudio?: number };
 }
 
 export const activeCall = signal<ActiveCall | null>(null);

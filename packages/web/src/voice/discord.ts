@@ -261,6 +261,7 @@ export function discordTransport(host: TransportHost): Transport {
       e.track.addEventListener('unmute', () => host.heard?.(), { once: true });
     };
     pc.onconnectionstatechange = () => {
+      if (pc?.connectionState === 'connected') host.audioConnected?.();
       if (pc?.connectionState === 'failed') {
         send(32, {}); // NO_ROUTE
         host.fail('The media link through the hub failed.', { retry: true });

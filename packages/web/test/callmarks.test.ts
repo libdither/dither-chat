@@ -276,12 +276,23 @@ describe('the status line', () => {
     expect(statusFor({ ...call, self: { connected: false, muted: false } }, 5000, 'Discord')).toEqual({ text: 'Connecting to Discord…', phase: 'reaching' });
   });
 
+  test('a slow step shows its own wait time and a pending permission has a hint', () => {
+    const progress = { step: 'hub' as const, since: 10_000 };
+    expect(statusFor({ ...call, progress }, 12_999, 'Discord').text).toBe('Waiting for Dither…');
+    expect(statusFor({ ...call, progress }, 14_000, 'Discord').text).toBe('Waiting for Dither… · 4s');
+    expect(statusFor({ ...call, progress: { step: 'microphone', since: 14_000 } }, 17_000, 'Discord')).toMatchObject({
+      text: 'Waiting for the microphone… · 3s', hint: 'Check microphone permission on this device.',
+    });
+    expect(statusFor({ ...call, progress, phase: 'ended', note: 'Call ended' }, 20_000, 'Discord').phase).toBe('ended');
+  });
+
   test('outgoing calls distinguish dialing from confirmed ringing, even while the bridge starts', () => {
     const dialing = { ...call, self: { ...call.self, connected: false, outgoingState: 'calling' as const } };
     const ringing = { ...dialing, self: { ...dialing.self, outgoingState: 'ringing' as const } };
     expect(statusFor(dialing, 0, 'Signal')).toEqual({ text: 'Calling…', phase: 'reaching' });
     expect(statusFor({ ...ringing, phase: 'connecting' }, 1000, 'Signal').text).toBe('Ringing…');
     expect(statusFor(ringing, 2000, 'Signal')).toEqual({ text: 'Ringing…', phase: 'reaching' });
+    expect(statusFor({ ...ringing, progress: { step: 'audio', since: 0 } }, 4000, 'Signal')).toEqual({ text: 'Ringing…', phase: 'reaching', hint: 'Connecting audio · 4s' });
     expect(statusFor({ ...ringing, phase: 'ended' }, 3000, 'Signal').text).toBe('Call ended');
     expect(statusFor(call, 4000, 'Signal')).toEqual({ text: '0:04', phase: 'live' });
   });

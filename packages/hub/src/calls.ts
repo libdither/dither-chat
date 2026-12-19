@@ -26,7 +26,7 @@ type CommandIn = P.AdapterCommand extends infer C ? (C extends { id: string } ? 
 export const VOICE_QUEUE_MAX_MSGS = 128;
 export const VOICE_QUEUE_MAX_BYTES = 1024 * 1024;
 
-export type CallSocketData = { kind: 'call'; call?: string };
+export type CallSocketData = { kind: 'call'; call?: string; progress?: boolean };
 export type VoiceSocketData = { kind: 'voice'; call: string; upstreamUrl: string; ua?: string; upstream?: WebSocket; queue: (string | Uint8Array)[]; queuedBytes: number };
 
 export interface CloudflareTurnConfig {
@@ -154,13 +154,20 @@ export class Calls {
     const call = ws.data.call ? this.live.get(ws.data.call) : undefined;
     if (msg.op === 'join') {
       if (ws.data.call) return send(ws, { t: 'error', message: 'This socket already has a call.' });
+      ws.data.progress = msg.progress === true;
+      this.store.callSetup.hold(ws.data, 45_000);
       this.join(ws, msg).catch((e) => {
+        this.store.callSetup.release(ws.data);
         send(ws, { t: 'error', message: String(e?.message ?? e) });
         ws.close(1000, 'join failed');
       });
       return;
     }
     if (!call || call.ws !== ws) return;
+    if (msg.op === 'ready') {
+      if (call.key && msg.key === call.key) this.store.callSetup.release(ws.data);
+      return;
+    }
     if (msg.op === 'leave') {
       this.end(call, 'left', true);
       return;
@@ -257,6 +264,7 @@ export class Calls {
   }
 
   close(ws: ServerWebSocket<CallSocketData>) {
+    this.store.callSetup.release(ws.data);
     const call = ws.data.call ? this.live.get(ws.data.call) : undefined;
     if (call && call.ws === ws) this.end(call, 'device left', true);
   }
@@ -286,7 +294,6 @@ export class Calls {
     if (msg.answer !== undefined) {
       if (!msg.ring && typeof msg.answer === 'string') restore = answerRing(this.store, msg.answer, accountId, msg.conversation);
       if (!restore) throw new Error('That call is no longer ringing.');
-      this.opts.answered?.();
     }
     if (prev) this.end(prev, 'replaced by a call from another device', false);
 
@@ -301,7 +308,10 @@ export class Calls {
     // Ringing the others only where the adapter can, and only in a direct or group conversation.
     const ring = !!msg.ring && JSON.parse(acc.capabilities || '[]').includes('ringCalls') && (native.shape === 'direct' || native.shape === 'group');
     try {
-      await this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
+      // The invitation is already claimed. Dispatch the join before flushing unrelated pending changes to disk.
+      const joining = this.connect(call, { muted: msg.muted, deafened: msg.deafened, ring, input: msg.input });
+      if (restore) this.opts.answered?.();
+      await joining;
     } catch (error) {
       restore?.();
       throw error;
@@ -315,6 +325,7 @@ export class Calls {
    */
   private async connect(call: Live, o: JoinOptions, note?: string): Promise<void> {
     const { id, mode } = call;
+    if (call.ws.data.progress) send(call.ws, { t: 'progress', step: 'account' });
     // Fetch the bridge's relay credentials while the account answers. A direct join may fall back to
     // a new call id, so wait for its voice server before requesting credentials for that id.
     const bridgeIce = mode === 'bridge' ? this.iceServers(id) : null;
@@ -325,7 +336,7 @@ export class Calls {
       result = await this.sup.command(call.accountId, { t: 'call', call: id, op: 'join', conversation: call.nativeConversation, mode, muted: o.muted, deafened: o.deafened, ...(o.ring ? { ring: true } : {}), ...input }, 45_000);
     } catch (e) {
       if (mode !== 'direct') {
-        this.end(call, 'join failed', false);
+        this.end(call, String((e as Error)?.message || 'Could not join the call.'), false);
         throw e;
       }
       failed = String((e as Error)?.message ?? e);
@@ -337,6 +348,7 @@ export class Calls {
       if (failed !== null) return this.rejoin(call, 'bridge', o, `Couldn't connect from this device (${failed}), so the account's connection carries the call.`);
       call.direct = s;
     }
+    if (call.ws.data.progress) send(call.ws, { t: 'progress', step: 'relay' });
     const iceServers = await (bridgeIce ?? this.iceServers(id));
     if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
     this.joined(call, iceServers, note);
@@ -344,6 +356,7 @@ export class Calls {
 
   private joined(call: Live, iceServers: P.IceServer[], note?: string) {
     const { id, mode } = call;
+    if (!call.ws.data.progress) this.store.callSetup.release(call.ws.data);
     call.switching = false;
     call.key = crypto.randomUUID();
     send(call.ws, {
@@ -364,6 +377,7 @@ export class Calls {
   /** A new bridge offer replaces the peer inside the account's existing call. A direct connection
    * belongs to its device, so get a fresh one through the same non-ringing path as switching modes. */
   private async move(call: Live, ws: ServerWebSocket<CallSocketData>, key: string, input?: P.CallInput) {
+    if (ws.data.progress) send(ws, { t: 'progress', step: 'relay' });
     const ice = call.mode === 'bridge' ? await this.iceServers(call.id) : [];
     if (this.live.get(call.id) !== call || call.key !== key || ws.data.call || ws.readyState !== WebSocket.OPEN) throw new Error('This call has ended or moved.');
     const old = call.ws;
@@ -474,6 +488,7 @@ export class Calls {
 
   private end(call: Live, reason: string, tellAdapter: boolean) {
     if (!this.live.delete(call.id)) return;
+    this.store.callSetup.release(call.ws.data);
     if (this.byAccount.get(call.accountId) === call.id) this.byAccount.delete(call.accountId);
     if (call.key) this.opts.changed?.(this.active());
     if (tellAdapter) this.sup.command(call.accountId, { t: 'call', call: call.id, op: 'leave' }, 15_000).catch(() => {});

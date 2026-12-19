@@ -178,7 +178,7 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
         >
           <span class="call-dock-text">
             <b class={`call-dock-state ${status.phase}`}>
-              <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : call.phase}`} />
+              <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : status.phase}`} />
               {live ? callWord(c) : status.text}
               {live && <span class="call-dock-time">{status.text}</span>}
             </b>

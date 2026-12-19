@@ -5,12 +5,15 @@ import { describe, expect, test } from 'bun:test';
 import { createHmac } from 'node:crypto';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Calls, hubStage } from '../src/calls.ts';
+import { CallSetup } from '../src/callsetup.ts';
+import { FakeClock } from './fixtures/clock.ts';
 
 type Sent = any[];
 
 function setup(reply: (cmd: any) => unknown = () => ({}), caps: string[] = ['calls'], network = 'discord', shape = 'channel') {
   const commands: any[] = [];
   const store = {
+    callSetup: new CallSetup(),
     account: (id: string) => ({ id, network, capabilities: JSON.stringify(caps), self_identity: hubId('idn', 'discord', 'self') }),
     one: () => ({ shape, nativeId: direct.channelId }),
     nativeOf: (kind: string, id: string) => ({ network: id.startsWith('idn_signal_') ? 'signal' : 'discord', nativeId: kind === 'identity' ? id.replace(/^idn_[a-z]+_/, '') : '1100000000000000001' }),
@@ -40,6 +43,26 @@ const tick = () => Bun.sleep(5);
 const direct = { network: 'discord', endpoint: 'c-iad20-1234.discord.media:2087', token: 't0k', serverId: 'g', channelId: '1100000000000000001', userId: 'u', sessionId: 's' };
 
 describe('calls', () => {
+  test('overlapping invites and an abandoned socket release queued work only when all are done', async () => {
+    const clock = new FakeClock();
+    const setup = new CallSetup(clock);
+    const socket = {};
+    setup.hold('first', 100);
+    setup.hold('second', 100);
+    setup.hold(socket, 10);
+    let ran = false;
+    const pending = setup.wait().then(() => { ran = true; });
+    setup.release('first');
+    setup.hold(socket, 30);
+    await clock.advance(10);
+    setup.release('second');
+    await clock.settle();
+    expect(ran).toBe(false);
+    await clock.advance(20);
+    await pending;
+    expect(clock.pending).toBe(0);
+  });
+
   test('a direct join asks the adapter with the native conversation and hands out TURN credentials', async () => {
     const { calls, commands, socket } = setup((c) => (c.op === 'join' ? { direct } : {}));
     const ws = socket();
@@ -468,6 +491,7 @@ describe('calls', () => {
       );
     }) as typeof fetch;
     const store = {
+      callSetup: new CallSetup(),
       account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
       one: (_sql: string, id: string) => ({ shape: 'direct', nativeId: id }),
       identitiesByIds: () => [],
@@ -509,6 +533,7 @@ describe('calls', () => {
   test('Cloudflare TURN failure falls back cleanly to coturn without failing the call', async () => {
     const cfFetch = (async () => new Response('upstream error', { status: 502 })) as unknown as typeof fetch;
     const store = {
+      callSetup: new CallSetup(),
       account: (id: string) => ({ id, network: 'signal', capabilities: JSON.stringify(['calls']) }),
       one: (_sql: string, id: string) => ({ shape: 'direct', nativeId: id }),
       identitiesByIds: () => [],

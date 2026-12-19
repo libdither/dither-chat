@@ -69,6 +69,49 @@ describe('the ring rule by itself', () => {
 });
 
 describe('ringing', () => {
+  test('a pending decision waits through Answer, the account join and the audio of that socket', async () => {
+    hear(fact({ nativeId: 'priority', ringsSelf: true }));
+    const id = rings[0].call.id;
+    const order: string[] = [];
+    const pending = store.callSetup.wait().then(() => order.push('decision'));
+    const account = Promise.withResolvers<void>();
+    const joined = Promise.withResolvers<string>();
+    const calls = new Calls(store, {
+      online: () => true,
+      command: async (_account: string, cmd: { op: string }) => {
+        if (cmd.op === 'join') {
+          order.push('join');
+          await account.promise;
+        }
+        return {};
+      },
+    } as any, { pickAccount: () => dc.id, answered: () => order.push('flush') });
+    const ws = {
+      data: { kind: 'call' }, readyState: WebSocket.OPEN, close() {},
+      send(raw: string) {
+        const m = JSON.parse(raw);
+        order.push(m.step ?? m.t);
+        if (m.t === 'joined') joined.resolve(m.key);
+      },
+    };
+    const message = (m: P.CallClientMessage) => calls.message(ws as any, JSON.stringify(m));
+    // The invitation protects even the turn before the socket opens.
+    await Promise.resolve();
+    expect(order).toEqual([]);
+    message({ op: 'join', account: dc.id, conversation: cid, mode: 'bridge', answer: id, progress: true });
+    expect(order).toEqual(['account', 'join', 'flush']);
+    account.resolve();
+    const key = await joined.promise;
+    message({ op: 'ready', key: 'another-join' });
+    await Promise.resolve();
+    expect(order).toEqual(['account', 'join', 'flush', 'relay', 'joined']);
+    message({ op: 'ready', key });
+    await pending;
+    expect(order.at(-1)).toBe('decision');
+    message({ op: 'leave' });
+    hear(fact({ nativeId: 'priority', state: 'ended' }));
+  });
+
   test('only the answered Discord invitation can end a DM before the first voice roster', async () => {
     hear(fact({ nativeId: 'early-end', ringsSelf: true }));
     const id = rings[0].call.id;
