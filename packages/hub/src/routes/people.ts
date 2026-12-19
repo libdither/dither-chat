@@ -143,6 +143,12 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
     return ctx.clocks.pin(match[1]!, b.zone) ? ok() : bad('nobody by that id, or no such zone', 404);
   });
 
+  router.post(/^\/api\/people\/([\w-]+)\/zone-feedback$/, async ({ match, ctx, json, ok, bad }) => {
+    const b = await json<Partial<P.ZoneFeedbackBody>>();
+    if (b.action !== 'confirm' && b.action !== 'travel') return bad('action: confirm or travel');
+    return ctx.clocks.ackFeedback(match[1]!, b.action) ? ok() : bad('nobody by that id', 404);
+  });
+
   // Person & identity views, activity, voice, closeness, change history
   router.get(/^\/api\/(persons|identities)\/([\w-]+)\/(voice|close)$/, async ({ match, url, ctx, ok, bad }) => {
     const s = ctx.store;

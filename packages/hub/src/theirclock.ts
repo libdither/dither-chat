@@ -15,6 +15,8 @@ const MIN = 60_000;
 const DAY = 24 * HOUR;
 /** How far back their day is read from. */
 const DAY_WINDOW = 90;
+/** How far back message timestamps are read for DST transition checks (cheap index-only scan). */
+const DST_WINDOW = 240;
 /** Networks whose profiles say a zone (`PersonAbout.timeZone`): worth asking when none is kept. */
 const ZONE_NETWORKS = new Set<P.Network>(['zulip', 'matrix']);
 /** A profile asked this recently is not asked again for a zone. */
@@ -25,10 +27,15 @@ const ASKED_FRESH = 7 * DAY;
  */
 const RETRY_MS = 5_000;
 const TRIES = 5;
-/** Require support for both the mode itself and its one-hour neighbourhood before showing a guess. */
-const SHOW_MODE = 0.25;
-const SHOW_SURE = 0.65;
+/** Minimum active days, night-identifiability, and maximum credible-interval span to show a guessed clock. */
 const SHOW_DAYS = 10;
+const SHOW_KNOWN = 0.55;
+const SHOW_MAX_SPAN = 240; // minutes (up to 4h wide credible interval)
+const CREDIBLE_MASS = 0.75;
+/** Minimum shift evidence (log Bayes factor with 1:50 prior odds → ~85% posterior) and minimum hours moved. */
+const SHIFT_PRIOR_LOG_ODDS = Math.log(1 / 50);
+const SHIFT_MIN_PROB = 0.85;
+const TRAVEL_SNOOZE_MS = 14 * DAY;
 
 /**
  * A minute with this many presence changes, across everyone, is an account's fresh snapshot after a restart (each
@@ -71,37 +78,154 @@ function statedZone(db: Database, ids: string[]): { zone: string; network: P.Net
 const OFFSETS = Array.from({ length: 24 }, (_, i) => i - 11);
 const PHASES = 48;
 const DAY_CAP = 6;
-const distance = (a: number, b: number) => Math.abs(mod(a - b + 12, 24) - 12);
+const signedDiff = (a: number, b: number) => mod(a - b + 12, 24) - 12;
+const distance = (a: number, b: number) => Math.abs(signedDiff(a, b));
 const bell = (x: number, sd: number) => Math.exp(-0.5 * (x / sd) ** 2) / sd;
+const round5 = (x: number) => Math.round(x / 5) * 5;
+const offsetIndex = (offsetMin: number) => Math.max(0, Math.min(23, Math.round(offsetMin / 60) + 11));
+/** Wrap an hour offset into [-11, +12]. */
+const wrapOffsetHour = (h: number) => {
+  const w = mod(Math.round(h) + 11, 24) - 11;
+  return w;
+};
 
 /**
- * A quiet interval places the middle of their night in UTC. The same interval could be an early night here or
- * ordinary hours farther east. Give ordinary, early and late schedules separate weight, even with unlimited data.
- * These are modelling assumptions about chat activity. Sleep itself is unobserved.
+ * Geographic background rates per whole-hour UTC offset (-11..+12): major inhabited zones stay close (0.90..1.10)
+ * so adjacent real zones aren't pulled off by an hour on a normal day, smaller inhabited zones (Hawaii, Alaska,
+ * Australia/NZ) get 0.60..0.85, and sparsely inhabited ocean bands (-11, -2, -1) get 0.25 so early/late
+ * schedules don't default into the mid-Atlantic or mid-Pacific on an identifiability tie.
  */
-function scheduleWeight(localMiddle: number): number {
-  return 0.8 * bell(distance(localMiddle, 4), 0.9) + 0.1 * bell(distance(localMiddle, 1), 1) + 0.1 * bell(distance(localMiddle, 7), 1);
-}
+const GEO_RAW = [
+  0.25, 0.60, 0.60, 1.00, 0.92, 1.05, 1.08, 0.95, 1.00, 0.25, 0.28, 1.02,
+  1.10, 1.06, 1.04, 0.92, 1.06, 1.06, 1.02, 1.10, 1.04, 0.88, 0.82, 0.75,
+];
+const POP_PRIOR = (() => {
+  const sum = GEO_RAW.reduce((a, b) => a + b, 0);
+  return GEO_RAW.map((x) => x / sum);
+})();
+
+/**
+ * Explicit chronotype mixture: ordinary, early, and late schedules in local time.
+ * Sleep itself is unobserved; keeping the joint (offset, schedule) posterior preserves both sources of uncertainty.
+ */
+const SCHEDULES: readonly { name: P.ClockHypothesis['schedule']; center: number; sd: number; prior: number }[] = [
+  { name: 'early', center: 1, sd: 1.0, prior: 0.10 },
+  { name: 'typical', center: 4, sd: 0.9, prior: 0.80 },
+  { name: 'late', center: 7, sd: 1.0, prior: 0.10 },
+];
 
 // Each pair is quiet hours and prior weight. Reserve 20% for a flat day and another 20% for someone who only
 // posts in a narrow window. Such a window can be very regular without telling us where their night falls.
 const FLAT = 0.2;
-const DURATIONS = [[4, 0.05], [6, 0.15], [8, 0.3], [10, 0.1], [12, 0.05], [15, 0.05], [18, 0.05], [21, 0.05]];
+const LOG_FLAT = Math.log(FLAT);
+const DURATIONS: readonly [number, number][] = [[4, 0.05], [6, 0.15], [8, 0.3], [10, 0.1], [12, 0.05], [15, 0.05], [18, 0.05], [21, 0.05]];
 
-/** Precompute the same half-hour grid for everyone. At a given UTC phase every offset shares the hourly fit. */
+/** Precompute the half-hour curve grid. Night curves use log(prior) because P(phase | offset, schedule) sums to 1. */
 const phases = Array.from({ length: PHASES }, (_, i) => {
   const middle = i / 2;
-  const weights = OFFSETS.map((o) => scheduleWeight(middle + o));
-  const total = weights.reduce((a, b) => a + b, 0);
   const curves = DURATIONS.map(([hours, prior]) => {
-    // Smooth the edges and allow occasional overnight activity. Score each occupied hour relative to a flat
-    // day, normalizing each curve so a short night gets no advantage just for having more hours awake.
     const rates = Array.from({ length: 24 }, (_, h) => 0.025 + 0.975 / (1 + Math.exp((hours / 2 - distance(h + 0.5, middle)) / 0.4)));
     const mean = rates.reduce((a, b) => a + b, 0) / 24;
-    return { night: hours < 12, logPrior: Math.log(prior / PHASES), logRate: rates.map((x) => Math.log(x / mean)) };
+    return {
+      night: hours < 12,
+      logPrior: Math.log(hours < 12 ? prior : prior / PHASES),
+      logNightUniform: Math.log(prior / PHASES),
+      logRate: rates.map((x) => Math.log(x / mean)),
+    };
   });
-  return { offsets: weights.map((w) => w / total), curves };
+  return { middle, curves };
 });
+
+/** Precompute P(phase i | offset j, schedule s), normalized over i = 0..47 for each (j, s). */
+const PHASE_GIVEN_OS: number[][][] = OFFSETS.map((o) =>
+  SCHEDULES.map((s) => {
+    const w = phases.map(({ middle }) => bell(distance(middle + o, s.center), s.sd));
+    const total = w.reduce((a, b) => a + b, 0);
+    return w.map((x) => x / total);
+  }),
+);
+
+/** Combine geographic background rates, viewer proximity, and known-contact background rates into P(offset). */
+function offsetPrior(near: number | null, background?: readonly number[], backgroundCount = 0): number[] {
+  let base = POP_PRIOR;
+  if (near !== null) {
+    const nearH = Math.round(near / 60);
+    const vRaw = OFFSETS.map((o, j) => {
+      const d = Math.abs(o - nearH);
+      const mult = d === 0 ? 4.5 : d === 1 ? 1.8 : d === 2 ? 1.3 : d === 3 ? 1.25 : 1;
+      return POP_PRIOR[j] * mult;
+    });
+    const vSum = vRaw.reduce((a, b) => a + b, 0);
+    base = vRaw.map((x) => x / vSum);
+  }
+  if (background && background.length === OFFSETS.length && backgroundCount > 0) {
+    const alpha = Math.min(0.35, (backgroundCount / (backgroundCount + 10)) * 0.35);
+    base = base.map((p, j) => (1 - alpha) * p + alpha * background[j]);
+  }
+  const sum = base.reduce((a, b) => a + b, 0);
+  return base.map((p) => p / sum);
+}
+
+/**
+ * Evaluate the 48-phase hourly fit with log-sum-exp so arbitrarily large counts never overflow or underflow.
+ * Returns per-phase night weights (shifted by maxLog), marginal night evidence, unknown evidence, log marginal
+ * likelihood under the stationary night model, and MAP UTC quiet midpoint.
+ */
+function scoreHourly(counts: Float64Array): {
+  nights: number[];
+  nightEv: number;
+  unknown: number;
+  logNightMarg: number;
+  logAllMarg: number;
+  quietMidUtc: number;
+} {
+  let maxLog = LOG_FLAT;
+  const curveLogs: number[][] = phases.map(({ curves }) =>
+    curves.map((curve) => {
+      let log = curve.logPrior;
+      for (let h = 0; h < 24; h++) log += counts[h] * curve.logRate[h];
+      if (log > maxLog) maxLog = log;
+      return log;
+    }),
+  );
+
+  let unknown = Math.exp(LOG_FLAT - maxLog);
+  let nightUniform = 0;
+  let bestPhase = 0;
+  let bestW = -1;
+  const nights = phases.map(({ curves }, i) => {
+    let w = 0;
+    for (let c = 0; c < curves.length; c++) {
+      const curve = curves[c];
+      if (curve.night) {
+        const val = Math.exp(curveLogs[i][c] - maxLog);
+        w += val;
+        // Uniform-phase marginal for nightEv / changepoint comparison (divided by PHASES).
+        nightUniform += val / PHASES;
+      } else {
+        unknown += Math.exp(curveLogs[i][c] - maxLog);
+      }
+    }
+    if (w > bestW) {
+      bestW = w;
+      bestPhase = i;
+    }
+    return w;
+  });
+
+  // Circular mean around the best phase for sub-half-hour smoothness.
+  let sinSum = 0;
+  let cosSum = 0;
+  for (let i = 0; i < PHASES; i++) {
+    const a = (phases[i].middle / 24) * 2 * Math.PI;
+    sinSum += nights[i] * Math.sin(a);
+    cosSum += nights[i] * Math.cos(a);
+  }
+  const quietMidUtc = sinSum === 0 && cosSum === 0 ? phases[bestPhase].middle : mod((Math.atan2(sinSum, cosSum) / (2 * Math.PI)) * 24, 24);
+  const logNightMarg = maxLog + Math.log(Math.max(1e-300, nightUniform));
+  const logAllMarg = maxLog + Math.log(Math.max(1e-300, nightUniform + unknown));
+  return { nights, nightEv: nightUniform, unknown, logNightMarg, logAllMarg, quietMidUtc };
+}
 
 /**
  * A second clue tied to local time. Does the share of activity between 9 and 5 rise or fall on weekdays?
@@ -129,11 +253,115 @@ function workdayWeight(week: Float64Array, offset: number): number {
 }
 
 /**
- * Sum over quiet intervals and schedules before picking the most supported whole-hour offset. `post` is the
- * model's weight for each offset from -11 through +12, `sure` the mass within one hour of the mode. The viewer's
- * offset (`near`, minutes east) is a prior only. Neither it nor a work pattern can turn a flat day into a night.
+ * Geographic DST anchor: when history spans both Northern summer (May-Sep) and Northern winter (Dec-Feb),
+ * compare UTC quiet midpoints between seasons. Northern DST moves UTC quiet earlier by ~1h in summer (-1),
+ * Southern DST moves it later (+1), and non-DST zones stay near 0. Independent of early/late sleep schedules.
  */
-export function guessOffset(ts: number[], near: number | null): { offset: number; sure: number; days: number; post: number[] } | null {
+function dstLikelihoods(longTs: readonly number[] | undefined, now: number): number[] {
+  const neutral = OFFSETS.map(() => 1);
+  if (!longTs || longTs.length < 40) return neutral;
+  const summerDays = new Map<number, Set<number>>();
+  const winterDays = new Map<number, Set<number>>();
+  for (const t of longTs) {
+    if (t < now - DST_WINDOW * DAY || t > now + MIN) continue;
+    const m = new Date(t).getUTCMonth(); // 0=Jan..11=Dec
+    const target = m >= 4 && m <= 8 ? summerDays : m === 11 || m <= 1 ? winterDays : null;
+    if (!target) continue;
+    const d = Math.floor(t / DAY);
+    let s = target.get(d);
+    if (!s) target.set(d, (s = new Set()));
+    s.add(Math.floor((t - d * DAY) / HOUR));
+  }
+  if (summerDays.size < 10 || winterDays.size < 10) return neutral;
+  const toCounts = (map: Map<number, Set<number>>) => {
+    const c = new Float64Array(24);
+    for (const hs of map.values()) {
+      const w = Math.min(1, DAY_CAP / hs.size);
+      for (const h of hs) c[h] += w;
+    }
+    return c;
+  };
+  const sScore = scoreHourly(toCounts(summerDays));
+  const wScore = scoreHourly(toCounts(winterDays));
+  const sKnown = sScore.nightEv / (sScore.nightEv + sScore.unknown);
+  const wKnown = wScore.nightEv / (wScore.nightEv + wScore.unknown);
+  if (sKnown < 0.7 || wKnown < 0.7) return neutral;
+  const delta = signedDiff(sScore.quietMidUtc, wScore.quietMidUtc);
+  // Shifts over 2.2h are travel/moves rather than a 1h DST step.
+  if (Math.abs(delta) > 2.2) return neutral;
+
+  const nowMonth = new Date(now).getUTCMonth();
+  const northSummer = nowMonth >= 3 && nowMonth <= 9;
+  const northDst = new Set(northSummer ? [-7, -6, -5, -4, 1, 2, 3] : [-8, -7, -6, -5, 0, 1, 2]);
+  const southDst = new Set(northSummer ? [-4, 10, 12] : [-3, 11, 12]);
+  const sd = 0.55;
+  const lik = OFFSETS.map((o) => {
+    const pN = northDst.has(o) ? 0.7 : 0.03;
+    const pS = southDst.has(o) ? 0.55 : 0.02;
+    const p0 = Math.max(0.05, 1 - pN - pS);
+    return pN * bell(delta + 1, sd) + p0 * bell(delta, sd) + pS * bell(delta - 1, sd);
+  });
+  const mean = lik.reduce((a, b) => a + b, 0) / lik.length;
+  return mean > 0 ? lik.map((x) => x / mean) : neutral;
+}
+
+/** Smallest contiguous interval around `best` covering at least `target` mass without crossing the date line. */
+function credibleInterval(post: readonly number[], best: number, target = CREDIBLE_MASS): [number, number] {
+  let lo = best;
+  let hi = best;
+  let mass = post[best];
+  while (mass < target && (lo > 0 || hi < post.length - 1)) {
+    const left = lo > 0 ? post[lo - 1] : -1;
+    const right = hi < post.length - 1 ? post[hi + 1] : -1;
+    if (left >= right) {
+      lo--;
+      mass += post[lo];
+    } else {
+      hi++;
+      mass += post[hi];
+    }
+  }
+  return [OFFSETS[lo] * 60, OFFSETS[hi] * 60];
+}
+
+interface GuessOptions {
+  /** Empirical offset distribution from other known contacts (24 entries for -11..+12, sum = 1). */
+  background?: readonly number[];
+  /** Number of known contacts behind `background`. */
+  backgroundCount?: number;
+  /** Reference epoch ms (defaults to newest timestamp in `ts`). */
+  now?: number;
+  /** Longer timestamp history (up to DST_WINDOW days) used only for the seasonal DST anchor. */
+  longTs?: readonly number[];
+}
+
+interface OffsetGuess {
+  /** Mode offset, minutes east of UTC (-660..+720). */
+  offset: number;
+  /** 80% credible interval around mode, minutes east of UTC (low <= offset <= high). */
+  low: number;
+  high: number;
+  /** Posterior mass within ±1h of mode (0..1). */
+  sure: number;
+  /** Posterior probability of having an identifiable night vs flat/narrow activity (0..1). */
+  known: number;
+  /** Number of active UTC days. */
+  days: number;
+  /** 24-element marginal posterior over OFFSETS (-11..+12). */
+  post: number[];
+  /** Leading joint (offset, sleep schedule) explanations, sorted by posterior probability. */
+  hypotheses: P.ClockHypothesis[];
+  /** Best-fitting UTC quiet midpoint in hours (0..24), null when flat/unclear. */
+  quietMidUtc: number | null;
+}
+
+/**
+ * Joint Bayesian model over (timezone offset, sleep schedule) with population & social background rates,
+ * weekday/weekend work-hour evidence, and seasonal DST anchors. `post` is the marginal posterior over
+ * UTC-11..UTC+12, `[low, high]` is the 80% credible interval, `sure` is the mass within ±1h of the mode,
+ * and `hypotheses` lists the top (offset, schedule) pairs so callers can communicate both kinds of uncertainty.
+ */
+export function guessOffset(ts: number[], near: number | null, opts?: GuessOptions): OffsetGuess | null {
   if (!ts.length) return null;
   const perDay = new Map<number, Set<number>>();
   let newest = -Infinity;
@@ -157,38 +385,220 @@ export function guessOffset(ts: number[], near: number | null): { offset: number
     }
   }
 
-  let unknown = FLAT;
-  const nights = phases.map(({ curves }) => {
-    let weight = 0;
-    for (const curve of curves) {
-      let log = curve.logPrior;
-      for (let h = 0; h < 24; h++) log += counts[h] * curve.logRate[h];
-      if (curve.night) weight += Math.exp(log);
-      else unknown += Math.exp(log);
-    }
-    return weight;
-  });
-
-  // Work hours vary. Bound the strongest workday hint while preserving the relative fits of nearby offsets.
+  const { nights, nightEv, unknown, quietMidUtc } = scoreHourly(counts);
+  const prior = offsetPrior(near, opts?.background, opts?.backgroundCount);
   const work = OFFSETS.map((o) => workdayWeight(week, o));
   const scale = Math.max(1, Math.max(...work) / 40);
-  const fit = OFFSETS.map((o, j) => {
-    const rhythm = nights.reduce((sum, w, i) => sum + w * phases[i].offsets[j], 0);
-    const delta = near === null ? Infinity : Math.abs(o - Math.round(near / 60));
-    const prior = delta === 0 ? 6 : delta === 1 ? 2 : 1;
-    return rhythm * prior * (1 + work[j] / scale);
-  });
+  const dst = dstLikelihoods(opts?.longTs, opts?.now ?? (newest + 1) * DAY);
 
-  // Spread the unknown part uniformly. Shrink sparse samples by one busy day's worth of observations.
-  const evidence = nights.reduce((a, b) => a + b, 0);
+  // Joint unnormalized posterior over (offset j, schedule s).
+  const joint: { j: number; s: number; w: number; quietMid: number }[] = [];
+  const fit = new Float64Array(OFFSETS.length);
+  let totalJoint = 0;
+  for (let j = 0; j < OFFSETS.length; j++) {
+    const o = OFFSETS[j];
+    const extra = prior[j] * (1 + work[j] / scale) * dst[j];
+    for (let s = 0; s < SCHEDULES.length; s++) {
+      const pPhase = PHASE_GIVEN_OS[j][s];
+      let rhythm = 0;
+      let sinSum = 0;
+      let cosSum = 0;
+      for (let i = 0; i < PHASES; i++) {
+        const pw = nights[i] * pPhase[i];
+        rhythm += pw;
+        const a = (phases[i].middle / 24) * 2 * Math.PI;
+        sinSum += pw * Math.sin(a);
+        cosSum += pw * Math.cos(a);
+      }
+      const w = SCHEDULES[s].prior * extra * rhythm;
+      fit[j] += w;
+      totalJoint += w;
+      const utcMid = sinSum === 0 && cosSum === 0 ? quietMidUtc : mod((Math.atan2(sinSum, cosSum) / (2 * Math.PI)) * 24, 24);
+      const localMid = mod(round5((utcMid + o) * 60), 1440);
+      joint.push({ j, s, w, quietMid: localMid });
+    }
+  }
+
+  // Spread the unknown part uniformly so flat/narrow activity never pretends to know a zone.
   const samples = counts.reduce((a, b) => a + b, 0);
-  const known = (evidence / (evidence + unknown)) * (samples / (samples + DAY_CAP));
-  const total = fit.reduce((a, b) => a + b, 0);
-  const post = fit.map((x) => known * (x / total) + (1 - known) / OFFSETS.length);
+  const known = (nightEv / (nightEv + unknown)) * (samples / (samples + DAY_CAP));
+  const post = Array.from(fit, (x) => (totalJoint > 0 ? known * (x / totalJoint) : 0) + (1 - known) / OFFSETS.length);
   const best = post.indexOf(Math.max(...post));
   // Across the date line the wall clocks are close but the dates differ by a day.
   const sure = post[best] + (post[best - 1] ?? 0) + (post[best + 1] ?? 0);
-  return { offset: OFFSETS[best] * 60, sure, days: perDay.size, post };
+  const [low, high] = credibleInterval(post, best);
+
+  const hypotheses: P.ClockHypothesis[] = totalJoint > 0
+    ? joint
+        .map((x) => ({
+          offset: OFFSETS[x.j] * 60,
+          prob: Math.round(known * (x.w / totalJoint) * 1000) / 1000,
+          schedule: SCHEDULES[x.s].name,
+          quietMid: x.quietMid,
+        }))
+        .filter((h) => h.prob >= 0.03)
+        .sort((a, b) => b.prob - a.prob)
+        .slice(0, 6)
+    : [];
+
+  return {
+    offset: OFFSETS[best] * 60,
+    low,
+    high,
+    sure,
+    known,
+    days: perDay.size,
+    post,
+    hypotheses,
+    quietMidUtc: known >= 0.3 ? quietMidUtc : null,
+  };
+}
+
+/** Build daily active-hour sets from timestamps, sorted oldest first. */
+function dailyActivity(ts: readonly number[]): [day: number, hours: Set<number>][] {
+  const map = new Map<number, Set<number>>();
+  for (const t of ts) {
+    const d = Math.floor(t / DAY);
+    let s = map.get(d);
+    if (!s) map.set(d, (s = new Set()));
+    s.add(Math.floor((t - d * DAY) / HOUR));
+  }
+  return [...map.entries()].sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Online Bayesian changepoint detector over daily activity summaries: compares a stationary quiet-phase model
+ * against a split into pre-shift and post-shift regimes over the last 4–30 days.
+ * Returns a ClockFeedback ('shift') when a recent shift has posterior probability >= SHIFT_MIN_PROB.
+ */
+export function detectShift(
+  ts: readonly number[],
+  now: number,
+  opts?: { minSince?: number; minHours?: number; baseOffsetMin?: number; near?: number | null; background?: readonly number[]; backgroundCount?: number },
+): P.ClockFeedback | null {
+  const days = dailyActivity(ts);
+  if (days.length < 14) return null;
+  const nowDay = Math.floor(now / DAY);
+  const lastDay = days.at(-1)![0];
+  // Don't flag a shift for someone who hasn't been active recently.
+  if (nowDay - lastDay > 14) return null;
+
+  const minHours = opts?.minHours ?? 2.5;
+  const minSplitDay = opts?.minSince ? Math.floor(opts.minSince / DAY) + 1 : -Infinity;
+
+  // Prefix sums of capped daily hourly weights (no decay inside changepoint test so recent vs baseline are on equal footing).
+  const n = days.length;
+  const prefix = new Float64Array((n + 1) * 24);
+  for (let i = 0; i < n; i++) {
+    const hs = days[i][1];
+    const w = Math.min(1, DAY_CAP / hs.size);
+    const prevOff = i * 24;
+    const curOff = (i + 1) * 24;
+    for (let h = 0; h < 24; h++) prefix[curOff + h] = prefix[prevOff + h];
+    for (const h of hs) prefix[curOff + h] += w;
+  }
+
+  let bestLogBF = -Infinity;
+  let bestSplit = -1;
+  let bestDeltaUtc = 0;
+  let bestAfterMidUtc = 0;
+
+  const before = new Float64Array(24);
+  const after = new Float64Array(24);
+  const both = new Float64Array(24);
+
+  for (let k = 8; k <= n - 4; k++) {
+    const splitDay = days[k][0];
+    if (splitDay < minSplitDay) continue;
+    const age = nowDay - splitDay;
+    if (age < 4 || age > 35) continue;
+    // Use up to 60 days immediately before the split as the personal baseline.
+    let bStart = k - 1;
+    while (bStart > 0 && splitDay - days[bStart - 1][0] <= 60) bStart--;
+    if (k - bStart < 8) continue;
+
+    for (let h = 0; h < 24; h++) {
+      before[h] = prefix[k * 24 + h] - prefix[bStart * 24 + h];
+      after[h] = prefix[n * 24 + h] - prefix[k * 24 + h];
+      both[h] = before[h] + after[h];
+    }
+    const sb = scoreHourly(before);
+    const sa = scoreHourly(after);
+    const bKnown = sb.nightEv / (sb.nightEv + sb.unknown);
+    const aKnown = sa.nightEv / (sa.nightEv + sa.unknown);
+    if (bKnown < 0.65 || aKnown < 0.35) continue;
+
+    const deltaUtc = signedDiff(sa.quietMidUtc, sb.quietMidUtc);
+    if (Math.abs(deltaUtc) < minHours) continue;
+
+    const sAll = scoreHourly(both);
+    const logBF = sb.logNightMarg + sa.logNightMarg - sAll.logAllMarg;
+    if (logBF > bestLogBF) {
+      bestLogBF = logBF;
+      bestSplit = k;
+      bestDeltaUtc = deltaUtc;
+      bestAfterMidUtc = sa.quietMidUtc;
+    }
+  }
+
+  if (bestSplit < 0) return null;
+  const prob = 1 / (1 + Math.exp(-(bestLogBF + SHIFT_PRIOR_LOG_ODDS)));
+  if (prob < SHIFT_MIN_PROB) return null;
+
+  // Moving UTC quiet midpoint earlier (deltaUtc < 0) corresponds to moving east (shiftHours > 0).
+  const shiftHours = Math.round(-bestDeltaUtc * 2) / 2;
+  const since = days[bestSplit][0] * DAY;
+  let suggestedOffset: number | undefined;
+  if (opts?.baseOffsetMin !== undefined) {
+    suggestedOffset = wrapOffsetHour(opts.baseOffsetMin / 60 - bestDeltaUtc) * 60;
+  } else {
+    const afterTs = ts.filter((t) => t >= since);
+    const gAfter = guessOffset(afterTs, opts?.near ?? null, { background: opts?.background, backgroundCount: opts?.backgroundCount, now });
+    suggestedOffset = gAfter ? gAfter.offset : wrapOffsetHour(4 - bestAfterMidUtc) * 60;
+  }
+  return {
+    kind: 'shift',
+    suggestedOffset,
+    shiftHours,
+    since,
+    confidence: Math.round(prob * 100) / 100,
+    likelyCause: Math.abs(shiftHours) >= 4.5 ? 'travel' : 'either',
+  };
+}
+
+/**
+ * Weekly quiet-midpoint history (up to 12 7-day bins, oldest first) in `offsetMin`, for visualizing
+ * travel, moves, or gradual sleep drift on the day card.
+ */
+export function weeklyTrend(ts: readonly number[], offsetMin: number, now: number, weeks = 12): P.ClockTrendWeek[] {
+  const days = dailyActivity(ts);
+  if (!days.length) return [];
+  const endDay = Math.floor(now / DAY);
+  const startDay = endDay - weeks * 7 + 1;
+  const out: P.ClockTrendWeek[] = [];
+  for (let w = 0; w < weeks; w++) {
+    const lo = startDay + w * 7;
+    const hi = lo + 6;
+    const c = new Float64Array(24);
+    let active = 0;
+    for (const [d, hs] of days) {
+      if (d < lo || d > hi) continue;
+      active++;
+      const wt = Math.min(1, DAY_CAP / hs.size);
+      for (const h of hs) c[h] += wt;
+    }
+    let quietMid: number | null = null;
+    if (active >= 3) {
+      const s = scoreHourly(c);
+      if (s.nightEv / (s.nightEv + s.unknown) >= 0.55) {
+        quietMid = mod(round5((s.quietMidUtc + offsetMin / 60) * 60), 1440);
+      }
+    }
+    out.push({ from: lo * DAY, days: active, quietMid });
+  }
+  // Drop leading empty weeks so newcomers don't get blank bars.
+  const first = out.findIndex((x) => x.days > 0);
+  return first < 0 ? [] : out.slice(first);
 }
 
 /**
@@ -418,10 +828,20 @@ function identitiesOf(db: Database, ref: string): { ids: string[]; self: boolean
   return { ids: (db.query('SELECT id FROM identity WHERE person_id = ?').all(ref) as Row[]).map((x) => x.id as string), self: !!p.is_self, key: ref };
 }
 
+export interface ZoneAck {
+  kind: 'confirm' | 'travel';
+  at: number;
+  until?: number;
+  zone?: string;
+  quietMidUtc?: number;
+}
+
 interface ClockDeps {
   db: Database;
   /** Zones set by hand, by person id or identity id (store.ts zonePins). */
   pins?: { get: () => Record<string, string>; set: (m: Record<string, string>) => void };
+  /** Feedback acknowledgements/snoozes, by person id or identity id (store.ts zoneAck). */
+  acks?: { get: () => Record<string, ZoneAck>; set: (m: Record<string, ZoneAck>) => void };
   /** Ask a network for an identity's profile, which keeps its zone (people.ts). */
   askProfile?: (identityId: string) => Promise<unknown>;
   /** Whether presence and statuses are logged now; both read when not given (the log holds them only while they were). */
@@ -442,11 +862,52 @@ export class Clocks {
   /** What else the authors of one clocks() call did, read for all of them at once. */
   private pre: Map<string, Moment[]> | null = null;
   private bursts: { at: number; from: number; minutes: Set<number> } | null = null;
+  private bgCache: { at: number; dist: number[]; count: number } | null = null;
 
   constructor(private d: ClockDeps) {}
 
   private now() {
     return this.d.now?.() ?? Date.now();
+  }
+
+  /** Clear cached clocks for a person/identity key (after pinning or acknowledging feedback). */
+  private forgetKey(key: string) {
+    const prefix = `${key}|`;
+    for (const k of this.kept.keys()) if (k.startsWith(prefix)) this.kept.delete(k);
+  }
+
+  /** Empirical background offset distribution from contacts with known zones (pinned or profile), cached 30 min. */
+  private backgroundPrior(): { dist: number[]; count: number } {
+    const now = this.now();
+    if (this.bgCache && now - this.bgCache.at < 30 * MIN) return this.bgCache;
+    const counts = new Float64Array(OFFSETS.length);
+    let total = 0;
+    const seenKeys = new Set<string>();
+    const addZone = (key: string, z: string | null) => {
+      if (!z || seenKeys.has(key)) return;
+      seenKeys.add(key);
+      const offMin = offsetAt({ tz: z }, now) / MIN;
+      counts[offsetIndex(offMin)] += 1;
+      total++;
+    };
+    const pins = this.d.pins?.get() ?? {};
+    for (const [k, z] of Object.entries(pins)) addZone(k, knownZone(z));
+    if (hasTable(this.d.db, 'about')) {
+      const rows = this.d.db.query("SELECT a.target_id, i.person_id, a.data FROM about a CROSS JOIN identity i ON i.id = a.target_id WHERE a.data LIKE '%timeZone%' OR a.data LIKE '%Time zone%'").all() as Row[];
+      for (const r of rows) {
+        try {
+          const a = JSON.parse(r.data) as P.PersonAbout;
+          const z = knownZone(a.timeZone) ?? knownZone(a.facts?.find((f) => f.label === 'Time zone')?.value);
+          addZone((r.person_id ?? r.target_id) as string, z);
+        } catch {
+          continue;
+        }
+      }
+    }
+    // Smooth with a small Dirichlet prior from POP_PRIOR so zero-count zones stay nonzero.
+    const dist = POP_PRIOR.map((p, j) => (counts[j] + 2 * p) / (total + 2));
+    this.bgCache = { at: now, dist, count: total };
+    return this.bgCache;
   }
 
   /** Presence bursts, kept a while: reading them goes through every presence change. */
@@ -468,28 +929,108 @@ export class Clocks {
     return otherMoments(this.d.db, ids, from, this.d.logged?.() ?? { presence: true, statuses: true }, () => this.burstsFrom(from));
   }
 
+  /** Check whether a person's activity shows a shift or strongly contradicts a set zone, respecting user acks/snoozes. */
+  private evaluateFeedback(
+    key: string,
+    times: readonly number[],
+    guess: OffsetGuess | null,
+    setZone: string | null,
+    near: number | null,
+    bg: { dist: number[]; count: number },
+  ): P.ClockFeedback | undefined {
+    const now = this.now();
+    const ack = this.d.acks?.get()[key];
+    // Travel snooze suppresses feedback until expiry (unless zone changed).
+    if (ack?.kind === 'travel' && ack.until && now < ack.until && (!setZone || !ack.zone || ack.zone === setZone)) {
+      return undefined;
+    }
+
+    const setOffsetMin = setZone ? offsetAt({ tz: setZone }, now) / MIN : undefined;
+    const confirmedThisZone = ack?.kind === 'confirm' && (!setZone || !ack.zone || ack.zone === setZone);
+    const minSince = confirmedThisZone ? ack.at : undefined;
+
+    // 1. Recent shift from their own learned baseline (works for pinned, profile, and unpinned alike).
+    const shift = detectShift(times, now, {
+      minSince,
+      minHours: setZone ? 2.5 : 3.0,
+      baseOffsetMin: setOffsetMin,
+      near,
+      background: bg.dist,
+      backgroundCount: bg.count,
+    });
+    if (shift) return shift;
+
+    // 2. For a pinned/profile zone, flag an extreme mismatch (e.g., consistently quiet during local daytime)
+    //    unless the user already confirmed this zone and their quiet midpoint hasn't moved away from what they confirmed.
+    if (setZone && setOffsetMin !== undefined && guess && guess.days >= 12 && guess.known >= 0.7 && guess.quietMidUtc !== null) {
+      if (confirmedThisZone && (ack.quietMidUtc === undefined || distance(guess.quietMidUtc, ack.quietMidUtc) < 3)) {
+        return undefined;
+      }
+      const localMid = mod(guess.quietMidUtc + setOffsetMin / 60, 24);
+      const distFromNight = distance(localMid, 4);
+      const setIdx = offsetIndex(setOffsetMin);
+      const bestIdx = offsetIndex(guess.offset);
+      const bf = guess.post[bestIdx] / Math.max(1e-6, guess.post[setIdx]);
+      // Only flag when their quiet stretch falls squarely in local daytime (>= 6.5h from 4am, i.e. 10:30am-9:30pm)
+      // AND the alternative offset beats the set zone by >= 50:1. Early/late sleepers (1am/7am) never trip this.
+      if (distFromNight >= 6.5 && bf >= 50 && distance(OFFSETS[bestIdx], OFFSETS[setIdx]) >= 4) {
+        return {
+          kind: 'mismatch',
+          suggestedOffset: guess.offset,
+          confidence: Math.round((bf / (bf + 1)) * 100) / 100,
+        };
+      }
+    }
+    return undefined;
+  }
+
   /** One author's clock; `asking` when a profile is being asked for a zone. Keyed by the ids' first, so a person is worked out once. */
   clock(ref: string, near: number | null): { clock: P.TheirClock | null; asking: boolean } {
     const who = identitiesOf(this.d.db, ref);
     if (!who || who.self) return { clock: null, asking: false };
     const pinned = knownZone(this.d.pins?.get()[who.key]);
-    if (pinned) return { clock: { source: 'pinned', zone: pinned }, asking: false };
     const key = `${who.key}|${near}`;
     const k = this.kept.get(key);
     if (k && this.now() - k.at < 30 * MIN) return { clock: k.clock, asking: false };
-    const stated = statedZone(this.d.db, who.ids);
-    let clock: P.TheirClock | null = stated ? { source: 'profile', zone: stated.zone, network: stated.network } : null;
-    const asking = !stated && this.askForZone(who.ids);
-    if (!clock) {
-      const { times } = this.around(who.ids, this.now() - DAY_WINDOW * DAY);
-      const g = times.length < SHOW_DAYS ? null : guessOffset(times, near);
-      if (g && g.days >= SHOW_DAYS && g.sure >= SHOW_SURE && Math.max(...g.post) >= SHOW_MODE) {
-        clock = { source: 'rhythm', offset: g.offset, sure: Math.round(g.sure * 100) / 100, days: g.days };
+
+    const now = this.now();
+    const bg = this.backgroundPrior();
+    const stated = pinned ? null : statedZone(this.d.db, who.ids);
+    const asking = !pinned && !stated && this.askForZone(who.ids);
+    const { times } = this.around(who.ids, now - DAY_WINDOW * DAY);
+    // Cheap index-only message scan up to DST_WINDOW for seasonal DST check when enough activity exists.
+    const longTs = times.length >= SHOW_DAYS ? messageTimes(this.d.db, who.ids, now - DST_WINDOW * DAY) : undefined;
+    const g = times.length < SHOW_DAYS ? null : guessOffset(times, near, { background: bg.dist, backgroundCount: bg.count, now, longTs });
+
+    let clock: P.TheirClock | null = null;
+    if (pinned) {
+      const feedback = this.evaluateFeedback(who.key, times, g, pinned, near, bg);
+      clock = { source: 'pinned', zone: pinned, ...(feedback ? { feedback } : {}) };
+    } else if (stated) {
+      const feedback = this.evaluateFeedback(who.key, times, g, stated.zone, near, bg);
+      clock = { source: 'profile', zone: stated.zone, network: stated.network, ...(feedback ? { feedback } : {}) };
+    } else if (g && g.days >= SHOW_DAYS) {
+      const feedback = this.evaluateFeedback(who.key, times, g, null, near, bg);
+      // If a strong recent shift occurred, estimate the current clock from post-shift activity so the range reflects now.
+      const recent = feedback?.kind === 'shift' && feedback.since ? guessOffset(times.filter((t) => t >= feedback.since!), near, { background: bg.dist, backgroundCount: bg.count, now }) : null;
+      const active = recent && recent.known >= 0.45 ? recent : g;
+      const tightEnough = active.known >= SHOW_KNOWN && active.high - active.low <= SHOW_MAX_SPAN;
+      if (tightEnough || feedback) {
+        clock = {
+          source: 'rhythm',
+          offset: active.offset,
+          low: active.low,
+          high: active.high,
+          sure: Math.round(active.sure * 100) / 100,
+          days: g.days,
+          ...(feedback ? { feedback } : {}),
+        };
       }
     }
+
     if (!asking) {
       if (this.kept.size >= 1000) {
-        const cutoff = this.now() - 30 * MIN;
+        const cutoff = now - 30 * MIN;
         for (const [ck, cv] of this.kept) if (cv.at < cutoff) this.kept.delete(ck);
         if (this.kept.size >= 1000) {
           let drop = 200;
@@ -499,7 +1040,7 @@ export class Clocks {
           }
         }
       }
-      this.kept.set(key, { at: this.now(), clock, ids: who.ids });
+      this.kept.set(key, { at: now, clock, ids: who.ids });
     }
     return { clock, asking };
   }
@@ -507,10 +1048,9 @@ export class Clocks {
   /** Several authors at once (GET /api/people/clocks). */
   clocks(refs: string[], near: number | null): P.TheirClocksView {
     // What else they did, for every author to be worked out, in one pass over each table rather than one each.
-    const pins = this.d.pins?.get() ?? {};
     const need = refs.flatMap((r) => {
       const who = identitiesOf(this.d.db, r);
-      if (!who || who.self || knownZone(pins[who.key])) return [];
+      if (!who || who.self) return [];
       const k = this.kept.get(`${who.key}|${near}`);
       return k && this.now() - k.at < 30 * MIN ? [] : who.ids;
     });
@@ -545,7 +1085,27 @@ export class Clocks {
     const wrote = who.ids.length ? ((this.d.db.query(`SELECT COUNT(*) AS n FROM message WHERE author_id IN (${marks(who.ids.length)}) AND ts >= ?`).get(...who.ids, start) as Row).n as number) : 0;
     if (wrote) counts.messages = wrote;
     for (const [kind, at] of a.moments) if (at >= start) counts[kind] = (counts[kind] ?? 0) + 1;
-    return { clock, frame: { theirs: !!clock, zone: zoneName(zone), offsetNow: offsetAt(zone, now) / MIN }, ...day, counts };
+    const frameOffset = offsetAt(zone, now) / MIN;
+
+    let model: P.TheirDayView['model'];
+    if (!who.self && a.times.length > 0) {
+      const bg = this.backgroundPrior();
+      const longTs = a.times.length >= SHOW_DAYS ? messageTimes(this.d.db, who.ids, now - DST_WINDOW * DAY) : undefined;
+      const g = guessOffset(a.times, near, { background: bg.dist, backgroundCount: bg.count, now, longTs });
+      if (g) {
+        const trend = weeklyTrend(a.times, frameOffset, now, 12);
+        const setZone = clock && clock.source !== 'rhythm' ? clock.zone : null;
+        const feedback = clock?.feedback ?? this.evaluateFeedback(who.key, a.times, g, setZone, near, bg);
+        model = {
+          post: g.post.map((p) => Math.round(p * 1000) / 1000),
+          ...(g.days >= SHOW_DAYS && g.known >= 0.45 ? { interval: [g.low, g.high] as [number, number] } : {}),
+          hypotheses: g.hypotheses,
+          ...(trend.length >= 3 ? { trend } : {}),
+          ...(feedback ? { feedback } : {}),
+        };
+      }
+    }
+    return { clock, frame: { theirs: !!clock, zone: zoneName(zone), offsetNow: frameOffset }, ...day, counts, ...(model ? { model } : {}) };
   }
 
   /** Their identities, and when they were around from `from` on (theiranswer.ts). Null for you, or nobody by that id. */
@@ -563,6 +1123,42 @@ export class Clocks {
     if (zone) m[who.key] = zone;
     else delete m[who.key];
     this.d.pins.set(m);
+    if (this.d.acks) {
+      const a = { ...this.d.acks.get() };
+      if (who.key in a) {
+        delete a[who.key];
+        this.d.acks.set(a);
+      }
+    }
+    this.bgCache = null;
+    this.forgetKey(who.key);
+    return true;
+  }
+
+  /** Acknowledge or snooze a feedback flag on a person's clock ('confirm' re-learns baseline, 'travel' snoozes 14d). */
+  ackFeedback(ref: string, action: 'confirm' | 'travel'): boolean {
+    const who = identitiesOf(this.d.db, ref);
+    if (!who || who.self || !this.d.acks) return false;
+    const now = this.now();
+    const pinned = knownZone(this.d.pins?.get()[who.key]);
+    const stated = pinned ? null : statedZone(this.d.db, who.ids);
+    const zone = pinned ?? stated?.zone;
+    let quietMidUtc: number | undefined;
+    if (action === 'confirm') {
+      const { times } = this.around(who.ids, now - DAY_WINDOW * DAY);
+      const g = times.length ? guessOffset(times, null, { now }) : null;
+      if (g?.quietMidUtc != null) quietMidUtc = g.quietMidUtc;
+    }
+    const a = { ...this.d.acks.get() };
+    a[who.key] = {
+      kind: action,
+      at: now,
+      ...(action === 'travel' ? { until: now + TRAVEL_SNOOZE_MS } : {}),
+      ...(zone ? { zone } : {}),
+      ...(quietMidUtc !== undefined ? { quietMidUtc } : {}),
+    };
+    this.d.acks.set(a);
+    this.forgetKey(who.key);
     return true;
   }
 
