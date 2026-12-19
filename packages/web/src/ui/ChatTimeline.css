@@ -303,6 +303,56 @@
     font-size: 10px;
     color: var(--text-faint);
   }
+  /* Your message sent outside dither-chat: switch-only label, whisper icon on repeats, inline divider mid-burst. */
+  .msg-origin {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 3px;
+    margin-left: -4px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    color: color-mix(in oklab, var(--text-faint) 78%, transparent);
+    vertical-align: -1px;
+  }
+  .msg-origin.switch::before {
+    content: '·';
+    margin-right: 1px;
+    opacity: 0.55;
+  }
+  .msg-origin.whisper {
+    margin-left: -2px;
+    color: color-mix(in oklab, var(--text-faint) 40%, transparent);
+  }
+  .msg-origin:hover,
+  .msg-origin:focus-visible {
+    color: var(--text-dim);
+    background: var(--bg-hover);
+  }
+  .msg-origin-div {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 5px 0 2px;
+    padding: 0 3px 0 0;
+    border-radius: 4px;
+    font-size: 10px;
+    line-height: 1.2;
+    color: color-mix(in oklab, var(--text-faint) 74%, transparent);
+  }
+  .msg-origin-div::after {
+    content: '';
+    height: 1px;
+    width: 44px;
+    background: var(--border-soft);
+  }
+  .msg-origin-div.dither {
+    color: color-mix(in oklab, var(--text-faint) 60%, transparent);
+  }
+  .msg-origin-div:hover,
+  .msg-origin-div:focus-visible {
+    color: var(--text-dim);
+  }
   .msg-inflight {
     font-style: italic;
   }

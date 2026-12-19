@@ -259,6 +259,13 @@ CREATE TABLE IF NOT EXISTS forward_sent (
   created_at INTEGER NOT NULL
 );
 
+-- Messages sent through this hub (server.ts send, forward.ts, polls.ts), keyed by hub message id; the message echo
+-- may arrive before or after this row. Used to distinguish sends from dither-chat vs. the platform's own app.
+CREATE TABLE IF NOT EXISTS message_sent_here (
+  message_id TEXT PRIMARY KEY,
+  sent_at    INTEGER NOT NULL
+) WITHOUT ROWID;
+
 -- The same message arriving through several accounts is stored once.
 CREATE TABLE IF NOT EXISTS message_seen (
   message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,

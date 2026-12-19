@@ -183,6 +183,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
     if (!live && conv.last_message_id !== id) host.dirty.identities.add(author);
   }
   const fromSelf = author === acc.self_identity || host.isSelf(author);
+  if (fromSelf && !existed && host.isSending(cid)) host.notePendingSend(cid, id);
   if (!fromSelf && !existed && conv.variant === 'feed') host.ensurePerson(author);
   if (newForAccount && !fromSelf && conv.variant !== 'posts' && (live || conv.variant !== 'follow')) {
     const u = host.db
@@ -701,8 +702,21 @@ export function messageChanges(host: StoreHost, id: string): P.ChangeView[] | nu
   return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { from, to, except: ['status', 'presence', 'voice'] });
 }
 
+function isTrackableSelf(host: StoreHost, r: Row, extra: Record<string, unknown>): boolean {
+  return (
+    !!r.author_id &&
+    host.isSelf(r.author_id as string) &&
+    r.kind !== 'system' &&
+    r.kind !== 'call' &&
+    !r.imported &&
+    !extra.feed &&
+    !extra.post &&
+    !extra.sms
+  );
+}
+
 export function messageHistory(host: StoreHost, id: string): P.MessageHistoryView | null {
-  const m = host.db.query('SELECT body, ts, edited_ts FROM message WHERE id = ?').get(id) as Row | null;
+  const m = host.db.query('SELECT body, ts, edited_ts, author_id, kind, imported, extra FROM message WHERE id = ?').get(id) as Row | null;
   if (!m) return null;
   const evs = host.db.query('SELECT * FROM message_event WHERE message_id = ? ORDER BY at, id').all(id) as Row[];
   const edits = evs.filter((e) => e.kind === 'edit');
@@ -720,8 +734,14 @@ export function messageHistory(host: StoreHost, id: string): P.MessageHistoryVie
     ...(r.at_exact ? {} : { seen: true as const }),
   }));
   const receipts = (host.db.query('SELECT identity_id, state, at FROM receipt WHERE message_id = ? ORDER BY at').all(id) as Row[]).map((r) => ({ identityId: r.identity_id, state: r.state, at: r.at }));
+  const extra = json<Record<string, unknown>>(m.extra, {});
+  let sentFrom: 'dither' | 'platform' | undefined;
+  if (isTrackableSelf(host, m, extra)) {
+    if (host.db.query('SELECT 1 FROM message_sent_here WHERE message_id = ?').get(id)) sentFrom = 'dither';
+    else if ((m.ts as number) >= host.originTrackedSince && !host.isPendingSend(id)) sentFrom = 'platform';
+  }
   const ids = [...new Set([...events.flatMap((e) => (e.actorId ? [e.actorId] : [])), ...reactions.map((r) => r.identityId), ...receipts.map((r) => r.identityId)])];
-  return { versions, events, reactions, receipts, identities: host.identitiesByIds(ids) };
+  return { versions, events, reactions, receipts, ...(sentFrom ? { sentFrom } : {}), identities: host.identitiesByIds(ids) };
 }
 
 export function reactorsView(host: StoreHost, messageId: string, key: string, style: P.ReactionStyle): P.MessageReactorsView {
@@ -1127,6 +1147,11 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
   const sentForwards = new Map(
     (host.db.query(`SELECT * FROM forward_sent WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((f) => [f.message_id as string, json<P.ForwardView | null>(f.data, null)]),
   );
+  const originSince = host.originTrackedSince;
+  const needOriginCheck = rows.some((r) => !!r.author_id && host.isSelf(r.author_id as string) && (r.ts as number) >= originSince && !r.imported);
+  const sentHere = needOriginCheck
+    ? new Set((host.db.query(`SELECT message_id FROM message_sent_here WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((s) => s.message_id as string))
+    : null;
   const by = <T extends Row>(xs: T[]) => {
     const m = new Map<string, T[]>();
     for (const x of xs) (m.get(x.message_id) ?? m.set(x.message_id, []).get(x.message_id)!).push(x);
@@ -1202,12 +1227,19 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;
     const shared = sealed ? [] : sharedOf(extra).map((p) => postView(withoutHiddenGuests(p), r.network, (u) => host.media(u, seenVia[0])));
+    const sentFromPlatform =
+      sentHere !== null &&
+      (r.ts as number) >= originSince &&
+      isTrackableSelf(host, r, extra as Record<string, unknown>) &&
+      !sentHere.has(r.id as string) &&
+      !host.isPendingSend(r.id as string);
     return {
       ...(encryptionWarning ? { encryptionWarning } : {}),
       ...(forward ? { forward } : {}),
       ...(feed ? { feed } : {}),
       ...(post ? { post } : {}),
       ...(shared.length ? { shared } : {}),
+      ...(sentFromPlatform ? { sentFrom: 'platform' as const } : {}),
       ...extras,
       id: r.id,
       conversationId: r.conversation_id,
@@ -1277,6 +1309,11 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
 export function recordForward(host: StoreHost, messageId: string, view: P.ForwardView, now = Date.now()): void {
   host.db.query('INSERT OR REPLACE INTO forward_sent (message_id, data, created_at) VALUES (?, ?, ?)').run(messageId, JSON.stringify(view), now);
   if (host.db.query('SELECT 1 FROM message WHERE id = ?').get(messageId)) host.dirty.messages.set(messageId, false);
+}
+
+export function recordSentHere(host: StoreHost, messageId: string, now = Date.now(), skipDirty = false): void {
+  host.db.query('INSERT OR IGNORE INTO message_sent_here (message_id, sent_at) VALUES (?, ?)').run(messageId, now);
+  if (!skipDirty && host.db.query('SELECT 1 FROM message WHERE id = ?').get(messageId)) host.dirty.messages.set(messageId, false);
 }
 
 export function forwardSource(host: StoreHost, messageId: string): {

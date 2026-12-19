@@ -101,7 +101,8 @@ import { Avatar, Empty, FromChips, Menu, NetGlyph, variantIcon } from './bits.ts
 import { convPresence } from './PresenceDot.tsx';
 import { HoverReactions, InsertPicker, ReactionBar } from './Reactions.tsx';
 import { useLongPress } from './longpress.ts';
-import { Icon } from './icons.tsx';
+import { DitherMark, Icon } from './icons.tsx';
+import { createOriginTracker, nextOriginCue, resetOriginTracker, type OriginCue } from '../originCue.ts';
 import { Video } from './Video.tsx';
 import { MarkToggles, TriageWhy, tierIcon, tierName } from './Marks.tsx';
 import { Ticks } from './Ticks.tsx';
@@ -1189,7 +1190,52 @@ function MsgActionsSlot({
   );
 }
 
-const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean }) {
+/**
+ * Where your own message came from when sent outside dither-chat: quiet `· <Net> app` on switch, a faint glyph on
+ * consecutive turns, and a slim inline divider when origin changes inside a single-avatar grouped burst.
+ */
+function OriginHead({ m, cue, hasRouteGlyph }: { m: P.MessageView; cue: 'head-switch' | 'head-whisper'; hasRouteGlyph?: boolean }) {
+  const net = netName(m.network);
+  const title = `Sent from ${net}, not dither-chat`;
+  const open = (e: MouseEvent) => openHistory(m, 'all', (e.currentTarget as HTMLElement).getBoundingClientRect());
+  const glyph = hasRouteGlyph ? <Icon name="external" size={10} /> : <NetGlyph network={m.network} size={10} decorative />;
+  if (cue === 'head-whisper') {
+    return (
+      <button class="msg-origin whisper" title={title} aria-label={title} onClick={open} onContextMenu={historyOnMenu(m, 'all')}>
+        {glyph}
+      </button>
+    );
+  }
+  return (
+    <button class="msg-origin switch" title={title} aria-label={title} onClick={open} onContextMenu={historyOnMenu(m, 'all')}>
+      {glyph}
+      <span>{net} app</span>
+    </button>
+  );
+}
+
+function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | 'inline-dither' }) {
+  const open = (e: MouseEvent) => openHistory(m, 'all', (e.currentTarget as HTMLElement).getBoundingClientRect());
+  if (cue === 'inline-dither') {
+    const title = 'Back in dither-chat';
+    return (
+      <button class="msg-origin-div dither" title={title} aria-label={title} onClick={open} onContextMenu={historyOnMenu(m, 'all')}>
+        <DitherMark size={10} />
+        <span>dither-chat · {clock(m.ts)}</span>
+      </button>
+    );
+  }
+  const net = netName(m.network);
+  const title = `Sent from ${net}, not dither-chat`;
+  return (
+    <button class="msg-origin-div" title={title} aria-label={title} onClick={open} onContextMenu={historyOnMenu(m, 'all')}>
+      <NetGlyph network={m.network} size={10} decorative />
+      <span>{net} app · {clock(m.ts)}</span>
+    </button>
+  );
+}
+
+const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean; originCue?: OriginCue }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -1342,6 +1388,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
             {/* A person's chat (ui/Pairs.tsx): where the route changes, which one, quietly. A click sends through it. */}
             {mail ? (subject || mail.only) && <SubjectTag m={m} tag={!!subject} /> : conv && chatPerson && onTag && <RouteTag c={conv} directs={directsOf(chatPerson.id)} side={self ? 'mine' : who !== undefined ? 'theirs' : 'other'} onPick={() => onTag(conv.id)} />}
+            {(originCue === 'head-switch' || originCue === 'head-whisper') && <OriginHead m={m} cue={originCue} hasRouteGlyph={!!(conv && chatPerson && onTag && net)} />}
             {(m.editedTs || m.edits) && !saving && !deleting && <Edited m={m} />}
             {saving && <span class="msg-edited msg-inflight">Saving…</span>}
             {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
@@ -1356,6 +1403,7 @@ const MessageItem = memo(function MessageItem({ m, grouped, onReply, onQuote, hi
             )}
           </div>
         )}
+        {grouped && (originCue === 'inline-platform' || originCue === 'inline-dither') && <OriginInline m={m} cue={originCue} />}
         {grouped && <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />}
         {mail ? (
           <MailWords m={m} quoteAbove={quoteAbove} />
@@ -2702,13 +2750,14 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   if (elsewhere.length && all[start] && (t?.hasMore || start > 0)) while (ew < elsewhere.length && elsewhere[ew].ts < all[start].ts) ew++;
   // One person's pictures one after another are one run, drawn by its last message (docs/pictures.md); a message of
   // it that is nothing but pictures has no row of its own. How each chat draws them, once per chat.
-  const runs = pictureRuns(all, start, end, (p, m, i) => groups(p, m) && i !== unreadFrom);
+  const runs = pictureRuns(all, start, end, (p, m, i) => groups(p, m) && i !== unreadFrom && p.sentFrom === m.sentFrom);
   const layouts = new Map<string, PictureLayout>();
   const layoutOf = (cid: string) => layouts.get(cid) ?? layouts.set(cid, pictureLayout(cid)).get(cid)!;
   // A phone's switch for a run sits on its first row, with that row's words (ui/PictureSwitch.tsx).
   const chipped = new Set<P.MessageView[]>();
   // The row above, for grouping: a left-out row isn't one.
   let above: P.MessageView | null = null;
+  const originTracker = createOriginTracker();
   const dayStyle = pref('dayDivider') ?? 'date';
   const collapseQuiet = convIds.length === 1 && !chat && !!(pref('collapseQuiet') ?? {})[convIds[0]];
   let keptInterest: Set<string> | null = null;
@@ -2767,6 +2816,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     const newDay = !prev || !sameAsSpan || !inDaySpan(prev.ts);
     if (!sameAsSpan) {
       flushQuiet();
+      resetOriginTracker(originTracker);
       const span = setDaySpan(m.ts);
       pushItem(
         <div key={`day-${span.key}`} class="day-sep" data-row-key={`day-${span.key}`}>
@@ -2783,6 +2833,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.
     if (stream && headBefore(prev, m, newDay)) {
       flushQuiet();
+      resetOriginTracker(originTracker);
       pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
@@ -2804,7 +2855,9 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       continue;
     }
     const isQuiet = !!keptInterest && !keptInterest.has(m.id) && flash !== m.id;
+    const prevInGroup = isQuiet ? quietBuf[quietBuf.length - 1]?.m ?? null : above;
     const grouped = isQuiet ? quietBuf.length > 0 && groups(quietBuf[quietBuf.length - 1].m, m) : groups(above, m);
+    const originCue = nextOriginCue(originTracker, m, { self: isSelfIdentity(m.authorId), grouped, prevInGroup });
     const subject = !!m.mail && !ownThread && m.mail.threadId !== lastThread;
     if (m.mail) lastThread = m.mail.threadId;
     const target = m.replyToId ? (msgById(m.replyToId) ?? quoted.get(m.replyToId) ?? null) : null;
@@ -2839,13 +2892,14 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
         cameSince={cameSince.has(m.id)}
         saving={saving.has(m.id)}
         deleting={deleting.has(m.id)}
+        originCue={originCue}
       />
     );
     if (isQuiet) {
       quietBuf.push({ m, el });
     } else {
       flushQuiet();
-      const est = m.attachments?.length ? 220 : grouped ? 32 : 58;
+      const est = m.attachments?.length ? 220 : grouped ? (originCue ? 52 : 32) : 58;
       pushItem(el, m.id, est, m.id);
       above = m;
     }

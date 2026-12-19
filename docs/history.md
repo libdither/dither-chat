@@ -76,6 +76,7 @@ Three tables, by what they hang off:
 - **`message`** itself for deleted and disappeared messages: `deleted`, `gone_how` (`deleted` or `disappeared`),
   `gone_at`, and the body and attachments left in place when kept. Timelines, search and counts need nothing special;
   `message_gone`, a partial index on `gone_how`, finds them for Forget without reading every message.
+- **`message_sent_here`** (key `message_id`, `sent_at`): messages sent through this hub (`server.ts`, `forward.ts`, `polls.ts`), written whether or not the network echo has arrived yet. Combined with `meta.origin_tracked_since` (set on first startup after backfilling from `send_queue` and `forward_sent`), this lets the hub tell messages sent from dither-chat apart from your own messages sent in the platform's official app (`MessageView.sentFrom: 'platform'`), leaving older and imported history unmarked.
 - **`message_event`** (message_id → message, ON DELETE CASCADE): `kind` (`edit`, `unreact`, `pin`, `unpin`), `data`
   (JSON: an edit's previous `{ body }`, an unreact's `{ key, style, cleared?, exact?, added?, addedExact? }`: `exact`
   when `at` is the network's own time rather than when the hub heard, `added` when the reaction had been made, as
@@ -195,8 +196,9 @@ name, so a new picture is not seen as a change yet).
 One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `messageHistory.ts`), oldest first
 so the latest is at the bottom, as in a chat, and it opens scrolled there. What the message says now sits above it.
 
-- **Sent**, with who and when but no words: the first edit shows what it first said, and the top what it says now,
-  so no version is written out twice.
+- **Sent**, with who and when (and, for your own messages since origin tracking began, whether they were sent from
+  dither-chat or the platform's own app) but no words: the first edit shows what it first said, and the top what it
+  says now, so no version is written out twice.
 - **Each edit**, as the words it took out (struck) and put in, with three words either side and `…` for the rest
   (`wordDiff.ts`). A change of more than twelve words keeps its first six and last three, so a rewrite does not
   repeat the whole of the old text. "Whole text", there only when words were left out, shows that version whole with
@@ -223,6 +225,11 @@ and matching recency pips sit beside "(edited)" — hovering a pip or an underli
 its order (`1/2`, `2/2`). A right-click on them opens the edits too; elsewhere on the message it is the message's menu.
 Nothing is underlined when an edit only took words out, or when no word of the old text is left; "(edited)" is there
 either way.
+
+When you send a message through the platform's own app instead of dither-chat, the chat marks it quietly (`originCue.ts`,
+`Timeline.tsx`): the first turn you switch to the official app shows `· <Network> app` beside the timestamp, consecutive
+turns on the same network fade to a whisper icon, and switching mid-burst keeps a single profile picture with a slim
+inline switch line. Clicking any origin mark opens the message's history.
 
 ## Not logged
 

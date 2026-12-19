@@ -1511,19 +1511,23 @@ export class HubServer {
     let result: unknown;
     const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const sendTimeout = files.length ? Math.min(600_000, Math.max(180_000, 60_000 + Math.ceil(totalBytes / (128 * 1024)) * 1000)) : undefined;
+    s.beginSend(conversationId);
+    let messageId: string | undefined;
     try {
       result = await this.sup.command(
         accountId,
         { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
         sendTimeout,
       );
+      const native = (result as { nativeId?: unknown } | undefined)?.nativeId;
+      messageId = typeof native === 'string' && native ? hubId('msg', conv.network, native) : undefined;
+      if (messageId) s.recordSentHere(messageId);
     } finally {
+      s.endSend(conversationId);
       if (preview?.image) rmSync(preview.image, { force: true });
+      if (!s.dirty.empty) this.flush();
     }
     if (!b.keepUploads) this.uploads.remove(ids);
-    // Message ids are derived from the network's, so this is the message's id whether or not it is stored yet.
-    const native = (result as { nativeId?: unknown } | undefined)?.nativeId;
-    const messageId = typeof native === 'string' && native ? hubId('msg', conv.network, native) : undefined;
     if (messageId && typeof b.clientId === 'string' && b.clientId && !b.clientId.startsWith('hub-')) {
       s.dirty.extra.push({ t: 'sent', conversationId, clientId: b.clientId.slice(0, 64), messageId });
       this.flush();

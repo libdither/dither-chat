@@ -11,13 +11,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { clock, dayLabel, fullTime, sameDay } from '../format.ts';
 import { changesInContext, historyItems, type HistoryItem } from '../historyRows.ts';
 import { historyOf, type HistoryFocus } from '../messageHistory.ts';
-import { identityName, plainBody } from '../model.ts';
+import { identityName, netName, plainBody } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { whenTitle } from '../reactions.ts';
 import { absorbIdentities, api, db, isSelfIdentity, metaRev, rev } from '../state.ts';
 import { wordDiff, type Part } from '../wordDiff.ts';
-import { Avatar } from './bits.tsx';
-import { Icon } from './icons.tsx';
+import { Avatar, NetGlyph } from './bits.tsx';
+import { DitherMark, Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
 import { Glyph } from './Reactions.tsx';
 import './MessageHistory.css';
@@ -140,13 +140,13 @@ function MessageHistory({ m, focus, onAll, page }: { m: P.MessageView; focus: Hi
         </div>
       )}
       <div class="mh-list" ref={list}>
-        {!h ? <Loading label="Loading…" /> : items.length ? <Rows m={m} items={items} page={page} /> : <p class="mh-empty">Nothing kept about this message yet.</p>}
+        {!h ? <Loading label="Loading…" /> : items.length ? <Rows m={m} items={items} sentFrom={h.sentFrom ?? m.sentFrom} page={page} /> : <p class="mh-empty">Nothing kept about this message yet.</p>}
       </div>
     </div>
   );
 }
 
-function Rows({ m, items, page }: { m: P.MessageView; items: HistoryItem[]; page?: boolean }) {
+function Rows({ m, items, sentFrom, page }: { m: P.MessageView; items: HistoryItem[]; sentFrom?: 'dither' | 'platform'; page?: boolean }) {
   // A custom emoji still on the message draws as itself; one taken back from it, by its name.
   const glyph = (key: string) => <Glyph k={key} emoji={m.reactions.find((r) => r.key === key)?.emoji} size={15} />;
   const out = [];
@@ -159,7 +159,7 @@ function Rows({ m, items, page }: { m: P.MessageView; items: HistoryItem[]; page
       day = it.at;
       out.push(<div class="mh-day">{dayLabel(it.at)}</div>);
     }
-    out.push(<Row it={it} glyph={glyph} m={m} face={page ? 20 : 16} />);
+    out.push(<Row it={it} glyph={glyph} m={m} sentFrom={sentFrom} face={page ? 20 : 16} />);
   }
   return <>{out}</>;
 }
@@ -174,16 +174,16 @@ function Time({ at, seen, from }: { at: number; seen?: boolean; from?: number })
   );
 }
 
-function Row({ it, glyph, m, face }: { it: HistoryItem; glyph: (key: string) => preact.JSX.Element; m: P.MessageView; face: number }) {
+function Row({ it, glyph, m, sentFrom, face }: { it: HistoryItem; glyph: (key: string) => preact.JSX.Element; m: P.MessageView; sentFrom?: 'dither' | 'platform'; face: number }) {
   metaRev.value; // who did each thing, by name
   const [open, setOpen] = useState(false);
   switch (it.kind) {
     case 'sent':
       return (
         <div class="mh-row">
-          <Icon name="send" size={14} />
+          {sentFrom === 'dither' ? <DitherMark size={13} /> : sentFrom === 'platform' ? <NetGlyph network={m.network} size={13} decorative /> : <Icon name="send" size={14} />}
           <span class="mh-what">
-            <b>{nameOf(m.authorId)}</b> sent it
+            <b>{nameOf(m.authorId)}</b> sent it{sentFrom === 'dither' ? ' from dither-chat' : sentFrom === 'platform' ? ` from ${netName(m.network)}` : ''}
           </span>
           <Time at={it.at} />
         </div>

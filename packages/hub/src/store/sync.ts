@@ -270,6 +270,15 @@ export function showResolvedTopics(db: Database): void {
   });
 }
 
+function initMessageOriginOnce(db: Database): void {
+  if (db.query(`SELECT 1 FROM meta WHERE key = 'origin_tracked_since'`).get()) return;
+  db.exec(`INSERT OR IGNORE INTO message_sent_here (message_id, sent_at)
+    SELECT message_id, COALESCE(updated_at, pressed_at) FROM send_queue WHERE state = 'sent' AND message_id IS NOT NULL;
+    INSERT OR IGNORE INTO message_sent_here (message_id, sent_at)
+    SELECT message_id, created_at FROM forward_sent;`);
+  db.query(`INSERT INTO meta (key, value) VALUES ('origin_tracked_since', ?)`).run(String(Date.now()));
+}
+
 function rewindDeletedLastMessageOnce(db: Database): string[] {
   if (db.query(`SELECT 1 FROM meta WHERE key = 'last_message_non_deleted'`).get()) return [];
   const stale = db
@@ -324,6 +333,7 @@ export function runStartupMigrations(host: StoreHost, path: string, schema: stri
     bandsWithoutNextLook(db);
     emptySpansOnce(db);
     migrateActiveNotifications(db);
+    initMessageOriginOnce(db);
     repairedConvs = rewindDeletedLastMessageOnce(db);
     db.query(`INSERT INTO meta (key, value) VALUES ('schema_sig', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`).run(sig);
   }).immediate();
