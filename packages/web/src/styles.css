@@ -4743,7 +4743,7 @@
     opacity: 0.65;
   }
   /* ------------------------------------------------------------------ notification tiers and marks (docs/notifications.md) */
-  /* The two marks on a decision (ui/Marks.tsx): chips with their words in a bell or a sheet, icons alone on a line. */
+  /* The two marks on a decision (ui/Marks.tsx): chips with their words in details or a sheet, icons alone on a line. */
   .mark-toggles {
     display: inline-flex;
     flex-wrap: wrap;
@@ -4766,10 +4766,6 @@
     display: inline-flex;
     align-items: center;
     gap: 2px;
-  }
-  .msg .decision-votes {
-    border-left: 1px solid var(--border-soft);
-    padding-left: 4px;
   }
   .triage-fb .decision-votes {
     width: 100%;

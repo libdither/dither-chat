@@ -13,7 +13,7 @@
  *   - the same on a phone, reached from For you's header;
  *   - tiers are named Alert, Conversation and List everywhere, with no level name from before them; what it learned
  *     says the two bars, the list's level with its preview, and the marks;
- *   - a message's bell says its tier, its importance, and the local model's answer against the hub's bar;
+ *   - More → Notification says its tier, its importance, and the local model's answer against the hub's bar;
  *   - Settings: the list's slider shows the level and the preview for the step under the thumb, and saves it.
  *
  *   DITHER_DEMO_CHATTER=0 bun packages/hub/src/main.ts --demo --data <fresh dir> --port <port> --web <built web>
@@ -261,7 +261,7 @@ try {
   const learned = await page.eval<Record<string, string>>(`Object.fromEntries([...document.querySelectorAll('.learned [data-learned]')].map((e) => [e.dataset.learned, e.innerText]))`);
   check('what it learned explains chat uses loudness and mail/notices use marks', !!learned.bars && learned.bars.includes('loudness scale'), learned.bars);
 
-  // ------------------------------------------------------------------ a message's bell
+  // ------------------------------------------------------------------ a message's notification details
 
   const inbox = (await hub('/api/inbox')).items.map((i: any) => i.message);
   const shape = new Map(boot.conversations.map((c: any) => [c.id, c.shape]));
@@ -273,13 +273,19 @@ try {
     [groupMsg, 'Conversation', policy.bars.other],
   ] as const) {
     if (!m) {
-      console.log(`      no ${tier} message with the local model's answer on this hub: its bell is not checked`);
+      console.log(`      no ${tier} message with the local model's answer on this hub: its details are not checked`);
       continue;
     }
     await page.goto(`${base}/#/inbox/c/${m.conversationId}?m=${m.id}`);
-    await page.until(`!!document.querySelector('#m-${m.id} [aria-label^="Notification:"]')`, 15000);
-    check(`a ${tier}'s bell is named for its tier`, (await page.eval<string>(`document.querySelector('#m-${m.id} [aria-label^="Notification:"]').getAttribute('aria-label')`)) === `Notification: ${tier}`);
-    await page.eval(`document.querySelector('#m-${m.id} [aria-label^="Notification:"]').click()`);
+    const row = `#m-${m.id}`;
+    await page.until(`!!document.querySelector('${row} .msg-body')`, 15000);
+    await page.eval(`document.querySelector('${row} .msg-body').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))`);
+    await page.until(`document.querySelectorAll('${row} .msg-actions [data-mark]').length === 2`);
+    check(`a ${tier}'s arrows name its tier`, await page.eval<boolean>(`[...document.querySelectorAll('${row} .msg-actions [data-mark]')].every(b => b.title.startsWith('${tier} · '))`));
+    await page.eval(`document.querySelector('${row} [data-track="more"]').click()`);
+    await page.until(`!!document.querySelector('.cm [data-track="triage note"]')`);
+    await page.eval(`document.querySelector('.cm [data-track="triage note"]').click()`);
+    await page.until(`document.querySelectorAll('.triage-pop [data-vote]').length === 2`);
     await page.until(`!!document.querySelector('.triage-pop [data-judge]')`, 5000).catch(() => {});
     await page.until(`/the bar here/.test(document.querySelector('.triage-pop [data-judge]')?.textContent ?? '')`, 5000).catch(() => {});
     const bell = await page.eval<{ title: string; importance: string; judge: string; marks: string[] }>(`(() => { const p = document.querySelector('.triage-pop'); return { title: p?.querySelector('.menu-title')?.textContent ?? '', importance: p?.querySelector('[data-importance]')?.textContent ?? '', judge: p?.querySelector('[data-judge]')?.textContent ?? '', marks: [...(p?.querySelectorAll('[data-mark]') ?? [])].map((b) => b.textContent.trim()) }; })()`);

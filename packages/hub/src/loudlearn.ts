@@ -259,6 +259,14 @@ export class LoudLearner {
 
   // ------------------------------------------------------------ answers
 
+  /** A new message correction replaces just the plain direction, never a person, chat or explained answer. */
+  private clearDirection(messageId: string) {
+    return this.store.db.query(
+      `DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND scope IS NULL
+       AND reason IS NULL AND answer IN ('louder', 'quieter')`,
+    ).run(messageId).changes;
+  }
+
   /**
    * An answer about a message (the Why sheet, a notification's action) across chat, mail (`mml_`) and notices (`ntc_`).
    * Saves the answer without requesting a follow-up.
@@ -319,6 +327,9 @@ export class LoudLearner {
       );
     }
     if (!t) throw new Error('No such message');
+    const direction = b.answer === 'louder' || b.answer === 'quieter';
+    const correction = direction && b.source === 'sheet' && !b.scope && b.messageId.startsWith('msg_');
+    if (correction) this.clearDirection(b.messageId);
     const id = newId('ans');
     s.db
       .query(
@@ -326,7 +337,7 @@ export class LoudLearner {
       )
       .run(id, b.messageId, t.conversation_id, t.author, b.answer, b.source, b.scope ?? null, t.loud != null ? bandOf(t.loud) : null, t.sounded ? 1 : 0, now);
     // A precise adjustment supersedes the inferred thumb direction.
-    if (b.answer === 'louder' || b.answer === 'quieter') s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
+    if (direction) s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
     const push = t.decision === 'push';
     const asMark: P.TriageMarks | null =
       b.answer === 'louder' ? { alert: true }
@@ -336,7 +347,8 @@ export class LoudLearner {
       : null;
     if (this.mark && t.decision && t.decision !== 'silent' && asMark) {
       try {
-        this.mark(b.messageId, asMark);
+        // Switching sides must clear the previous mark even when the new direction uses the other field.
+        this.mark(b.messageId, correction ? { alert: null, less: false, ...asMark } : asMark);
       } catch (e) {
         console.error('attention: the mark could not be kept', e);
       }
@@ -351,10 +363,10 @@ export class LoudLearner {
    * learned at once (or debounced off-main-thread when `defer` is set).
    */
   fromMark(messageId: string, marks: P.TriageMarks, now = Date.now(), o?: { defer?: boolean }) {
-    const back: P.AttnAnswer[] = [];
-    if ('alert' in marks && marks.alert == null) back.push('louder', 'quieter');
-    if ('less' in marks && marks.less === false) back.push('quieter');
-    if (back.length) this.store.db.query(`DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND answer IN (SELECT value FROM json_each(?))`).run(messageId, JSON.stringify(back));
+    if (marks.alert === null) this.clearDirection(messageId);
+    else if (marks.less === false) {
+      this.store.db.query(`DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND scope IS NULL AND reason IS NULL AND answer = 'quieter'`).run(messageId);
+    }
     this.syncMarks(messageId);
     this.otherCache = null;
     if (o?.defer) void this.scheduleLearn(now);
@@ -521,6 +533,7 @@ export class LoudLearner {
       s.db.query('DELETE FROM attn_answer WHERE id = ?').run(id);
       void this.scheduleLearn(now);
     } else {
+      if (this.clearDirection(messageId)) this.mark?.(messageId, { alert: null, less: false });
       const repeats = s.one<Row>(
         `SELECT COUNT(*) AS n FROM attn_answer WHERE conversation_id = ? AND band = ? AND vote = 'down' AND id != ? AND at >= ?`,
         row.cid, band, id, now - 90 * DAY,

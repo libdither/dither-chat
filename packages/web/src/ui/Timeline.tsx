@@ -103,7 +103,7 @@ import { HoverReactions, InsertPicker, ReactionBar } from './Reactions.tsx';
 import { useLongPress } from './longpress.ts';
 import { Icon } from './icons.tsx';
 import { Video } from './Video.tsx';
-import { DecisionVotes, TriageWhy, tierIcon, tierName } from './Marks.tsx';
+import { MarkToggles, TriageWhy, tierIcon, tierName } from './Marks.tsx';
 import { Ticks } from './Ticks.tsx';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { markChanged } from '../wordDiff.ts';
@@ -1058,13 +1058,11 @@ function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boolean })
   );
 }
 
-/**
- * Which tier a message landed in and why, and your marks on it: a quiet button among the hover actions, opening as a
- * floating menu so nothing clips it.
- */
+/** Chat corrections share one hover slot. Keep the details button where there are no quick corrections. */
 function TriageNote({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
+  if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return <MarkToggles m={m} small />;
   const label = tierName(t.decision);
   const spec = (): MenuSpec => ({
     label: 'Notification',
@@ -1175,7 +1173,6 @@ function MsgActionsSlot({
       >
         <Icon name="more" size={15} />
       </button>
-      {!isSelfIdentity(m.authorId) && <DecisionVotes m={m} small />}
       <TriageNote m={m} />
       {referenced && onUnshade && (
         <button

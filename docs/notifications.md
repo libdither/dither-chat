@@ -62,7 +62,7 @@ Several Show notifications fold into one row of the shade on Android, *N chats* 
 only how they look, each still comes when its message does. Browsers group an app's notifications themselves.
 
 The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the scale on, sound is `push`, show
-`quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number; its bell fetches the
+`quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number. Its notification details fetch the
 whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 
 **Physical value-of-attention engine (`value.ts`, `hindsight.ts`).** By default (`DITHER_VALUE_LIVE !== '0'`),
@@ -160,9 +160,9 @@ the hub has no notifications, so it is free of the old model's bias, but the wee
 
 ### Why, on every message
 
-A message's bell shows its tier's reasons, then the scale: where it sits, its band, and the reasons with how many
-points each moved it (each taken away in turn). Under them, **Louder** and **Quieter** for this person and for this
-chat, and *What it learned*, which opens its part of Settings.
+On a chat message, **More → Notification** shows why it landed in its tier, its band on the scale and how many
+points each factor contributed. Below that are **Louder** and **Quieter** for this person or chat,
+and *What it learned*, which opens its part of Settings.
 
 ### Answers
 
@@ -170,8 +170,8 @@ What you say about a message. Each answer changes only the part of the model it 
 
 | From | Answers |
 | --- | --- |
-| A chat message’s hover actions, bell or phone sheet | **Thumbs up** or **Thumbs down** on the notification decision |
-| A message's bell, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
+| **More → Notification** on a chat message or its phone sheet | **Thumbs up** or **Thumbs down** on the notification decision |
+| A message's hover arrows, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
 | A notification that sounded | **Worth it**, **Could have waited** |
 | A silent one (Show) | **Quieter**, **Louder** |
 | A list row | **Quieter**, **Louder** |
@@ -181,9 +181,13 @@ An answer from a notification's button takes the notification's place with a sil
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
+Hover over an incoming chat message for **↑ Louder** and **↓ Quieter**. They share one button space.
+Choose the other direction to replace your correction or press the selected arrow again to undo it.
+A direction and a thumb rating replace each other. Person and chat preferences stay separate.
+
 Votes stay on the message after you open a notification. Press the same thumb again to undo, or the other to
 replace it. Thumbs up reinforces that level. Thumbs down moves Sound toward Show, Show toward Inbox, and Inbox
-or Unread toward Show. Louder and Quieter replace a thumb when you want a different direction. An explicit rule
+or Unread toward Show. An explicit rule
 wins and the app explains a conflict when you vote. A vote is private and sends no reaction to the network.
 
 The app asks no follow-up questions. Older answers with reasons still train the matching part of the model.
@@ -633,7 +637,7 @@ alerted", Quieter as "Alert was wrong" on an alert and "Less like this" elsewher
 them as they were, from a page or a notification shown before the scale: each such mark is kept as an answer the scale
 learns from ([What it learns from](#what-it-learns-from)).
 
-- **In the app**, Louder and Quieter on a message (its menu, the bell among its hover actions, and the phone's
+- **In the app**, Louder and Quieter on a message (its hover arrows, its menu and the phone's
   long-press sheet). Mail keeps **Less like this**.
 - **On the notification itself** (the Android app, and `sw.js` in a browser): the answers in [Answers](#answers). A
   notice keeps the marks: **Not urgent** on an alert, **Should have alerted** on a Conversation, **Less like this**
@@ -647,7 +651,7 @@ learns from ([What it learns from](#what-it-learns-from)).
 One route takes them: `POST /api/messages/:id/feedback`, with `{ alert: true | false | null }`,
 `{ less: true | false | null }` or both. Each key given is set and the other stays; `null` (or `less: false`) takes
 a mark back. It answers `{ marks, policy }`, the marks as they now stand and the policy after learning from them. A
-message's marks come with it (`TriageView.marks`), and its bell shows them with its tier, the reasons, its
+message's marks come with it (`TriageView.marks`), and its notification details show them with its tier, the reasons, its
 importance and, where the local model was asked, its answer and the bar it was set against.
 
 | Mark | Body | Teaches |

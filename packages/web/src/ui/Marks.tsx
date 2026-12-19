@@ -1,8 +1,6 @@
 /**
- * A decision in words and your say on it (docs/notifications.md). `MarkToggles` is Louder and Quieter: small beside a
- * line of How it sorts, with their words in a message's bell and the phone's sheet. `TriageWhy` is what a bell opens:
- * the tier, the reasons, the importance, the local model's answer, Louder / Quieter, and under them the loudness
- * scale's Why (Loudness.tsx).
+ * Louder and Quieter on a message and in How it sorts. Notification details (TriageWhy) show the reasons,
+ * importance, the local model's answer and the loudness scale (Loudness.tsx). See docs/notifications.md.
  */
 import type * as P from '@dither-chat/protocol';
 import { TIER_LABEL } from '@dither-chat/protocol';
@@ -12,7 +10,6 @@ import { WhyLoudLazy } from './LoudnessLazy.tsx';
 import type { Markable } from '../triage.ts';
 import { Icon } from './icons.tsx';
 
-// Light ones: every message in a timeline carries its tier's icon among its hover actions, and most are below the list.
 export const TIER_ICON: Record<P.NotifyTier, string> = { push: 'bell', quiet: 'groups', digest: 'layers', drop: 'chevronDown' };
 export const tierIcon = (d: P.TriageDecision) => (d === 'silent' ? 'bellOff' : TIER_ICON[d]);
 export const tierName = (d: P.TriageDecision) => (d === 'silent' ? 'Silent' : TIER_LABEL[d]);
@@ -33,7 +30,7 @@ export function tierHeading(d: P.TriageDecision): string {
 export const percent = (x: number) => `${Math.round(x * 100)}%`;
 
 /** Judge the decision even after a push has gone away. These are separate from message reactions. */
-export function DecisionVotes({ m, small, onDone }: { m: Markable; small?: boolean; onDone?: () => void }) {
+export function DecisionVotes({ m, onDone }: { m: Markable; onDone?: () => void }) {
   const t = m.triage;
   if (!t || !isTier(t.decision) || /^(mml|ntc)_/.test(m.id)) return null;
   const level = { push: 'Sound', quiet: 'Show silently', digest: 'Inbox', drop: 'Unread only' }[t.decision];
@@ -41,23 +38,23 @@ export function DecisionVotes({ m, small, onDone }: { m: Markable; small?: boole
     const on = t.rating === dir;
     const label = `${level} · ${on ? 'Undo' : dir === 'up' ? 'Good decision' : 'Wrong decision'}`;
     return (
-      <button type="button" class={`icon-btn${small ? ' small' : ''}${on ? ' on' : ''}`} data-vote={dir} aria-label={label} aria-pressed={on} title={label}
+      <button type="button" class={`icon-btn${on ? ' on' : ''}`} data-vote={dir} aria-label={label} aria-pressed={on} title={label}
         onClick={(e) => {
           e.stopPropagation();
           void rateDecision(m.id, on ? null : dir);
           onDone?.();
         }}>
-        <Icon name={dir === 'up' ? 'thumbUp' : 'thumbDown'} size={small ? 15 : 18} />
+        <Icon name={dir === 'up' ? 'thumbUp' : 'thumbDown'} size={18} />
       </button>
     );
   };
-  return <span class="decision-votes" role="group" aria-label="Rate notification">{!small && level}{button('up')}{button('down')}</span>;
+  return <span class="decision-votes" role="group" aria-label="Rate notification">{level}{button('up')}{button('down')}</span>;
 }
 
 /**
  * Your say on a decision: Louder and Quieter on chat, mail, and notices (they stand as alert/less marks too:
- * loudness.ts `markOf`). `small`: icons alone, their words in the tooltip. `onDone` closes the menu or sheet they sit
- * in. Louder / Quieter here are about this message's kind; its bell's Why sheet has them for the person and the chat.
+ * loudness.ts `answer`). `small`: icons alone, their words in the tooltip. `onDone` closes the menu or sheet they sit
+ * in. Louder / Quieter here are about this message's kind; its Why sheet has them for the person and the chat.
  */
 export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean; onDone?: () => void }) {
   const t = m.triage;
@@ -66,10 +63,10 @@ export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean
   const said = saidOf(t);
   const say = (a: 'louder' | 'quieter') => (e: Event) => {
     e.stopPropagation();
-    void answer(m, a, 'sheet');
+    void answer(m, a);
     onDone?.();
   };
-  const tip = (a: 'louder' | 'quieter', label: string) => (said === a ? `${label}: you said so` : label);
+  const tip = (a: 'louder' | 'quieter', label: string) => `${tierName(t.decision)} · ${label}${said === a ? m.id.startsWith('msg_') ? ' · Undo' : ' (selected)' : ''}`;
   return (
     <span class={`mark-toggles ${small ? 'small' : ''}`} role="group" aria-label="Louder or quieter">
       <button type="button" class={cls(said === 'louder')} data-mark="louder" data-track="mark louder" aria-pressed={said === 'louder'} aria-label="Louder" title={tip('louder', 'Louder: like this should reach you sooner')} onClick={say('louder')}>
