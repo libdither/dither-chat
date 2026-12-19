@@ -297,8 +297,11 @@ describe('the status line', () => {
     expect(statusFor(call, 4000, 'Signal')).toEqual({ text: '0:04', phase: 'live' });
   });
 
-  test('the account still muted after you unmuted: a hint', () => {
-    expect(statusFor({ ...call, self: { connected: true, muted: true } }, 5000, 'Discord').hint).toBe('The account is still muted: tap to try again');
+  test('the account still muted after you unmuted: an actionable retry hint', () => {
+    expect(statusFor({ ...call, self: { connected: true, muted: true } }, 5000, 'Discord')).toMatchObject({
+      hint: 'The account is still muted: tap to try again',
+      hintAction: 'retryUnmute',
+    });
   });
 
   test('connecting and ended', () => {
@@ -362,7 +365,7 @@ describe('controlsFor', () => {
 
   test("the microphone's state", () => {
     expect(controlsFor({ ...call, muted: true, listenOnly: true }, can)[0]).toMatchObject({ label: 'Unmute', off: true, disabled: true, title: 'No microphone: listening only' });
-    expect(controlsFor({ ...call, self: { connected: true, muted: true } }, can)[0]).toMatchObject({ label: 'Mute', title: 'The account is still muted: tap to try again' });
+    expect(controlsFor({ ...call, self: { connected: true, muted: true } }, can)[0]).toMatchObject({ label: 'Mute', title: 'The account is still muted: tap to try again', retryUnmute: true });
     expect(controlsFor({ ...call, phase: 'ended' }, can).every((c) => c.disabled)).toBe(true);
   });
 });

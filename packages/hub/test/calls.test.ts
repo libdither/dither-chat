@@ -555,4 +555,27 @@ describe('calls', () => {
     expect(joined.iceServers).toHaveLength(1);
     expect(joined.iceServers[0].urls).toEqual(['turn:100.64.0.10:3478?transport=udp']);
   });
+
+  test('mute sent while join is still in flight is held until the adapter joins, then forwarded', async () => {
+    const release = Promise.withResolvers<void>();
+    const joinSent = Promise.withResolvers<void>();
+    const { calls, commands, socket } = setup((cmd) => {
+      if (cmd.op === 'join') {
+        joinSent.resolve();
+        return release.promise.then(() => ({}));
+      }
+      return {};
+    });
+    const ws = socket();
+    const next = waiting(ws);
+    calls.message(ws as any, join('bridge'));
+    await joinSent.promise;
+    // Device mutes before the adapter finishes joining: must not race ahead of join.
+    calls.message(ws as any, JSON.stringify({ op: 'mute', muted: true, deafened: false }));
+    expect(commands.filter((c) => c.op === 'mute')).toHaveLength(0);
+    release.resolve();
+    await next('joined');
+    expect(commands.map((c) => c.op)).toEqual(['join', 'mute']);
+    expect(commands[1]).toMatchObject({ op: 'mute', muted: true, deafened: false });
+  });
 });

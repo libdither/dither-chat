@@ -390,7 +390,7 @@ const ChannelRow = memo(function ChannelRow({ c, shownThreads, more = 0, folded,
   return (
     <>
       <ChannelHead c={c} folded={folded} active={c.id === active} depth={depth} onOpen={onOpen} alsoIn={alsoIn} dots={dots} unread={unread} badge={badge} />
-      {(c.variant === 'voice' || c.variant === 'stage') && <VoicePeople conversationId={c.id} class="chan-voice" style={{ paddingLeft: `${36 + depth * 12}px` }} />}
+      {(c.variant === 'voice' || c.variant === 'stage') && <VoicePeople conversationId={c.id} names class="chan-voice" style={{ paddingLeft: `${36 + depth * 12}px` }} />}
       {/* Folded, the open thread still shows: where you are. */}
       {(folded ? shownThreads.filter((t) => t.id === active) : shownThreads).map((t) => (
         <ThreadRow key={t.id} t={t} active={t.id === active} depth={depth} onOpen={onOpen} />
@@ -552,7 +552,7 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
         it.key,
         it.inSubspace,
       );
-    if (it.kind === 'voice') return wrap(<VoicePeople key={it.key} conversationId={it.convId} class="chan-voice" style={{ paddingLeft: `${36 + it.depth * 12}px` }} />, it.key, it.inSubspace);
+    if (it.kind === 'voice') return wrap(<VoicePeople key={it.key} conversationId={it.convId} names class="chan-voice" style={{ paddingLeft: `${36 + it.depth * 12}px` }} />, it.key, it.inSubspace);
     if (it.kind === 'thread') return wrap(<ThreadRow key={it.key} t={it.t} active={it.active} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
     return wrap(<MoreThreadsRow key={it.key} c={it.c} more={it.more} depth={it.depth} onOpen={open} />, it.key, it.inSubspace);
   };

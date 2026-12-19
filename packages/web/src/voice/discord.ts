@@ -37,9 +37,11 @@ export function discordTransport(host: TransportHost): Transport {
   let ws: WebSocket | null = null;
   let pc: RTCPeerConnection | null = null;
   let worker: Worker | null = null;
+  let workerBlobUrl: string | null = null;
   let workerOrigin = '';
   let maxDave = 0;
   let heartbeat: ReturnType<typeof setInterval> | null = null;
+  let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let lastSeq = -1;
   let ownSsrc = 0;
   let serverSdp = '';
@@ -87,7 +89,12 @@ export function discordTransport(host: TransportHost): Transport {
     try {
       w = make('data:text/javascript;charset=utf-8,' + encodeURIComponent(src));
     } catch {
-      w = make(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      workerBlobUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
+      w = make(workerBlobUrl);
+    }
+    if (stopped) {
+      w.terminate();
+      return;
     }
     worker = w;
     await new Promise<void>((resolve) => {
@@ -141,6 +148,11 @@ export function discordTransport(host: TransportHost): Transport {
   // ---------------------------------------------------------------- gateway
 
   function connect() {
+    if (stopped) return;
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = setTimeout(() => {
+      if (!stopped) host.fail('Direct voice connection timed out.', { retry: true });
+    }, 15_000);
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${joined.direct!.socket}?v=${GATEWAY_VERSION}`;
     const sock = new WebSocket(url);
     sock.binaryType = 'arraybuffer';
@@ -160,12 +172,16 @@ export function discordTransport(host: TransportHost): Transport {
     sock.onclose = (e) => {
       if (ws !== sock || stopped) return;
       if (heartbeat) clearInterval(heartbeat);
+      if (connectTimer) {
+        clearTimeout(connectTimer);
+        connectTimer = null;
+      }
       host.fail(FINAL.has(e.code) ? `Discord ended the voice session (${e.code}${e.reason ? `: ${e.reason}` : ''}).` : `The voice connection closed (${e.code}${e.reason ? `: ${e.reason}` : ''}).`, { retry: !OUT.has(e.code) });
     };
   }
 
   function onJson(m: { op: number; d: any; seq?: number }) {
-    if (m.seq) lastSeq = m.seq;
+    if (typeof m.seq === 'number') lastSeq = m.seq;
     const d = m.d;
     switch (m.op) {
       case 8: // HELLO
@@ -174,10 +190,14 @@ export function discordTransport(host: TransportHost): Transport {
         return;
       case 2: // READY
         send(16, {});
-        void startMedia();
+        void startMedia().catch((e) => {
+          if (!stopped) host.fail(String(e?.message ?? e), { retry: true });
+        });
         return;
       case 4: // SESSION_DESCRIPTION
-        void onSessionDescription(d);
+        void onSessionDescription(d).catch((e) => {
+          if (!stopped) host.fail(String(e?.message ?? e), { retry: true });
+        });
         return;
       case 5: // SPEAKING
         if (d.user_id && d.user_id !== session.userId) onRemoteSpeaking(String(d.user_id), Number(d.ssrc), Number(d.speaking));
@@ -246,8 +266,8 @@ export function discordTransport(host: TransportHost): Transport {
     const relay = joined.direct!.relayOnly;
     const legacy = !!worker && !(globalThis as any).RTCRtpScriptTransform;
     pc = new RTCPeerConnection({ bundlePolicy: 'max-bundle', iceServers: joined.iceServers, iceTransportPolicy: relay ? 'relay' : 'all', ...(legacy ? { encodedInsertableStreams: true } : {}) } as RTCConfiguration);
-    const track = host.mic.getAudioTracks()[0]!;
-    const t0 = pc.addTransceiver(track, { direction: 'sendrecv', streams: [host.mic], sendEncodings: [{ maxBitrate: 64_000 }] });
+    const track = host.mic.getAudioTracks()[0];
+    const t0 = pc.addTransceiver(track ?? 'audio', { direction: 'sendrecv', ...(track ? { streams: [host.mic] } : {}), sendEncodings: [{ maxBitrate: 64_000 }] });
     transforms(t0, true);
     micSender = t0.sender;
     pc.ontrack = (e) => {
@@ -261,7 +281,13 @@ export function discordTransport(host: TransportHost): Transport {
       e.track.addEventListener('unmute', () => host.heard?.(), { once: true });
     };
     pc.onconnectionstatechange = () => {
-      if (pc?.connectionState === 'connected') host.audioConnected?.();
+      if (pc?.connectionState === 'connected') {
+        if (connectTimer) {
+          clearTimeout(connectTimer);
+          connectTimer = null;
+        }
+        host.audioConnected?.();
+      }
       if (pc?.connectionState === 'failed') {
         send(32, {}); // NO_ROUTE
         host.fail('The media link through the hub failed.', { retry: true });
@@ -404,6 +430,7 @@ export function discordTransport(host: TransportHost): Transport {
       joined = j;
       session = j.direct!.session;
       await startWorker();
+      if (stopped) return;
       connect();
     },
     signal(data: any) {
@@ -412,7 +439,9 @@ export function discordTransport(host: TransportHost): Transport {
         session = { ...session, endpoint: data.endpoint, token: data.token };
         teardown(false);
         stopped = false;
-        void startWorker().then(connect);
+        void startWorker().then(() => {
+          if (!stopped) connect();
+        });
       }
     },
     setMuted(muted) {
@@ -458,6 +487,8 @@ export function discordTransport(host: TransportHost): Transport {
     stopped = true;
     if (heartbeat) clearInterval(heartbeat);
     heartbeat = null;
+    if (connectTimer) clearTimeout(connectTimer);
+    connectTimer = null;
     vadStop?.();
     vadStop = null;
     try {
@@ -468,6 +499,10 @@ export function discordTransport(host: TransportHost): Transport {
     pc = null;
     worker?.terminate();
     worker = null;
+    if (workerBlobUrl) {
+      URL.revokeObjectURL(workerBlobUrl);
+      workerBlobUrl = null;
+    }
     assigned.clear();
     userSsrc.clear();
     freeSlots.length = 0;
@@ -487,7 +522,13 @@ export function vadLevelOf(input: P.CallInput): number {
 
 /** A plain level gate: speaking above the threshold, with a short hangover so words don't flicker. */
 function startVad(mic: MediaStream, level: () => number, onChange: (speaking: boolean) => void): () => void {
-  const ctx = new AudioContext();
+  if (!mic.getAudioTracks().length || typeof AudioContext !== 'function') return () => {};
+  let ctx: AudioContext;
+  try {
+    ctx = new AudioContext();
+  } catch {
+    return () => {};
+  }
   const src = ctx.createMediaStreamSource(mic);
   const an = ctx.createAnalyser();
   an.fftSize = 1024;

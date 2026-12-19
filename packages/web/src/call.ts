@@ -463,9 +463,14 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
         const s = await transport?.stats().catch(() => null);
         if (s) patch({ stats: s });
       }, 2000);
-      // After a switch: the account gets this device's mute as it is now (a press while it moved went nowhere), what this
-      // device sent before goes on the new transport, and the switch is done.
-      if ((again || m.moved || activeCall.value?.listenOnly) && activeCall.value) send({ op: 'mute', muted: activeCall.value.muted, deafened: activeCall.value.deafened });
+      // Sync mute/deafen after joining if toggled during setup, moved, listen-only, or after a mode switch.
+      if (activeCall.value && (again || m.moved || activeCall.value.listenOnly || activeCall.value.muted || activeCall.value.deafened)) {
+        send({ op: 'mute', muted: activeCall.value.muted, deafened: activeCall.value.deafened });
+      }
+      // If a bridge state with self.connected arrived before `joined`, mark connected now that audio setup has started.
+      if (activeCall.value?.mode === 'bridge' && activeCall.value.self?.connected) connected();
+      // If a remote peer already had their camera on in an early state before `joined`, switch direct -> bridge now.
+      maybeSwitchForCamera(activeCall.value);
       await resendVideo(mine);
       switchDone?.(true);
       return;
@@ -489,13 +494,9 @@ async function onServer(m: P.CallServerMessage, micReady: Promise<void>) {
       // Direct mode carries no video: someone's camera coming on moves the call to the account's connection, which
       // shows it (once a call; never back by itself). Only once this device carries the call: a state before `joined`
       // may be from the account's connection already (the hub moved a failed direct join to it).
-      const camera = cur.mode === 'direct' && cur.phase === 'live' && !!transport && !switching && !autoSwitched && callCan('callVideo') && participants.find((p) => p.video && !isCallSelf(cur, p.id));
-      if (camera) {
-        autoSwitched = true;
-        void switchCall('bridge', `${callName(camera.id)} turned their camera on: switched to the account's connection for video.`);
-      }
+      maybeSwitchForCamera(activeCall.value);
       transport?.setVolumes?.(volumesOf(participants));
-      if (cur.mode === 'bridge' && st.self?.connected) connected();
+      if (cur.mode === 'bridge' && st.self?.connected && activeCall.value?.timing.joined !== undefined) connected();
       // Others coming and going, once this account is in (the list it finds on joining plays nothing).
       if (activeCall.value?.timing.connected !== undefined && before.length) {
         const was = new Set(before.map((p) => p.id));
@@ -586,6 +587,15 @@ function switchCall(mode: P.CallMode, why: string): Promise<boolean> {
   });
   send({ op: 'switch', mode, muted: a.muted, deafened: a.deafened, input: myInput() });
   return switching;
+}
+
+/** Direct mode has no video: switch once to bridge mode when a remote peer has their camera on. */
+function maybeSwitchForCamera(a: ActiveCall | null) {
+  if (!a || a.mode !== 'direct' || a.phase !== 'live' || !transport || switching || autoSwitched || !callCan('callVideo')) return;
+  const camera = a.participants.find((p) => p.video && !isCallSelf(a, p.id));
+  if (!camera) return;
+  autoSwitched = true;
+  void switchCall('bridge', `${callName(camera.id)} turned their camera on: switched to the account's connection for video.`);
 }
 
 /** Turning video on in a direct call moves it to bridge mode first (direct mode has no video). */
@@ -1200,7 +1210,7 @@ function bridgeTransport(host: TransportHost): Transport {
     },
     signal(data: any) {
       if (!pc) return;
-      if (data?.type === 'answer') void pc.setRemoteDescription({ type: 'answer', sdp: data.sdp });
+      if (data?.type === 'answer') void pc.setRemoteDescription({ type: 'answer', sdp: data.sdp }).catch((e) => host.fail(`Could not start call audio (${String(e?.message ?? e)}).`));
       else if (data && 'candidate' in data && data.candidate) void pc.addIceCandidate(data.candidate).catch(() => {});
     },
     setMuted(muted) {

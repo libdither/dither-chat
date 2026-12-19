@@ -182,6 +182,14 @@ export class Calls {
     }
     // While the account leaves and joins again, nothing reaches it: the device says its mute again once it is back in.
     if (call.switching) return;
+    // Before the adapter finishes joining (`call.key` unset), remember mute/deafen on the call without racing the join.
+    if (!call.key && msg.op === 'mute') {
+      if (!call.deafened) call.unmuteOnListen = !!msg.deafened && !call.muted;
+      if (!msg.deafened) call.unmuteOnListen = false;
+      call.muted = !!msg.muted;
+      call.deafened = !!msg.deafened;
+      return;
+    }
     this.forward(call, msg);
   }
 
@@ -352,6 +360,10 @@ export class Calls {
     const iceServers = await (bridgeIce ?? this.iceServers(id));
     if (this.live.get(id) !== call) return; // ended while fetching TURN credentials
     this.joined(call, iceServers, note);
+    // If the device changed mute/deafen while the adapter was still joining, sync it now that the join settled.
+    if (call.muted !== !!o.muted || call.deafened !== !!o.deafened) {
+      this.forward(call, { op: 'mute', muted: call.muted, deafened: call.deafened });
+    }
   }
 
   private joined(call: Live, iceServers: P.IceServer[], note?: string) {
