@@ -129,7 +129,8 @@ function RingCard({ c, full, onPeek }: { c: P.CallView; full: boolean; onPeek?: 
 export function RingCards() {
   rev.value;
   const [peeked, setPeeked] = useState<string | null>(null);
-  const ringing = ringingCalls();
+  const call = activeCall.value;
+  const ringing = ringingCalls().filter((c) => call?.phase === 'ended' || c.id !== call?.answer);
   if (!ringing.length) return null;
   const activePeek = peeked && ringing.some((c) => c.id === peeked) ? peeked : null;
   const fullId = phone.value ? ringing.find((c) => c.canAnswer && c.id !== activePeek)?.id : undefined;

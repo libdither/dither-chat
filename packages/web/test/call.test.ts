@@ -15,6 +15,8 @@ mock.module('../src/phone.ts', phoneMock);
 
 const {
   activeCall,
+  answerNotification,
+  callStatus,
   callOffline,
   canCall,
   canRing,
@@ -350,6 +352,52 @@ test('turning Deafen off restores the microphone only when Deafen muted it', asy
   expect(activeCall.value).toMatchObject({ muted: true, deafened: false });
 });
 
+test('an expired notification explains why Answer did nothing and never starts another call', async () => {
+  setGlobal('fetch', async () => Response.json({ calls: [] }));
+  await answerNotification({ call: 'expired', accountId: 'acc_1', conversationId: 'cnv_voice' });
+  expect(activeCall.value).toBeNull();
+  expect(toasted.map((t) => t.body)).toEqual(['That call is no longer ringing.']);
+});
+
+test('opening a socket does not imply the hub processed the join or the audio is up', async () => {
+  void startCall('cnv_voice', 'acc_1', 'bridge');
+  const status = () => callStatus(activeCall.value!, activeCall.value!.progress?.since ?? 0);
+  expect(status().text).toBe('Connecting to Dither…');
+  expect(await server!.waitMsg((m) => m.op === 'join')).toMatchObject({ progress: true });
+  expect(status().text).toBe('Waiting for Dither…');
+  server!.send({ t: 'progress', step: 'account' });
+  await waitUntil(() => activeCall.value?.progress?.step === 'account');
+  expect(status().text).toBe('Waiting for Discord…');
+  server!.send({ t: 'progress', step: 'relay' });
+  await waitUntil(() => activeCall.value?.progress?.step === 'relay');
+  expect(status().text).toBe('Waiting for the audio relay…');
+  server!.send({ t: 'joined', call: 'test-call', key: 'mine', mode: 'bridge', iceServers: [] });
+  server!.send({ t: 'state', state: { conversation: 'cnv_voice', participants: [], self: { connected: false, muted: false, deafened: false } } });
+  await waitUntil(() => activeCall.value?.phase === 'live' && activeCall.value.self?.connected === false);
+  expect(status().text).toBe('Connecting audio…');
+  expect(server!.received.some((m) => m.op === 'ready')).toBe(false);
+  const [pc] = peers;
+  pc.connectionState = 'connected';
+  pc.onconnectionstatechange?.();
+  await server!.waitMsg((m) => m.op === 'ready' && m.key === 'mine');
+  expect(status().text).toBe('Connecting to Discord…');
+  server!.send({ t: 'state', state: { conversation: 'cnv_voice', participants: [], self: { connected: true, muted: false, deafened: false } } });
+  await waitUntil(() => activeCall.value?.self?.connected === true);
+  expect(status().phase).toBe('live');
+});
+
+test('a dropped join socket tells the phone what was lost', async () => {
+  phoneMock().phone.value = true;
+  void startCall('cnv_voice', 'acc_1', 'bridge', { answer: 'invitation' });
+  await server!.waitMsg((m) => m.op === 'join');
+  const answering = activeCall.value;
+  await startCall('cnv_voice', 'acc_1', 'bridge', { answer: 'invitation' });
+  expect(activeCall.value).toBe(answering);
+  server!.closeSocket();
+  await waitUntil(() => activeCall.value?.phase === 'ended');
+  expect(toasted.map((t) => t.body)).toEqual(['Lost the call connection to Dither.']);
+});
+
 test('a remote hang-up closes the call on a phone without a toast', async () => {
   phoneMock().phone.value = true;
   void startCall('cnv_voice', 'acc_1', 'bridge');
@@ -483,6 +531,7 @@ test('the bridge offers while the microphone opens and attaches it already muted
   expect(sender.track).toBeNull();
   // Android can ask for notifications once live, so stay connecting during the microphone prompt.
   expect(activeCall.value?.phase).toBe('connecting');
+  expect(activeCall.value?.progress?.step).toBe('microphone');
   setMuted(true);
   permission.resolve(new FakeMediaStream([micTrack]));
   await waitUntil(() => activeCall.value?.phase === 'live');

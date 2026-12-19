@@ -99,6 +99,10 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .call-page-sub:not(.live) .call-page-sub-text {
+    white-space: normal;
+    text-wrap: balance;
+  }
   .call-page-hint {
     font-size: 11px;
     color: var(--warn);

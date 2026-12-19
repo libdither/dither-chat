@@ -103,7 +103,13 @@ bridge mode and from the voice server's SPEAKING messages in direct mode. The ca
 own state (`self`: connected, muted, deafened, camera, streaming, the streams it watches): in bridge mode the dock says
 "Connecting to Discord…" until the client's own voice connection is up, since only then do others hear the device.
 
-Each step of joining is timed from the click (`ActiveCall.timing`: socket, mic, joined, live, connected, firstAudio;
+The call page, bar and dock show which step is pending. Opening the socket reaches Dither. The page then says
+“Waiting for Dither…” until the hub processes the join. Devices request `progress` on join so the hub can say when
+it is asking the account or getting the audio relay ready. The device tracks microphone permission and the actual
+audio connection separately. After three seconds on one step the page shows the seconds spent there. A confirmed
+outgoing ring stays visible even if local audio is slow. A dropped socket or a refused join gives a reason.
+
+Each step of joining is timed from the click (`ActiveCall.timing`: socket, accepted, mic, joined, live, audio, connected, firstAudio;
 the dock's `data-call-timing`). Between the two test accounts on one machine (2026-11-14, bridge): the call socket at
 0.12 s, joined 0.28 s, the bridge live 0.31 s, the call heard 0.73 s, Discord's voice connection up 0.97 s; direct:
 connected 0.22 s, heard 0.63 s.
@@ -367,7 +373,15 @@ no answer) and how long it lasted where the network says.
 - **Answer from a notification.** Android and browsers with notification actions open the chat and pass the page
   the exact call id on Answer. Opening the notification body just opens the chat. The page checks that the invitation
   is still ringing for this account, waits for the account on a cold start, then sends its id with the join.
-  No chat link, reload or replayed tap can answer an invitation that is over.
+  No chat link, reload or replayed tap can answer an invitation that is over. A slow invitation check says what
+  it is waiting for. An expired invitation explains why the call could not be answered.
+- **Answer gets priority.** The page hides that invitation while its answer is in flight. A failed attempt can show
+  the same card again if it is still ringing. The hub gives socket events a turn between message decisions and
+  defers background chat notification decisions during a fresh answerable ring and call setup. Messages still
+  arrive and pending decisions keep their order. The hub dispatches the join before flushing other updates.
+  The ring holds work until it stops or reaches 90 seconds of age. Each socket has its own limit of 10 seconds
+  before the join and 45 seconds after it. The device releases its hold with `ready` for that join's key when
+  its audio connects. Closing the socket or ending the call also releases it. Older devices release it at `joined`.
 - **It stops everywhere.** The hub accepts the first Answer for that account, chat and invitation and clears the ring
   before asking the adapter to join. A late Answer or Decline leaves the active call alone. Open pages stop the ringtone
   and dismiss their notifications. Android remembers recent clears even if they arrive before the push or caller picture.
@@ -645,8 +659,8 @@ pieces, so none works these out again:
   Your role gets its buttons: a speaker, or anyone in a call without an audience, gets mute, deafen, camera and share
   where video goes, and Leave; on a stage the rest are what the stage lets you do (`stageCan`, from `can` and
   `canOn`): a hand to raise or lower, Speak, Move to the audience (Stay in the audience when invited). The audience
-  never gets the microphone, a camera or a screen, and leaves quietly. The status line is Connecting…, Connecting to Discord… (bridge mode
-  before the account's own client is in), Calling… or Ringing… for outgoing one-to-one Signal calls, the time
+  never gets the microphone, a camera or a screen, and leaves quietly. The status line shows the pending step,
+  Calling… or Ringing… for outgoing one-to-one Signal calls, the time
   (1:15:03 past the hour) or why it ended, with "The account is still muted: tap to try again" when it is.
 
 ### The room view

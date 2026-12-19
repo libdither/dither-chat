@@ -774,7 +774,7 @@ export class HubServer {
           if (d.resume) self.resumeOn(ws as ServerWebSocket<ClientData>, d.resume);
           self.clients.add(ws as ServerWebSocket<ClientData>);
         } else if (d.kind === 'adapter') self.sup.attach(ws as ServerWebSocket<AdapterSocketData>);
-        else if (d.kind === 'call') return;
+        else if (d.kind === 'call') self.store.callSetup.hold(d, 10_000);
         else if (d.kind === 'voice') self.calls.voiceOpen(ws as ServerWebSocket<VoiceSocketData>);
         else if (d.kind === 'callroom') self.callRoom?.attach(ws as ServerWebSocket<CallRoomSocketData>);
         else self.openLiveView(ws as ServerWebSocket<LiveViewData>);

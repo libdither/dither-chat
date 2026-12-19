@@ -108,7 +108,10 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
   const fixedAudio = audio?.routes.length === 1 && audio.current === audio.routes[0]?.id ? audio.routes[0]?.name : null;
 
   const endLabel = kind === 'dm' ? 'End call' : stageAudience ? 'Leave quietly' : 'Leave';
-  const subParts = [status.text, space ?? net, fixedAudio, call.listenOnly ? 'Listening only' : null].filter(Boolean);
+  // The audio portrait already shows the full wait. Video replaces it, so keep the wait in the header then.
+  const subParts = status.phase === 'live'
+    ? [status.text, space ?? net, fixedAudio, call.listenOnly ? 'Listening only' : null].filter(Boolean)
+    : [kind === 'dm' && !hasVideo ? net : status.text];
   const hero = kind === 'dm' ? dmPeer(call) : null;
   const canWatchPeer = !!hero?.participant?.streaming && callCan('watchStreams');
   const watchingPeer = !!(hero?.participant && call.self?.watching?.includes(hero.participant.id));
@@ -138,7 +141,7 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
         <div class="call-page-title">
           <b>{title}</b>
           <small class={`call-page-sub ${status.phase}`}>
-            <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : call.phase}`} />
+            <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : status.phase}`} />
             <span class="call-page-sub-text">{subParts.join(' · ')}</span>
           </small>
           {status.hint && <small class="call-page-hint">{status.hint}</small>}
@@ -177,13 +180,13 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
             <CallAvatar {...hero.marks} size={isPhone ? 124 : 140} />
             <h2 class="call-page-hero-name">{hero.marks.name}</h2>
             <p class="call-page-hero-state">
-              {status.phase === 'connecting' || status.phase === 'reaching'
+              {status.phase !== 'live'
                 ? status.text
                 : hero.marks.speaking
                   ? 'Speaking'
                   : hero.participant
                     ? `${status.text} · ${net}`
-                    : 'Ringing…'}
+                    : 'Waiting for them to join…'}
             </p>
             {canWatchPeer && hero.participant && (
               <button class={`chip-btn call-page-watch ${watchingPeer ? 'on' : ''}`} onClick={() => void watchStream(hero.participant!.id, !watchingPeer)} data-track={watchingPeer ? 'stop watching stream' : 'watch stream'}>
@@ -195,7 +198,7 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
           <div class="call-page-grid-wrap">
             {call.participants.length === 0 ? (
               <div class="call-page-hero">
-                <p class="call-page-hero-state">{call.phase === 'connecting' ? 'Joining…' : 'Waiting for others to join…'}</p>
+                <p class="call-page-hero-state">{status.phase === 'live' ? 'Waiting for others to join…' : status.text}</p>
               </div>
             ) : (
               <ul class={`call-page-grid ${call.participants.length <= 4 ? 'few' : ''}`}>
