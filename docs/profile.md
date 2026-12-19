@@ -477,15 +477,28 @@ Your own messages, and someone in your own zone, show none.
    asks for their profile in the background, two at a time and each identity once per hub run (not when one was kept
    in the last 7 days); the answer says `asking` and the app asks again shortly. An ask that kept no profile (its
    account not connected yet, just after a start, or the network erring) is tried again 5 s later, up to 5 times.
-3. A whole-hour offset guessed from when they are around, over the last 90 days. What places someone is where they
-   never are: work leaves a gap on weekdays that weekends fill, but nothing fills a night. The hub takes the share of
-   their days they were around in each UTC hour (a day's weight halved every three weeks back, so a change of clocks for summer
-   or winter is soon outweighed), finds the stretch of hours around the quietest that stays under 30% of their usual
-   hour's rate, and takes its middle as 4 in the morning for them. How sure it is (the chance the true offset is within
-   an hour) comes from how far people's nights differ (1.2 hours), how much longer than 8 hours the stretch is (someone
-   who writes only in the evening, or only at work, could be anywhere in it), how few days there are, and how plainly
-   quiet it is; your own offset is a little likelier. A guess shows only when it is at least 65% sure, from 10 days or
-   more, and two hours or more from yours.
+3. A whole-hour offset estimated from the last 90 days of activity. A quiet stretch alone has several
+   explanations. Someone quiet from 10 at night to 6 in the morning looks just like someone keeping ordinary
+   hours two zones farther east. The hub scores all 24 offsets from UTC−11 through UTC+12 and adds up the
+   evidence for each across possible schedules.
+
+   Each UTC hour with any activity counts once, up to six hours' weight per day, halving every four weeks
+   back. For every half-hour position of the quietest part of the day, the hub fits quiet intervals of 4, 6,
+   8 and 10 hours with gradual edges. It also fits round-the-clock activity and longer gaps of 12 to 21 hours.
+   These last alternatives leave the zone unknown, as can happen for someone who writes only at work.
+   Short histories also leave more weight spread across all offsets.
+
+   The schedule model gives 80% of its initial weight to nights centred near 4 a.m. local time and 10% each
+   to early and late schedules centred near 1 and 7 a.m. A second clue is whether the share of activity between
+   9 a.m. and 5 p.m. changes between weekdays and weekends in each candidate zone. Either a weekday peak or
+   a lull can help. The hub limits that clue's influence and favours your offset and, less strongly, its neighbours.
+   These are assumptions about chat activity. Shift work, travel and a consistently early or late schedule
+   can still fool the model, especially without a separate clue to local time.
+
+   The hub returns the most likely offset only after 10 active days, with at least 25% of the model's weight
+   on that offset and 65% within one hour of it. The card reports the latter as model confidence. Its accuracy
+   on a particular group of people may differ. With less evidence, the card shows their activity in your time.
+   Messages show a guessed time only when it differs from yours by at least two hours.
 
    Around is anything they did that the hub logs with a time, each a moment: a message (the first and last of each
    hour, read from the author index alone; system lines they made count too), a reaction (the network's time, or when
@@ -497,13 +510,8 @@ Your own messages, and someone in your own zone, show none.
    not people coming and going (about 6 a minute is usual). Edits were tried and left out:
    they added little beyond the messages they edit.
 
-   Checked against the message times on a copy of a real hub: right to the hour for its owner and for the people whose
-   profiles state a zone. With the rest of what they do, about a sixth more people get a guess (986 to 1,153); of the
-   172 sure from messages alone (75%, 20 days), 170 stay within an hour, and reactions and reads alone place 47 of 55
-   of them within an hour.
-   Made-up people (hub demo-clocks.ts `rhythmTimes`) keeping ordinary hours come out within an hour in every zone
-   tried, and people who write only in the evening or at work are never shown. What rhythm cannot tell apart, it gets
-   wrong: a night owl who sleeps from 3 to 11 reads as someone three zones west, which is what Set time zone is for.
+   The hub's `theirclock.test.ts` checks ordinary, early, late and restricted schedules, a weekday gap that
+   weekends fill, and ambiguous activity seen from two viewer zones. The fixtures use invented times.
 
 `GET /api/people/clocks?ids=<identity ids>&tz=<your zone>` answers a `TheirClocksView` for up to 100 authors at once;
 the app asks for a chat's authors as their messages are drawn and keeps the answers three hours. An answer
