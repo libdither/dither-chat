@@ -103,6 +103,49 @@
     color: var(--warn);
     white-space: normal;
   }
+  .call-dock-hint-btn {
+    display: block;
+    width: calc(100% - 16px);
+    margin: 2px 8px 6px;
+    padding: 5px 8px;
+    border: 1px solid color-mix(in oklab, var(--warn) 40%, transparent);
+    border-radius: 6px;
+    background: color-mix(in oklab, var(--warn) 12%, transparent);
+    color: var(--warn);
+    font: inherit;
+    font-size: 12px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .call-dock-hint-btn:hover {
+    background: color-mix(in oklab, var(--warn) 20%, transparent);
+  }
+  .call-effects {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 10px;
+    justify-content: center;
+  }
+  .call-effect {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    background: var(--bg-active);
+    color: var(--text);
+    font-size: 12px;
+  }
+  .call-effect-emoji {
+    font-size: 14px;
+    line-height: 1;
+  }
+  .call-effect-img {
+    width: 16px;
+    height: 16px;
+    object-fit: contain;
+  }
   /* People toggle and Leave at the dock's top right: quiet until pointed at. */
   .call-dock-bar .call-dock-people {
     flex: none;
@@ -215,6 +258,11 @@
   .call-mic {
     position: relative;
     display: grid;
+  }
+  .call-btn.mic.warn {
+    background: color-mix(in oklab, var(--warn) 22%, var(--bg-active));
+    color: var(--warn);
+    box-shadow: 0 0 0 2px color-mix(in oklab, var(--warn) 65%, transparent);
   }
   .call-btn.mic.muted-talking {
     box-shadow: 0 0 0 3px var(--warn);
@@ -337,7 +385,7 @@
     font-size: 12px;
   }
   .call-name {
-    max-width: 76px;
+    max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

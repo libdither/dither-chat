@@ -10,14 +10,14 @@ import './CallPage.css';
 import { useEffect, useState } from 'preact/hooks';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { android } from '../android.ts';
-import { type ActiveCall, callCan, callControls, callName, callNetwork, callRole, callStatus, isCallSelf, leaveCall, watchStream } from '../call.ts';
+import { type ActiveCall, callCan, callControls, callName, callNetwork, callRole, callStatus, isCallSelf, leaveCall, setMuted, watchStream } from '../call.ts';
 import { callKindOf, callPageOpen, isCallChat, isCallPerson } from '../callState.ts';
 import { communitiesOf, convTitle, faceOf } from '../model.ts';
 import { homeRoute } from '../opening.ts';
 import { phone, useLayer, useOverlay } from '../phone.ts';
 import { db, go, metaRev, route } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
-import { CallControls } from './CallControls.tsx';
+import { CallControls, CallEffects } from './CallControls.tsx';
 import { CallPageSlot, callHasVideo } from './CallSlot.tsx';
 import { Icon } from './icons.tsx';
 import { lazyChunk } from './lazy.ts';
@@ -144,7 +144,14 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
             <span class={`call-dot ${status.phase === 'reaching' ? 'connecting' : status.phase}`} />
             <span class="call-page-sub-text">{subParts.join(' · ')}</span>
           </small>
-          {status.hint && <small class="call-page-hint">{status.hint}</small>}
+          {status.hint &&
+            (status.hintAction === 'retryUnmute' ? (
+              <button class="call-page-hint call-page-hint-btn" onClick={() => setMuted(false)} data-track="call retry unmute">
+                {status.hint}
+              </button>
+            ) : (
+              <small class="call-page-hint">{status.hint}</small>
+            ))}
         </div>
         <div class="call-page-head-actions">
           <button
@@ -165,6 +172,7 @@ export function CallPage({ call, now }: { call: ActiveCall; now: number }) {
       </header>
 
       <div class="call-page-stage">
+        <CallEffects effects={call.effects} />
         {kind === 'stage' ? (
           Room ? (
             <Room call={call} embedded />

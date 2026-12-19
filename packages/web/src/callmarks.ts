@@ -293,6 +293,8 @@ export interface CallStatus {
   phase: 'connecting' | 'reaching' | 'live' | 'ended';
   /** A word on something wrong you can fix: the account's client is still muted after you unmuted. */
   hint?: string;
+  /** Action triggered when tapping the hint (e.g. retrying unmute when the account client stayed muted). */
+  hintAction?: 'retryUnmute';
 }
 
 export function statusFor(call: CallLike, now: number, networkName: string): CallStatus {
@@ -322,8 +324,9 @@ export function statusFor(call: CallLike, now: number, networkName: string): Cal
   if (call.phase === 'connecting') return { text: 'Connecting…', phase: 'connecting' };
   // Bridge mode: live once the bridge is, but people hear you only once the account's own client has connected.
   if (call.mode === 'bridge' && call.self && !call.self.connected) return { text: `Connecting to ${networkName}…`, phase: 'reaching' };
-  const hint = call.self?.muted && !call.muted && !call.listenOnly ? 'The account is still muted: tap to try again' : undefined;
-  return { text: callTime(now - call.since), phase: 'live', ...(hint ? { hint } : {}) };
+  const retryUnmute = !!(call.self?.muted && !call.muted && !call.listenOnly);
+  const hint = retryUnmute ? 'The account is still muted: tap to try again' : undefined;
+  return { text: callTime(now - call.since), phase: 'live', ...(hint ? { hint, hintAction: 'retryUnmute' as const } : {}) };
 }
 
 export type CallControlKind = 'mute' | 'deafen' | 'speaker' | 'camera' | 'share' | 'hand' | 'speak' | 'listen' | 'leave';
@@ -338,6 +341,8 @@ export interface CallControl {
   off?: boolean;
   /** Something of yours is on: camera, sharing, a hand up. */
   on?: boolean;
+  /** Mute control only: the device is unmuted, but the account client is still muted; tapping retries unmute. */
+  retryUnmute?: boolean;
   disabled?: boolean;
   /** The speaker button: the phone's sound outputs, the one in use, and the one a tap moves to (null: a tap asks which). */
   audio?: { routes: AudioRoute[]; current: AudioRoute | null; next: AudioRoute | null };
@@ -402,14 +407,16 @@ export function controlsFor(call: CallLike, can: CallAbilities): CallControl[] {
   const may = new Set(stageCan(call, can).can);
   const speaking = role === null || role === 'speaker';
   const out: CallControl[] = [];
-  if (speaking)
+  if (speaking) {
+    const retryUnmute = !call.listenOnly && !!(call.self?.muted && !call.muted);
     out.push({
       kind: 'mute',
       label: call.muted ? 'Unmute' : 'Mute',
-      ...(call.listenOnly ? { title: 'No microphone: listening only' } : call.self?.muted && !call.muted ? { title: 'The account is still muted: tap to try again' } : {}),
+      ...(call.listenOnly ? { title: 'No microphone: listening only' } : retryUnmute ? { title: 'The account is still muted: tap to try again', retryUnmute: true } : {}),
       off: call.muted,
       disabled: ended || !!call.listenOnly,
     });
+  }
   out.push({ kind: 'deafen', label: call.deafened ? 'Undeafen' : 'Deafen', off: call.deafened, disabled: ended });
   const switches = can.videoSwitches ? { title: "Switches the call to the account's connection, which carries video" } : {};
   if (speaking && can.video) out.push({ kind: 'camera', label: call.camera ? 'Turn camera off' : 'Turn camera on', ...(call.camera ? {} : switches), on: call.camera, disabled: ended });

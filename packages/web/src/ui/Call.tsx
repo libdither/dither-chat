@@ -1,13 +1,13 @@
 import './Call.css';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { type ActiveCall, activeCall, callOffline, callStatus, canCall, canRing, leaveCall, roomOnPage, startCall } from '../call.ts';
+import { type ActiveCall, activeCall, callOffline, callStatus, canCall, canRing, leaveCall, roomOnPage, setMuted, startCall } from '../call.ts';
 import { callDockState, callOpen, callPageOpen, isCallChat, remoteCall } from '../callState.ts';
 import { roomCall } from './CallRoomLazy.tsx';
 import { callIn, deviceCalls } from '../ringing.ts';
 import { db, metaRev, pref, rev, toast } from '../state.ts';
 import { communitiesOf, convTitle } from '../model.ts';
-import { CallControls } from './CallControls.tsx';
+import { CallControls, CallEffects } from './CallControls.tsx';
 import { Icon } from './icons.tsx';
 import { BarLayer, CallBar, MoveCallBar } from './CallBar.tsx';
 import { phone } from '../phone.ts';
@@ -186,7 +186,7 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
               {title}
               {space && ` · ${space}`}
             </small>
-            {status.hint && <small class="call-dock-hint">{status.hint}</small>}
+            {status.hint && !status.hintAction && <small class="call-dock-hint">{status.hint}</small>}
           </span>
         </button>
         <button class="call-btn call-dock-people" onClick={() => (callOpen.value = !open)} aria-expanded={open} aria-label="Everyone in the call" title={open ? 'Fold' : 'Everyone in the call'} data-track="call dock: people">
@@ -194,6 +194,12 @@ function Dock({ call, now, open, Panel, overBar }: { call: ActiveCall; now: numb
         </button>
         {buttons && <CallControls call={call} only={['leave']} />}
       </div>
+      {status.hint && status.hintAction === 'retryUnmute' && (
+        <button class="call-dock-hint-btn" onClick={() => setMuted(false)} data-track="call retry unmute">
+          {status.hint}
+        </button>
+      )}
+      {!pageUp && <CallEffects effects={call.effects} />}
       {buttons && (
         <div class="call-dock-buttons">
           <CallControls call={call} except={DOCK_EXCEPT} />

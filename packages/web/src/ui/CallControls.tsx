@@ -7,11 +7,39 @@
 import './Call.css';
 import { useEffect } from 'preact/hooks';
 import { android } from '../android.ts';
-import { type ActiveCall, callControls, callRole, leaveCall, micLevel, mutedTalking, setCamera, setDeafened, setMuted, setScreen, stageAction } from '../call.ts';
+import { type ActiveCall, callControls, callName, callRole, leaveCall, micLevel, mutedTalking, setCamera, setDeafened, setMuted, setScreen, stageAction } from '../call.ts';
 import { audioControl, type AudioRoute, type CallControl, type CallControlKind } from '../callmarks.ts';
 import { metaRev } from '../state.ts';
 import { openMenu } from './menuState.tsx';
 import { Icon } from './icons.tsx';
+
+/** Recent voice-channel soundboard sounds and emoji bursts (VOICE_CHANNEL_EFFECT_SEND). */
+export function CallEffects({ effects }: { effects: ActiveCall['effects'] }) {
+  metaRev.value;
+  if (!effects.length) return null;
+  return (
+    <div class="call-effects" role="status" aria-live="polite">
+      {effects.map((e, i) => {
+        const who = callName(e.effect.who);
+        const text = e.effect.sound ? `${who} played ${e.effect.sound.name}` : who;
+        return (
+          <span key={`${e.at}-${i}`} class="call-effect">
+            {e.effect.emojiUrl ? (
+              <img class="call-effect-img" src={e.effect.emojiUrl} alt={e.effect.emoji ?? ''} />
+            ) : (
+              e.effect.emoji && (
+                <span class="call-effect-emoji" aria-hidden="true">
+                  {e.effect.emoji}
+                </span>
+              )
+            )}
+            <span>{text}</span>
+          </span>
+        );
+      })}
+    </div>
+  );
+}
 
 /** A sound output's icon: the loudspeaker, the earpiece, a Bluetooth or wired headset. */
 function routeIcon(r: AudioRoute | null | undefined): string {
@@ -81,7 +109,8 @@ function run(call: ActiveCall, c: CallControl, e?: MouseEvent) {
       if (c.audio?.next) return android?.setAudioRoute(c.audio.next.id);
       return void (e && pickRoute(c, e.currentTarget as HTMLElement));
     case 'mute':
-      return setMuted(!call.muted);
+      // If the device is unmuted but the account's own client stayed muted, tapping retries unmuting instead of muting.
+      return setMuted(c.retryUnmute ? false : !call.muted);
     case 'deafen':
       return setDeafened(!call.deafened);
     case 'camera':
@@ -174,9 +203,9 @@ function MicButton({ call, c, track, word, iconSize }: { call: ActiveCall; c: Ca
   const mic = (
     <span class="call-mic">
       <button
-        class={`call-btn mic ${c.off ? 'off' : ''} ${talking ? 'muted-talking' : ''}`}
+        class={`call-btn mic ${c.off ? 'off' : ''} ${c.retryUnmute ? 'warn' : ''} ${talking ? 'muted-talking' : ''}`}
         onClick={() => run(call, c)}
-        aria-label={SWITCH.mute!.name}
+        aria-label={c.retryUnmute ? 'Retry unmute' : SWITCH.mute!.name}
         aria-pressed={SWITCH.mute!.pressed(c)}
         title={c.title ?? c.label}
         disabled={c.disabled}

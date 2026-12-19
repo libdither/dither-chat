@@ -6,7 +6,7 @@
 import './Call.css';
 import './VoiceLobby.css';
 import type * as P from '@dither-chat/protocol';
-import { activeCall, callPageOpen, remoteCall } from '../callState.ts';
+import { activeCall, callPageOpen } from '../callState.ts';
 import { deviceCalls, voice } from '../ringing.ts';
 import { accountsRev, db, metaRev, pref, toast } from '../state.ts';
 import { CallAvatar, callMarks } from './CallAvatar.tsx';
@@ -86,7 +86,7 @@ export function VoiceLobby({ c }: { c: P.ConversationView }) {
           {v?.status && <span class="voice-lobby-status">{v.status}</span>}
           {!accountId && !off && <span class="voice-lobby-note">No account here can join its voice. This is the channel's text chat.</span>}
         </div>
-        {other && remoteCall.value !== other ? (
+        {other ? (
           <button class="voice-lobby-btn" onClick={moveHere} data-track="move call">
             <Icon name="phone" size={16} />
             Move here
