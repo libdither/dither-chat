@@ -50,6 +50,11 @@ const savedMark = (id: string, key: 'less' | 'alert', value: boolean) =>
 
 const boot = await hub('/api/bootstrap');
 if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
+// A message arriving from the demo's initial mail sync would change the counts independently of a correction.
+await waitForHub(async () => {
+  const mail = await hub('/api/mail');
+  return mail.accounts.length > 0 && mail.accounts.every((a: { sync: { phase: string } }) => a.sync.phase === 'idle');
+}, 'demo mail sync before measuring notification counts');
 const attention = boot.accounts.filter((a: any) => a.attention).length;
 const TIERS = ['push', 'quiet', 'digest', 'drop'] as const;
 type Tier = (typeof TIERS)[number];
@@ -140,7 +145,7 @@ const same = (a: any, b: any) => JSON.stringify(counts(a)) === JSON.stringify(co
 try {
   await page.goto(`${base}/#/model`);
   await page.until(`!!document.querySelector('.model-page .model-stats') && !!document.querySelector('.model-line') && performance.getEntriesByName('dither:fresh').length > 0`, 20000);
-  await Bun.sleep(1500);
+  await page.until(`!!document.querySelector('.model-line[data-mail] [data-mark=quieter]')`);
   const before = await state();
   console.log(`      the page: ${before.alerts} alerts (${before.alertsUnread} unread) in ${before.lines.push.length} lines, ${before.conversations} in conversations (${before.conversationsUnread} unread), ${before.list} on the list, ${before.lists.drop.length} below it`);
   check('four sections in order: Alerts, Conversations, List, Below the list', before.heads.join() === 'Alerts,Conversations,List,Below the list', before.heads);
