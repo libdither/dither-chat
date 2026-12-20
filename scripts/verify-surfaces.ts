@@ -117,7 +117,6 @@ try {
     await p.goto(`${url}/#${path}`);
     await p.until(`(() => { const m = performance.getEntriesByName('dither:timeline').at(-1); return !!m && m.detail?.key === 'c:${convId}' && performance.timeOrigin + m.startTime >= ${t0}; })()`, 30_000);
   }
-  const msgSel = '.msg:not(.system):not(.pending) .msg-body';
   const liveViewOpen = `!!document.querySelector('.lv-full:not(.sv-full) .lv-state.connected')`;
   const closeLiveView = async () => {
     await clickOn('.lv-full [aria-label="Close live view"]');
@@ -135,13 +134,18 @@ try {
   // ---------------------------------------------------------------- show in the client: a message
   await p.size(1280, 800);
   await open(generalPath, general.id);
-  await p.until(`document.querySelectorAll(${JSON.stringify(msgSel)}).length > 2`, 20_000);
-  const msgId = await p.eval<string>(`(() => { const all = [...document.querySelectorAll(${JSON.stringify(msgSel)})]; const e = all[all.length - 2].closest('.msg'); e.scrollIntoView({ block: 'center' }); e.dataset.verify = 'picked'; return e.id.replace(/^m-/, ''); })()`);
-  const history = (await (await fetch(`${url}/api/conversations/${general.id}/messages?limit=100`)).json()) as { messages: P.MessageView[] };
-  const picked = history.messages.find((m) => m.id === msgId);
-  if (!picked) throw new Error(`the page's message ${msgId} is not in the hub's page`);
-  await clickOn(`.msg[data-verify="picked"] .msg-body`, 'right');
-  await p.until(`!!document.querySelector('.cm .cm-item')`, 15_000);
+  // A right-click in the middle of a link opens the link menu. Use the same plain message on both screens.
+  const history = await hub.json<{ messages: P.MessageView[] }>(`/api/conversations/${general.id}/messages?limit=100`);
+  const picked = history.messages.find((m) => m.body === 'oh neat, reading now');
+  if (!picked) throw new Error('missing the plain demo message in general');
+  const msgSel = `#m-${picked.id} .msg-body`;
+  async function showMessage() {
+    await p.until(`!!document.querySelector('${msgSel}')`, 20_000);
+    await p.eval(`document.querySelector('${msgSel}').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  }
+  await showMessage();
+  await clickOn(msgSel, 'right');
+  await p.until(`!!document.querySelector('.cm-palette .cm-item')`, 15_000);
   check((await items()).includes('Show in Discord'), 'a Discord message has Show in Discord', await items());
   await shot('message-menu');
   await menuItem('Show in Discord');
@@ -408,8 +412,9 @@ try {
   await closeLiveView();
   check(await holds(`!!document.querySelector('.conv-head') && !document.querySelector('.apps-strip')`), 'on a phone the channel has no apps strip');
   await shot('phone-channel');
-  await p.until(`document.querySelectorAll(${JSON.stringify(msgSel)}).length > 2`, 20_000);
-  const at = await p.eval<{ x: number; y: number }>(`(() => { const all = [...document.querySelectorAll(${JSON.stringify(msgSel)})]; const e = all[all.length - 2]; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return { x: r.x + Math.min(r.width, 40) / 2, y: r.y + r.height / 2 }; })()`);
+  await showMessage();
+  const rect = (await box(msgSel))!;
+  const at = { x: rect.x + Math.min(rect.width, 40) / 2, y: rect.y + rect.height / 2 };
   await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
   await p.until(`!!document.querySelector('.cm-sheet')`, 15_000);
   await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });

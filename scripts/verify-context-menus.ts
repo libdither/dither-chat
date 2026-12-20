@@ -102,6 +102,7 @@ try {
       await touch('touchStart', x, y);
       await touch('touchEnd');
       await page.until(`!!document.querySelector('.cm-sheet-back')`);
+      assert((await labels()).includes('Show in Discord'));
       await touch('touchStart', 172, 720);
       for (let y = 680; y > 100; y -= 40) await touch('touchMove', 172, y);
       await touch('touchEnd');
@@ -114,6 +115,7 @@ try {
     } else {
       await key('m', 77);
       await page.until(`!!document.querySelector('.cm-sub:not(.cm-unplaced)')`);
+      assert((await labels()).includes('Show in Discord'));
       await key('End', 35);
       await page.until(`document.querySelector('.cm-sub .cm-item:last-child.active')?.getBoundingClientRect().bottom <= innerHeight`);
       await key('Home', 36);
