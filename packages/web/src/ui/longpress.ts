@@ -5,22 +5,35 @@
 import { useRef } from 'preact/hooks';
 import { haptic } from '../phone.ts';
 
+/** A sheet can replace the pressed node before pointerup, so catch the lift on the window.
+ * A slow lift must still be guarded, and the next tap may be in exactly the same place. */
+function guardLift({ pointerId, clientX, clientY }: PointerEvent) {
+  const guard = new AbortController();
+  const options = { capture: true, signal: guard.signal };
+  const clear = () => guard.abort();
+  window.addEventListener('pointerdown', clear, options);
+  window.addEventListener('pointercancel', clear, options);
+  window.addEventListener('pointerup', (e) => {
+    // Some browsers send no click after a long press.
+    if (e.pointerId === pointerId) setTimeout(clear, 400);
+  }, options);
+  window.addEventListener('click', (e) => {
+    if (!e.detail || (e.pointerType && e.pointerType !== 'touch')) return;
+    // Older browsers send a MouseEvent with no pointer ID.
+    if (e.pointerId !== undefined ? e.pointerId !== pointerId : Math.hypot(e.clientX - clientX, e.clientY - clientY) > 10) return;
+    clear();
+    e.stopPropagation();
+    e.preventDefault();
+  }, options);
+}
+
 /** Long-press, for touch. Scrolling or lifting the finger cancels it; once it fires, the click that lifting makes does not count. */
 export function useLongPress(onPress: (e: PointerEvent) => void, ms = 420) {
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const start = useRef<{ x: number; y: number } | null>(null);
-  /** Where the press that fired was: the lift's click lands there. */
-  const fired = useRef<{ x: number; y: number } | null>(null);
   const cancel = () => {
     clearTimeout(timer.current);
     start.current = null;
-  };
-  // Only the click the lift makes, where the finger was: held past the browser's own long press, lifting makes no
-  // click, and a quick tap somewhere else (picking a second row) is a tap of its own.
-  const swallow = (at: { x: number; y: number }) => (e: MouseEvent) => {
-    if (Math.hypot(e.clientX - at.x, e.clientY - at.y) > 10) return;
-    e.stopPropagation();
-    e.preventDefault();
   };
   return {
     onPointerDown: (e: PointerEvent & { longPressTaken?: boolean }) => {
@@ -29,12 +42,10 @@ export function useLongPress(onPress: (e: PointerEvent) => void, ms = 420) {
       e.longPressTaken = true;
       // A second finger while the first is still held: a pinch (ui/PictureSwitch.tsx), not a long press.
       if (start.current) return cancel();
-      const at = { x: e.clientX, y: e.clientY };
-      start.current = at;
-      fired.current = null;
+      start.current = { x: e.clientX, y: e.clientY };
       timer.current = setTimeout(() => {
         start.current = null;
-        fired.current = at;
+        guardLift(e);
         haptic(10);
         onPress(e);
       }, ms);
@@ -42,15 +53,7 @@ export function useLongPress(onPress: (e: PointerEvent) => void, ms = 420) {
     onPointerMove: (e: PointerEvent) => {
       if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
     },
-    onPointerUp: () => {
-      cancel();
-      const at = fired.current;
-      if (!at) return;
-      fired.current = null;
-      const s = swallow(at);
-      window.addEventListener('click', s, { capture: true, once: true });
-      setTimeout(() => window.removeEventListener('click', s, { capture: true }), 400);
-    },
+    onPointerUp: cancel,
     onPointerCancel: cancel,
     onContextMenu: (e: Event) => {
       if (matchMedia('(pointer: coarse)').matches) e.preventDefault();

@@ -4,10 +4,14 @@
  */
 import { hostsDiffer, shownHost } from '@dither-chat/protocol';
 import { openLink } from '../../desk.ts';
-import { copy, openMenu } from '../menuState.tsx';
+import { mailFileSource } from '../../files.ts';
+import { bodies } from '../../mail/held.ts';
+import { attachmentMenuLazy, linkMenuLazy } from '../menusLazy.ts';
+import { copy, openMenu, withMessageActions, type MenuSpec } from '../menuState.tsx';
 
 /** Opened as chat's links are: the desktop helper, else a new tab (Android: its browser). */
 export function openOut(url: string) {
+  if (/^tel:/i.test(url)) return window.location.assign(url);
   void openLink(url).then((ok) => {
     if (ok) return;
     if (/^mailto:/i.test(url)) window.location.assign(url);
@@ -21,19 +25,42 @@ export function linkMismatch(url: URL, text: string): string | null {
   return shown && hostsDiffer(shown, url.hostname) ? shown : null;
 }
 
-/** Asks before opening a link whose text names `shown` but goes elsewhere: where it really goes, Open, Copy. */
-export function askLink(url: URL, shown: string, at: { x: number; y: number }) {
-  openMenu(at, {
+/** A click and a hold show the same warning. Only the hold includes the mail's own actions. */
+function mismatchMenu(url: URL, shown: string): MenuSpec {
+  return {
     label: 'Open link',
-    head: (
-      <div class="cm-sheet-title mail-link-ask">
-        The link shows {shown} but goes to <b>{url.hostname}</b>
-      </div>
-    ),
     items: [
-      { kind: 'label', label: `Shows ${shown}, goes to ${url.hostname}` },
+      {
+        kind: 'row',
+        render: () => (
+          <div class="cm-target mail-link-ask">
+            The link shows {shown} but goes to <b>{url.hostname}</b>
+          </div>
+        ),
+      },
       { label: `Open ${url.hostname}`, icon: 'external', run: () => openOut(url.href) },
-      { label: 'Copy the link', icon: 'copy', run: () => void copy(url.href, 'Link copied') },
+      { label: 'Copy the link', icon: 'copy', hint: 'C', run: () => void copy(url.href, 'Link copied') },
     ],
-  });
+  };
+}
+
+export function askLink(url: URL, shown: string, at: { x: number; y: number }) {
+  openMenu(at, mismatchMenu(url, shown));
+}
+
+/** A link or file in a letter keeps the mail's own reply and filing actions. */
+export async function mailLinkMenu(link: HTMLAnchorElement, messageId: string, message: MenuSpec): Promise<MenuSpec> {
+  let target: MenuSpec | null;
+  if (link.dataset.att !== undefined) {
+    // Match MailFiles: its part may have loaded after the timeline's copy of the message.
+    const files = bodies.get(messageId)?.attachments.map(mailFileSource) ?? [];
+    const file = files[Number(link.dataset.att)];
+    if (!file) return message;
+    target = await attachmentMenuLazy(file, null, files.filter((f) => f.kind === 'image'));
+  } else {
+    const url = new URL(link.href);
+    const shown = linkMismatch(url, link.textContent ?? '');
+    target = shown ? mismatchMenu(url, shown) : await linkMenuLazy(url.href, null);
+  }
+  return target ? { ...target, items: withMessageActions(target.items, message.items) } : message;
 }

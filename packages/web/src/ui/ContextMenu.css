@@ -20,6 +20,11 @@
     outline: none;
     animation: cm-in 0.08s ease-out;
   }
+  .cm,
+  .cm-grid {
+    scroll-padding-block: 5px;
+    overscroll-behavior: contain;
+  }
   .cm-unplaced {
     visibility: hidden;
   }
@@ -142,6 +147,7 @@
     background: var(--border-soft);
   }
   .cm-label {
+    overflow-wrap: anywhere;
     padding: 6px 8px 2px;
     font-size: 10.5px;
     font-weight: 700;
@@ -447,6 +453,12 @@
   .cm-confirm-go:hover {
     filter: brightness(1.08);
   }
+  /* One scroll area below the grip, including the title, actions and any notification details. */
+  .cm-sheet-scroll {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    overflow-wrap: anywhere;
+  }
   .cm-sheet .cm-sep {
     margin: 4px 16px;
   }
@@ -469,7 +481,28 @@
     white-space: nowrap;
     border-bottom: 1px solid var(--border-soft);
   }
+  /* css-scope: Link and file menus and mail/linkOut.tsx share this destination row. */
+  .cm-target {
+    padding: 8px 10px;
+    max-height: calc(5lh + 16px);
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+    font-size: 13px;
+    line-height: 1.45;
+    color: var(--text-dim);
+    user-select: text;
+    border-bottom: 1px solid var(--border);
+  }
+  .cm-sheet .cm-target {
+    padding-inline: 16px;
+    font-size: 14px;
+  }
   .cm-sheet-back {
+    position: sticky;
+    top: 0;
+    z-index: var(--z-sticky);
+    background: var(--bg-sidebar);
+    min-height: 44px;
     width: 100%;
     display: flex;
     align-items: center;

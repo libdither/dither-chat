@@ -17,7 +17,8 @@ import { android } from '../android.ts';
 import { isTier } from '../marks.ts';
 import { answer, saidOf } from '../loudness.ts';
 import { phone } from '../phone.ts';
-import { desk, openLink } from '../desk.ts';
+import { desk } from '../desk.ts';
+import { openOut } from './mail/linkOut.tsx';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
@@ -27,7 +28,7 @@ import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { DecisionVotes, MarkToggles, TriageWhy, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
-import { closeMenu, copy, groups, menuPoint, openMenu, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
+import { closeMenu, copy, groups, menuPoint, openMenu, withMessageActions, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
 import { forwarding } from './forwardState.ts';
 import { appsFor, can } from '../apps.ts';
@@ -41,7 +42,7 @@ import { openConv } from '../opening.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { canMarkUnread, markUnreadFrom } from '../unread.ts';
 import { openAttachment, openWith, save } from './fileopen.tsx';
-import { fileKind, fileMime, openFileViewer, VIEWABLE } from '../files.ts';
+import { fileKind, fileMime, openFileSource, openFileViewer, VIEWABLE, type FileSource } from '../files.ts';
 import { inviteRef } from '../invites.ts';
 import { installStickerLink, stickerInstaller } from './ComposerMedia.tsx';
 import { canEndPoll, endPoll, pin, pinChoices, pinnable } from '../polls.ts';
@@ -551,16 +552,22 @@ async function copyImage(url: string) {
 
 const absolute = (url: string) => new URL(url, location.href).href;
 
-export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
+/** The actual destination behind a label, or the name of the file under the pointer. */
+function targetTitle(text: string): MenuEntry {
+  return { kind: 'row', render: () => <div class="cm-target" dir="auto">{text}</div> };
+}
+
+export function attachmentMenu(a: P.AttachmentView | FileSource, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
   // A Lottie sticker is an animation's JSON, not a picture to open or copy.
   const image = a.kind === 'image' && !isLottie(a);
   const forms = image && hubMedia(a.url) ? downloadsAs(fileMime(a)) : [];
   const noun = image ? 'Image' : a.kind === 'video' ? 'Video' : a.kind === 'audio' ? 'Audio' : 'File';
   const items = groups(
     [
+      a.name && targetTitle(a.name),
       image && { label: 'Open Image', icon: 'image', hint: 'O', run: () => (viewer.value = { images: images.length ? images : [{ url: a.url, name: a.name }], index: Math.max(0, images.findIndex((x) => x.url === a.url)) }) },
       // Text, code, Markdown, tables, PDFs and archives have a viewer in the app (files.ts).
-      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', hint: 'V', run: () => openFileViewer(a, m) },
+      a.kind === 'file' && VIEWABLE.has(fileKind(a)) && { label: 'View File', icon: 'eye', hint: 'V', run: () => 'infoUrl' in a ? openFileSource(a) : openFileViewer(a, m) },
       // A type the hub serves only as a download has nothing to open here: Save does the same. The desktop helper
       // can open any of them in the desktop's own apps.
       (image || showsInline(a.mime) || (!image && (!!desk.value?.files || !!android?.opensFiles()))) && { label: image ? 'Open Original' : `Open ${noun}`, icon: 'external', hint: image ? undefined : 'O', run: () => (image ? window.open(a.url, '_blank', 'noopener') : openAttachment(a)) },
@@ -573,9 +580,13 @@ export function attachmentMenu(a: P.AttachmentView, m: P.MessageView | null, ima
     ],
     // A run of pictures: how this chat shows them (the rail beside it does the same; ui/PictureSwitch.tsx).
     image && m && images.length > 1 ? [{ label: 'Show Pictures As', icon: 'image', sub: pictureEntries('conversation', m.conversationId) }] : [],
-    m ? messageEntries(m, onReply, true, false, onQuote) : [],
   );
-  return { label: `${noun} actions`, track: 'attachment menu', items, head: m ? <MessageHead m={m} /> : undefined };
+  return {
+    label: `${noun} actions`,
+    track: 'attachment menu',
+    items: withMessageActions(items, m ? messageEntries(m, onReply, true, false, onQuote) : []),
+    head: m ? <MessageHead m={m} /> : undefined,
+  };
 }
 
 export function imageMenu(url: string, name: string | null | undefined, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
@@ -583,7 +594,6 @@ export function imageMenu(url: string, name: string | null | undefined, m: P.Mes
 }
 
 export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
-  const open = () => void openLink(url).then((ok) => ok || window.open(url, '_blank', 'noopener,noreferrer'));
   // An invite: a click opens the New box on it (InviteCard.tsx), so the browser is one entry down.
   const invite = !!inviteRef(url);
   // A signal.art sticker pack (docs/media-kinds.md): installed through a Signal account, on this click.
@@ -591,16 +601,16 @@ export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => v
   return {
     label: 'Link actions',
     track: 'link menu',
-    items: groups(
+    items: withMessageActions(
       [
+        targetTitle(url),
         ...(invite ? [{ label: 'Preview Invite', icon: 'eye', hint: 'P', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
         ...(installer ? [{ label: 'Install Sticker Pack', icon: 'sticker', run: () => void installStickerLink(url, installer) } as MenuEntry] : []),
-        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', run: open },
+        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', run: () => openOut(url) },
         { label: 'Copy Link', icon: 'link', hint: 'C', run: () => copy(url, 'Link copied') },
       ],
       m ? messageEntries(m, onReply, true, false, onQuote) : [],
     ),
-    head: <div class="cm-sheet-title">{url}</div>,
   };
 }
 

@@ -89,6 +89,8 @@ function Panel({
   const [footHover, setFootHover] = useState('');
   const [placed, setPlaced] = useState(false);
   const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const hovered = useRef(-1);
+  const rowAt = (i: number) => box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -103,6 +105,7 @@ function Panel({
     el.classList.remove('cm-unplaced');
     setPlaced(true);
     el.focus({ preventScroll: true });
+    if (autoFocus === 'first') rowAt(active)?.scrollIntoView({ block: 'nearest' });
     // A row that fills in after it opens (a message's loudness, fetched) makes it taller: placed again, so it stays
     // inside the window.
     // Only when it would hang past an edge: moved under the pointer otherwise, a right-click's release could land on it.
@@ -116,12 +119,43 @@ function Panel({
   }, [x, y]);
   useEffect(() => () => clearTimeout(hover.current), []);
 
+  useLayoutEffect(() => {
+    if (confirmIdx !== null) box.current?.querySelector('.cm-confirm')?.scrollIntoView({ block: 'nearest' });
+  }, [confirmIdx]);
+
+  const highlight = (i: number) => {
+    clearTimeout(hover.current);
+    hovered.current = -1;
+    setFootHover('');
+    setActive(i);
+    rowAt(i)?.scrollIntoView({ block: 'nearest' });
+  };
   const openSub = (i: number, focus: 'first' | 'none') => {
-    const row = box.current?.querySelector<HTMLElement>(`[data-i="${i}"]`);
+    const row = rowAt(i);
     if (!row) return;
+    // A letter can open a submenu from a row that was out of view.
+    if (focus === 'first') highlight(i);
     const r = row.getBoundingClientRect();
     setOpen({ index: i, x: r.right - 2, y: r.top - 6, flipX: r.left + 2, focus });
   };
+  // Scrolling a keyboard selection under a stationary pointer fires mouseenter. Wait for actual
+  // movement before giving the pointer control again, including the timer that opens submenus.
+  const hoverRow = (i: number, e: Item, tip = '') => ({
+    onPointerMove: () => {
+      if (hovered.current === i) return;
+      hovered.current = i;
+      setActive(i);
+      setFootHover(tip);
+      clearTimeout(hover.current);
+      if (open && open.index !== i) setOpen(null);
+      if (e.sub && !e.disabled) hover.current = setTimeout(() => openSub(i, 'none'), 120);
+    },
+    onPointerLeave: () => {
+      hovered.current = -1;
+      clearTimeout(hover.current);
+      setFootHover('');
+    },
+  });
   const activate = (i: number, force = false) => {
     const e = items[i];
     if (!e || !isItem(e) || e.disabled) return;
@@ -142,7 +176,7 @@ function Panel({
     const n = items.length;
     for (let k = 1; k <= n; k++) {
       const j = (((active < 0 ? (d > 0 ? -1 : 0) : active) + d * k) % n + n) % n;
-      if (selectable(items[j])) return setActive(j);
+      if (selectable(items[j])) return highlight(j);
     }
   };
   const key = (e: KeyboardEvent) => {
@@ -178,8 +212,8 @@ function Panel({
 
     if (e.key === 'ArrowDown') return stop(), move(1);
     if (e.key === 'ArrowUp') return stop(), move(-1);
-    if (e.key === 'Home') return stop(), setActive(items.findIndex(selectable));
-    if (e.key === 'End') return stop(), setActive(items.length - 1 - [...items].reverse().findIndex(selectable));
+    if (e.key === 'Home') return stop(), highlight(items.findIndex(selectable));
+    if (e.key === 'End') return stop(), highlight(items.length - 1 - [...items].reverse().findIndex(selectable));
     if (e.key === 'Enter' || e.key === ' ') return stop(), activate(active, e.shiftKey);
     if (e.key === 'ArrowRight') {
       const it = items[active];
@@ -299,14 +333,7 @@ function Panel({
                   disabled={e.disabled}
                   tabIndex={-1}
                   title={tip}
-                  onMouseEnter={() => {
-                    setActive(i);
-                    setFootHover(tip);
-                    clearTimeout(hover.current);
-                    if (open && open.index !== i) setOpen(null);
-                    if (e.sub && !e.disabled) hover.current = setTimeout(() => openSub(i, 'none'), 120);
-                  }}
-                  onMouseLeave={() => setFootHover('')}
+                  {...hoverRow(i, e, tip)}
                   onClick={(ev) => activate(i, ev.shiftKey)}
                 >
                   {e.hint && <kbd class="cm-hint">{e.hint}</kbd>}
@@ -337,12 +364,7 @@ function Panel({
                 aria-expanded={e.sub ? open?.index === i : undefined}
                 disabled={e.disabled}
                 tabIndex={-1}
-                onMouseEnter={() => {
-                  setActive(i);
-                  clearTimeout(hover.current);
-                  if (open && open.index !== i) setOpen(null);
-                  if (e.sub && !e.disabled) hover.current = setTimeout(() => openSub(i, 'none'), 120);
-                }}
+                {...hoverRow(i, e)}
                 onClick={(ev) => activate(i, ev.shiftKey)}
               >
                 {e.dot && <span class={`cm-dot ${e.warn ? 'warn' : ''}`} style={{ background: e.dot }} aria-hidden="true" />}
@@ -451,41 +473,43 @@ function SheetMenu({ spec, onClose }: { spec: MenuSpec; onClose: () => void }) {
   const items = top?.items ?? spec.items;
   return (
     <Sheet onClose={onClose} label={spec.label ?? 'Menu'} class="cm-sheet">
-      {top ? (
-        <button class="cm-sheet-back" onClick={() => setStack(stack.slice(0, -1))}>
-          <Icon name="back" size={18} /> {top.title}
-        </button>
-      ) : (
-        spec.head
-      )}
-      <div class="sheet-actions" role="menu" data-track-area={spec.track}>
-        {items.map((e) => {
-          if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
-          // A heading that only repeats the menu's name: the sheet's own title says it already.
-          if (e.kind === 'label') return spec.head && !top && !e.note && e.label === spec.label ? null : <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
-          if (e.kind === 'row') return e.render(onClose, true);
-          return (
-            <button
-              data-track={e.track}
-              class={`sheet-action ${e.danger ? 'danger' : ''}`}
-              role="menuitem"
-              aria-checked={e.checked}
-              disabled={e.disabled}
-              onClick={() => {
-                if (e.sub) return setStack([...stack, { title: e.label, items: e.sub }]);
-                onClose();
-                e.run?.();
-              }}
-            >
-              <Icon name={e.sub ? 'chevronRight' : e.checked ? 'check' : (e.icon ?? 'chevronRight')} size={20} class={e.checked === false || (!e.icon && !e.sub && !e.checked) ? 'cm-blank' : ''} />
-              {e.dot && <span class={`cm-dot ${e.warn ? 'warn' : ''}`} style={{ background: e.dot }} aria-hidden="true" />}
-              <Label e={e} />
-              {!!e.count && <span class="cm-count">{e.count}</span>}
-            </button>
-          );
-        })}
+      <div key={stack.length} class="cm-sheet-scroll">
+        {top ? (
+          <button class="cm-sheet-back" onClick={() => setStack(stack.slice(0, -1))}>
+            <Icon name="back" size={18} /> {top.title}
+          </button>
+        ) : (
+          spec.head
+        )}
+        <div class="sheet-actions" role="menu" data-track-area={spec.track}>
+          {items.map((e) => {
+            if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
+            // A heading that only repeats the menu's name: the sheet's own title says it already.
+            if (e.kind === 'label') return spec.head && !top && !e.note && e.label === spec.label ? null : <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
+            if (e.kind === 'row') return e.render(onClose, true);
+            return (
+              <button
+                data-track={e.track}
+                class={`sheet-action ${e.danger ? 'danger' : ''}`}
+                role="menuitem"
+                aria-checked={e.checked}
+                disabled={e.disabled}
+                onClick={() => {
+                  if (e.sub) return setStack([...stack, { title: e.label, items: e.sub }]);
+                  onClose();
+                  e.run?.();
+                }}
+              >
+                <Icon name={e.sub ? 'chevronRight' : e.checked ? 'check' : (e.icon ?? 'chevronRight')} size={20} class={e.checked === false || (!e.icon && !e.sub && !e.checked) ? 'cm-blank' : ''} />
+                {e.dot && <span class={`cm-dot ${e.warn ? 'warn' : ''}`} style={{ background: e.dot }} aria-hidden="true" />}
+                <Label e={e} />
+                {!!e.count && <span class="cm-count">{e.count}</span>}
+              </button>
+            );
+          })}
+        </div>
+        {!top && spec.foot}
       </div>
-      {!top && spec.foot}
     </Sheet>
   );
 }

@@ -10,7 +10,7 @@
 # bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts,
 # bun scripts/verify-notification-click.ts --web packages/web/dist,
 # bun scripts/verify-timeline-scroll.ts, bun scripts/verify-presence.ts, bun scripts/verify-video.ts,
-# bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts,
+# bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts, bun scripts/verify-context-menus.ts,
 # bun scripts/verify-sidebar-counts.ts, bun scripts/verify-pictures.ts, bun scripts/verify-their-time.ts,
 # bun scripts/verify-surfaces.ts, bun scripts/verify-x-kinds.ts --web packages/web/dist,
 # bun scripts/verify-back.ts, bun scripts/verify-response.ts, bun scripts/verify-memory.ts,
@@ -183,7 +183,7 @@ jobs:
 
   # The built web app in the runner's Google Chrome against demo hubs, split into three balanced parallel shards
   # (~2.5 min each instead of ~8 min serially): shard 1 covers boot/login/offline/updates/links/arrived/notification-click, shard 2 covers
-  # overflow/loading/timeline/presence/calibration/edit/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
+  # overflow/loading/timeline/presence/calibration/edit/context-menus/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
   boot:
     needs: [changes, web]
     if: needs.changes.outputs.code == 'true'
@@ -279,6 +279,9 @@ jobs:
       # another of their routes, and Esc ends the edit (docs/chats.md, "Where a message goes").
       - if: matrix.shard == 2
         run: bun scripts/verify-edit.ts
+      # Long-press, swipe, right-click and keyboard navigation in a message's link menus (docs/menus.md).
+      - if: matrix.shard == 2
+        run: bun scripts/verify-context-menus.ts
       # What a post can hold beyond words and pictures (a video played in place, a GIF, a warning, link cards, a poll
       # voted in, a Community Note, a bookmark, an Article), the composer's poll, and a group chat on X with posts
       # shared into it, calls and notices, on a computer and a phone (docs/feed.md, "What a post can hold").
