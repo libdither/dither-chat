@@ -158,6 +158,13 @@ const attachmentSource = (a: P.AttachmentView): FileSource => ({
   ...(a.info ? { info: a.info } : {}),
 });
 
+/** Mail parts have their own metadata URL, including when the body arrived after the chat page. */
+export function mailFileSource(a: P.MailAttachmentView): FileSource {
+  const mime = a.info?.mime ?? a.mime;
+  const kind: P.AttachmentKind = /^image\/(?!svg)/i.test(mime) ? 'image' : /^video\//i.test(mime) ? 'video' : /^audio\//i.test(mime) ? 'audio' : 'file';
+  return { url: a.url, infoUrl: a.infoUrl, name: a.name, mime: a.mime, size: a.size, kind, ...(a.info ? { info: a.info } : {}) };
+}
+
 /** The file open in the viewer, and the message it came in (a chat message; null for mail). */
 export const fileViewer = signal<{ att: FileSource; message: P.MessageView | null } | null>(null);
 

@@ -12,7 +12,7 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 
 - **Desktop**: opens at the pointer, flips or shifts to stay inside the window, and scrolls if it is still too
   tall. Submenus open on hover (after 120 ms, so crossing an item does not open it) or with →, and open to the
-  left when there is no room on the right.
+  left when there is no room on the right. Arrow keys, Home and End scroll the selected action into view.
 - **Message palette**: on desktop, a message's menu opens as a compact command palette instead of a vertical dropdown:
   - **Emoji search (`S`) + 10 quick emojis**: a search input sits at the top (press **S** — so `` `s `` from a hovered
     message — or click to search Unicode and custom emoji, then **Enter** to react) above a ribbon of your 10 most-used
@@ -42,12 +42,16 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 - **Closes on**: a click or a wheel turn outside it, scrolling, resizing, the window losing focus, Escape, or
   back on Android.
 - **Shift+right-click** gives the browser's own menu (for spelling suggestions, "Inspect", and so on).
-- **The innermost thing wins**: a right-click on an image in a message opens the image's menu, followed by the
-  message's items. The same goes for links, mentions and the author's name or avatar.
+- **The innermost thing wins.** A link or attachment shows its destination or filename and its own actions.
+  **Message actions** (**M**) opens the enclosing message's commands with their own shortcuts. For example,
+  **C** copies a link and **M**, **C** copies the message text. Browse mode still finds message shortcuts such
+  as **R** over the link. Mentions, names and avatars open the person's menu.
 - **Phone**: the same items in a bottom sheet (`Sheet.tsx`), opened by a long press (`useLongPress` in
   `longpress.ts`, the press that already opened the message sheet). Sidebar rows keep `dnd.tsx`'s rule: hold
   and lift without moving for the menu, hold and drag to move. A submenu replaces the sheet's list and adds a
-  back row. The message sheet keeps the author and exact time at the top, up to ten quick reactions, and at the bottom
+  back row that stays visible as you scroll. Lifting the finger that opened the sheet cannot pick an action.
+  Everything below the grip scrolls together. The message sheet keeps the author and exact time at the top,
+  up to ten quick reactions, and at the bottom
   which tier the message landed in, why, and the two marks.
 
 ## Per surface
@@ -56,7 +60,7 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 
 | Group | Items |
 |---|---|
-| Reactions | emoji search (**S**), up to 10 quick reactions + full picker (**+** / **A**); phone sheet & attachment menus show the 10-emoji row and Add Reaction › |
+| Reactions | emoji search (**S**), up to 10 quick reactions + full picker (**+** / **A**); the phone sheet and Message actions submenu show the 10-emoji row and Add Reaction › |
 | Actions | Reply **R**, Forward **F**, Open/Create Thread **T** ([threads.md](threads.md)), Publish, Copy Text **C**, Pin Message › / Unpin Message **P** (Signal asks how long), Edit Message **E**, View Reactions › **V**, Message History **H**, Apps ([apps.md](apps.md)), End Poll, Copy Message Link **L**, Mark Unread **U**, Go to Replied/Original Message, Profile |
 | Marks | Louder, Quieter (ticked; on a phone under the triage reasons) |
 | Red | Delete Message **D** / **Del** (inline confirm; **Shift+D** force-deletes without asking) |
@@ -138,15 +142,16 @@ Mark Everything As Read. Discord's home button has no menu, but this inbox spans
 
 ### Images, files and links
 
-Open Image (the viewer) · Open Original · Copy Image (as PNG) · Save Image · Copy Link, then the message's
-menu. A file the app has a viewer for (text and code, Markdown, JSON, CSV, PDF, archives: [files.md](files.md)) has
+Open Image (the viewer) · Open Original · Copy Image (as PNG) · Save Image · Copy Link · Message actions.
+A file the app has a viewer for (text and code, Markdown, JSON, CSV, PDF, archives: [files.md](files.md)) has
 View File first. Files, video and audio say Open/Save File (Video, Audio); a file the hub only serves as a download
 (HTML, SVG, anything but a picture, video, audio, PDF or plain text) has Save alone. With the desktop helper paired
 ([desktop.md](desktop.md#opening-links-and-files-in-your-own-apps)), every file has Open, which opens it in the
 desktop's app for its type, and Open With… lists the others; in the Android app, Open offers it with the system's
-chooser. A link: Open Link · Copy Link, then the message's menu; Open Link goes to the default browser through the
+chooser. Links offer Open Link · Copy Link · Message actions. Open Link goes to the default browser through the
 helper when it is on. An invite link (a click opens New on it, at its card, [add.md](add.md#invites-in-messages)): Preview
-Invite · Open in Browser · Copy Link.
+Invite · Open in Browser · Copy Link · Message actions. Phone numbers and email addresses on a contact card
+open with the corresponding system handler. A link or attachment in mail keeps the letter's reply and filing actions.
 
 ## Forwarding
 

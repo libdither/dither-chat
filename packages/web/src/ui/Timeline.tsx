@@ -95,6 +95,7 @@ import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, refill
 import { openPaletteLazy as openPalette } from './paletteOpen.tsx';
 import { ElsewhereRows, QuietRunFold, embedSummary, pinAnchor, useHeldState } from './Elsewhere.tsx';
 import { BackBar, DraftPillButton, MailSends, MailThreadHeader, MailWords, MailThreadLead, ReplySubject, SubjectChip, SubjectTag, answerEveryone, clearJumpHighlights, jumpHighlightsFor, mailMessageMenu, onlyOf, pickSubject, subjectOf, threadPlaceholder, unshadeMessage } from './MailChat.tsx';
+import { mailLinkMenu } from './mail/linkOut.tsx';
 import { InPlaceComposerLazy, MailDraftPillLazy, editMailFromChat, mailCompose, mailSlot, openCompose, sendMailFromChat } from './mail/lazy.tsx';
 import { reactionContext } from '../reactions.ts';
 import { openAbout } from '../opening.ts';
@@ -682,12 +683,13 @@ function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
     else if (el.dataset?.identity) openProfile(el.dataset.identity);
     // An invite link opens the New box on it, not the browser; the link's menu still opens it there.
     const a = el.closest?.('a[href]') as HTMLAnchorElement | null;
-    if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && inviteRef(a.href)) {
+    if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    if (inviteRef(a.href)) {
       e.preventDefault();
       openPalette({ kind: 'new', mode: 'join' }, a.href);
     }
     // A sticker pack link opens its menu, where Install Sticker Pack is (ComposerMedia.tsx).
-    else if (a && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && stickerInstaller(a.href, m.seenVia)) {
+    else if (stickerInstaller(a.href, m.seenVia)) {
       e.preventDefault();
       openMenu({ x: e.clientX, y: e.clientY }, linkMenuLazy(a.href, m));
     }
@@ -1268,7 +1270,7 @@ const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQ
   const menuAt = (target: EventTarget | null): MenuResult => {
     const el = target as HTMLElement | null;
     const att = el?.closest<HTMLElement>('[data-att]');
-    if (att) {
+    if (att && !mail) {
       // A picture of the run this message draws is its own message's (ui/Pictures.tsx data-msg).
       const owner = (att.dataset.msg && run?.find((x) => x.id === att.dataset.msg)) || m;
       const a = owner.attachments[Number(att.dataset.att)];
@@ -1283,8 +1285,12 @@ const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQ
       if (id && db.identities.get(id)) return identityMenuLazy(id);
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
-    if (link && /^https?:/i.test(link.href)) return linkMenuLazy(link.href, m, reply, onQuote);
-    return mail ? mailMessageMenu(m, reply) : messageMenuLazy(m, reply, onQuote);
+    const targetLink = link && /^(https?|tel|mailto):$/.test(link.protocol);
+    if (mail) {
+      const menu = mailMessageMenu(m, reply);
+      return targetLink ? mailLinkMenu(link, m.id, menu) : menu;
+    }
+    return targetLink ? linkMenuLazy(link.href, m, reply, onQuote) : messageMenuLazy(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };

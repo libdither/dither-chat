@@ -9,17 +9,10 @@ import type * as P from '@dither-chat/protocol';
 import { extOf, showsInline } from '@dither-chat/protocol';
 import { android } from '../../android.ts';
 import { desk } from '../../desk.ts';
-import { fileFacts, fileIcon, fileKind, openFileSource, VIEWABLE, type FileSource } from '../../files.ts';
+import { fileFacts, fileIcon, fileKind, mailFileSource, openFileSource, VIEWABLE, type FileSource } from '../../files.ts';
 import { openAttachment } from '../fileopen.tsx';
 import { Icon } from '../icons.tsx';
 import { viewer } from '../../viewer.ts';
-
-/** A part as the viewers take it. */
-function partSource(a: P.MailAttachmentView): FileSource {
-  const mime = a.info?.mime ?? a.mime;
-  const kind: P.AttachmentKind = /^image\/(?!svg)/i.test(mime) ? 'image' : /^video\//i.test(mime) ? 'video' : /^audio\//i.test(mime) ? 'audio' : 'file';
-  return { url: a.url, infoUrl: a.infoUrl, name: a.name, mime: a.mime, size: a.size, kind, ...(a.info ? { info: a.info } : {}) };
-}
 
 /** Names and types that run when opened: the card says so before you do. */
 const RUNS = /^(exe|scr|com|bat|cmd|msi|ps1|vbs|vbe|js|jse|wsf|hta|jar|apk|app|dmg|pkg|sh|lnk|reg|iso|img)$/i;
@@ -29,7 +22,7 @@ function runsCode(f: FileSource): boolean {
 }
 
 export function MailFiles({ body }: { body: P.MailBodyView }) {
-  const files = body.attachments.map(partSource);
+  const files = body.attachments.map(mailFileSource);
   if (!files.length) return null;
   const images = files.filter((f) => f.kind === 'image');
   return (

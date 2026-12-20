@@ -183,7 +183,9 @@ asked for, never copied into the message table.
   their identity's, person's or your account's name). An unsure tail ("Best,\nSam", "Thanks!", "Love, Mom", "Sent from
   my phone") stays in place, small and faint. A greeting ("Hi both,") stays full size, with no blank line after it.
   A run of blank lines is one small gap. A link shows as its host and a short path (the middle cut out), the full
-  address on hover and in its long-press menu. Formatted mail (`blocks`) has the same furniture (`letterBlocks`):
+  address on hover and in its long-press or right-click menu. When the text names a different site, the menu
+  shows both sites and asks before opening, just as a click does. On links and attachments, Message actions
+  opens the letter's reply and filing commands. Formatted mail (`blocks`) has the same furniture (`letterBlocks`):
   each paragraph's lines are read as text for the name, the sign-off, the greeting and the signature's `-- `, and
   drawn with their formatting; a list, a quote or a code block is never furniture. The … shows only when it hides something: the folded lines, the quoted
   mail (unless it answers the message drawn right above it), and "Show as sent" for a mail whose HTML plain text would

@@ -24,6 +24,8 @@ export type MenuEntry =
       checked?: boolean;
       radio?: boolean;
       sub?: MenuEntry[];
+      /** Also available to Browse mode when hovering the message's link or file. */
+      hoverShortcuts?: boolean;
       /** A dot of this colour (any CSS background) before the label: a mail account's colour. */
       dot?: string;
       /** A second, smaller line under the label (a mail account's state); `warn` colours it and rings the dot. */
@@ -81,6 +83,11 @@ export function groups(...gs: (MenuEntry | false | null | undefined | '' | 0)[][
     out.push(...items);
   }
   return out;
+}
+
+/** Keep the target's actions by the pointer. The enclosing message has its own shortcuts and reactions. */
+export function withMessageActions(items: MenuEntry[], message: MenuEntry[]): MenuEntry[] {
+  return message.length ? groups(items, [{ label: 'Message actions', hint: 'M', sub: message, hoverShortcuts: true }]) : items;
 }
 
 export function WhyHere({ reasons }: { reasons: string[] }) {

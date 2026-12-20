@@ -3765,7 +3765,7 @@
     padding: 4px 18px 10px;
     border-bottom: 1px solid var(--border-soft);
   }
-  .msg-sheet-head span {
+  .msg-sheet-head > span:last-child {
     display: flex;
     flex-direction: column;
     min-width: 0;
@@ -7427,8 +7427,12 @@
         inset: -12px -60px;
       }
   }
-  .mail-link-ask {
-    overflow-wrap: anywhere;
+  /* Keep both hostnames visible even when the displayed one runs long. */
+  .cm-target.mail-link-ask {
+    max-height: none;
+  }
+  .mail-link-ask b {
+    color: var(--text);
   }
   .toast > .avatar,
   .toast-main > .avatar {

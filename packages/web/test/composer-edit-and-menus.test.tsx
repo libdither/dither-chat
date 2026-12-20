@@ -303,10 +303,22 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
 
 describe('onQuote forwarding in attachmentMenu, imageMenu, and linkMenu', () => {
   function findGoToReplied(items: MenuEntry[]) {
-    return items.find(
+    const message = items.find((it) => 'sub' in it && it.label === 'Message actions');
+    if (!message || !('sub' in message) || !message.sub) throw new Error('missing Message actions');
+    return message.sub.find(
       (it): it is Extract<MenuEntry, { run?: () => void }> => 'label' in it && it.label === 'Go to Replied Message' && 'run' in it,
     );
   }
+
+  test('a link keeps its own shortcuts separate from the message', () => {
+    const m = makeMsg('m_link', 'idn_alice', 'https://discord.gg/example');
+    const { items } = linkMenu(m.body, m);
+    expect(items.flatMap((it) => 'hint' in it ? [it.hint] : [])).toEqual(['P', 'O', 'C', 'M']);
+    const more = items.find((it) => 'sub' in it);
+    if (!more || !('sub' in more)) throw new Error('missing Message actions');
+    expect(more.sub).toContainEqual(expect.objectContaining({ label: 'Copy Text', hint: 'C' }));
+    expect(linkMenu(m.body, null).items.some((it) => 'sub' in it)).toBe(false);
+  });
 
   test('attachmentMenu, imageMenu, and linkMenu forward onQuote to Go to Replied Message', () => {
     const replyMsg = makeMsg('m_reply', 'idn_alice', 'Check this out', { replyToId: 'm_target' });

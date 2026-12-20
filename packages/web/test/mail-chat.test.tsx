@@ -16,6 +16,10 @@ const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
+const { bodies } = await import('../src/mail/held.ts');
+const { fileViewer } = await import('../src/files.ts');
+const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
+const { MailFiles } = await import('../src/ui/mail/MailFiles.tsx');
 const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
 const {
   BackBar,
@@ -28,6 +32,7 @@ const {
   answerEveryone,
   clearJumpHighlights,
   follow,
+  mailMessageMenu,
   onlyOf,
   pickSubject,
   threadPlaceholder,
@@ -137,6 +142,8 @@ beforeEach(() => {
 
 afterEach(async () => {
   globalThis.fetch = realFetch;
+  bodies.clear();
+  fileViewer.value = null;
   resetStateMock();
   Object.assign(storeDb, emptyDb());
   storeTimelines.clear();
@@ -204,6 +211,54 @@ test('MailWords renders formatted blocks, empty state, signature fold, long Show
   lessBtn!.click();
   await dom.flush();
   expect(dom.container.querySelector('button[data-track="mail show all"]')?.textContent).toBe('Show all');
+});
+
+test('holding a mail link keeps the mail actions and the same destination warning as a click', async () => {
+  const m = makeMailMsg('mml_links', 'Schedule', {
+    blocks: [
+      { t: 'p', c: [{ t: 'a', href: 'https://events.example/plan', c: ['Schedule'] }] },
+      { t: 'p', c: [{ t: 'a', href: 'https://events.example/rsvp', c: [{ t: 'b', c: ['https://club.example/rsvp'] }] }] },
+    ],
+  });
+  await dom.mount(<MailWords m={m} />);
+  const [plan, rsvp] = dom.container.querySelectorAll<HTMLAnchorElement>('.mail-words a');
+  const reply = mock(() => {});
+  const plain = await mailLinkMenu(plan, m.id, mailMessageMenu(m, reply));
+  const held = await mailLinkMenu(rsvp, m.id, mailMessageMenu(m, reply));
+  for (const menu of [plain, held]) {
+    const actions = menu?.items.find((item) => 'sub' in item && item.sub);
+    if (!actions || !('sub' in actions)) throw new Error('missing mail actions');
+    expect(actions.sub).toContainEqual(expect.objectContaining({ label: 'Reply', run: reply }));
+    expect(actions.sub).toContainEqual(expect.objectContaining({ label: 'Reply all in the full editor' }));
+  }
+  expect(plain?.items).toContainEqual(expect.objectContaining({ label: 'Open Link' }));
+  rsvp.click();
+  for (const menu of [held, contextMenu.value]) {
+    expect(menu?.items).toContainEqual(expect.objectContaining({ label: 'Open events.example' }));
+    expect(menu?.items).not.toContainEqual(expect.objectContaining({ label: 'Open Link' }));
+    const warning = menu?.items[0];
+    if (warning?.kind !== 'row') throw new Error('missing warning');
+    await dom.rerender(<>{warning.render(closeMenu, true)}</>);
+    expect(dom.container.textContent).toContain('shows club.example but goes to events.example');
+  }
+});
+
+test('holding a mail file loaded after the timeline opens the same part as a click', async () => {
+  const m = makeMailMsg('mml_parts', 'Notes', { hasAttachments: true });
+  const part = { id: 'part', url: '/api/mail/part', infoUrl: '/api/mail/part/info', name: 'notes.txt', mime: 'text/plain', size: 10, inline: false };
+  const body = { messageId: m.id, text: m.body, attachments: [part] } as P.MailBodyView;
+  bodies.set(m.id, body);
+  await dom.mount(<MailFiles body={body} />);
+  const link = dom.container.querySelector<HTMLAnchorElement>('.mail-files a')!;
+  link.click();
+  const clicked = fileViewer.value;
+  expect(clicked?.att.infoUrl).toBe(part.infoUrl);
+  fileViewer.value = null;
+  const menu = await mailLinkMenu(link, m.id, mailMessageMenu(m, () => {}));
+  const view = menu.items.find((item) => 'label' in item && item.label === 'View File');
+  if (!view || !('run' in view)) throw new Error('missing viewer action');
+  view.run!();
+  expect(fileViewer.peek()).toEqual(clicked);
 });
 
 test('SubjectTag, MailThreadHeader, and MailThreadLead render thread metadata, people count, and Only recipient switching', async () => {
