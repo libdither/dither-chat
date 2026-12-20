@@ -1,6 +1,6 @@
 import { memo } from './memo.ts';
 
-const P: Record<string, string> = {
+export const ICON_SHAPES: Record<string, string> = {
   thumbUp: '<path d="M7 10H3v11h4m0-11 5-8c2 0 3 1 3 3l-1 4h5a2 2 0 0 1 2 2.5l-2 8a2 2 0 0 1-2 1.5H7Z"/>',
   thumbDown: '<path d="M7 14H3V3h4m0 11 5 8c2 0 3-1 3-3l-1-4h5a2 2 0 0 0 2-2.5l-2-8A2 2 0 0 0 17 3H7Z"/>',
   chat: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
@@ -127,72 +127,47 @@ const P: Record<string, string> = {
   palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
 };
 
-type IconName = keyof typeof P;
+type IconName = keyof typeof ICON_SHAPES;
 
-interface CompiledIcon {
-  stroke: string;
-  fill: string;
-}
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const SPRITE_ID = 'dither-icon-sprite';
+const SYMBOL_PREFIX = 'ic-';
 
-const compiled = new Map<string, CompiledIcon>();
+let spriteEl: SVGSVGElement | null = null;
+const defined = new Set<string>();
 
-function attrsOf(raw: string): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const m of raw.matchAll(/([a-zA-Z0-9_-]+)="([^"]*)"/g)) out[m[1]] = m[2];
-  return out;
-}
-
-function pointsToPath(pts: string, close: boolean): string {
-  const nums = pts.trim().split(/[\s,]+/).filter(Boolean);
-  if (nums.length < 2) return '';
-  let d = `M${nums[0]} ${nums[1]}`;
-  for (let i = 2; i + 1 < nums.length; i += 2) d += `L${nums[i]} ${nums[i + 1]}`;
-  return close ? `${d}Z` : d;
-}
-
-function shapeToPath(tag: string, a: Record<string, string>): string {
-  if (tag === 'path') return a.d ?? '';
-  if (tag === 'line') return `M${a.x1 ?? 0} ${a.y1 ?? 0}L${a.x2 ?? 0} ${a.y2 ?? 0}`;
-  if (tag === 'polyline') return pointsToPath(a.points ?? '', false);
-  if (tag === 'polygon') return pointsToPath(a.points ?? '', true);
-  if (tag === 'circle') {
-    const cx = Number(a.cx ?? 0);
-    const cy = Number(a.cy ?? 0);
-    const r = Number(a.r ?? 0);
-    return `M${cx - r} ${cy}a${r} ${r} 0 1 0 ${r * 2} 0a${r} ${r} 0 1 0 ${-r * 2} 0`;
+/**
+ * Append `<symbol id="ic-${key}">` once into a hidden SVG sprite on `document.body` so `<Icon>`
+ * renders a single `<use>` node without rewriting or concatenating SVG path data.
+ */
+function ensureSymbol(key: string): void {
+  if (typeof document === 'undefined' || !document.body) return;
+  if (!spriteEl || spriteEl.ownerDocument !== document || !spriteEl.isConnected) {
+    const existing = document.getElementById(SPRITE_ID);
+    if (existing && existing.namespaceURI === SVG_NS && existing.tagName.toLowerCase() === 'svg') {
+      spriteEl = existing as unknown as SVGSVGElement;
+    } else {
+      spriteEl = document.createElementNS(SVG_NS, 'svg');
+      spriteEl.id = SPRITE_ID;
+      spriteEl.setAttribute('aria-hidden', 'true');
+      spriteEl.setAttribute('style', 'position:absolute;width:0;height:0;overflow:hidden;pointer-events:none');
+      document.body.append(spriteEl);
+    }
+    defined.clear();
+    for (const el of spriteEl.querySelectorAll('symbol[id]')) {
+      if (el.id.startsWith(SYMBOL_PREFIX)) defined.add(el.id.slice(SYMBOL_PREFIX.length));
+    }
   }
-  if (tag === 'rect') {
-    const x = Number(a.x ?? 0);
-    const y = Number(a.y ?? 0);
-    const w = Number(a.width ?? 0);
-    const h = Number(a.height ?? 0);
-    const rx = Math.min(Number(a.rx ?? a.ry ?? 0), w / 2);
-    const ry = Math.min(Number(a.ry ?? a.rx ?? 0), h / 2);
-    if (!rx && !ry) return `M${x} ${y}h${w}v${h}h${-w}Z`;
-    return `M${x + rx} ${y}h${w - 2 * rx}a${rx} ${ry} 0 0 1 ${rx} ${ry}v${h - 2 * ry}a${rx} ${ry} 0 0 1 ${-rx} ${ry}h${-(w - 2 * rx)}a${rx} ${ry} 0 0 1 ${-rx} ${-ry}v${-(h - 2 * ry)}a${rx} ${ry} 0 0 1 ${rx} ${-ry}Z`;
-  }
-  return '';
+  if (defined.has(key)) return;
+  defined.add(key);
+  const sym = document.createElementNS(SVG_NS, 'symbol');
+  sym.id = `${SYMBOL_PREFIX}${key}`;
+  sym.setAttribute('viewBox', '0 0 24 24');
+  sym.innerHTML = ICON_SHAPES[key] ?? ICON_SHAPES.info;
+  spriteEl.append(sym);
 }
 
-function compileIcon(key: string): CompiledIcon {
-  let c = compiled.get(key);
-  if (c) return c;
-  const raw = P[key] ?? P.info;
-  let stroke = '';
-  let fill = '';
-  for (const m of raw.matchAll(/<([a-z]+)\s+([^/>]+?)\/>/g)) {
-    const a = attrsOf(m[2]);
-    const d = shapeToPath(m[1], a);
-    if (!d) continue;
-    if (a.fill === 'currentColor') fill += d;
-    else stroke += d;
-  }
-  c = { stroke, fill };
-  compiled.set(key, c);
-  return c;
-}
-
-// redraws: pure icon lookup from static path table; never reads hub state.
+// redraws: pure icon lookup from static shape table; never reads hub state.
 export const Icon = memo(function Icon({
   name,
   size = 18,
@@ -204,8 +179,8 @@ export const Icon = memo(function Icon({
   class?: string;
   style?: Record<string, string | number>;
 }) {
-  const key = name in P ? name : 'info';
-  const { stroke, fill } = compileIcon(key);
+  const key = name in ICON_SHAPES ? name : 'info';
+  ensureSymbol(key);
   return (
     <svg
       class={`icon ${cls ?? ''}`}
@@ -220,8 +195,7 @@ export const Icon = memo(function Icon({
       aria-hidden="true"
       style={style}
     >
-      {stroke && <path d={stroke} />}
-      {fill && <path d={fill} fill="currentColor" />}
+      <use href={`#${SYMBOL_PREFIX}${key}`} width="24" height="24" />
     </svg>
   );
 });
