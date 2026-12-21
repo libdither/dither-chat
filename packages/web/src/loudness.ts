@@ -70,6 +70,8 @@ export async function skipFeed(it: P.CalItem, skip: boolean) {
 
 const failed = (title: string) => (e: Error) => toast({ kind: 'error', title, body: e.message });
 
+export type BellVote = 'agree' | 'ring' | 'quiet' | 'more' | 'less' | null;
+
 /** Which direction is selected on the message. */
 export function saidOf(t: Pick<P.TriageView, 'decision' | 'marks'> | null | undefined): 'louder' | 'quieter' | null {
   if (!t?.marks) return null;
@@ -78,13 +80,36 @@ export function saidOf(t: Pick<P.TriageView, 'decision' | 'marks'> | null | unde
   return null;
 }
 
-function showMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView['rating'] | null) {
+/** Exact notification feedback state shown by the bell's bottom-right corner badge. */
+export function bellVoteOf(t: Pick<P.TriageView, 'decision' | 'rating' | 'answer' | 'marks'> | null | undefined): BellVote {
+  if (!t) return null;
+  if (t.rating === 'up') return 'agree';
+  if (t.answer === 'sooner') return 'ring';
+  if (t.answer === 'could_wait') return 'quiet';
+  if (t.answer === 'louder') return 'more';
+  if (t.answer === 'quieter') return 'less';
+  if (t.marks?.alert === true) return 'more';
+  if (t.marks?.alert === false && !t.marks?.less) return t.decision === 'push' ? 'quiet' : 'less';
+  if (t.marks?.less) return 'less';
+  return null;
+}
+
+function currentAnswerOf(t: Pick<P.TriageView, 'decision' | 'answer' | 'marks'> | null | undefined): P.BellAnswer | null {
+  if (!t) return null;
+  if (t.answer) return t.answer;
+  if (t.marks?.alert === true) return 'louder';
+  if (t.marks?.alert === false && !t.marks?.less && t.decision === 'push') return 'could_wait';
+  if (t.marks?.alert === false || t.marks?.less) return 'quieter';
+  return null;
+}
+
+function showMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView['rating'] | null, bellAnswer?: P.BellAnswer | null) {
   if (id.startsWith('ntc_')) {
     const p = noticesPage.value;
     if (p) noticesPage.value = { ...p, items: p.items.map((n) => (n.id === id && n.triage ? { ...n, triage: { ...n.triage, marks } } : n)) };
     return;
   }
-  setMarks(id, marks, rating);
+  setMarks(id, marks, rating, bellAnswer);
 }
 
 /** Send votes, corrections and undo in click order, even when the previous request is still in flight. */
@@ -103,34 +128,44 @@ async function inOrder(id: string, send: () => Promise<void>) {
 /** A vote is private to the hub. Nothing is sent to the chat network. */
 export function rateDecision({ id, triage }: Markable, vote: 'up' | 'down' | null) {
   const before = triage?.marks ?? {};
-  setMarks(id, vote ? {} : before, vote);
+  const beforeAnswer = triage?.answer ?? null;
+  setMarks(id, vote ? {} : before, vote, vote ? null : undefined);
   return inOrder(id, async () => {
     try {
       const r = await api<{ conflict: string | null }>('/api/loudness/vote', { body: { messageId: id, vote } });
       if (r.conflict) toast({ kind: 'info', title: 'Vote saved', body: `Your “${r.conflict}” rule still takes priority.` });
     } catch (e) {
-      setMarks(id, before, triage?.rating ?? null);
+      setMarks(id, before, triage?.rating ?? null, beforeAnswer);
       failed('Could not save vote')(e as Error);
     }
   });
 }
 
 /** A chat message has one direction. Clicking it again removes the mirrored marks and the answer together. */
-export function answer(m: { id: string; triage?: P.TriageView | null }, a: 'louder' | 'quieter', scope?: 'person' | 'chat') {
+export function answer(m: { id: string; triage?: P.TriageView | null }, a: P.BellAnswer, scope?: 'person' | 'chat') {
   const t = m.triage;
   const before = t?.marks ?? {};
+  const beforeAnswer = t?.answer ?? null;
   const correction = !scope && m.id.startsWith('msg_');
-  const undo = correction && saidOf(t) === a;
-  const mark = a === 'louder' ? { alert: true } : t?.decision === 'push' ? { alert: false } : { less: true };
+  const undo = correction && currentAnswerOf(t) === a;
+  const mark: P.TriageMarks =
+    a === 'louder' || a === 'sooner'
+      ? { alert: true }
+      : a === 'could_wait'
+        ? (t?.decision === 'push' ? { alert: false } : {})
+        : t?.decision === 'push'
+          ? { alert: false, less: true }
+          : { less: true };
   const next = undo ? {} : correction ? mark : { ...before, ...mark };
-  if (t && t.decision !== 'silent') showMarks(m.id, next, correction ? null : undefined);
+  const nextAnswer = undo ? null : correction ? a : undefined;
+  if (t && t.decision !== 'silent') showMarks(m.id, next, correction ? null : undefined, nextAnswer);
   return inOrder(m.id, async () => {
     try {
       if (undo) await api(`/api/messages/${m.id}/feedback`, { body: { alert: null, less: false } });
       else await api('/api/loudness/answers', { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
       void loadPolicy();
     } catch (e) {
-      if (t) showMarks(m.id, before, t.rating ?? null);
+      if (t) showMarks(m.id, before, t.rating ?? null, beforeAnswer);
       failed('Could not send that')(e as Error);
     }
   });

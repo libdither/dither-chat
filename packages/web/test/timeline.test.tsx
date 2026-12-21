@@ -124,6 +124,55 @@ test('only the tapped message has an inline bell, even beside other alerts and e
   expect(inline()).toEqual([]);
 });
 
+test('MessageBell renders bottom-right corner badges, zero tooltips, and opens anchored on current feedback', async () => {
+  const { MessageBell } = await import('../src/ui/MessageBell.tsx');
+  // Preload lazy kit chunk so Picker is active immediately without timing sleeps.
+  await import('../src/ui/kit/index.ts');
+
+  const pushMsg = makeMsg('msg_p', 'idn_alice', 'Urgent ping', Date.now(), {
+    triage: { decision: 'push', answer: 'could_wait', marks: { alert: false }, score: 0.9, reasons: [], decidedBy: 'model', feedback: null },
+  });
+  await dom.mount(<MessageBell m={pushMsg} tier="push" />);
+  await dom.flush();
+  const pushWrap = dom.container.querySelector<HTMLElement>('.msg-bell')!;
+  expect(pushWrap.dataset.feedback).toBe('no-sound');
+  expect(pushWrap.hasAttribute('data-tip')).toBe(false);
+  expect(pushWrap.hasAttribute('data-tip-sub')).toBe(false);
+  expect(pushWrap.querySelector('.msg-bell-badge')).not.toBeNull();
+  const pushTrigger = pushWrap.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  pushTrigger.click();
+  await dom.flush();
+  const pushOpts = [...document.body.querySelectorAll<HTMLElement>('.kit-icon-pop [role="option"]')];
+  expect(pushOpts.map((el) => [el.getAttribute('aria-label'), el.getAttribute('aria-selected')])).toEqual([
+    ['Good decision', 'false'],
+    ['Clear No sound', 'true'],
+    ['Quieter', 'false'],
+  ]);
+  // Close by clicking outside shade.
+  document.body.querySelector<HTMLElement>('.kit-shade')?.click();
+  await dom.flush();
+
+  const quietMsg = makeMsg('msg_q', 'idn_alice', 'Silent update', Date.now() + 1, {
+    triage: { decision: 'quiet', answer: 'sooner', marks: { alert: true }, score: 0.6, reasons: [], decidedBy: 'model', feedback: null },
+  });
+  await dom.mount(<MessageBell m={quietMsg} tier="quiet" />);
+  await dom.flush();
+  const quietWrap = dom.container.querySelector<HTMLElement>('.msg-bell')!;
+  expect(quietWrap.dataset.feedback).toBe('sound');
+  expect(quietWrap.querySelector('.msg-bell-badge')).not.toBeNull();
+  quietWrap.querySelector<HTMLButtonElement>('[role="combobox"]')!.click();
+  await dom.flush();
+  const quietOpts = [...document.body.querySelectorAll<HTMLElement>('.kit-icon-pop [role="option"]')];
+  expect(quietOpts.map((el) => [el.getAttribute('aria-label'), el.getAttribute('aria-selected')])).toEqual([
+    ['Clear Sound', 'true'],
+    ['Louder', 'false'],
+    ['Good decision', 'false'],
+    ['Quieter', 'false'],
+  ]);
+  document.body.querySelector<HTMLElement>('.kit-shade')?.click();
+  await dom.flush();
+});
+
 test('Timeline groups consecutive same-author messages, breaks grouping on author change or reply, and renders edited/reply markers and separators', async () => {
   const baseTs = 1_700_000_000_000;
   const m1 = makeMsg('m1', 'idn_alice', 'First message from Alice', baseTs);

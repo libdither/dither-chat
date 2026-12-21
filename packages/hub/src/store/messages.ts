@@ -1140,7 +1140,14 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
     ).map((e) => [`${e.network}|${e.key}`, e]),
   );
   const seen = host.db.query(`SELECT * FROM message_seen WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
-  const tri = host.db.query(`SELECT t.*, (SELECT vote FROM attn_answer WHERE id = 'vote_' || t.message_id) AS rating FROM triage t WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
+  const tri = host.db
+    .query(
+      `SELECT t.*,
+         (SELECT vote FROM attn_answer WHERE id = 'vote_' || t.message_id) AS rating,
+         (SELECT answer FROM attn_answer WHERE message_id = t.message_id AND scope IS NULL AND reason IS NULL AND source IN ('sheet', 'notification') AND answer IN ('louder', 'quieter', 'sooner', 'could_wait') ORDER BY at DESC LIMIT 1) AS bell_answer
+       FROM triage t WHERE message_id IN (SELECT value FROM json_each(?))`,
+    )
+    .all(idsJson) as Row[];
   const marks = new Map(
     (host.db.query(`SELECT message_id, mark FROM reply_mark WHERE message_id IN (SELECT value FROM json_each(?)) AND undone_at IS NULL`).all(idsJson) as Row[]).map((r) => [r.message_id as string, r.mark as P.ReplyMark]),
   );

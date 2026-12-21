@@ -137,6 +137,7 @@ export function triageView(t: Row): P.TriageView {
   return {
     decision: t.decision,
     ...(t.rating ? { rating: t.rating } : {}),
+    ...(t.bell_answer ? { answer: t.bell_answer } : {}),
     score: t.score,
     reasons: json(t.reasons, []),
     decidedBy: t.decided_by,

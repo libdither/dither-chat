@@ -227,8 +227,8 @@ export class Hindsight {
       // A notice has no chat context. Its unscoped dismissal applies to this stream alone.
       if (!r.reason && cid && mid?.startsWith('ntc_') && a === 'could_wait') add(convAcc, cid, -0.55, w, ATTN_OBS_VAR);
       const moment = r.reason ?? a;
-      if (moment === 'worth' || moment === 'could_wait' || moment === 'shouldnt' || moment === 'bad_moment' || moment === 'was_free') {
-        const delta = moment === 'worth' || moment === 'was_free' ? -0.25 : 0.35;
+      if (moment === 'worth' || moment === 'sooner' || moment === 'could_wait' || moment === 'shouldnt' || moment === 'bad_moment' || moment === 'was_free') {
+        const delta = moment === 'worth' || moment === 'sooner' || moment === 'was_free' ? -0.25 : 0.35;
         let lvRaw = r.lv as string | null;
         if (!lvRaw && mid?.startsWith('mml_') && hasMail) {
           lvRaw = (this.db.query('SELECT loud_view FROM mail_triage WHERE message_id = ?').get(mid) as { loud_view: string | null } | null)?.loud_view ?? null;

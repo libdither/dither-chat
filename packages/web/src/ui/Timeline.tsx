@@ -1182,7 +1182,7 @@ function MsgActionsSlot({
       >
         <Icon name="more" size={15} />
       </button>
-      {bell ? <MessageBell m={m} tier={bell} onOpenChange={setPicking} /> : <TriageNote m={m} />}
+      {bell ? <MessageBell m={m} tier={bell} compact onOpenChange={setPicking} /> : <TriageNote m={m} />}
       {referenced && onUnshade && (
         <button
           class="icon-btn small"

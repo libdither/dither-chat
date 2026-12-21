@@ -151,7 +151,7 @@ export class LoudLearner {
         `SELECT t.message_id, t.alert_mark, t.less_mark, t.marked_at, t.feedback, t.feedback_at, t.loud, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
            EXISTS (SELECT 1 FROM notification n WHERE n.message_id = t.message_id AND n.alert = 1) AS sounded,
            EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = t.message_id AND a.source != 'mark'
-             AND (a.answer IN ('louder', 'quieter', 'could_wait', 'shouldnt') OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound'))))) AS mirrored
+             AND (a.answer IN ('louder', 'quieter', 'sooner', 'could_wait', 'shouldnt') OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound'))))) AS mirrored
          FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
          WHERE (t.marked_at IS NOT NULL OR t.feedback IS NOT NULL) AND t.facts IS NOT NULL${one}`,
       )
@@ -263,8 +263,8 @@ export class LoudLearner {
   private clearDirection(messageId: string) {
     return this.store.db.query(
       `DELETE FROM attn_answer WHERE message_id = ? AND scope IS NULL AND reason IS NULL
-       AND ((source = 'sheet' AND answer IN ('louder', 'quieter'))
-         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait')))`,
+       AND ((source = 'sheet' AND answer IN ('louder', 'quieter', 'sooner', 'could_wait'))
+         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner')))`,
     ).run(messageId, Number(messageId.startsWith('msg_'))).changes;
   }
 
@@ -328,8 +328,10 @@ export class LoudLearner {
       );
     }
     if (!t) throw new Error('No such message');
-    const direction = b.answer === 'louder' || b.answer === 'quieter';
-    const correction = direction && (b.source === 'sheet' || b.source === 'notification') && !b.scope && b.messageId.startsWith('msg_');
+    const direction = b.answer === 'louder' || b.answer === 'quieter' || b.answer === 'sooner' || b.answer === 'could_wait';
+    const sheetCorrection = direction && b.source === 'sheet' && !b.scope && b.messageId.startsWith('msg_');
+    const notifCorrection = (b.answer === 'louder' || b.answer === 'quieter') && b.source === 'notification' && !b.scope && b.messageId.startsWith('msg_');
+    const correction = sheetCorrection || notifCorrection;
     if (correction) this.clearDirection(b.messageId);
     const id = newId('ans');
     s.db
@@ -341,19 +343,20 @@ export class LoudLearner {
     if (direction) s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
     const push = t.decision === 'push';
     const asMark: P.TriageMarks | null =
-      b.answer === 'louder' ? { alert: true }
-      : b.answer === 'quieter' ? (push ? { alert: false } : { less: true })
+      b.answer === 'louder' || b.answer === 'sooner' ? { alert: true }
+      : b.answer === 'quieter' ? (push ? { alert: false, less: true } : { less: true })
       : b.answer === 'could_wait' ? (push ? { alert: false } : null)
       : b.answer === 'shouldnt' ? (push ? { alert: false, less: true } : { less: true })
       : null;
-    if (this.mark && t.decision && t.decision !== 'silent' && asMark) {
+    if (this.mark && t.decision && t.decision !== 'silent' && (asMark || correction)) {
       try {
         // Switching sides must clear the previous mark even when the new direction uses the other field.
-        this.mark(b.messageId, correction ? { alert: null, less: false, ...asMark } : asMark);
+        this.mark(b.messageId, correction ? { alert: null, less: false, ...(asMark ?? {}) } : asMark!);
       } catch (e) {
         console.error('attention: the mark could not be kept', e);
       }
     }
+    if (correction) s.dirty.messages.set(b.messageId, true);
     if (o?.defer) void this.scheduleLearn(now);
     else this.learn(now);
     return { ok: true, answerId: id };
@@ -871,7 +874,7 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
     case 'shouldnt':
       return [e({ want: 0 })];
     case 'sooner':
-      return [e({ want: 1, wait: [undefined, 1, 1], moment: { keys, by: -MOMENT_NUDGE } })];
+      return [e({ want: 1, wait: [1, 1, 1], moment: { keys, by: -MOMENT_NUDGE } })];
     case 'louder':
       return [e({ want: 1, wait: [undefined, 1, 1], ...(scope ? { only: scope } : {}), ...(scope === 'author' ? { owed: 1 } : {}) })];
     case 'quieter': {

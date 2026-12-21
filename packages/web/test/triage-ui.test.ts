@@ -124,6 +124,63 @@ test('the bell shows a good vote, a replacement direction or undo, restoring the
   }
 });
 
+test('bellVoteOf and answer keep Sound, No sound, Louder, Quieter, and Good decision distinct and undoable', async () => {
+  resetStateMock();
+  const { answer, bellVoteOf, rateDecision } = await import('../src/loudness.ts');
+  const { inbox } = stateMock();
+  const quietId = 'msg_bell_quiet';
+  const pushId = 'msg_bell_push';
+  inbox.value = [
+    { id: quietId, triage: triage('quiet') } as P.MessageView,
+    { id: pushId, triage: triage('push') } as P.MessageView,
+  ];
+  const sent: unknown[] = [];
+  answers.set('/api/loudness/answers', (o) => {
+    sent.push(o?.body);
+    return { ok: true };
+  });
+  answers.set('/api/loudness/vote', (o) => {
+    sent.push(o?.body);
+    return { conflict: null };
+  });
+  answers.set(`/api/messages/${quietId}/feedback`, (o) => sent.push(o?.body));
+  answers.set(`/api/messages/${pushId}/feedback`, (o) => sent.push(o?.body));
+  answers.set('/api/triage/policy', () => null);
+  try {
+    expect(bellVoteOf(inbox.value[0]!.triage)).toBeNull();
+    await answer(inbox.value[0]!, 'sooner');
+    expect(bellVoteOf(inbox.value[0]!.triage)).toBe('ring');
+    expect(inbox.value[0]!.triage).toMatchObject({ answer: 'sooner', marks: { alert: true } });
+    await answer(inbox.value[0]!, 'louder');
+    expect(bellVoteOf(inbox.value[0]!.triage)).toBe('more');
+    await answer(inbox.value[0]!, 'louder');
+    expect(bellVoteOf(inbox.value[0]!.triage)).toBeNull();
+
+    await answer(inbox.value[1]!, 'could_wait');
+    expect(bellVoteOf(inbox.value[1]!.triage)).toBe('quiet');
+    expect(inbox.value[1]!.triage).toMatchObject({ answer: 'could_wait', marks: { alert: false } });
+    await answer(inbox.value[1]!, 'quieter');
+    expect(bellVoteOf(inbox.value[1]!.triage)).toBe('less');
+    expect(inbox.value[1]!.triage).toMatchObject({ answer: 'quieter', marks: { alert: false, less: true } });
+    await rateDecision(inbox.value[1]!, 'up');
+    expect(bellVoteOf(inbox.value[1]!.triage)).toBe('agree');
+    expect(inbox.value[1]!.triage?.answer).toBeUndefined();
+    await rateDecision(inbox.value[1]!, null);
+    expect(bellVoteOf(inbox.value[1]!.triage)).toBeNull();
+    expect(sent).toEqual([
+      { messageId: quietId, answer: 'sooner', source: 'sheet' },
+      { messageId: quietId, answer: 'louder', source: 'sheet' },
+      { alert: null, less: false },
+      { messageId: pushId, answer: 'could_wait', source: 'sheet' },
+      { messageId: pushId, answer: 'quieter', source: 'sheet' },
+      { messageId: pushId, vote: 'up' },
+      { messageId: pushId, vote: null },
+    ]);
+  } finally {
+    resetStateMock();
+  }
+});
+
 test('How it sorts copy stays unified on Louder/Quieter and distinguishes Why from vote chevrons', () => {
   const src = readFileSync(new URL('../src/ui/HowItSorts.tsx', import.meta.url), 'utf8');
   expect(src).not.toContain('Catch up');
