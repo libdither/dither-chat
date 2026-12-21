@@ -171,6 +171,25 @@ test('MessageBell renders bottom-right corner badges, zero tooltips, and opens a
   ]);
   document.body.querySelector<HTMLElement>('.kit-shade')?.click();
   await dom.flush();
+
+  // Inside a message hover toolbar, the compact bell picker attaches flush to the toolbar with a seam bridge.
+  await dom.mount(
+    <div class="msg-actions" role="toolbar">
+      <button type="button" class="icon-btn small">More</button>
+      <MessageBell m={quietMsg} tier="quiet" compact />
+    </div>,
+  );
+  await dom.flush();
+  const bar = dom.container.querySelector<HTMLElement>('.msg-actions')!;
+  const bellBtn = bar.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  bar.getBoundingClientRect = () => ({ left: 100, top: 200, right: 200, bottom: 234, width: 100, height: 34, x: 100, y: 200, toJSON: () => ({}) });
+  bellBtn.getBoundingClientRect = () => ({ left: 169, top: 203, right: 197, bottom: 231, width: 28, height: 28, x: 169, y: 203, toJSON: () => ({}) });
+  bellBtn.click();
+  await dom.flush();
+  expect(document.body.querySelector('.kit-icon-pop.kit-attached')).not.toBeNull();
+  expect(document.body.querySelector('.kit-attach-seam')).not.toBeNull();
+  document.body.querySelector<HTMLElement>('.kit-shade')?.click();
+  await dom.flush();
 });
 
 test('Timeline groups consecutive same-author messages, breaks grouping on author change or reply, and renders edited/reply markers and separators', async () => {

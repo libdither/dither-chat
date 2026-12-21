@@ -120,6 +120,10 @@
   border-radius: 5px;
 }
 
+.kit-trigger.kit-icon.scrubbable.kit-axis-v {
+  cursor: pointer;
+}
+
 .kit-trigger.kit-icon:hover {
   background: var(--bg-hover);
   color: var(--text);
@@ -158,6 +162,27 @@
 
 .kit-pop.kit-wheel-pop.kit-icon-pop.kit-closing.kit-over-trigger {
   background: color-mix(in oklab, var(--bg-raised) calc(var(--k) * 100%), var(--bg-hover));
+}
+
+/* Attached icon picker extends directly from its parent hover toolbar as one continuous surface. */
+.kit-pop.kit-wheel-pop.kit-icon-pop.kit-attached,
+.kit-pop.kit-wheel-pop.kit-icon-pop.kit-attached.kit-closing,
+.kit-pop.kit-wheel-pop.kit-icon-pop.kit-attached.kit-closing.kit-over-trigger {
+  background: var(--bg-raised);
+  border-color: var(--border-soft);
+  box-shadow: 0 4px 10px -2px rgb(0 0 0 / 0.22);
+}
+
+.kit-icon-pop.kit-attached.kit-menu-mode .kit-opt::before {
+  inset: 0 2px;
+  border-radius: 5px;
+}
+
+.kit-attach-seam {
+  position: fixed;
+  z-index: calc(var(--z-modal) + 21);
+  background: var(--bg-raised);
+  pointer-events: none;
 }
 
 .kit-icon-pop.kit-menu-mode .kit-wheel-thumb:not(.kit-scrub) {
@@ -939,8 +964,15 @@
 
 /* ------------------------------------------------------------------ Touch & Reduced Motion */
 
+@media (max-width: 820px), (pointer: coarse) {
+  .kit-trigger.kit-icon.kit-compact {
+    width: 36px;
+    height: 36px;
+  }
+}
+
 @media (pointer: coarse) {
-  .kit-trigger.kit-icon {
+  .kit-trigger.kit-icon:not(.kit-compact) {
     width: 44px;
     height: 36px;
   }
