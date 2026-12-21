@@ -114,15 +114,25 @@ function ActionIcon({ stop }: { stop: Stop }) {
  * Notification feedback bell anchored on the current selection. The closed bell shows the hub's original decision
  * plus the saved feedback as a bottom-right corner sub-icon that morphs into its full icon when the picker opens.
  */
-export function MessageBell({ m, tier, compact = false, onOpenChange: onParentOpen }: { m: P.MessageView; tier: P.NotifyTier; compact?: boolean; onOpenChange?: (open: boolean) => void }) {
+export function MessageBell({
+  m,
+  tier,
+  compact = false,
+  onOpenChange: onParentOpen,
+}: {
+  m: P.MessageView;
+  tier: P.NotifyTier;
+  compact?: boolean;
+  onOpenChange?: (open: boolean, closedRect?: { left: number; top: number; right: number; bottom: number }) => void;
+}) {
   const [closingAnchor, setClosingAnchor] = useState<Stop | null>(null);
   const openRef = useRef(false);
 
   const onOpenChange = useCallback(
-    (on: boolean) => {
+    (on: boolean, closedRect?: { left: number; top: number; right: number; bottom: number }) => {
       openRef.current = on;
       if (!on) setClosingAnchor(null);
-      onParentOpen?.(on);
+      onParentOpen?.(on, closedRect);
     },
     [onParentOpen],
   );

@@ -103,8 +103,8 @@ export interface PickerProps<T> {
   onDoubleActivate?: () => void;
   /** Single-click or Enter on the already-selected row in the open menu (e.g. confirm/clear toggle). */
   onSelectCurrent?: () => void;
-  /** Lets a transient toolbar stay mounted while its picker is open outside it. */
-  onOpenChange?: (open: boolean) => void;
+  /** Lets a transient toolbar stay mounted while its picker is open (and optionally keep open after picking outside it). */
+  onOpenChange?: (open: boolean, closedRect?: { left: number; top: number; right: number; bottom: number }) => void;
   /** Lock trigger width to the widest option via invisible CSS grid sizer (defaults true for `'chip'`). */
   fitWidth?: boolean;
   /** Highlight the closed trigger with a subtle accent tint when a non-default option is active. */
@@ -182,6 +182,7 @@ interface ActiveMenuState {
   overTrigger: boolean;
   scrollReady: boolean;
   attached?: AttachedToolbarGeo;
+  keepRect?: { left: number; top: number; right: number; bottom: number };
 }
 
 export function Picker<T>({
@@ -263,6 +264,7 @@ export function Picker<T>({
   const suppressNextClick = useRef(false);
   const pointerClickHandled = useRef(false);
   const externalActiveRef = useRef(false);
+  const closedRectRef = useRef<{ left: number; top: number; right: number; bottom: number } | undefined>(undefined);
 
   const enabledIndices = useMemo(() => {
     const out: number[] = [];
@@ -430,6 +432,8 @@ export function Picker<T>({
   };
 
   const unmountWheel = (restoreFocus = false) => {
+    const prev = stateRef.current;
+    closedRectRef.current = prev?.kind === 'menu' ? prev.keepRect : undefined;
     stopAllAnims();
     scrubbingRef.current = false;
     stateRef.current = null;
@@ -501,8 +505,13 @@ export function Picker<T>({
   const open = customOpen || mode !== 'idle';
   useLayoutEffect(() => {
     if (!open || !onOpenChange) return;
+    closedRectRef.current = undefined;
     onOpenChange(true);
-    return () => onOpenChange(false);
+    return () => {
+      const rect = closedRectRef.current;
+      closedRectRef.current = undefined;
+      onOpenChange(false, rect);
+    };
   }, [open, onOpenChange]);
 
   // Ensure only one Picker is open at a time across the app.
@@ -934,6 +943,15 @@ export function Picker<T>({
         click.clientY >= menu.anchor.top &&
         click.clientY <= menu.anchor.top + menu.anchor.height,
     );
+    const isMousePickOutside = Boolean(click && !overTrigger && (!('pointerType' in click) || (click as PointerEvent).pointerType !== 'touch'));
+    if (isMousePickOutside && menu.attached) {
+      menu.keepRect = {
+        left: menu.geo.left,
+        top: menu.geo.targetTop,
+        right: menu.geo.left + menu.geo.width,
+        bottom: menu.geo.targetTop + menu.geo.targetH,
+      };
+    }
     if (idx === latestRef.current.selectedIdx) {
       if (latestRef.current.onSelectCurrent) latestRef.current.onSelectCurrent();
       else if (menu.openedBy && click && doubleActivation(menu.openedBy, click)) onDoubleActivate?.();

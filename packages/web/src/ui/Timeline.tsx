@@ -1105,7 +1105,10 @@ function TriageNote({ m }: { m: P.MessageView }) {
  * Per-message O(1) slot manager for `.msg-actions` so only the single hovered or focused message mounts
  * the action toolbar (saving ~35 DOM nodes + HoverReactions + 6-7 Icons per visible message).
  */
-type ActionSlots = Map<string, (on: boolean) => void>;
+type ActionSlots = {
+  map: Map<string, (on: boolean) => void>;
+  resync: (target: EventTarget | null) => void;
+};
 const MsgActionsSlotContext = createContext<ActionSlots | null>(null);
 
 // redraws: subscribes only to its own local hover/focus toggle; message/prop changes come from memoized MessageItem.
@@ -1132,24 +1135,64 @@ function MsgActionsSlot({
   referenced?: boolean;
   onUnshade?: (id: string) => void;
 }) {
-  const slots = useContext(MsgActionsSlotContext);
-  const [shown, setShown] = useState(!slots);
-  // The picker lives in a portal. Keep its trigger mounted and in place while the pointer leaves the row.
+  const slotCtx = useContext(MsgActionsSlotContext);
+  const [shown, setShown] = useState(!slotCtx);
+  // The picker lives in a portal. Keep its trigger mounted and in place while open, and hold briefly after picking outside the bar.
   const [picking, setPicking] = useState(false);
+  const [stickyRect, setStickyRect] = useState<{ left: number; top: number; right: number; bottom: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
+  const onBellOpenChange = useCallback((open: boolean, closedRect?: { left: number; top: number; right: number; bottom: number }) => {
+    setPicking(open);
+    setStickyRect(open ? null : (closedRect ?? null));
+  }, []);
   useLayoutEffect(() => {
-    if (!slots) return;
-    slots.set(m.id, setShown);
+    if (!slotCtx) return;
+    slotCtx.map.set(m.id, setShown);
     return () => {
-      if (slots.get(m.id) === setShown) slots.delete(m.id);
+      if (slotCtx.map.get(m.id) === setShown) slotCtx.map.delete(m.id);
     };
-  }, [slots, m.id]);
+  }, [slotCtx, m.id]);
   useLayoutEffect(() => {
     if (shown && barRef.current) syncActionBar(barRef.current);
   }, [shown]);
-  if (!shown && !picking) return null;
+  useEffect(() => {
+    if (!stickyRect) return;
+    const pad = 12;
+    const release = (target: EventTarget | null) => {
+      setStickyRect(null);
+      slotCtx?.resync(target);
+    };
+    const inRect = (r: { left: number; top: number; right: number; bottom: number }, x: number, y: number, p = 0) =>
+      x >= r.left - p && x <= r.right + p && y >= r.top - p && y <= r.bottom + p;
+    const onMove = (e: PointerEvent) => {
+      const bar = barRef.current;
+      const msg = bar?.closest<HTMLElement>('.msg');
+      if ((bar && inRect(bar.getBoundingClientRect(), e.clientX, e.clientY)) || (msg && inRect(msg.getBoundingClientRect(), e.clientX, e.clientY))) {
+        release(e.target);
+        return;
+      }
+      if (!inRect(stickyRect, e.clientX, e.clientY, pad)) release(e.target);
+    };
+    const onDown = (e: PointerEvent) => {
+      if (barRef.current && e.target instanceof Node && barRef.current.contains(e.target)) return;
+      release(e.target);
+    };
+    const onGone = () => release(null);
+    document.addEventListener('pointermove', onMove, true);
+    document.addEventListener('pointerdown', onDown, true);
+    document.addEventListener('scroll', onGone, true);
+    window.addEventListener('blur', onGone);
+    return () => {
+      document.removeEventListener('pointermove', onMove, true);
+      document.removeEventListener('pointerdown', onDown, true);
+      document.removeEventListener('scroll', onGone, true);
+      window.removeEventListener('blur', onGone);
+    };
+  }, [stickyRect, slotCtx]);
+  const held = picking || !!stickyRect;
+  if (!shown && !held) return null;
   return (
-    <div ref={barRef} class={picking ? 'msg-actions picking' : 'msg-actions'} role="toolbar" aria-label="Message actions" data-track-area="message">
+    <div ref={barRef} class={held ? 'msg-actions picking' : 'msg-actions'} role="toolbar" aria-label="Message actions" data-track-area="message">
       {!mail && <HoverReactions m={m} />}
       {canEdit(m) && (
         <button class="icon-btn small" data-track="edit" data-key="E" title="Edit" aria-label="Edit" disabled={saving || deleting} onClick={() => startEditing(m)}>
@@ -1182,7 +1225,7 @@ function MsgActionsSlot({
       >
         <Icon name="more" size={15} />
       </button>
-      {bell ? <MessageBell m={m} tier={bell} compact onOpenChange={setPicking} /> : <TriageNote m={m} />}
+      {bell ? <MessageBell m={m} tier={bell} compact onOpenChange={onBellOpenChange} /> : <TriageNote m={m} />}
       {referenced && onUnshade && (
         <button
           class="icon-btn small"
@@ -2422,7 +2465,6 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     activeMsg.current = last;
   };
   useLayoutEffect(syncRoving);
-  const actionSlots = useRef<ActionSlots>(new Map());
   const hoveredActionId = useRef<string | null>(null);
   const focusedActionId = useRef<string | null>(null);
   const syncActionSlots = (nextHover: string | null, nextFocus: string | null) => {
@@ -2431,17 +2473,27 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     if (prevHover === nextHover && prevFocus === nextFocus) return;
     hoveredActionId.current = nextHover;
     focusedActionId.current = nextFocus;
-    const slots = actionSlots.current;
+    const slots = actionSlots.current.map;
     if (prevHover && prevHover !== nextHover && prevHover !== nextFocus) slots.get(prevHover)?.(false);
     if (prevFocus && prevFocus !== nextHover && prevFocus !== nextFocus && prevFocus !== prevHover) slots.get(prevFocus)?.(false);
     if (nextHover && nextHover !== prevHover && nextHover !== prevFocus) slots.get(nextHover)?.(true);
     if (nextFocus && nextFocus !== prevHover && nextFocus !== prevFocus && nextFocus !== nextHover) slots.get(nextFocus)?.(true);
   };
+  const actionSlots = useRef<ActionSlots>({
+    map: new Map(),
+    resync: (target) => {
+      const el = scroller.current;
+      if (!el || touchOnly.value) return;
+      const msg = target instanceof Element ? target.closest<HTMLElement>('.msg[id^="m-"]') : null;
+      syncActionSlots(msg && el.contains(msg) ? msg.id.slice(2) : null, focusedActionId.current);
+    },
+  });
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
     const onOver = (e: Event) => {
       if (touchOnly.value) return;
+      if (el.querySelector('.msg-actions.picking')) return;
       // Use Element (not HTMLElement) so hovering an <svg>/<path> icon inside .msg-actions stays inside the message.
       const target = e.target instanceof Element ? e.target : null;
       const msg = target?.closest<HTMLElement>('.msg[id^="m-"]');
@@ -2452,7 +2504,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
       }
     };
     const onLeave = () => {
-      if (el.querySelector('.quick-reacts.dragging')) return;
+      if (el.querySelector('.quick-reacts.dragging, .msg-actions.picking')) return;
       syncActionSlots(null, focusedActionId.current);
     };
     const onFocusIn = (e: FocusEvent) => {

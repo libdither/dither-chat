@@ -190,6 +190,37 @@ test('MessageBell renders bottom-right corner badges, zero tooltips, and opens a
   expect(document.body.querySelector('.kit-attach-seam')).not.toBeNull();
   document.body.querySelector<HTMLElement>('.kit-shade')?.click();
   await dom.flush();
+
+  // Picking an option above the hover toolbar emits the menu's bounding rect on close so the toolbar stays visible.
+  let closedRect: { left: number; top: number; right: number; bottom: number } | undefined;
+  const freshQuiet = makeMsg('msg_q2', 'idn_alice', 'Fresh silent update', Date.now() + 2, {
+    triage: { decision: 'quiet', score: 0.6, reasons: [], decidedBy: 'model', feedback: null },
+  });
+  await dom.mount(
+    <div key="sticky" class="msg-actions" role="toolbar">
+      <button type="button" class="icon-btn small">More</button>
+      <MessageBell m={freshQuiet} tier="quiet" compact onOpenChange={(open, r) => { if (!open) closedRect = r; }} />
+    </div>,
+  );
+  await dom.flush();
+  const bar2 = dom.container.querySelector<HTMLElement>('.msg-actions')!;
+  const bellBtn2 = bar2.querySelector<HTMLButtonElement>('[role="combobox"]')!;
+  bar2.getBoundingClientRect = () => ({ left: 100, top: 200, right: 200, bottom: 234, width: 100, height: 34, x: 100, y: 200, toJSON: () => ({}) });
+  bellBtn2.getBoundingClientRect = () => ({ left: 169, top: 203, right: 197, bottom: 231, width: 28, height: 28, x: 169, y: 203, toJSON: () => ({}) });
+  bellBtn2.click();
+  await dom.flush();
+  const soundOpt = document.body.querySelector<HTMLButtonElement>('.kit-icon-pop [role="option"][aria-label="Sound"]')!;
+  const origRaf = globalThis.requestAnimationFrame;
+  let rafNow = 0;
+  globalThis.requestAnimationFrame = (cb) => origRaf(() => cb((rafNow += 250)));
+  try {
+    soundOpt.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 183, clientY: 160 }));
+    await dom.flush();
+  } finally {
+    globalThis.requestAnimationFrame = origRaf;
+  }
+  expect(closedRect).toBeDefined();
+  expect(closedRect!.top).toBeLessThan(200);
 });
 
 test('Timeline groups consecutive same-author messages, breaks grouping on author change or reply, and renders edited/reply markers and separators', async () => {
