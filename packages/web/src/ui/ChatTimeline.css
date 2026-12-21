@@ -1421,7 +1421,7 @@
       margin-block: -6px;
     }
   }
-  .msg[data-msg-focus] > .msg-actions {
+  :where(.msg[data-msg-focus]) > .msg-actions {
     display: flex;
     opacity: 0;
     pointer-events: none;

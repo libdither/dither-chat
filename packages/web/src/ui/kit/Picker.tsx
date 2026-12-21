@@ -152,11 +152,21 @@ export interface PickerProps<T> {
 
 type WheelMode = 'idle' | 'drum' | 'menu';
 
+interface AttachedToolbarGeo {
+  hasLeft: boolean;
+  hasRight: boolean;
+  opensUp: boolean;
+  opensDown: boolean;
+  barTop: number;
+  barH: number;
+}
+
 interface ActiveDrumState {
   kind: 'drum';
   anchor: WheelAnchor;
   geo: DrumGeo;
   rowH: number;
+  attached?: AttachedToolbarGeo;
 }
 
 interface ActiveMenuState {
@@ -171,6 +181,7 @@ interface ActiveMenuState {
   closing: boolean;
   overTrigger: boolean;
   scrollReady: boolean;
+  attached?: AttachedToolbarGeo;
 }
 
 export function Picker<T>({
@@ -402,7 +413,7 @@ export function Picker<T>({
       if (slot) slot.style.opacity = '0';
       if (thumb) {
         thumb.style.height = `${Math.max(18, rowH - 2)}px`;
-        thumb.style.opacity = String(k);
+        thumb.style.opacity = latestRef.current.variant === 'icon' && !scrubbingRef.current ? '0' : String(k);
         thumb.style.transform = `translateY(${g * rowH + 1}px)`;
         thumb.classList.toggle('kit-scrub', scrubbingRef.current);
         thumb.classList.toggle('kit-cont', scrubbingRef.current && Math.abs(g - Math.round(g)) > 0.06);
@@ -426,9 +437,13 @@ export function Picker<T>({
     modeRef.current = 'idle';
     setMode('idle');
     setActiveIdx(-1);
-    if (restoreFocus) requestAnimationFrame(() => {
-      if (!editing()) triggerRef.current?.focus();
-    });
+    if (restoreFocus) {
+      requestAnimationFrame(() => {
+        if (!editing()) triggerRef.current?.focus();
+      });
+    } else if (typeof document !== 'undefined' && document.activeElement === triggerRef.current) {
+      triggerRef.current?.blur();
+    }
   };
 
   const closeMenuAnimated = (restoreFocus = false, targetCloseIdx?: number, overTrigger = false) => {
@@ -546,13 +561,39 @@ export function Picker<T>({
     if (!btn) return false;
     openedAt.current = imeHeight.peek();
     const r = btn.getBoundingClientRect();
-    const anchor: WheelAnchor = { left: r.left, top: r.top, width: r.width, height: r.height };
+    let anchor: WheelAnchor = { left: r.left, top: r.top, width: r.width, height: r.height };
+    let attached: AttachedToolbarGeo | undefined;
+    if (compact && variant === 'icon') {
+      const bar = btn.closest<HTMLElement>('[role="toolbar"]');
+      if (bar) {
+        const br = bar.getBoundingClientRect();
+        const cs = getComputedStyle(bar);
+        const padX = Math.max(2, Math.round((parseFloat(cs.paddingRight) || 0) + (parseFloat(cs.borderRightWidth) || 0)));
+        const w = r.width + padX * 2;
+        const rawLeft = r.left - padX;
+        const flushRight = Math.abs(br.right - (rawLeft + w)) <= 2;
+        const left = flushRight ? br.right - w : rawLeft;
+        anchor = { left, top: br.top, width: w, height: br.height };
+        attached = {
+          hasLeft: left > br.left + 4,
+          hasRight: br.right > left + w + 4,
+          opensUp: false,
+          opensDown: false,
+          barTop: br.top,
+          barH: br.height,
+        };
+      }
+    }
     const vBounds = readViewportBounds(latestRef.current.bounds);
-    const rowH = computeRowH(nextMode);
+    const rowH = attached ? Math.max(28, Math.round(r.height)) : computeRowH(nextMode);
 
     if (nextMode === 'drum') {
       const geo = computeDrumGeo(anchor, rowH, vBounds, WHEEL_PAD_EDGE);
-      stateRef.current = { kind: 'drum', anchor, geo, rowH };
+      if (attached) {
+        attached.opensUp = geo.rowsUp > 0;
+        attached.opensDown = geo.rowsDown > 0;
+      }
+      stateRef.current = { kind: 'drum', anchor, geo, rowH, attached };
       if (latestRef.current.wrap) setDrumWrapCenter(Math.round(scrubGRef.current));
     } else {
       const openIdx = Math.max(0, latestRef.current.selectedIdx >= 0 ? latestRef.current.selectedIdx : (latestRef.current.enabledIndices[0] ?? 0));
@@ -565,6 +606,10 @@ export function Picker<T>({
             ? anchor.width + 10
             : anchor.width;
       const geo = computeStationaryMenuGeo(anchor, openIdx * rowH, rowH, totalH, vBounds, WHEEL_PAD_EDGE, minW);
+      if (attached) {
+        attached.opensUp = geo.targetTop < anchor.top - 1;
+        attached.opensDown = geo.targetTop + geo.targetH > anchor.top + anchor.height + 1;
+      }
       stateRef.current = {
         kind: 'menu',
         openedBy,
@@ -577,6 +622,7 @@ export function Picker<T>({
         closing: false,
         overTrigger: false,
         scrollReady: false,
+        attached,
       };
       scrubGRef.current = openIdx;
       rawPosRef.current = openIdx;
@@ -1382,6 +1428,13 @@ export function Picker<T>({
         top: st.scrollReady ? `${st.geo.innerPadY}px` : `${lerp(st.geo.innerPadY - refIdx * rowH, st.geo.innerPadY - refScroll, kNow)}px`,
       };
     }
+    const att = st.attached;
+    if (att) {
+      popInitStyle.borderTopLeftRadius = att.hasLeft && !att.opensUp ? '0px' : '8px';
+      popInitStyle.borderBottomLeftRadius = att.hasLeft && !att.opensDown ? '0px' : '8px';
+      popInitStyle.borderTopRightRadius = att.hasRight && !att.opensUp ? '0px' : '8px';
+      popInitStyle.borderBottomRightRadius = att.hasRight && !att.opensDown ? '0px' : '8px';
+    }
 
     return createPortal(
       <>
@@ -1408,7 +1461,7 @@ export function Picker<T>({
           aria-hidden={isDrum ? 'true' : undefined}
           data-overlay
           style={popInitStyle}
-          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${!isDrum && st.closing ? 'kit-closing' : ''} ${!isDrum && st.closing && st.overTrigger ? 'kit-over-trigger' : ''} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : variant === 'icon' ? 'kit-icon-pop' : ''}`}
+          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${!isDrum && st.closing ? 'kit-closing' : ''} ${!isDrum && st.closing && st.overTrigger ? 'kit-over-trigger' : ''} ${att ? 'kit-attached' : ''} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : variant === 'icon' ? 'kit-icon-pop' : ''}`}
           onWheel={onWheel}
           onPointerDown={!isDrum ? onMenuPointerDown : undefined}
           onPointerMove={!isDrum ? onMenuPointerMove : undefined}
@@ -1484,6 +1537,30 @@ export function Picker<T>({
             </div>
           </div>
         </div>
+        {att && att.hasLeft && (
+          <div
+            class="kit-attach-seam"
+            aria-hidden="true"
+            style={{
+              left: `${st.geo.left - 3}px`,
+              top: `${att.barTop + 1}px`,
+              width: '5px',
+              height: `${Math.max(0, att.barH - 2)}px`,
+            }}
+          />
+        )}
+        {att && att.hasRight && (
+          <div
+            class="kit-attach-seam"
+            aria-hidden="true"
+            style={{
+              left: `${st.geo.left + st.geo.width - 2}px`,
+              top: `${att.barTop + 1}px`,
+              width: '5px',
+              height: `${Math.max(0, att.barH - 2)}px`,
+            }}
+          />
+        )}
       </>,
       document.body,
     );
