@@ -30,11 +30,10 @@
   }
   .cm-palette {
     width: 316px;
+    scroll-padding-bottom: 38px;
     max-width: calc(100vw - 16px);
     padding: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
+    overflow-y: auto;
   }
   @keyframes cm-in {
     from {
@@ -65,11 +64,11 @@
   .cm-item.danger {
     color: var(--danger);
   }
-  .cm-list .cm-item.active:not(:disabled) {
+  .cm-item:not(.cm-tile).active:not(:disabled) {
     background: var(--bg-hover);
     color: var(--text);
   }
-  .cm-list .cm-item.active:not(:disabled)::before {
+  .cm-item:not(.cm-tile).active:not(:disabled)::before {
     content: '';
     position: absolute;
     left: 2px;
@@ -79,7 +78,7 @@
     border-radius: 2px;
     background: var(--accent);
   }
-  .cm-list .cm-item.danger.active:not(:disabled) {
+  .cm-item.danger.active:not(:disabled) {
     background: var(--danger-bg);
     color: var(--danger);
   }
@@ -173,7 +172,7 @@
   .cm-quick button:hover {
     background: var(--bg-hover);
   }
-  /* Message palette: emoji search (S), up to 10 quick emojis, 3-col icon action tiles, and footer / inline confirm. */
+  /* Message palette: emoji search (S), five quick emojis, 4-col icon action tiles, and footer / inline confirm. */
   .cm-palette-head {
     flex: none;
   }
@@ -235,12 +234,16 @@
   }
   .cm-emoji-strip {
     display: grid;
-    grid-template-columns: repeat(11, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     align-items: center;
     gap: 1px;
     padding: 5px 6px;
     background: color-mix(in oklab, var(--bg-input) 45%, var(--bg-raised));
     border-bottom: 1px solid var(--border-soft);
+  }
+  .cm-emoji-strip .cm-ebtn {
+    height: 34px;
+    font-size: 20px;
   }
   .cm-emoji-results {
     display: grid;
@@ -305,49 +308,39 @@
   }
   .cm-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 4px;
     padding: 7px;
-    overflow-y: auto;
-    max-height: calc(100vh - 150px);
+  }
+  .cm-sheet .sheet-actions.cm-grid {
+    display: grid;
+  }
+  .cm-grid > .cm-link,
+  .cm-grid > .sheet-quick {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .cm-grid > .sheet-quick {
+    padding-inline: 0;
   }
   .cm-grid .cm-sep {
     grid-column: 1 / -1;
     margin: 3px 2px;
   }
+  .cm-grid > .cm-item:not(.cm-tile),
   .cm-grid .cm-label,
   .cm-grid .cm-row {
     grid-column: 1 / -1;
   }
   .cm-tile {
-    position: relative;
-    min-height: 50px;
-    flex-direction: column;
+    min-height: 48px;
     justify-content: center;
-    align-items: center;
-    gap: 4px;
-    padding: 8px 6px 6px;
+    padding: 0;
     border-radius: 8px;
-    background: color-mix(in oklab, var(--bg-hover) 48%, transparent);
     border: 1px solid transparent;
-    text-align: center;
-  }
-  .cm-tile .cm-tile-ic {
-    display: grid;
-    place-items: center;
-    height: 17px;
   }
   .cm-tile .cm-text {
-    flex: none;
-    width: 100%;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 1.22;
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+    display: none;
   }
   .cm-tile .cm-hint {
     position: absolute;
@@ -389,7 +382,127 @@
   .cm-tile.danger.active:not(:disabled) .cm-hint {
     color: var(--danger);
   }
+  /* The address and its actions travel together, even in a short window. */
+  .cm-link {
+    margin: 9px;
+    border-radius: 10px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    overflow-wrap: anywhere;
+  }
+  .cm-link.warn {
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 12%, transparent);
+  }
+  .cm-domain {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    text-align: left;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 8px 11px;
+    min-height: 40px;
+    border-radius: inherit;
+    font-weight: 650;
+    font-size: 14px;
+  }
+  .cm-link-warning {
+    padding: 0 11px 10px;
+    font-size: 13px;
+  }
+  .cm-link .cm-target {
+    border: 0;
+    padding: 0 11px;
+    margin: 0 0 10px;
+  }
+  .cm-link-actions,
+  .cm-selection > div {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    padding: 0 8px 8px;
+  }
+  .cm-link-actions button,
+  .cm-selection button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    border-radius: 8px;
+    min-height: 36px;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 5px;
+    color: var(--text);
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+  }
+  .cm-link-actions button:first-child:nth-last-child(3) {
+    grid-column: 1 / -1;
+  }
+  .cm-link-actions .cm-text {
+    flex: initial;
+    white-space: normal;
+  }
+  .cm-link button.active,
+  .cm-link button:active,
+  .cm-phone-tile:active {
+    background: var(--bg-hover);
+  }
+  .cm-sheet .cm-domain,
+  .cm-sheet .cm-link-actions button,
+  .cm-selection button {
+    min-height: 44px;
+  }
+  .cm-phone-tile {
+    display: grid;
+    place-items: center;
+    gap: 6px;
+    padding: 10px 0;
+    border-radius: 9px;
+    color: var(--text-dim);
+    font-size: 12px;
+  }
+  .cm-phone-tile .cm-text {
+    color: var(--text);
+  }
+  .cm-selection {
+    padding: 0 14px 8px;
+  }
+  .cm-selection p {
+    margin: 0 0 10px;
+    font-size: 14px;
+    color: var(--text-dim);
+  }
+  .cm-selection textarea {
+    display: block;
+    width: 100%;
+    max-height: 47dvh;
+    padding: 14px;
+    resize: none;
+    border-radius: 12px;
+    background: var(--bg-raised);
+    color: var(--text);
+    font: 16px/1.55 var(--font);
+    -webkit-user-select: text;
+    user-select: text;
+    overscroll-behavior: contain;
+  }
+  .cm-selection > div {
+    grid-template-columns: 1fr 1.5fr;
+    padding: 18px 0 0;
+  }
+  .cm-selection button:last-child {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+  .cm-selection button:disabled {
+    opacity: 0.5;
+  }
   .cm-foot {
+    position: sticky;
+    bottom: 0;
     flex: none;
     display: flex;
     align-items: center;

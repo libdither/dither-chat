@@ -128,8 +128,10 @@ await openConv(`/s/${dither.id}/c/${general.id}`, general.id);
 await holds(`document.activeElement?.matches('.composer textarea') === true`);
 const msgSel = `.msg:not(.system):not(.pending) .msg-body`;
 await still(msgSel);
-// Wait for any initial scroll into place on the newest visible message (avoid scrolling to the top slice mid-open).
-await p.eval(`(() => { const ms = [...document.querySelectorAll('.msg:not(.system):not(.pending)')]; ms[Math.max(0, ms.length - 3)].dataset.menutest = '1'; })()`);
+// Use a plain message. A message containing a link has its address before the first tile.
+const plain = `[...document.querySelectorAll('.msg .msg-body')].find((e) => e.textContent === 'oh neat, reading now')`;
+await p.until(`!!${plain}`);
+await p.eval(`${plain}.closest('.msg').dataset.menutest = '1'`);
 await still('[data-menutest] .msg-body');
 let at = (await center('[data-menutest] .msg-body'))!;
 await drawn();
@@ -138,8 +140,8 @@ check((await holds(`document.querySelectorAll('.cm.cm-palette').length === 1 && 
 const msgItems = await labels();
 console.log('     message menu:', msgItems.join(' | '));
 const quickCount = await p.eval<number>(`document.querySelectorAll('.cm-emoji-strip .cm-ebtn:not(.cm-emoji-more)').length`);
-check(quickCount === 10, `the message palette shows 10 quick emojis (${quickCount})`);
-check(msgItems.includes('Forward [F]') && msgItems.includes('Copy Message ID') && msgItems.includes('[quick reactions]'), 'the message menu has reactions, Forward and the ID');
+check(quickCount === 5, `the message palette shows 5 quick emojis (${quickCount})`);
+check(msgItems.includes('Forward [F]') && msgItems.includes('More [M]') && msgItems.includes('[quick reactions]'), 'the message menu has reactions, Forward and More');
 await p.shot(join(shots, 'desktop-message-menu.png'));
 
 // keyboard: down to Reply, up wraps to last item, escape closes the menu
@@ -147,7 +149,13 @@ await key('ArrowDown');
 const activeIs = (t: string) => holds(`document.querySelector('.cm-item.active .cm-text')?.textContent === ${JSON.stringify(t)}`);
 check(await activeIs('Reply'), 'ArrowDown reaches the first tile');
 await key('ArrowUp');
-check(await activeIs('Copy dither-chat ID'), 'ArrowUp wraps to the last item');
+check(await activeIs('More'), 'ArrowUp wraps to the last tile');
+await key('Enter');
+check(await holds(`!!document.querySelector('.cm-grid [data-track="copy message id"]')`), 'More includes the message ID');
+await key('End');
+check(await activeIs('Copy dither-chat ID'), 'End includes the last expanded item');
+await key('Escape');
+await p.until(`!!document.querySelector('.cm-tile[aria-expanded=false][data-track="more actions"]')`);
 await key('Escape');
 check(await holds(`document.querySelectorAll('.cm').length === 0`), 'Escape closes the menu');
 
@@ -176,7 +184,7 @@ await p.eval(`(() => { const m = [...document.querySelectorAll('.msg')].find((x)
 await still('[data-deltest]');
 const delAt = (await center('[data-deltest] .msg-body'))!;
 await rightClick(delAt.x, delAt.y);
-await holds(`!!document.querySelector('.cm-palette .cm-item.danger')`);
+await p.until(`!!document.querySelector('.cm-palette [data-track=edit]')`);
 await key('d', 'KeyD');
 check(await holds(`!!document.querySelector('.cm-palette .cm-confirm')`), 'D arms inline delete confirmation instead of deleting at once');
 await p.shot(join(shots, 'desktop-message-delete-confirm.png'));
@@ -288,6 +296,8 @@ const markAt = (await center(`#m-${triaged.id} .msg-body`))!;
 // (Reply marks, "No reply needed" and "Reply needed", are a group of their own before them: scripts/manual/verify-reply-marks.ts.)
 const marksShown = () => p.eval<string[]>(`[...document.querySelectorAll('.cm .cm-item[role=menuitemcheckbox]')].map((e) => e.querySelector('.cm-text').textContent + (e.getAttribute('aria-checked') === 'true' ? ' ✓' : '')).filter((t) => !/^(No reply needed|Reply needed)/.test(t))`);
 await rightClick(markAt.x, markAt.y);
+await p.until(`!!document.querySelector('.cm-palette [data-track="more actions"]')`);
+await key('m', 'KeyM');
 await holds(`[...document.querySelectorAll('.cm .cm-item .cm-text')].some((e) => e.textContent === 'Louder')`);
 const withMarks = await labels();
 console.log('     triaged message menu:', withMarks.join(' | '));
@@ -310,13 +320,19 @@ const closed = await holds(`document.querySelectorAll('.cm').length === 0`);
 check(closed && (await hubHolds(marksOf, (m: any) => m.less === true)).less === true, 'choosing "Quieter" closes the menu and stands as "Less like this" on the hub');
 await answered(1);
 await rightClick(markAt.x, markAt.y);
+await p.until(`!!document.querySelector('.cm-palette [data-track="more actions"]')`);
+await key('m', 'KeyM');
 check(await marksAre('Louder,Quieter ✓'), 'the menu then shows it ticked');
 await clickItem('Louder');
 check((await hubHolds(marksOf, (m: any) => m.alert === true)).alert === true, '"Louder" stands as "Should have alerted" on the hub');
 await holds(`document.querySelectorAll('.cm').length === 0`);
 await answered(2);
 await rightClick(markAt.x, markAt.y);
+await p.until(`!!document.querySelector('.cm-palette [data-track="more actions"]')`);
+await key('m', 'KeyM');
 check(await marksAre('Louder ✓,Quieter'), 'and shows ticked');
+await key('Escape');
+await p.until(`!!document.querySelector('.cm-tile[aria-expanded=false][data-track="more actions"]')`);
 await key('Escape');
 await p.until(`!document.querySelector('.cm')`);
 await mouse('mouseMoved', markAt.x, markAt.y);
@@ -455,14 +471,16 @@ await openConv(`/s/${dither.id}/c/${general.id}`, general.id, 10000);
 await still(msgSel);
 at = (await center(msgSel))!;
 await longPress(at.x, at.y);
-await holds(`!!document.querySelector('.cm-sheet .sheet-action')`);
-const sheet = await p.eval<string[]>(`[...document.querySelectorAll('.cm-sheet .sheet-action')].map((b) => b.textContent.trim())`);
+await p.until(`!!document.querySelector('.cm-sheet .cm-phone-tile')`);
+const sheet = await p.eval<string[]>(`[...document.querySelectorAll('.cm-sheet .cm-phone-tile')].map((b) => b.textContent.trim())`);
 console.log('     phone sheet:', sheet.join(' | '));
-check(sheet.includes('Forward') && (await p.eval(`!!document.querySelector('.cm-sheet .msg-sheet-head') && !!document.querySelector('.cm-sheet .sheet-quick')`)), 'a long press opens the same menu as a sheet, with the message and quick reactions on top');
+check(sheet.includes('Forward') && (await p.eval(`!!document.querySelector('.cm-sheet [data-track="select text"]') && !!document.querySelector('.cm-sheet .sheet-quick')`)), 'a long press opens the same menu as a sheet, with text selection and quick reactions');
 await p.shot(join(shots, 'phone-message-sheet.png'));
-await p.eval(`[...document.querySelectorAll('.cm-sheet .sheet-action')].find((b) => b.textContent.trim() === 'Add Reaction').click()`);
-check(await holds(`!!document.querySelector('.cm-sheet-back')`), 'a submenu opens inside the sheet, with a way back');
+await p.eval(`document.querySelector('.cm-sheet [data-track="more actions"]').click()`);
+check(await holds(`!!document.querySelector('.cm-sheet-back') && !!document.querySelector('.cm-sheet .msg-sheet-head')`), 'a submenu opens inside the sheet, with a way back');
 await p.shot(join(shots, 'phone-submenu.png'));
+await key('Escape');
+await p.until(`!document.querySelector('.cm-sheet') && !history.state?.layer`);
 
 // A triaged message's sheet: which tier and why, then the two marks, once.
 await checkMissed(true);
@@ -479,6 +497,8 @@ await still(`#m-${triaged.id} .msg-body`);
 check(await p.eval(`!document.querySelector('.msg-main > .msg-bell')`), 'a regular visit to the same message has no inline bell');
 at = (await center(`#m-${triaged.id} .msg-body`))!;
 await longPress(at.x, at.y);
+await p.until(`!!document.querySelector('.cm-sheet [data-track="more actions"]')`);
+await p.eval(`document.querySelector('.cm-sheet [data-track="more actions"]').click()`);
 await holds(`!!document.querySelector('.cm-sheet .sheet-triage [data-mark]')`);
 check(await p.eval<boolean>(`document.querySelectorAll('.cm-sheet .sheet-triage [data-vote]').length === 2`), 'notification votes on the message sheet');
 const foot = await p.eval<{ title: string; reasons: number; marks: string[]; actions: string[]; order: boolean }>(

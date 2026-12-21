@@ -26,6 +26,7 @@ import { MailTile } from './MailLists.tsx';
 import { ChatMailBodyLazy, MailSenderLazy, MailThreadActionsLazy, loadMailPictures, mailMessageExtras, mailThreadFiling, openCompose, preloadMail } from './mail/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
+import { phone } from '../phone.ts';
 import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 /** Undo, Send now and Dismiss, from mail's chunk (mail/drafts.ts is in it). */
@@ -572,6 +573,7 @@ export function mailMessageMenu(m: P.MessageView, reply: () => void): MenuSpec {
   const x = m.mail!;
   const many = !x.place.startsWith('person:');
   const extras = mailMessageExtras(m);
+  const text = bodies.get(m.id)?.text || m.body;
   // The thread's trash goes last, under a line of its own, not among Star and Archive at the same weight.
   const trash = extras.filter((e) => e.kind !== 'sep' && e.kind !== 'label' && e.kind !== 'row' && e.track === 'mail thread: trash');
   return {
@@ -588,6 +590,7 @@ export function mailMessageMenu(m: P.MessageView, reply: () => void): MenuSpec {
       { kind: 'sep' },
       { label: 'Open the thread on its own', icon: 'mail', track: 'open thread', run: () => openThread(x.threadId, m.id) },
       { label: 'Copy text', icon: 'copy', track: 'copy', run: () => void navigator.clipboard?.writeText(m.body) },
+      ...(phone.value && text.trim() ? [{ label: 'Select text', icon: 'scan', track: 'select text', selectText: () => text }] : []),
       ...(trash.length ? [{ kind: 'sep' } as const, ...trash.map((e) => ({ ...e, danger: true }))] : []),
     ],
   };

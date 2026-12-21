@@ -41,7 +41,8 @@ the desktop is unchanged apart from the fixes listed below.
 | Swipe left | A page with details (conversation, person) | The details panel: source, accounts, notifications, members, threads |
 | Swipe right, tap the page, or back | The details panel | Closes it |
 | Swipe a message left | Conversation | Reply to it. A tick when it crosses the line |
-| Long-press | A message | Its action sheet (below) |
+| Long-press | A message | Quick reactions and an icon grid. More shows the remaining actions and message details |
+| Tap Select text | A message’s action sheet | Tap the first and last words or adjust the selection handles, then tap Copy selection |
 | Long-press | A reaction | The message's reactions in its history, a page of its own, with All history a tap away ([history.md](history.md) "A message's history") |
 | Tap | The underlined words an edit put in | The message's edits in its history, the same page |
 | Long-press, or hold and drag | A rail entry, a row, a card in All communities | The arrange sheet; or drag to reorder and make folders |
@@ -138,10 +139,10 @@ no rail, hover actions hidden, a long-press sheet with reactions, reply, copy, e
 | Quick switcher | Ctrl+K, the title bar's button | **Keyboard only** | Search tab: searching a name lists people, communities and channels to jump to; the palette's root is the crumb before New |
 | Search with filters, scope to one conversation, jump to a message | Sidebar box, header button | Reachable | Search tab; searching a conversation is a page with a way back to it |
 | Hover bar on a message: four reactions, picker, edit, delete, reply | Hover | Long-press: reactions, reply, copy, edit, delete | Long-press: also the author's profile, the thread, the message it replies to |
-| Exact time of a grouped message | Hover | **Hidden** | Sheet header |
-| Which account a message came through, its encryption warning, the author's handle | Tooltips | **Hidden** | Sheet header; profile |
-| Which tier a message landed in and why, and the two marks | Hover arrows and **More → Notification** | **Invisible pill** for silent and digest | Sheet: the reasons and both marks |
-| Link or file in a message | Right-click for the destination or filename, its commands and Message actions | Long-press for a sheet with all the message commands below the link or file | Long-press for the desktop commands in a scrolling sheet |
+| Exact time of a grouped message | Hover | **Hidden** | More → sheet header |
+| Which account a message came through, its encryption warning, the author's handle | Tooltips | **Hidden** | More → sheet header and profile |
+| Which tier a message landed in and why, and the two marks | Hover arrows and **More → Notification** | **Invisible pill** for silent and digest | More shows the reasons and both marks |
+| Link or file in a message | Right-click a link for its expanded address and message commands, or a file for file commands and Message actions | Long-press for a sheet with all the message commands below the link or file | Long-press a link to expand it, or tap the host in the message sheet. Files keep their Message actions submenu |
 | Who reacted | Right-click a pill | View Reactions in the long-press sheet | View Reactions in the long-press sheet |
 | A message's history: edits, reactions, pins, receipts | "(edited)", the underlined words, the ticks, a reaction, Message History in its menu: a click or right-click (a reaction: right-click); a popover by what opened it | The same, as a page | The same, as a page; a long-pressed pill opens it on its reactions |
 | Reaction picker, skin tone, super reactions, search | Popover | Sheet without drag | Sheet that drags away |
