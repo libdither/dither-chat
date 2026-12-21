@@ -326,7 +326,7 @@ const picker = bell + ' [role=combobox]';
 await p.until(`!!document.querySelector('${bell}[data-feedback=louder] [role=combobox]')`);
 const point = (await center(picker))!;
 await click(point.x, point.y);
-const up = '.kit-icon-pop [role=option][aria-label="Undo Louder"]';
+const up = '.kit-icon-pop [role=option][aria-label="Clear Louder"]';
 await p.until(`!!document.querySelector('${up}')`);
 await still(up);
 const louder = (await center(up))!;
@@ -341,16 +341,22 @@ async function confirmBell(touch: boolean) {
     if (!touch) await mouse('mouseMoved', markAt.x, markAt.y);
     await p.until(`!document.querySelector('.kit-wheel-pop') && !!document.querySelector('${picker}')`);
     const { x, y } = (await center(picker))!;
-    for (let i = 0; i < 2; i++) {
-      if (touch) {
-        await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
-        await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
-      } else await click(x, y);
-    }
+    if (touch) {
+      await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] });
+      await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else await click(x, y);
+    const optSel = `.kit-icon-pop [role=option][aria-label="${good ? 'Good decision' : 'Clear agreement'}"]`;
+    await p.until(`!!document.querySelector('${optSel}')`);
+    await still(optSel);
+    const optAt = (await center(optSel))!;
+    if (touch) {
+      await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: optAt.x, y: optAt.y }] });
+      await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    } else await click(optAt.x, optAt.y);
     const expected = good ? 'up' : undefined;
     if (!touch) await mouse('mouseMoved', markAt.x, markAt.y);
     const shown = await holds(`!!document.querySelector('${bell}[data-feedback="${good ? 'good' : ''}"]')`);
-    check(shown && (await hubHolds(rating, (r) => r === expected)) === expected, `${touch ? 'double-tap' : 'double-click'} ${good ? 'confirms' : 'undoes'} the original decision`);
+    check(shown && (await hubHolds(rating, (r) => r === expected)) === expected, `${touch ? 'tap' : 'click'} on anchored check ${good ? 'confirms' : 'undoes'} the original decision`);
   }
 }
 await confirmBell(false);

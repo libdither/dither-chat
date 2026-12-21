@@ -468,7 +468,50 @@ describe('through the hub', () => {
     say('quieter');
     mark(id, { alert: null, less: false });
     expect(view().marks ?? {}).toEqual({});
+    expect(view().answer).toBeUndefined();
     expect(answers()).toEqual(['louder']);
+  });
+
+  test('bell sound and no-sound answers persist on triage.answer and stay distinct from louder and quieter', async () => {
+    const now = Date.now();
+    const quietId = post('g', 'ann', now, 'team standup');
+    await decide(quietId, now);
+    store.db.query("UPDATE triage SET decision = 'quiet' WHERE message_id = ?").run(quietId);
+    loud.answer({ messageId: quietId, answer: 'sooner', source: 'sheet' });
+    expect(store.messageView(quietId)!.triage).toMatchObject({ answer: 'sooner', marks: { alert: true } });
+    expect(loud.syncMarks()).toBe(0);
+    loud.answer({ messageId: quietId, answer: 'louder', source: 'sheet' });
+    expect(store.messageView(quietId)!.triage).toMatchObject({ answer: 'louder', marks: { alert: true } });
+    expect(marksOn(quietId).map((x) => x.answer)).toEqual(['louder']);
+    loud.vote(quietId, 'up');
+    expect(store.messageView(quietId)!.triage?.answer).toBeUndefined();
+    expect(store.messageView(quietId)!.triage?.rating).toBe('up');
+    loud.vote(quietId, null);
+
+    const pushId = post('dm', 'ann', now + 1, 'quick question');
+    await decide(pushId, now + 1);
+    store.db.query("UPDATE triage SET decision = 'push' WHERE message_id = ?").run(pushId);
+    loud.answer({ messageId: pushId, answer: 'could_wait', source: 'sheet' });
+    expect(store.messageView(pushId)!.triage).toMatchObject({ answer: 'could_wait', marks: { alert: false } });
+    expect(store.messageView(pushId)!.triage?.marks?.less).toBeUndefined();
+    loud.answer({ messageId: pushId, answer: 'quieter', source: 'sheet' });
+    expect(store.messageView(pushId)!.triage).toMatchObject({ answer: 'quieter', marks: { alert: false, less: true } });
+    expect(marksOn(pushId).map((x) => x.answer)).toEqual(['quieter']);
+    mark(pushId, { alert: null, less: false });
+    expect(store.messageView(pushId)!.triage?.answer).toBeUndefined();
+    expect(marksOn(pushId)).toEqual([]);
+
+    const base = { facts: { network: 'discord', shape: 'direct', conversation: 'c', spaces: [], author: 'a', bot: false, urgent: false, media: false, base: 'quiet' } as never, words: [], weight: 1, at: now, moment: { keys: ['desk'], by: 0 } };
+    const noSoundEx = routed({ answer: 'could_wait', source: 'sheet', scope: null, reason: null, at: now }, base, 1)[0];
+    const quieterEx = routed({ answer: 'quieter', source: 'sheet', scope: null, reason: null, at: now }, base, 1)[0];
+    const soundEx = routed({ answer: 'sooner', source: 'sheet', scope: null, reason: null, at: now }, base, 1)[0];
+    const louderEx = routed({ answer: 'louder', source: 'sheet', scope: null, reason: null, at: now }, base, 1)[0];
+    expect(noSoundEx.want).toBeUndefined();
+    expect(noSoundEx.moment?.by).toBeGreaterThan(0);
+    expect(quieterEx.want).toBe(0);
+    expect(soundEx.wait?.[0]).toBe(1);
+    expect(soundEx.moment?.by).toBeLessThan(0);
+    expect(louderEx.wait?.[0]).toBeUndefined();
   });
 
   test('a good decision on a message replaces its notification correction and reinforces the actual tier', async () => {

@@ -51,6 +51,9 @@ let nextPickerListId = 0;
 const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const easeOutCubic = (k: number) => 1 - Math.pow(1 - k, 3);
+const easeInOutCubic = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const easeMenuOpen = (k: number) => 0.45 * easeInOutCubic(k) + 0.55 * easeOutCubic(k);
+const easeMenuCloseRemain = (k: number) => Math.pow(Math.max(0, 1 - k), 1.8);
 const isCoarsePointer = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 function readViewportBounds(extraBounds?: HTMLElement | null | (() => HTMLElement | null)): WheelBounds {
@@ -98,6 +101,8 @@ export interface PickerProps<T> {
   variant?: 'box' | 'line' | 'chip' | 'ghost' | 'icon';
   /** Double-click or double-tap the unchanged selection without delaying the first click. */
   onDoubleActivate?: () => void;
+  /** Single-click or Enter on the already-selected row in the open menu (e.g. confirm/clear toggle). */
+  onSelectCurrent?: () => void;
   /** Lets a transient toolbar stay mounted while its picker is open outside it. */
   onOpenChange?: (open: boolean) => void;
   /** Lock trigger width to the widest option via invisible CSS grid sizer (defaults true for `'chip'`). */
@@ -126,6 +131,8 @@ export interface PickerProps<T> {
   keepInputFocus?: boolean;
   /** Compact monochrome/tabular display (useful for numeric / time triggers). */
   mono?: boolean;
+  /** Compact 28px trigger sizing for tight icon toolbars (e.g. message hover actions). */
+  compact?: boolean;
   /** Hide the trailing indicator when space is ultra-tight (e.g. `HH : MM` pair). */
   hideCaret?: boolean;
   disabled?: boolean;
@@ -162,6 +169,7 @@ interface ActiveMenuState {
   closeIdx: number;
   closeScroll: number;
   closing: boolean;
+  overTrigger: boolean;
   scrollReady: boolean;
 }
 
@@ -176,6 +184,7 @@ export function Picker<T>({
   columns,
   variant = 'box',
   onDoubleActivate,
+  onSelectCurrent,
   onOpenChange,
   fitWidth,
   accented = false,
@@ -191,6 +200,7 @@ export function Picker<T>({
   stopClickPropagation = false,
   keepInputFocus = false,
   mono = false,
+  compact = false,
   hideCaret = false,
   disabled = false,
   class: cls,
@@ -263,6 +273,7 @@ export function Picker<T>({
     options,
     value,
     onChange,
+    onSelectCurrent,
     onScrubStart,
     onScrub,
     onScrubEnd,
@@ -282,6 +293,7 @@ export function Picker<T>({
     options,
     value,
     onChange,
+    onSelectCurrent,
     onScrubStart,
     onScrub,
     onScrubEnd,
@@ -334,6 +346,8 @@ export function Picker<T>({
     const slot = drumSlotRef.current;
     const st = stateRef.current;
     if (!pop || !reel || !st) return;
+    pop.style.setProperty('--kit-open', String(openKRef.current));
+    pop.style.setProperty('--kit-row-h', `${st.rowH}px`);
 
     if (st.kind === 'drum') {
       const n = latestRef.current.enabledIndices.length;
@@ -417,7 +431,7 @@ export function Picker<T>({
     });
   };
 
-  const closeMenuAnimated = (restoreFocus = false) => {
+  const closeMenuAnimated = (restoreFocus = false, targetCloseIdx?: number, overTrigger = false) => {
     const st = stateRef.current;
     if (modeRef.current !== 'menu' || !st || st.kind !== 'menu') {
       if (modeRef.current !== 'idle') unmountWheel(restoreFocus);
@@ -426,20 +440,26 @@ export function Picker<T>({
     stopOpenAnim();
     stopSettleAnim();
     st.closing = true;
-    st.closeIdx = latestRef.current.selectedIdx >= 0 ? latestRef.current.selectedIdx : st.openIdx;
+    st.overTrigger = overTrigger;
+    st.closeIdx = targetCloseIdx !== undefined ? targetCloseIdx : latestRef.current.selectedIdx >= 0 ? latestRef.current.selectedIdx : st.openIdx;
     st.closeScroll = popRef.current ? popRef.current.scrollTop : 0;
     st.scrollReady = false;
-    popRef.current?.classList.remove('kit-scrollable');
+    if (popRef.current) {
+      popRef.current.classList.remove('kit-scrollable');
+      popRef.current.classList.add('kit-closing');
+      popRef.current.classList.toggle('kit-over-trigger', overTrigger);
+    }
 
     if (reducedMotion()) {
       unmountWheel(restoreFocus);
       return;
     }
     const startK = openKRef.current;
-    const t0 = performance.now();
+    let t0: number | null = null;
     const tick = (now: number) => {
-      const k = Math.min(1, (now - t0) / 140);
-      openKRef.current = startK * (1 - easeOutCubic(k));
+      if (t0 === null) t0 = now;
+      const k = Math.min(1, (now - t0) / 210);
+      openKRef.current = startK * easeMenuCloseRemain(k);
       layoutWheelPop(st.closeIdx);
       if (k < 1) openRafRef.current = requestAnimationFrame(tick);
       else {
@@ -555,6 +575,7 @@ export function Picker<T>({
         closeIdx: openIdx,
         closeScroll: geo.initScroll,
         closing: false,
+        overTrigger: false,
         scrollReady: false,
       };
       scrubGRef.current = openIdx;
@@ -591,11 +612,12 @@ export function Picker<T>({
       return;
     }
     stopOpenAnim();
-    const dur = mode === 'menu' ? 170 : 130;
-    const t0 = performance.now();
+    const dur = mode === 'menu' ? 230 : 130;
+    let t0: number | null = null;
     const tick = (now: number) => {
+      if (t0 === null) t0 = now;
       const k = Math.min(1, (now - t0) / dur);
-      openKRef.current = easeOutCubic(k);
+      openKRef.current = mode === 'menu' ? easeMenuOpen(k) : easeOutCubic(k);
       layoutWheelPop(scrubbingRef.current ? scrubGRef.current : st.kind === 'menu' ? st.openIdx : latestRef.current.selectedEnabledPos);
       if (k < 1) openRafRef.current = requestAnimationFrame(tick);
       else {
@@ -609,6 +631,8 @@ export function Picker<T>({
   // Keep stationary menu's thumb synced if controlled `value` updates while open (e.g. keyboard or external update).
   useLayoutEffect(() => {
     if (mode !== 'menu' || scrubbingRef.current) return;
+    const st = stateRef.current;
+    if (st?.kind === 'menu' && st.closing) return;
     const idx = selectedIdx >= 0 ? selectedIdx : (enabledIndices[0] ?? 0);
     scrubGRef.current = idx;
     rawPosRef.current = idx;
@@ -821,9 +845,7 @@ export function Picker<T>({
       if (collapsePop) {
         unmountWheel(false);
       } else if (latestRef.current.effectiveCloseOnSelect && modeRef.current === 'menu') {
-        const st = stateRef.current;
-        if (st && st.kind === 'menu') st.closeIdx = targetOptIdx;
-        closeMenuAnimated(true);
+        closeMenuAnimated(false, targetOptIdx, false);
       } else {
         setActiveIdx(targetOptIdx);
         layoutWheelPop(targetG);
@@ -858,9 +880,18 @@ export function Picker<T>({
     if (menu?.kind !== 'menu' || menu.closing) return;
     const opt = latestRef.current.options[idx];
     if (!opt || opt.disabled) return;
+    const restoreFocus = !click;
+    const overTrigger = Boolean(
+      click &&
+        click.clientX >= menu.anchor.left &&
+        click.clientX <= menu.anchor.left + menu.anchor.width &&
+        click.clientY >= menu.anchor.top &&
+        click.clientY <= menu.anchor.top + menu.anchor.height,
+    );
     if (idx === latestRef.current.selectedIdx) {
-      if (menu.openedBy && click && doubleActivation(menu.openedBy, click)) onDoubleActivate?.();
-      closeMenuAnimated(true);
+      if (latestRef.current.onSelectCurrent) latestRef.current.onSelectCurrent();
+      else if (menu.openedBy && click && doubleActivation(menu.openedBy, click)) onDoubleActivate?.();
+      closeMenuAnimated(restoreFocus, idx, overTrigger);
       return;
     }
     scrubGRef.current = idx;
@@ -869,9 +900,7 @@ export function Picker<T>({
     layoutWheelPop(idx);
     latestRef.current.onChange(opt.value);
     if (latestRef.current.effectiveCloseOnSelect) {
-      const st = stateRef.current;
-      if (st && st.kind === 'menu') st.closeIdx = idx;
-      closeMenuAnimated(true);
+      closeMenuAnimated(restoreFocus, idx, overTrigger);
     } else if (stateRef.current?.kind === 'menu' && stateRef.current.geo.scrollable) {
       rowRefs.current[idx]?.scrollIntoView({ block: 'nearest' });
     }
@@ -1320,6 +1349,39 @@ export function Picker<T>({
     }
 
     rowRefs.current = [];
+    const kNow = openKRef.current;
+    let popInitStyle: Record<string, string>;
+    let reelInitStyle: Record<string, string>;
+    if (isDrum) {
+      const last = Math.max(0, nEnabled - 1);
+      const frame = computeDrumFrame(st.anchor, st.geo, scrubGRef.current, last, rowH, kNow, wrap);
+      popInitStyle = {
+        left: `${st.geo.left}px`,
+        width: `${st.geo.width}px`,
+        top: `${frame.top}px`,
+        height: `${frame.height}px`,
+        '--kit-open': String(kNow),
+        '--kit-row-h': `${rowH}px`,
+      };
+      const reelTop = wrap
+        ? st.geo.innerPadY + (frame.slotTop - st.geo.innerPadY) - (frame.gVis - (Math.round(scrubGRef.current) - 2)) * rowH
+        : frame.reelTop;
+      reelInitStyle = { top: `${reelTop}px` };
+    } else {
+      const refIdx = st.closing ? st.closeIdx : st.openIdx;
+      const refScroll = st.closing ? st.closeScroll : st.geo.initScroll;
+      popInitStyle = {
+        left: `${st.geo.left}px`,
+        width: `${st.geo.width}px`,
+        top: `${lerp(st.anchor.top, st.geo.targetTop, kNow)}px`,
+        height: `${lerp(st.anchor.height, st.geo.targetH, kNow)}px`,
+        '--kit-open': String(kNow),
+        '--kit-row-h': `${rowH}px`,
+      };
+      reelInitStyle = {
+        top: st.scrollReady ? `${st.geo.innerPadY}px` : `${lerp(st.geo.innerPadY - refIdx * rowH, st.geo.innerPadY - refScroll, kNow)}px`,
+      };
+    }
 
     return createPortal(
       <>
@@ -1345,7 +1407,8 @@ export function Picker<T>({
           aria-label={!isDrum ? (ariaLabel ?? title) : undefined}
           aria-hidden={isDrum ? 'true' : undefined}
           data-overlay
-          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : variant === 'icon' ? 'kit-icon-pop' : ''}`}
+          style={popInitStyle}
+          class={`kit-pop kit-wheel-pop ${isDrum ? 'kit-drum-mode' : 'kit-menu-mode'} ${!isDrum && st.closing ? 'kit-closing' : ''} ${!isDrum && st.closing && st.overTrigger ? 'kit-over-trigger' : ''} ${mono ? 'mono' : ''} ${variant === 'ghost' ? 'kit-ghost-pop' : variant === 'icon' ? 'kit-icon-pop' : ''}`}
           onWheel={onWheel}
           onPointerDown={!isDrum ? onMenuPointerDown : undefined}
           onPointerMove={!isDrum ? onMenuPointerMove : undefined}
@@ -1362,7 +1425,7 @@ export function Picker<T>({
         >
           <div ref={innerRef} class="kit-wheel-inner" style={!isDrum && st.geo.scrollable ? { height: `${st.geo.fullH}px` } : undefined}>
             <div ref={drumSlotRef} class="kit-drum-slot" aria-hidden="true" />
-            <div ref={reelRef} class="kit-wheel-reel">
+            <div ref={reelRef} class="kit-wheel-reel" style={reelInitStyle}>
               <div ref={thumbRef} class="kit-wheel-thumb" aria-hidden="true" />
               {isDrum
                 ? drumEntries.map(({ opt, key }, i) => (
@@ -1442,7 +1505,7 @@ export function Picker<T>({
         data-track={dataTrack}
         title={title ?? (canScrub ? `${ariaLabel ?? triggerText} (click to open · drag or scroll to switch)` : undefined)}
         disabled={disabled}
-        class={`kit-trigger kit-${variant} ${canScrub ? 'scrubbable' : ''} ${effectiveAxis === 'vertical' ? 'kit-axis-v' : ''} ${effectiveFit ? 'kit-fit' : ''} ${accented ? 'kit-accented' : ''} ${mode === 'drum' ? 'kit-hidden-under' : ''} ${mode === 'menu' ? 'kit-hidden-menu open' : ''} ${customOpen ? 'open' : ''} ${mono ? 'mono' : ''} ${!selectedOpt && placeholder ? 'placeholder' : ''} ${cls ?? ''}`}
+        class={`kit-trigger kit-${variant} ${compact ? 'kit-compact' : ''} ${canScrub ? 'scrubbable' : ''} ${effectiveAxis === 'vertical' ? 'kit-axis-v' : ''} ${effectiveFit ? 'kit-fit' : ''} ${accented ? 'kit-accented' : ''} ${mode === 'drum' ? 'kit-hidden-under' : ''} ${mode === 'menu' ? 'kit-hidden-menu open' : ''} ${customOpen ? 'open' : ''} ${mono ? 'mono' : ''} ${!selectedOpt && placeholder ? 'placeholder' : ''} ${cls ?? ''}`}
         onPointerDown={onTriggerPointerDown}
         onPointerMove={onTriggerPointerMove}
         onPointerUp={(e) => endTriggerDrag(e, true)}

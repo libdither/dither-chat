@@ -114,9 +114,20 @@
   color: var(--text-faint);
 }
 
+.kit-trigger.kit-icon.kit-compact {
+  width: 28px;
+  height: 28px;
+  border-radius: 5px;
+}
+
 .kit-trigger.kit-icon:hover {
   background: var(--bg-hover);
   color: var(--text);
+}
+
+.kit-trigger.kit-icon:hover .msg-bell-mark.none {
+  color: var(--text);
+  opacity: 1;
 }
 
 .kit-trigger.kit-icon,
@@ -130,27 +141,171 @@
   display: none;
 }
 
-/* The leading icon's label floats beside the wheel, outside its clipping box. */
-.kit-icon-pop .kit-opt.kit-hot .kit-opt-main,
-.kit-icon-pop:not(:has(.kit-hot)) .kit-opt.active:not(.selected) .kit-opt-main,
-.kit-icon-pop.kit-drum-mode .kit-opt.kit-cur .kit-opt-lbl {
-  display: block;
-  position: fixed;
-  translate: calc(-50% - 30px) 0;
-  width: max-content;
-  max-width: none;
-  background: var(--bg-raised);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  box-shadow: var(--shadow);
-  padding: 4px 8px;
-  color: var(--text);
-  font-size: 12px;
-  pointer-events: none;
+/* Seamless surface materialization for icon pickers: grows out of the trigger without a border/fill flash. */
+.kit-pop.kit-wheel-pop.kit-icon-pop {
+  --k: var(--kit-open, 0);
+  background: color-mix(in oklab, var(--bg-raised) calc(var(--k) * 100%), var(--bg-hover));
+  border-color: color-mix(in oklab, var(--border) calc(var(--k) * 100%), transparent);
+  box-shadow:
+    0 0 0 1px color-mix(in oklab, var(--text) calc(var(--k) * 5%), transparent),
+    0 10px 32px -8px rgb(0 0 0 / calc(var(--k) * 0.42));
 }
 
-.kit-icon-pop .kit-opt-main .kit-opt-lbl {
-  display: block;
+.kit-pop.kit-wheel-pop.kit-icon-pop.kit-closing {
+  pointer-events: none;
+  background: color-mix(in oklab, var(--bg-raised) calc(var(--k) * 100%), transparent);
+}
+
+.kit-pop.kit-wheel-pop.kit-icon-pop.kit-closing.kit-over-trigger {
+  background: color-mix(in oklab, var(--bg-raised) calc(var(--k) * 100%), var(--bg-hover));
+}
+
+.kit-icon-pop.kit-menu-mode .kit-wheel-thumb:not(.kit-scrub) {
+  opacity: 0;
+}
+
+.kit-icon-pop.kit-menu-mode .kit-wheel-thumb.kit-scrub,
+.kit-icon-pop.kit-drum-mode .kit-drum-slot {
+  background: var(--bg-hover);
+  border-color: var(--border);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt {
+  --row-p: clamp(0, calc((var(--kit-open, 0) - 0.22) / 0.66), 1);
+  position: relative;
+  background: transparent;
+  color: var(--text-faint);
+  transition: color 110ms ease;
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt.kit-wheel-row.kit-cur,
+.kit-icon-pop.kit-menu-mode .kit-opt.selected {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt::before {
+  content: '';
+  position: absolute;
+  inset: 2px 3px;
+  border-radius: 5px;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px transparent;
+  opacity: var(--row-p);
+  transition: background-color 110ms ease, box-shadow 110ms ease;
+}
+
+.kit-icon-pop.kit-menu-mode.kit-closing .kit-opt::before {
+  transition: none;
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt .kit-wheel-row-main {
+  position: relative;
+  z-index: 1;
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt.kit-hot,
+.kit-icon-pop.kit-menu-mode .kit-opt:hover {
+  background: transparent;
+  color: var(--text);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt.kit-hot::before,
+.kit-icon-pop.kit-menu-mode .kit-opt:hover::before {
+  background: var(--bg-hover);
+}
+
+/* Shared-element morph between the bell's bottom-right corner badge and the anchored picker option. */
+.kit-drum-mode .msg-bell-anchor > .msg-bell-face {
+  opacity: 0;
+}
+
+.kit-drum-mode .msg-bell-anchor > .msg-bell-action {
+  opacity: 1;
+  transform: none;
+}
+
+.kit-menu-mode .msg-bell-anchor.msg-bell-saved > .msg-bell-face .msg-bell-badge {
+  opacity: 0;
+}
+
+.kit-menu-mode .msg-bell-anchor > .msg-bell-face {
+  --bf: clamp(0, calc(1 - var(--kit-open, 0) * 2.15), 1);
+  opacity: var(--bf);
+  transform: scale(calc(0.78 + 0.22 * var(--bf)));
+}
+
+.kit-menu-mode.kit-closing.kit-over-trigger .msg-bell-anchor > .msg-bell-face .msg-bell-mark.none {
+  color: color-mix(in oklab, var(--text) calc((1 - var(--kit-open, 0)) * 100%), var(--text-faint));
+  opacity: calc(0.65 + 0.35 * (1 - var(--kit-open, 0)));
+}
+
+.kit-menu-mode .msg-bell-anchor.msg-bell-saved > .msg-bell-action {
+  --inv: calc(1 - var(--kit-open, 0));
+  opacity: 1;
+  transform:
+    translate(calc(var(--dock-x, 5.2px) * var(--inv)), calc(var(--dock-y, 5px) * var(--inv)))
+    scale(calc(1 - (1 - var(--dock-scale, 0.6)) * var(--inv)));
+}
+
+.kit-menu-mode .msg-bell-anchor.msg-bell-saved > .msg-bell-action svg {
+  stroke-width: calc(2 + (1 / var(--dock-scale, 0.63) - 1) * 1.85 * var(--inv));
+}
+
+.kit-menu-mode .msg-bell-anchor.msg-bell-saved > .msg-bell-action .msg-bell-extra {
+  --sp: clamp(0, calc((var(--kit-open, 0) - 0.16) / 0.66), 1);
+  opacity: var(--sp);
+  transform-box: fill-box;
+  transform-origin: right center;
+  transform: translateX(calc(4px * (1 - var(--sp)))) scale(calc(0.65 + 0.35 * var(--sp)));
+}
+
+.kit-menu-mode .msg-bell-anchor:not(.msg-bell-saved) > .msg-bell-action {
+  --af: clamp(0, calc((var(--kit-open, 0) - 0.18) / 0.68), 1);
+  opacity: var(--af);
+  transform: scale(calc(0.56 + 0.44 * var(--af)));
+}
+
+.kit-menu-mode.kit-closing .msg-bell-anchor:not(.msg-bell-saved) > .msg-bell-action {
+  color: var(--text);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt:has(.msg-bell-step-1) {
+  --row-p: clamp(0, calc((var(--kit-open, 0) - 0.24) / 0.62), 1);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt:has(.msg-bell-step-2) {
+  --row-p: clamp(0, calc((var(--kit-open, 0) - 0.40) / 0.54), 1);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt:has(.msg-bell-step-3) {
+  --row-p: clamp(0, calc((var(--kit-open, 0) - 0.54) / 0.44), 1);
+}
+
+.kit-menu-mode .msg-bell-glyph {
+  opacity: var(--row-p, 1);
+  transform:
+    translateY(calc(-0.32 * var(--dist, 0) * var(--kit-row-h, 28px) * (1 - var(--row-p, 1))))
+    scale(calc(0.64 + 0.36 * var(--row-p, 1)));
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt:has(.msg-bell-saved) {
+  color: var(--text);
+}
+
+.kit-icon-pop.kit-menu-mode .kit-opt:has(.msg-bell-saved)::before {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) 16%, var(--border));
+}
+
+.kit-icon-pop.kit-menu-mode.kit-closing .kit-opt:has(.msg-bell-anchor)::before {
+  background: var(--bg-active);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--text) calc(var(--kit-open, 0) * 12%), transparent);
+  opacity: clamp(0, calc((var(--kit-open, 0) - 0.12) / 0.88), 1);
+}
+
+.kit-icon-pop.kit-menu-mode.kit-closing .kit-opt:has(.msg-bell-glyph)::before {
+  opacity: 0;
 }
 
 .kit-trigger.kit-accented {

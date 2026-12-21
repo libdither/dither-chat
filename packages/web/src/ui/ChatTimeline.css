@@ -1362,31 +1362,56 @@
   }
   .msg-bell {
     position: relative;
+    display: inline-flex;
+    align-items: center;
   }
   /* Only the message opened from a notification carries its bell alongside the first line. */
   .msg-main > .msg-bell {
     float: right;
     margin: -4px -5px -4px 6px;
   }
-  .msg-bell[data-feedback="louder"]::after,
-  .msg-bell[data-feedback="quieter"]::after {
-    content: '';
-    position: absolute;
-    left: 3px;
-    top: calc(50% - 3px);
-    width: 5px;
-    height: 5px;
-    border: solid var(--accent);
-    border-width: 1.5px 1.5px 0 0;
-    transform: rotate(-45deg);
-    pointer-events: none;
+  .msg-bell-mark.none {
+    color: var(--text-faint);
+    opacity: 0.65;
   }
-  .msg-bell[data-feedback="quieter"]::after {
-    transform: rotate(135deg);
+  .msg-bell-mark.agreed,
+  .msg-bell-mark.corrected {
+    color: var(--text-dim);
   }
-  .bell-selected {
-    color: var(--accent);
-    stroke-width: 3;
+  .msg-bell-mark .msg-bell-badge {
+    color: var(--text);
+  }
+  .msg-bell-anchor {
+    display: inline-grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+  }
+  .msg-bell-anchor > .msg-bell-face,
+  .msg-bell-anchor > .msg-bell-action {
+    grid-area: 1 / 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    will-change: transform, opacity;
+  }
+  .msg-bell-anchor > .msg-bell-action {
+    opacity: 0;
+    transform: scale(0.58);
+  }
+  .msg-bell-glyph {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    will-change: transform, opacity;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .msg-bell-anchor > .msg-bell-face,
+    .msg-bell-anchor > .msg-bell-action,
+    .msg-bell-anchor > .msg-bell-action .msg-bell-extra,
+    .msg-bell-glyph {
+      transform: none;
+    }
   }
   .msg:has(> .msg-main > .msg-bell) > .msg-actions {
     right: 54px;

@@ -5,9 +5,14 @@
 import type { HubId } from '../brands.ts';
 import type { NotifyLevel, NotifyScope, NotifyTier, TriageDecision } from '../ontology.ts';
 
+/** Latest unscoped notification correction on a chat message ('sooner' = Sound, 'could_wait' = No sound). */
+export type BellAnswer = 'sooner' | 'could_wait' | 'louder' | 'quieter';
+
 export interface TriageView {
   decision: TriageDecision;
   rating?: 'up' | 'down';
+  /** Latest unscoped notification correction on this message, when set. */
+  answer?: BellAnswer;
   /** Its importance, 0 to 1 (the model's `important` chance): the phone's list and the inbox sort by it. */
   score: number | null;
   reasons: string[];

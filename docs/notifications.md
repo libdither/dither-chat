@@ -187,13 +187,17 @@ timeline clear, even for messages you already rated. Hover over a message on des
 toolbar. On a phone, long-press the message for the thumbs and **Louder** and **Quieter**.
 
 A ringing bell means Sound, a plain bell means Show, and a crossed-out bell means Inbox or Unread. The icon shows
-the hub's decision. Device settings and grouped delivery can still keep a phone quiet.
+the hub's decision; once you give feedback, a small corner sub-icon shows what you recorded (**✓** good decision,
+sound waves for Sound, **×** for No sound, **↑** Louder, or **↓** Quieter). Device settings and grouped delivery
+can still keep a phone quiet.
 
-Double-click or double-tap the bell to say **Good decision**. The highlighted plain bell means the same as thumbs
-up on the original decision. Repeat to undo. For a correction, drag the bell to roll through the choices or click
-it once and choose **↑ Louder** or **↓ Quieter**. Selecting the same direction again clears it. A correction or
-thumb rating replaces the previous quick feedback, including a tap on the notification. Person and chat
-preferences stay separate.
+Click the bell to open its icon picker anchored directly on the current selection — **✓** (Good decision), **🔇**
+(No sound), and **↓** (Quieter) on a message that rang, or **🔊** (Sound), **↑** (Louder), **✓** (Good decision),
+and **↓** (Quieter) on a silent or unnotified message. Clicking the anchored row once confirms **Good decision**
+(or clears the saved feedback); clicking another row switches to it, and dragging or scrolling the bell rolls
+through the choices. Choosing **No sound** on a ringing message teaches timing without lowering importance, while
+**Quieter** lowers both. A correction or thumb rating replaces the previous quick feedback, including a tap on the
+notification. Person and chat preferences stay separate.
 
 Votes stay on the message after you open a notification. Press the same thumb again to undo, or the other to
 replace it. Thumbs up reinforces that level. Thumbs down moves Sound toward Show, Show toward Inbox, and Inbox
