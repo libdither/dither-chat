@@ -13,13 +13,14 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 - **Desktop**: opens at the pointer, flips or shifts to stay inside the window, and scrolls if it is still too
   tall. Submenus open on hover (after 120 ms, so crossing an item does not open it) or with →, and open to the
   left when there is no room on the right. Arrow keys, Home and End scroll the selected action into view.
-- **Message palette**: on desktop, a message's menu opens as a compact command palette instead of a vertical dropdown:
-  - **Emoji search (`S`) + 10 quick emojis**: a search input sits at the top (press **S** — so `` `s `` from a hovered
-    message — or click to search Unicode and custom emoji, then **Enter** to react) above a ribbon of your 10 most-used
-    quick reactions and a **+** button (**A**) for the full picker.
-  - **Icon action grid**: Reply **R**, Forward **F**, Open/Create Thread **T**, Copy Text **C**, Pin **P**, Edit **E**,
-    History **H**, View Reactions **V**, Copy Link **L**, Mark Unread **U**, Save **B**, Delete **D** and the rest sit
-    as compact icon tiles with their shortcut key in the corner.
+- **Message palette**: a row of up to five quick reactions and the full picker (**A**) sit above two rows of
+  common actions. The phone adds short captions. On a laptop, point at an icon or use the arrows to read its
+  name in the footer. Use **S** to search Unicode and custom emoji, then **Enter** to react.
+  - **More** (**M**) shows the remaining actions. On a laptop, **Escape** folds the list again. Shortcuts such
+    as Pin **P**, Edit **E**, History **H**, View Reactions **V** and Delete **D** still work with the list folded.
+  - **Copy** copies the message. To copy part of it on a phone, tap **Select text**, then the first and last
+    words in either order, or adjust the native selection. **Copy selection** copies the highlighted range.
+    The read-only view preserves line breaks and code, and masks unrevealed spoilers.
   - **Delete confirmation & force**: clicking Delete or pressing **D** (or **Del**) asks for confirmation inline in the
     palette footer (**Enter** confirms, **Escape** cancels). Pressing **Shift+D** (or **Shift+click**) force-deletes
     immediately without asking.
@@ -42,17 +43,19 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 - **Closes on**: a click or a wheel turn outside it, scrolling, resizing, the window losing focus, Escape, or
   back on Android.
 - **Shift+right-click** gives the browser's own menu (for spelling suggestions, "Inspect", and so on).
-- **The innermost thing wins.** A link or attachment shows its destination or filename and its own actions.
-  **Message actions** (**M**) opens the enclosing message's commands with their own shortcuts. For example,
-  **C** copies a link and **M**, **C** copies the message text. Browse mode still finds message shortcuts such
-  as **R** over the link. Mentions, names and avatars open the person's menu.
+- **Links**: a message with one visible web link shows its host. Select the host to expand the address,
+  or open the menu directly on a link to start expanded. If there are multiple links, choose one directly.
+  A mismatched site name stays visible even when folded. **C** copies the expanded link, **M**, **C** copies
+  the message, and **C** with the address folded copies the message.
+- **Other targets**: attachments keep their file commands and **Message actions** (**M**) submenu. Browse
+  mode still finds message shortcuts such as **R** over a link or file. Mentions, names and avatars open
+  the person's menu. Mail keeps its own reply and filing commands.
 - **Phone**: the same items in a bottom sheet (`Sheet.tsx`), opened by a long press (`useLongPress` in
   `longpress.ts`, the press that already opened the message sheet). Sidebar rows keep `dnd.tsx`'s rule: hold
   and lift without moving for the menu, hold and drag to move. A submenu replaces the sheet's list and adds a
   back row that stays visible as you scroll. Lifting the finger that opened the sheet cannot pick an action.
-  Everything below the grip scrolls together. The message sheet keeps the author and exact time at the top,
-  up to ten quick reactions, and at the bottom
-  which tier the message landed in, why, and the two marks.
+  Everything below the grip scrolls together. **More** shows the author, exact time, notification tier,
+  reasons and marks alongside the other actions.
 
 ## Per surface
 
@@ -60,9 +63,9 @@ One component draws them all (`packages/web/src/ui/ContextMenu.tsx`); what each 
 
 | Group | Items |
 |---|---|
-| Reactions | emoji search (**S**), up to 10 quick reactions + full picker (**+** / **A**); the phone sheet and Message actions submenu show the 10-emoji row and Add Reaction › |
-| Actions | Reply **R**, Forward **F**, Open/Create Thread **T** ([threads.md](threads.md)), Publish, Copy Text **C**, Pin Message › / Unpin Message **P** (Signal asks how long), Edit Message **E**, View Reactions › **V**, Message History **H**, Apps ([apps.md](apps.md)), End Poll, Copy Message Link **L**, Mark Unread **U**, Go to Replied/Original Message, Profile |
-| Marks | Louder, Quieter (ticked; on a phone under the triage reasons) |
+| Reactions | emoji search (**S**), up to five quick reactions and full picker (**+** / **A**). The file menu’s Message actions submenu keeps the extended list |
+| Actions | Reply **R**, Forward **F**, Open/Create Thread **T** ([threads.md](threads.md)), Publish, Copy Text **C**, Select text (phone), Pin Message › / Unpin Message **P** (Signal asks how long), Edit Message **E**, View Reactions › **V**, Message History **H**, Apps ([apps.md](apps.md)), End Poll, Copy Message Link **L**, Mark Unread **U**, Go to Replied/Original Message, Profile |
+| Marks | Louder, Quieter (ticked; on a phone under the triage reasons in More) |
 | Red | Delete Message **D** / **Del** (inline confirm; **Shift+D** force-deletes without asking) |
 | Previews | Remove Link Preview (own, with a preview, on Signal and Telegram while the message can still be edited; asks first, as it goes as an edit) ([sending.md](sending.md#remove-embeds-report)) |
 | On Discord | Save Message / Remove From Saved **B**, Remind Me (times, or Pick a Time…), Saved Messages; Remove Embeds (own, with previews); Report on Discord (others': opens it in Discord). Each where the account can ([sending.md](sending.md)) |
@@ -148,9 +151,9 @@ View File first. Files, video and audio say Open/Save File (Video, Audio); a fil
 (HTML, SVG, anything but a picture, video, audio, PDF or plain text) has Save alone. With the desktop helper paired
 ([desktop.md](desktop.md#opening-links-and-files-in-your-own-apps)), every file has Open, which opens it in the
 desktop's app for its type, and Open With… lists the others; in the Android app, Open offers it with the system's
-chooser. Links offer Open Link · Copy Link · Message actions. Open Link goes to the default browser through the
+chooser. Expand a link for Open Link · Copy Link. Open Link goes to the default browser through the
 helper when it is on. An invite link (a click opens New on it, at its card, [add.md](add.md#invites-in-messages)): Preview
-Invite · Open in Browser · Copy Link · Message actions. Phone numbers and email addresses on a contact card
+Invite · Open in Browser · Copy Link. Phone numbers and email addresses on a contact card
 open with the corresponding system handler. A link or attachment in mail keeps the letter's reply and filing actions.
 
 ## Forwarding

@@ -18,7 +18,7 @@ import { isTier } from '../marks.ts';
 import { answer, saidOf } from '../loudness.ts';
 import { phone } from '../phone.ts';
 import { desk } from '../desk.ts';
-import { openOut } from './mail/linkOut.tsx';
+import { linkMismatch, openOut } from './mail/linkOut.tsx';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
@@ -28,7 +28,7 @@ import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { DecisionVotes, MarkToggles, TriageWhy, tierHeading, tierIcon } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
-import { closeMenu, copy, groups, menuPoint, openMenu, withMessageActions, WhyHere, type MenuEntry, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
+import { closeMenu, copy, groups, menuPoint, openMenu, withMessageActions, WhyHere, type MenuEntry, type MenuItem, type MenuSpec, type PaletteHeadCtx } from './menuState.tsx';
 import { DEVICE_LEVELS } from './DeviceRules.tsx';
 import { forwarding } from './forwardState.ts';
 import { appsFor, can } from '../apps.ts';
@@ -68,7 +68,7 @@ function messageLink(m: P.MessageView): string {
 
 const forwardable = (m: P.MessageView) => !m.deleted && m.kind !== 'system' && m.kind !== 'encrypted' && (!!m.body.trim() || m.attachments.length > 0);
 
-function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => void; sheet: boolean }) {
+function QuickReactions({ m, close, sheet, limit = 10 }: { m: P.MessageView; close: () => void; sheet: boolean; limit?: number }) {
   const pick = (k: string) => () => {
     close();
     void toggleReaction(m, { key: k });
@@ -76,7 +76,7 @@ function QuickReactions({ m, close, sheet }: { m: P.MessageView; close: () => vo
   const swap = replacing(m);
   return (
     <div class={sheet ? 'sheet-quick' : 'cm-quick'}>
-      {quickReactions(m.network, 10).map((k) => (
+      {quickReactions(m.network, limit).map((k) => (
         <button class={swap?.key === k ? 'on' : ''} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}`} onClick={pick(k)}>
           {k}
         </button>
@@ -102,7 +102,7 @@ interface SearchHit extends Picked {
   label: string;
 }
 
-/** Top of the desktop message palette: emoji search (activated with S) and up to 10 quick emojis. */
+/** Top of the desktop message palette: emoji search (activated with S) and up to five quick emojis. */
 function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx }) {
   const [q, setQ] = useState('');
   const [focused, setFocused] = useState(false);
@@ -124,7 +124,7 @@ function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx
   const rules = REACTION_RULES[m.network];
   const mine = useMemo(() => new Set(m.reactions.filter(hasMine).map((r) => r.key)), [m.reactions]);
   const swap = replacing(m);
-  const quick = quickReactions(m.network, 10);
+  const quick = quickReactions(m.network, 5);
 
   const hits = useMemo<SearchHit[]>(() => {
     if (!query) return [];
@@ -378,6 +378,19 @@ function markEntries(m: P.MessageView): MenuEntry[] {
   ];
 }
 
+// Read the rendered message, excluding delivery ticks, author, quoted message and link destinations.
+// Unlike the single-line preview, keep line breaks, code and the text of revealed spoilers.
+function selectableBody(m: P.MessageView, fallback: string) {
+  const body = document.getElementById(`m-${m.id}`)?.querySelector('.msg-body');
+  if (!body) return plainBody(fallback, m.network);
+  const text = (body.querySelector('.msg-text') ?? body).cloneNode(true) as HTMLElement;
+  for (const el of text.querySelectorAll('.spoiler:not(.shown)')) el.replaceWith('[spoiler]');
+  for (const el of text.querySelectorAll('img')) el.replaceWith(el.alt);
+  for (const el of text.querySelectorAll('br')) el.replaceWith('\n');
+  for (const el of text.querySelectorAll('li, blockquote, pre')) el.append('\n');
+  return text.textContent?.trim() || plainBody(fallback, m.network);
+}
+
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
 function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false, onQuote?: (id: string) => void): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
@@ -386,6 +399,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
   const original = m.forward?.messageId && m.forward.conversationId ? m.forward : null;
   const text = m.forward?.text ?? m.body;
   const live = !m.deleted && m.kind !== 'system';
+  const copyable = !!text.trim() && !m.deleted && m.kind !== 'encrypted';
   return groups(
     palette
       ? []
@@ -410,7 +424,8 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
       thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => openConv(thread) },
       // Create Thread, Publish (threads.ts).
       ...threadMessageEntries(m),
-      !!text.trim() && !m.deleted && m.kind !== 'encrypted' && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
+      copyable && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
+      copyable && phone.value && { label: 'Select text', icon: 'scan', track: 'select text', selectText: () => selectableBody(m, text) },
       pinnable(m) && pinEntry(m),
       canEdit(m) && { label: 'Edit Message', icon: 'pencil', hint: 'E', track: 'edit', run: () => startEditing(m) },
       m.reactions.length > 0 && {
@@ -514,16 +529,18 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   ].filter(Boolean) as MenuEntry[];
 }
 
-export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
+export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void, target?: { url: string; text: string }): MenuSpec {
   const desktop = !phone.value;
   const canReact = !m.deleted && m.kind !== 'system' && reactionScope(m.conversationId) === 'all';
   return {
     label: 'Message actions',
     track: 'message menu',
-    layout: desktop ? 'palette' : 'list',
+    layout: 'palette',
+    link: messageLinkCard(m, target),
     paletteHead: desktop && canReact ? (ctx) => <MessageEmojiPalette m={m} ctx={ctx} /> : undefined,
-    items: messageEntries(m, onReply, desktop, desktop, onQuote),
+    items: messageEntries(m, onReply, desktop, true, onQuote),
     head: <MessageHead m={m} />,
+    quick: canReact && !desktop ? <QuickReactions m={m} close={closeMenu} sheet limit={5} /> : undefined,
     foot: <TriageFoot m={m} />,
   };
 }
@@ -593,25 +610,38 @@ export function imageMenu(url: string, name: string | null | undefined, m: P.Mes
   return attachmentMenu({ id: url, kind: 'image', url, name: name ?? null, mime: null, size: null, width: null, height: null }, m, [{ url, name }], onReply, onQuote);
 }
 
-export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
-  // An invite: a click opens the New box on it (InviteCard.tsx), so the browser is one entry down.
+function linkActions(url: string, m: P.MessageView | null): MenuItem[] {
   const invite = !!inviteRef(url);
-  // A signal.art sticker pack (docs/media-kinds.md): installed through a Signal account, on this click.
   const installer = stickerInstaller(url, m?.seenVia);
-  return {
-    label: 'Link actions',
-    track: 'link menu',
-    items: withMessageActions(
-      [
-        targetTitle(url),
-        ...(invite ? [{ label: 'Preview Invite', icon: 'eye', hint: 'P', run: () => openPalette({ kind: 'new', mode: 'join' }, url) } as MenuEntry] : []),
-        ...(installer ? [{ label: 'Install Sticker Pack', icon: 'sticker', run: () => void installStickerLink(url, installer) } as MenuEntry] : []),
-        { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', run: () => openOut(url) },
-        { label: 'Copy Link', icon: 'link', hint: 'C', run: () => copy(url, 'Link copied') },
-      ],
-      m ? messageEntries(m, onReply, true, false, onQuote) : [],
-    ),
-  };
+  const actions: MenuItem[] = [];
+  if (invite) actions.push({ label: 'Preview Invite', icon: 'eye', hint: 'P', track: 'preview invite', run: () => openPalette({ kind: 'new', mode: 'join' }, url) });
+  if (installer) actions.push({ label: 'Install Sticker Pack', icon: 'sticker', track: 'install sticker pack', run: () => void installStickerLink(url, installer) });
+  actions.push(
+    { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', track: 'open url', run: () => openOut(url) },
+    { label: 'Copy Link', icon: 'copy', hint: 'C', track: 'copy url', run: () => copy(url, 'Link copied') },
+  );
+  return actions;
+}
+
+/** On a message with several links only a direct hit has an unambiguous destination. */
+function messageLinkCard(m: P.MessageView, target?: { url: string; text: string }): MenuSpec['link'] {
+  if (m.deleted || m.kind === 'encrypted') return;
+  const expanded = !!target;
+  if (!target) {
+    const links = document.getElementById(`m-${m.id}`)?.querySelectorAll<HTMLAnchorElement>('.msg-body a[href]');
+    if (links?.length !== 1) return;
+    const a = links[0];
+    if (a.closest('.spoiler:not(.shown)') || !/^https?:$/.test(a.protocol)) return;
+    target = { url: a.href, text: a.textContent ?? '' };
+  }
+  const { url, text } = target;
+  const shown = linkMismatch(new URL(url), text);
+  return { url, shown, expanded, actions: linkActions(url, m) };
+}
+
+export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void, text = ''): MenuSpec {
+  if (m) return messageMenu(m, onReply, onQuote, { url, text });
+  return { label: 'Link actions', track: 'link menu', items: [targetTitle(url), ...linkActions(url, null)] };
 }
 
 // ------------------------------------------------------------------ notification settings

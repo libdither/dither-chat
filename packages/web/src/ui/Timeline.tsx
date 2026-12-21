@@ -1333,7 +1333,7 @@ const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQ
       const menu = mailMessageMenu(m, reply);
       return targetLink ? mailLinkMenu(link, m.id, menu) : menu;
     }
-    return targetLink ? linkMenuLazy(link.href, m, reply, onQuote) : messageMenuLazy(m, reply, onQuote);
+    return targetLink ? linkMenuLazy(link.href, m, reply, onQuote, link.textContent ?? '') : messageMenuLazy(m, reply, onQuote);
   };
   const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
   const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };

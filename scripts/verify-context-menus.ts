@@ -50,6 +50,12 @@ try {
     body: JSON.stringify({ action: 'say', args: { conversation: chat.nativeId, author: author.nativeId, body: `Garden club: [calendar](${url}) and https://discord.gg/pixelart` } }),
   });
   assert(result.ok);
+  const guide = await hub.json(`/api/accounts/${account}/action`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action: 'say', args: { conversation: chat.nativeId, author: author.nativeId, body: 'Garden club\nBring **gloves** and [example.net](https://example.org/guide) ||spoiler||' } }),
+  });
+  assert(guide.ok);
   const link = `.msg-body a[href="${url}"]`;
   const updates = encodeURIComponent('v:updates:*');
   const letter = await until(async () => {
@@ -79,30 +85,67 @@ try {
     };
 
     const labels = () => page.eval<string[]>(`[...document.querySelectorAll('${menu} .cm-text')].map(el => el.textContent)`);
+    const tap = async (selector: string) => {
+      const { x, y } = await point(selector);
+      if (phone) {
+        await touch('touchStart', x, y);
+        await touch('touchEnd');
+      } else {
+        for (const type of ['mousePressed', 'mouseReleased']) await page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+      }
+    };
+    const body = '.msg-body:has(a[href="https://example.org/guide"])';
+    await open(body);
+    assert.equal(await page.eval(`document.querySelector('.cm-domain')?.getAttribute('aria-expanded')`), 'false');
+    assert.equal(await page.eval(`document.querySelector('.cm-link-warning')?.textContent`), 'The text says example.net. This link goes to example.org.');
+    assert.equal(await page.eval(`document.querySelectorAll('.cm-tile,.cm-phone-tile').length`), 8);
+    await tap('.cm-domain');
+    await page.until(`document.querySelector('.cm-target')?.textContent === 'https://example.org/guide'`);
+    await tap('.cm-domain');
+    await page.until(`!document.querySelector('.cm-target') && !!document.querySelector('.cm-link-warning')`);
+    if (phone) {
+      await tap('.cm-sheet [data-track="select text"]');
+      const field = '.cm-selection textarea';
+      await page.until(`!!document.querySelector('${field}')?.readOnly`);
+      assert.equal(await page.eval(`document.querySelector('${field}').value`), 'Garden club\nBring gloves and example.net [spoiler]');
+      await tap(field);
+      await page.until(`!!document.querySelector('.cm-selection [data-track="copy selection"]:enabled')`);
+      assert.equal(await page.eval(`window.getSelection().toString()`), 'Garden');
+      const at = await point(field);
+      await touch('touchStart', at.x, at.y + 32);
+      await touch('touchEnd');
+      await page.until(`window.getSelection().toString() === 'Garden club\\nBring'`);
+      // Adjust the native selection across a line break. The app button must copy just that range.
+      await page.eval(`document.querySelector('${field}').setSelectionRange(7, 17)`);
+      await page.until(`window.getSelection().toString() === 'club\\nBring'`);
+      await tap('.cm-selection [data-track="copy selection"]');
+      await page.until(`window.copied === 'club\\nBring' && !document.querySelector('.cm-sheet') && !history.state?.layer`);
+    } else {
+      await key('c', 67);
+      await page.until(`window.copied === 'Garden club Bring gloves and example.net [spoiler]' && !document.querySelector('.cm') && !history.state?.layer`);
+    }
+
     for (const selector of [link, '.msg-body a[href="https://discord.gg/pixelart"]', 'a.embed-title[href="https://example.com/dither/routing"]']) {
       await open(selector);
       assert(await page.eval(`document.querySelector('.cm-target')?.textContent === document.querySelector('${selector}').href`), selector);
       const invite = selector.includes('discord.gg');
-      assert.deepEqual(await labels(), [...(invite ? ['Preview Invite', 'Open in Browser'] : ['Open Link']), 'Copy Link', 'Message actions']);
+      const actions = await page.eval<string[]>(`[...document.querySelectorAll('.cm-link-actions .cm-text')].map(el => el.textContent)`);
+      assert.deepEqual(actions, [...(invite ? ['Preview Invite', 'Open in Browser'] : ['Open Link']), 'Copy Link']);
+      assert((await labels()).includes('Reply'));
       if (selector === link) {
-        if (phone) {
-          const { x, y } = await point('.sheet-action:nth-of-type(2)');
-          await touch('touchStart', x, y);
-          await touch('touchEnd');
-        } else await key('c', 67);
+        if (phone) await tap('.cm-link-actions button:last-child');
+        else await key('c', 67);
         await page.until(`window.copied === '${url}' && !document.querySelector('.cm,.cm-sheet') && !history.state?.layer`);
       } else await dismiss();
     }
 
-    // A short laptop window forces the submenu to scroll too.
     if (!phone) await page.size(1280, 500);
     await open(link);
     if (phone) {
-      const { x, y } = await point('.sheet-action:last-child');
-      await touch('touchStart', x, y);
-      await touch('touchEnd');
+      await tap('.cm-sheet [data-track="more actions"]');
       await page.until(`!!document.querySelector('.cm-sheet-back')`);
       assert((await labels()).includes('Show in Discord'));
+      assert((await labels()).includes('Copy Message Link'));
       await touch('touchStart', 172, 720);
       for (let y = 680; y > 100; y -= 40) await touch('touchMove', 172, y);
       await touch('touchEnd');
@@ -112,19 +155,23 @@ try {
       await touch('touchStart', 40, back + 20);
       await touch('touchEnd');
       await page.until(`!!document.querySelector('.cm-target') && !document.querySelector('.cm-sheet-back')`);
+      await dismiss();
     } else {
       await key('m', 77);
-      await page.until(`!!document.querySelector('.cm-sub:not(.cm-unplaced)')`);
+      await page.until(`!!document.querySelector('.cm-palette [data-track="show in client"]')`);
       assert((await labels()).includes('Show in Discord'));
+      assert((await labels()).includes('Copy Message Link'));
       await key('End', 35);
-      await page.until(`document.querySelector('.cm-sub .cm-item:last-child.active')?.getBoundingClientRect().bottom <= innerHeight`);
+      await page.until(`document.querySelector('.cm-grid .cm-item:last-child.active')?.getBoundingClientRect().bottom <= document.querySelector('.cm-foot').getBoundingClientRect().top`);
       await key('Home', 36);
-      await page.until(`document.querySelector('.cm-sub .cm-item:not(:disabled)')?.matches('.active') && document.querySelector('.cm-sub .active').getBoundingClientRect().top >= document.querySelector('.cm-sub').getBoundingClientRect().top`);
+      await page.until(`document.querySelector('.cm-domain.active')?.getBoundingClientRect().top >= document.querySelector('.cm').getBoundingClientRect().top`);
       await key('Escape', 27);
-      await page.until(`!document.querySelector('.cm-sub')`);
+      await page.until(`!document.querySelector('.cm-palette [data-track="show in client"]')`);
+      await key('m', 77);
+      await key('c', 67);
+      await page.until(`window.copied === 'Garden club: calendar and https://discord.gg/pixelart' && !document.querySelector('.cm') && !history.state?.layer`);
+      await page.size(1440, 900);
     }
-    await dismiss();
-    if (!phone) await page.size(1440, 900);
     for (const [name, selector, file, action] of [
       ['Family', 'a[data-att]', 'garden.jpg', 'Open Image'],
       ['Housemates', '.att-file[data-att]', 'rent-split.xlsx', 'Save File'],

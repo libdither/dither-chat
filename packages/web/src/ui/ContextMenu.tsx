@@ -16,12 +16,13 @@ import { Sheet } from './Sheet.tsx';
 import {
   closeMenu,
   contextMenu,
+  copy,
+  type MenuItem as Item,
+  type MenuLink,
   type MenuEntry,
   type MenuSpec,
   type PaletteHeadCtx,
 } from './menuState.tsx';
-
-type Item = Extract<MenuEntry, { label: string; kind?: 'item' }>;
 
 /** An item's label, with its second line when it has one. */
 const Label = ({ e }: { e: Item }) =>
@@ -36,6 +37,126 @@ const Label = ({ e }: { e: Item }) =>
 
 const isItem = (e: MenuEntry): e is Item => !e.kind || e.kind === 'item';
 const selectable = (e: MenuEntry) => isItem(e) && !e.disabled;
+
+// The same commands and shortcuts work across networks. Fill empty slots only with common
+// actions available here, leaving the other groups and their separators intact under More.
+function messageGrid(entries: MenuEntry[]) {
+  const tiles: Item[] = [];
+  const rest = new Set(entries);
+  for (const key of ['reply', 'forward', 'copy text', 'select text', 'edit', 'save', 'unsave', 'mark unread', 'remind me', 'open thread', 'create thread', 'copy link', 'history', 'profile']) {
+    const item = entries.find((e): e is Item => isItem(e) && e.track === key);
+    if (item) {
+      tiles.push(item);
+      rest.delete(item);
+    }
+    if (tiles.length === 7) break;
+  }
+  const extra: MenuEntry[] = [];
+  for (const entry of rest) {
+    if (entry.kind !== 'sep' || (extra.length && extra.at(-1)?.kind !== 'sep')) extra.push(entry);
+  }
+  if (extra.at(-1)?.kind === 'sep') extra.pop();
+  return { tiles, extra };
+}
+
+const captions: Record<string, string> = {
+  'copy text': 'Copy', edit: 'Edit', save: 'Save', unsave: 'Unsave', 'mark unread': 'Unread', 'remind me': 'Remind',
+  'open thread': 'Thread', 'create thread': 'Thread', 'copy link': 'Message link', history: 'History', profile: 'Profile',
+};
+
+function LinkCard({ link, expanded, toggle, close, active, hover, shortcuts }: {
+  link: MenuLink;
+  expanded: boolean;
+  toggle: () => void;
+  close: () => void;
+  active?: number;
+  hover?: (i: number, item: Item, tip: string) => object;
+  shortcuts?: boolean;
+}) {
+  const host = new URL(link.url).host || link.url;
+  return (
+    <div class={`cm-link ${link.shown ? 'warn' : ''}`}>
+      <button class={`cm-domain ${active === 0 ? 'active' : ''}`} data-i={0} aria-expanded={expanded} data-track="link details"
+        {...hover?.(0, { label: host }, expanded ? 'Hide address' : 'Show address')} onClick={toggle}>
+        <Icon name={link.shown ? 'alert' : 'link'} size={17} />
+        <bdi dir="ltr">{host}</bdi>
+        <Icon name={expanded ? 'chevronUp' : 'chevronDown'} size={15} />
+      </button>
+      {link.shown && <div class="cm-link-warning">The text says <bdi>{link.shown}</bdi>. This link goes to <bdi>{host}</bdi>.</div>}
+      {expanded && (
+        <>
+          <div class="cm-target" dir="ltr">{link.url}</div>
+          <div class="cm-link-actions">
+            {link.actions.map((e, i) => (
+              <button class={active === i + 1 ? 'active' : ''} data-i={i + 1} data-track={e.track} {...hover?.(i + 1, e, e.label)}
+                onClick={() => { close(); e.run?.(); }}>
+                <Icon name={e.icon!} size={16} />
+                <span class="cm-text">{e.label}</span>
+                {shortcuts && e.hint && <kbd class="cm-hint">{e.hint}</kbd>}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
+/** A native read-only selection surface. The sheet's drag recognizer leaves textareas alone. */
+function SelectText({ text, close }: { text: string; close: () => void }) {
+  const field = useRef<HTMLTextAreaElement>(null);
+  const firstWord = useRef<[number, number] | null>(null);
+  const [selected, setSelected] = useState('');
+  useLayoutEffect(() => {
+    const el = field.current!;
+    el.style.height = `${el.scrollHeight + 2}px`;
+    const read = () => setSelected(el.value.slice(el.selectionStart, el.selectionEnd));
+    el.addEventListener('selectionchange', read);
+    el.addEventListener('select', read);
+    return () => {
+      el.removeEventListener('selectionchange', read);
+      el.removeEventListener('select', read);
+    };
+  }, []);
+  return (
+    <div class="cm-selection">
+      <p>Tap the first and last words, or drag to select.</p>
+      <textarea
+        ref={field}
+        readOnly
+        inputMode="none"
+        dir="auto"
+        aria-label="Message text"
+        value={text}
+        rows={2}
+        onPointerDown={({ currentTarget: el }) => {
+          const first = firstWord.current;
+          if (first && (first[0] !== el.selectionStart || first[1] !== el.selectionEnd)) firstWord.current = null;
+        }}
+        onClick={({ currentTarget: el }) => {
+          // Preserve native selections. Two word taps also work where the OS shows no handles.
+          if (el.selectionStart !== el.selectionEnd || !Intl.Segmenter) return;
+          const words = new Intl.Segmenter(undefined, { granularity: 'word' }).segment(el.value);
+          const i = el.selectionStart;
+          const word = words.containing(i);
+          const hit = word?.segment.trim() ? word : words.containing(i - 1);
+          if (!hit?.segment.trim()) return;
+          const first = firstWord.current;
+          const end = hit.index + hit.segment.length;
+          firstWord.current = first ? null : [hit.index, end];
+          if (first) el.setSelectionRange(Math.min(first[0], hit.index), Math.max(first[1], end));
+          else el.setSelectionRange(hit.index, end);
+        }}
+      />
+      <div>
+        <button data-track="select all" onClick={() => { firstWord.current = null; field.current?.focus(); field.current?.select(); }}>Select all</button>
+        <button data-track="copy selection" disabled={!selected} onClick={() => { void copy(selected, 'Selection copied'); close(); }}>
+          <Icon name="copy" size={17} /> Copy selection
+        </button>
+      </div>
+    </div>
+  );
+}
 
 // ------------------------------------------------------------------ desktop
 
@@ -54,7 +175,8 @@ const matchesKey = (x: MenuEntry, name: string): x is Item =>
   selectable(x) && ((x as Item).hint?.toLowerCase() === name || !!(x as Item).altHints?.includes(name));
 
 function Panel({
-  items,
+  items: entries,
+  link,
   x,
   y,
   flipX,
@@ -68,6 +190,7 @@ function Panel({
   paletteHead,
 }: {
   items: MenuEntry[];
+  link?: MenuLink;
   x: number;
   y: number;
   flipX?: number;
@@ -81,11 +204,20 @@ function Panel({
   paletteHead?: (ctx: PaletteHeadCtx) => ComponentChildren;
 }) {
   const palette = layout === 'palette' && depth === 0;
+  const [expanded, setExpanded] = useState(!!link?.expanded);
+  const [more, setMore] = useState(false);
+  const grid = palette ? messageGrid(entries) : null;
+  const prefix: MenuEntry[] = link ? [{ label: 'Link details' }, ...(expanded ? link.actions : [])] : [];
+  // The overflow actions stay addressable by shortcut even when the user has not opened More.
+  const moreAt = grid ? prefix.length + grid.tiles.length : -1;
+  const items: MenuEntry[] = grid ? [...prefix, ...grid.tiles, { label: 'More', icon: 'more', hint: 'M', track: 'more actions' }, ...grid.extra] : entries;
+  const visible = grid && !more ? items.slice(0, moreAt + 1) : items;
+  const linkHasKey = (e: Item) => !more && expanded && link?.actions.some((a) => a.hint && a.hint === e.hint);
   const box = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
   const [active, setActive] = useState(autoFocus === 'first' ? items.findIndex(selectable) : -1);
   const [open, setOpen] = useState<{ index: number; x: number; y: number; flipX: number; focus: 'first' | 'none' } | null>(null);
-  const [confirmIdx, setConfirmIdx] = useState<number | null>(null);
+  const [confirmItem, setConfirmItem] = useState<Item | null>(null);
   const [footHover, setFootHover] = useState('');
   const [placed, setPlaced] = useState(false);
   const hover = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -120,8 +252,8 @@ function Panel({
   useEffect(() => () => clearTimeout(hover.current), []);
 
   useLayoutEffect(() => {
-    if (confirmIdx !== null) box.current?.querySelector('.cm-confirm')?.scrollIntoView({ block: 'nearest' });
-  }, [confirmIdx]);
+    if (confirmItem !== null) box.current?.querySelector('.cm-confirm')?.scrollIntoView({ block: 'nearest' });
+  }, [confirmItem]);
 
   const highlight = (i: number) => {
     clearTimeout(hover.current);
@@ -130,11 +262,24 @@ function Panel({
     setActive(i);
     rowAt(i)?.scrollIntoView({ block: 'nearest' });
   };
+  const toggleLink = () => {
+    setConfirmItem(null);
+    setOpen(null);
+    highlight(0);
+    setExpanded(!expanded);
+  };
+  const toggleMore = () => {
+    setConfirmItem(null);
+    setOpen(null);
+    highlight(moreAt);
+    setMore(!more);
+  };
   const openSub = (i: number, focus: 'first' | 'none') => {
-    const row = rowAt(i);
+    const anchor = i >= visible.length ? moreAt : i;
+    const row = rowAt(anchor);
     if (!row) return;
     // A letter can open a submenu from a row that was out of view.
-    if (focus === 'first') highlight(i);
+    if (focus === 'first') highlight(anchor);
     const r = row.getBoundingClientRect();
     setOpen({ index: i, x: r.right - 2, y: r.top - 6, flipX: r.left + 2, focus });
   };
@@ -159,6 +304,8 @@ function Panel({
   const activate = (i: number, force = false) => {
     const e = items[i];
     if (!e || !isItem(e) || e.disabled) return;
+    if (link && i === 0) return toggleLink();
+    if (i === moreAt) return toggleMore();
     if (e.sub) return openSub(i, 'first');
     if (force && e.forceRun) {
       onClose();
@@ -166,14 +313,14 @@ function Panel({
       return;
     }
     if (!force && e.confirm) {
-      setConfirmIdx(i);
+      setConfirmItem(e);
       return;
     }
     onClose();
     e.run?.();
   };
   const move = (d: 1 | -1) => {
-    const n = items.length;
+    const n = visible.length;
     for (let k = 1; k <= n; k++) {
       const j = (((active < 0 ? (d > 0 ? -1 : 0) : active) + d * k) % n + n) % n;
       if (selectable(items[j])) return highlight(j);
@@ -185,12 +332,11 @@ function Panel({
     if ((e.target as Element | null)?.closest('input, textarea')) return;
     const stop = () => (e.preventDefault(), e.stopPropagation());
 
-    if (confirmIdx !== null) {
-      const ci = items[confirmIdx];
-      if (!ci || !isItem(ci)) return setConfirmIdx(null);
+    if (confirmItem) {
+      const ci = confirmItem;
       if (e.key === 'Escape') {
         stop();
-        setConfirmIdx(null);
+        setConfirmItem(null);
         box.current?.focus({ preventScroll: true });
         return;
       }
@@ -210,12 +356,14 @@ function Panel({
       return stop();
     }
 
+    if (more && (e.key === 'Escape' || e.key === 'ArrowLeft')) return stop(), toggleMore();
     if (e.key === 'ArrowDown') return stop(), move(1);
     if (e.key === 'ArrowUp') return stop(), move(-1);
     if (e.key === 'Home') return stop(), highlight(items.findIndex(selectable));
-    if (e.key === 'End') return stop(), highlight(items.length - 1 - [...items].reverse().findIndex(selectable));
+    if (e.key === 'End') return stop(), highlight(visible.length - 1 - [...visible].reverse().findIndex(selectable));
     if (e.key === 'Enter' || e.key === ' ') return stop(), activate(active, e.shiftKey);
     if (e.key === 'ArrowRight') {
+      if (active === moreAt && grid && !more) return stop(), toggleMore();
       const it = items[active];
       if (it && isItem(it) && it.sub && !it.disabled) return stop(), openSub(active, 'first');
       if (palette) return stop(), move(1);
@@ -247,7 +395,8 @@ function Panel({
         searchRef.current.focus();
         return;
       }
-      const i = items.findIndex((x) => matchesKey(x, name));
+      // C copies the targeted URL, M then C still copies the message.
+      const i = items.findIndex((x, j) => (!more || j >= prefix.length) && matchesKey(x, name));
       if (i >= 0) {
         const it = items[i] as Item;
         if (it.track) countKey(`${fullKey(it.track, track ?? null, pageOf(route.value))} (key ${it.hint ?? name.toUpperCase()})`);
@@ -279,7 +428,6 @@ function Panel({
     }
   };
   const sub = open ? items[open.index] : null;
-  const confirmItem = confirmIdx !== null && isItem(items[confirmIdx]) ? (items[confirmIdx] as Item) : null;
   const activeItem = active >= 0 && isItem(items[active]) ? (items[active] as Item) : null;
   const hasForceDelete = items.some((x) => isItem(x) && !!x.forceRun);
   const footDefault = paletteHead
@@ -300,6 +448,7 @@ function Panel({
         onKeyDown={key}
         onContextMenu={(e) => e.preventDefault()}
       >
+        {link && <LinkCard link={link} expanded={expanded} shortcuts={!more} toggle={toggleLink} close={onClose} active={active} hover={hoverRow} />}
         {palette && paletteHead && (
           <div class="cm-row cm-palette-head">
             {paletteHead({
@@ -311,14 +460,15 @@ function Panel({
           </div>
         )}
         <div class={palette ? 'cm-grid' : 'cm-list'}>
-          {items.map((e, i) => {
+          {visible.map((e, i) => {
+            if (i < prefix.length) return null;
             if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
             if (e.kind === 'label') return <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
             if (e.kind === 'row') return <div class="cm-row">{e.render(onClose, false)}</div>;
-            if (palette) {
+            if (grid && i <= moreAt) {
               const tip = e.confirm
                 ? `${e.label} (${e.hint ?? 'D'}) · Shift+${e.hint ?? 'D'} force`
-                : e.hint
+                : e.hint && !linkHasKey(e)
                   ? `${e.label} (${e.hint})`
                   : e.label;
               return (
@@ -329,14 +479,15 @@ function Panel({
                   role={e.checked !== undefined ? (e.radio ? 'menuitemradio' : 'menuitemcheckbox') : 'menuitem'}
                   aria-checked={e.checked}
                   aria-haspopup={e.sub ? 'menu' : undefined}
-                  aria-expanded={e.sub ? open?.index === i : undefined}
+                  aria-expanded={i === moreAt ? more : e.sub ? open?.index === i : undefined}
+                  aria-label={e.label}
                   disabled={e.disabled}
                   tabIndex={-1}
                   title={tip}
                   {...hoverRow(i, e, tip)}
                   onClick={(ev) => activate(i, ev.shiftKey)}
                 >
-                  {e.hint && <kbd class="cm-hint">{e.hint}</kbd>}
+                  {e.hint && !linkHasKey(e) && <kbd class="cm-hint">{e.hint}</kbd>}
                   {e.sub && <Icon name="chevronRight" size={11} class="cm-tile-sub" />}
                   <span class="cm-tile-ic">
                     {e.checked !== undefined ? (
@@ -344,7 +495,7 @@ function Panel({
                         {!e.radio && e.checked && <Icon name="check" size={12} />}
                       </span>
                     ) : (
-                      <Icon name={e.icon ?? (e.sub ? 'chevronRight' : 'more')} size={16} class="cm-icon" />
+                      <Icon name={e.icon ?? (e.sub ? 'chevronRight' : 'more')} size={20} class="cm-icon" />
                     )}
                   </span>
                   <span class="cm-text">{e.label}</span>
@@ -386,7 +537,7 @@ function Panel({
                 type="button"
                 class="cm-confirm-cancel"
                 onClick={() => {
-                  setConfirmIdx(null);
+                  setConfirmItem(null);
                   box.current?.focus({ preventScroll: true });
                 }}
               >
@@ -460,7 +611,7 @@ function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: numbe
   }, []);
   return (
     <div class="cm-root" data-overlay="" ref={root} aria-label={spec.label} data-track-area={spec.track}>
-      <Panel items={spec.items} x={spec.x} y={spec.y} flipY={spec.flipY} depth={0} onClose={onClose} autoFocus="none" track={spec.track} layout={spec.layout} paletteHead={spec.paletteHead} />
+      <Panel items={spec.items} link={spec.link} x={spec.x} y={spec.y} flipY={spec.flipY} depth={0} onClose={onClose} autoFocus="none" track={spec.track} layout={spec.layout} paletteHead={spec.paletteHead} />
     </div>
   );
 }
@@ -468,9 +619,12 @@ function DesktopMenu({ spec, onClose }: { spec: MenuSpec & { x: number; y: numbe
 // ------------------------------------------------------------------ phone
 
 function SheetMenu({ spec, onClose }: { spec: MenuSpec; onClose: () => void }) {
-  const [stack, setStack] = useState<{ title: string; items: MenuEntry[] }[]>([]);
+  const [stack, setStack] = useState<{ title: string; items: MenuEntry[]; selection?: string; details?: boolean }[]>([]);
   const top = stack[stack.length - 1];
-  const items = top?.items ?? spec.items;
+  const [expanded, setExpanded] = useState(!!spec.link?.expanded);
+  const showingDetails = top?.details;
+  const grid = !top && spec.layout === 'palette' ? messageGrid(spec.items) : null;
+  const items: MenuEntry[] = grid ? [...grid.tiles, { label: 'More', track: 'more actions', icon: 'more', sub: grid.extra }] : top?.items ?? spec.items;
   return (
     <Sheet onClose={onClose} label={spec.label ?? 'Menu'} class="cm-sheet">
       <div key={stack.length} class="cm-sheet-scroll">
@@ -479,36 +633,45 @@ function SheetMenu({ spec, onClose }: { spec: MenuSpec; onClose: () => void }) {
             <Icon name="back" size={18} /> {top.title}
           </button>
         ) : (
-          spec.head
+          !grid && spec.head
         )}
-        <div class="sheet-actions" role="menu" data-track-area={spec.track}>
-          {items.map((e) => {
-            if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
-            // A heading that only repeats the menu's name: the sheet's own title says it already.
-            if (e.kind === 'label') return spec.head && !top && !e.note && e.label === spec.label ? null : <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
-            if (e.kind === 'row') return e.render(onClose, true);
-            return (
-              <button
-                data-track={e.track}
-                class={`sheet-action ${e.danger ? 'danger' : ''}`}
-                role="menuitem"
-                aria-checked={e.checked}
-                disabled={e.disabled}
-                onClick={() => {
-                  if (e.sub) return setStack([...stack, { title: e.label, items: e.sub }]);
-                  onClose();
-                  e.run?.();
-                }}
-              >
-                <Icon name={e.sub ? 'chevronRight' : e.checked ? 'check' : (e.icon ?? 'chevronRight')} size={20} class={e.checked === false || (!e.icon && !e.sub && !e.checked) ? 'cm-blank' : ''} />
-                {e.dot && <span class={`cm-dot ${e.warn ? 'warn' : ''}`} style={{ background: e.dot }} aria-hidden="true" />}
-                <Label e={e} />
-                {!!e.count && <span class="cm-count">{e.count}</span>}
-              </button>
-            );
-          })}
-        </div>
-        {!top && spec.foot}
+        {showingDetails && spec.head}
+        {top?.selection !== undefined ? <SelectText text={top.selection} close={onClose} /> : (
+          <>
+            <div class={grid ? 'sheet-actions cm-grid' : 'sheet-actions'} role="menu" data-track-area={spec.track}>
+              {grid && spec.link && <LinkCard link={spec.link} expanded={expanded} toggle={() => setExpanded(!expanded)} close={onClose} />}
+              {grid && spec.quick}
+              {items.map((e) => {
+                if (e.kind === 'sep') return <div class="cm-sep" role="separator" />;
+                // A heading that only repeats the menu's name: the sheet's own title says it already.
+                if (e.kind === 'label') return spec.head && !top && !e.note && e.label === spec.label ? null : <div class={`cm-label ${e.note ? 'note' : ''}`}>{e.label}</div>;
+                if (e.kind === 'row') return e.render(onClose, true);
+                return (
+                  <button
+                    data-track={e.track}
+                    class={grid ? 'cm-phone-tile' : `sheet-action ${e.danger ? 'danger' : ''}`}
+                    aria-label={grid ? e.label : undefined}
+                    role="menuitem"
+                    aria-checked={e.checked}
+                    disabled={e.disabled}
+                    onClick={() => {
+                      if (e.selectText) return setStack([...stack, { title: e.label, items: [], selection: e.selectText() }]);
+                      if (e.sub) return setStack([...stack, { title: e.label, items: e.sub, details: e.track === 'more actions' }]);
+                      onClose();
+                      e.run?.();
+                    }}
+                  >
+                    {grid ? <Icon name={e.icon!} size={21} /> : <Icon name={e.sub ? 'chevronRight' : e.checked ? 'check' : (e.icon ?? 'chevronRight')} size={20} class={e.checked === false || (!e.icon && !e.sub && !e.checked) ? 'cm-blank' : ''} />}
+                    {e.dot && <span class={`cm-dot ${e.warn ? 'warn' : ''}`} style={{ background: e.dot }} aria-hidden="true" />}
+                    {grid ? <span class="cm-text">{captions[e.track!] ?? e.label}</span> : <Label e={e} />}
+                    {!!e.count && <span class="cm-count">{e.count}</span>}
+                  </button>
+                );
+              })}
+            </div>
+            {((!top && !grid) || showingDetails) && spec.foot}
+          </>
+        )}
       </div>
     </Sheet>
   );

@@ -24,6 +24,8 @@ export type MenuEntry =
       checked?: boolean;
       radio?: boolean;
       sub?: MenuEntry[];
+      /** Read the visible message when the phone's Select text sheet opens. */
+      selectText?: () => string;
       /** Also available to Browse mode when hovering the message's link or file. */
       hoverShortcuts?: boolean;
       /** A dot of this colour (any CSS background) before the label: a mail account's colour. */
@@ -54,14 +56,25 @@ export interface PaletteHeadCtx {
   returnFocus: () => void;
 }
 
+export type MenuItem = Extract<MenuEntry, { label: string; kind?: 'item' }>;
+
+export interface MenuLink {
+  url: string;
+  shown: string | null;
+  expanded: boolean;
+  actions: MenuItem[];
+}
+
 export interface MenuSpec {
+  link?: MenuLink;
   items: MenuEntry[];
-  /** 'palette': desktop command palette with emoji search/strip + icon tile grid + footer. */
+  /** 'palette': message actions with quick reactions and a grid of common commands. */
   layout?: 'list' | 'palette';
-  /** Top custom block in palette layout (e.g. emoji search + 10 quick emojis). */
+  /** Top custom block in palette layout (e.g. emoji search and quick reactions). */
   paletteHead?: (ctx: PaletteHeadCtx) => ComponentChildren;
   /** The sheet's header on a phone: what the menu is about. */
   head?: ComponentChildren;
+  quick?: ComponentChildren;
   /** Below the items, in the sheet only. */
   foot?: ComponentChildren;
   label?: string;

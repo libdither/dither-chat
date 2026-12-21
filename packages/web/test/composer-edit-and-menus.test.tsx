@@ -27,7 +27,7 @@ mock.module('../src/phone.ts', phoneMock);
 const { changed, flush } = await import('../src/versions.ts');
 const { clearAllDrafts, resetDraftRuntime, setDraftFiles } = await import('../src/composerDrafts.ts');
 const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
-const { attachmentMenu, imageMenu, linkMenu } = await import('../src/ui/menus.tsx');
+const { attachmentMenu, imageMenu, linkMenu, messageMenu } = await import('../src/ui/menus.tsx');
 import type { MenuEntry } from '../src/ui/menuState.tsx';
 import type { UploadJob } from '../src/upload.ts';
 
@@ -304,20 +304,32 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
 describe('onQuote forwarding in attachmentMenu, imageMenu, and linkMenu', () => {
   function findGoToReplied(items: MenuEntry[]) {
     const message = items.find((it) => 'sub' in it && it.label === 'Message actions');
-    if (!message || !('sub' in message) || !message.sub) throw new Error('missing Message actions');
-    return message.sub.find(
+    const actions = message && 'sub' in message ? message.sub! : items;
+    return actions.find(
       (it): it is Extract<MenuEntry, { run?: () => void }> => 'label' in it && it.label === 'Go to Replied Message' && 'run' in it,
     );
   }
 
   test('a link keeps its own shortcuts separate from the message', () => {
     const m = makeMsg('m_link', 'idn_alice', 'https://discord.gg/example');
-    const { items } = linkMenu(m.body, m);
-    expect(items.flatMap((it) => 'hint' in it ? [it.hint] : [])).toEqual(['P', 'O', 'C', 'M']);
-    const more = items.find((it) => 'sub' in it);
-    if (!more || !('sub' in more)) throw new Error('missing Message actions');
-    expect(more.sub).toContainEqual(expect.objectContaining({ label: 'Copy Text', hint: 'C' }));
+    const { items, link } = linkMenu(m.body, m);
+    expect(link?.expanded).toBe(true);
+    expect(link?.actions.map((it) => it.hint)).toEqual(['P', 'O', 'C']);
+    expect(items).toContainEqual(expect.objectContaining({ label: 'Copy Text', hint: 'C' }));
     expect(linkMenu(m.body, null).items.some((it) => 'sub' in it)).toBe(false);
+  });
+
+  test('a folded address names the real host, excludes hidden spoilers and never guesses between links', () => {
+    const m = makeMsg('m_link', 'idn_alice', 'See the guide');
+    dom.container.innerHTML = '<div id="m-m_link"><div class="msg-body"><a href="https://example.org/path">example.net</a></div></div>';
+    const body = dom.container.querySelector('.msg-body')!;
+    expect(messageMenu(m).link).toMatchObject({ expanded: false, url: 'https://example.org/path', shown: 'example.net' });
+    body.classList.add('spoiler');
+    expect(messageMenu(m).link).toBeUndefined();
+    body.classList.add('shown');
+    body.append(body.firstChild!.cloneNode(true));
+    expect(messageMenu(m).link).toBeUndefined();
+    expect(linkMenu('https://example.org/path', m, undefined, undefined, 'example.net').link).toMatchObject({ expanded: true, shown: 'example.net' });
   });
 
   test('attachmentMenu, imageMenu, and linkMenu forward onQuote to Go to Replied Message', () => {

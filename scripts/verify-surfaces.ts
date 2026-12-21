@@ -146,6 +146,8 @@ try {
   await showMessage();
   await clickOn(msgSel, 'right');
   await p.until(`!!document.querySelector('.cm-palette .cm-item')`, 15_000);
+  await clickOn('.cm-palette [data-track="more actions"]');
+  await p.until(`!!document.querySelector('.cm-palette [data-track="show in client"]')`);
   check((await items()).includes('Show in Discord'), 'a Discord message has Show in Discord', await items());
   await shot('message-menu');
   await menuItem('Show in Discord');
@@ -418,6 +420,8 @@ try {
   await p.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at] });
   await p.until(`!!document.querySelector('.cm-sheet')`, 15_000);
   await p.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await clickOn('.cm-sheet [data-track="more actions"]');
+  await p.until(`!!document.querySelector('.cm-sheet [data-track="show in client"]')`);
   check((await items()).includes('Show in Discord'), "the phone's sheet for a message has Show in Discord too", (await items()).filter((i) => i.startsWith('Show')));
   await shot('phone-sheet');
 

@@ -31,7 +31,7 @@ const isAction = (e: MenuEntry): e is ActionItem => (!e.kind || e.kind === 'item
 function applyMenuHint(spec: MenuSpec | null, x: number, y: number, hint: string, force: boolean): boolean {
   if (!spec) return false;
   const matches = (it: MenuEntry): it is ActionItem => isAction(it) && (it.hint?.toLowerCase() === hint || !!it.altHints?.includes(hint));
-  const item = spec.items.find(matches) ?? spec.items.find((it): it is ActionItem => isAction(it) && !!it.hoverShortcuts)?.sub?.find(matches);
+  const item = (spec.link?.expanded && spec.link.actions.find(matches)) || spec.items.find(matches) || spec.items.find((it): it is ActionItem => isAction(it) && !!it.hoverShortcuts)?.sub?.find(matches);
   if (!item) return false;
   if (force && !item.forceRun) return false;
   if (item.track) countKey(`${fullKey(item.track, spec.track ?? null, pageOf(route.value))} (hover ${force ? `Shift+${item.hint}` : item.hint})`);
