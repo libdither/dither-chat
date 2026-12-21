@@ -253,10 +253,10 @@ export class Media {
   }
 
   /** A person's or a group's stories still running, newest last; for a person, the ones they sent to their contacts. */
-  stories(q: { identityId?: string; conversationId?: string }): P.StoryView[] {
+  stories(q: { identityId?: string; conversationId?: string; readOnly?: boolean }): P.StoryView[] {
     const db = this.d.store.db;
     const now = this.now();
-    pruneStories(db, now);
+    if (!q.readOnly) pruneStories(db, now);
     let rows: StoryRow[] = [];
     if (q.conversationId) rows = db.query('SELECT * FROM story WHERE conversation_id = ? AND expires_at > ? ORDER BY ts').all(q.conversationId, now) as StoryRow[];
     else if (q.identityId) {

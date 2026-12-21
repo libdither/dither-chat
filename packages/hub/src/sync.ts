@@ -157,6 +157,31 @@ function changedSince(ctx: SyncContext, rows: ChangeRow[]): P.ClientEvent[] {
       out.push({ t: 'presence', items, removed: gone });
     }
   }
+  if (list('about')) {
+    const pairs = of('about')
+      .map((raw) => {
+        const i = raw.indexOf(':');
+        if (i <= 0) return null;
+        const kind = raw.slice(0, i);
+        const id = raw.slice(i + 1);
+        return kind === 'identity' || kind === 'conversation' || kind === 'space' ? { kind, id } : null;
+      })
+      .filter((x): x is { kind: 'identity' | 'conversation' | 'space'; id: string } => !!x);
+    if (pairs.length) {
+      const atByTarget = new Map(
+        (
+          store.raw(
+            `SELECT target_id, MAX(fetched_at) AS at FROM about WHERE target_id IN (SELECT value FROM json_each(?)) GROUP BY target_id`,
+            JSON.stringify(pairs.map((p) => p.id)),
+          ) as { target_id: string; at: number }[]
+        ).map((r) => [r.target_id, r.at]),
+      );
+      for (const p of pairs) {
+        const at = atByTarget.get(p.id);
+        if (at !== undefined) out.push({ t: 'about', targetKind: p.kind, targetId: p.id, at });
+      }
+    }
+  }
   if (list('usage')) {
     const xs = of('usage');
     if (xs.includes('*')) out.push({ t: 'usage', places: usage.list(), removed: [], replace: true });

@@ -24,6 +24,8 @@ interface AboutDeps {
   pickAccount: (conversationId: string, requested?: string) => string | null;
   /** A line in the account's log on the hub. */
   note?: (accountId: string, line: string) => void;
+  /** Flush newly kept abouts to connected clients after background SWR completes. */
+  changed?: () => void;
   now?: () => number;
 }
 
@@ -93,7 +95,10 @@ export class Abouts {
       const k = opts?.swr ? this.kept(id, accountId) : null;
       if (k && k.accountId === accountId) {
         const now = this.d.now?.() ?? Date.now();
-        if (now - k.at >= ABOUT_FRESH_MS) void this.fetchLive(kind, id, t.network, accountId, t.nativeId).catch(() => {});
+        if (now - k.at >= ABOUT_FRESH_MS)
+          void this.fetchLive(kind, id, t.network, accountId, t.nativeId)
+            .then(() => this.d.changed?.())
+            .catch(() => {});
         return this.view(kind, id, t.network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
       }
       return this.fetchLive(kind, id, t.network, accountId, t.nativeId);
@@ -108,17 +113,24 @@ export class Abouts {
     return this.fallback(kind, id, t.network, accountId, why);
   }
 
+  /** Resolve which of your accounts sees a conversation or space (pure, read-only). */
+  resolveAccount(kind: Kind, id: string, requested?: string): string | null {
+    return this.account(kind, id, requested);
+  }
+
   /**
    * The About this hub kept from the last time it asked, without asking the network again: cheap enough for the message
    * box's disappearing-messages button (docs/group-settings.md). null: none kept yet.
    */
-  keptView(kind: Kind, id: string, requested?: string): P.AboutView | null {
+  keptView(kind: Kind, id: string, requested?: string, opts?: { strictAccount?: boolean; readOnly?: boolean }): P.AboutView | null {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
-    const k = this.kept(id, this.account(kind, id, requested));
+    const strict = opts?.strictAccount === true && !!requested;
+    const accId = strict ? requested! : this.account(kind, id, requested);
+    const k = this.kept(id, accId, strict);
     if (!k) return null;
     const live = this.d.online(k.accountId) && caps(this.d.store, k.accountId).includes('configure');
-    return this.view(kind, id, t.network, k.accountId, k.about, k.at, undefined, live);
+    return this.view(kind, id, t.network, k.accountId, k.about, k.at, undefined, live, opts?.readOnly === true);
   }
 
   /** Change one thing, through the account whose view this is. Answers with the About as it now stands. */
@@ -130,6 +142,7 @@ export class Abouts {
     const problem = aboutChangeProblem(t.network, kind, change);
     if (problem) throw new AboutError(problem, 400);
     const accountId = this.account(kind, id, requested);
+    if (requested && accountId !== requested) throw new AboutError(`That account is no longer in this ${kind}.`, 409);
     if (!accountId) throw new AboutError(`None of your accounts is in this ${kind}.`, 409);
     const acc = this.d.store.account(accountId)!;
     if (!this.d.online(accountId)) throw new AboutError(`${NETWORK_META[t.network].name} · ${acc.label} is not connected`, 409);
@@ -277,20 +290,29 @@ export class Abouts {
         this.d.store.logChange(kind, targetId, k, String(was), String(f.value), accountId);
       }
     }
+    const at = this.d.now?.() ?? Date.now();
     this.d.store.db
       .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
-      .run(targetId, accountId, JSON.stringify(about), Date.now());
+      .run(targetId, accountId, JSON.stringify(about), at);
+    this.d.store.dirty.extra = this.d.store.dirty.extra.filter((e) => !(e.t === 'about' && e.targetKind === kind && e.targetId === targetId));
+    this.d.store.dirty.extra.push({ t: 'about', targetKind: kind, targetId, at });
     const native = this.d.store.nativeOf(kind, targetId);
     if (native) recordAboutInvite(this.d.store, kind, targetId, native.network, about);
     this.d.store.ingestAboutMembers(kind, targetId, accountId, about);
   }
 
-  private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {
-    const r = this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
-      'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1',
-      targetId,
-      accountId ?? '',
-    );
+  private kept(targetId: string, accountId: string | null, strictAccount = false): { about: P.About; at: number; accountId: string } | null {
+    const r = strictAccount && accountId
+      ? this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
+          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? AND account_id = ? LIMIT 1',
+          targetId,
+          accountId,
+        )
+      : this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
+          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1',
+          targetId,
+          accountId ?? '',
+        );
     if (!r) return null;
     try {
       return { about: JSON.parse(r.data), at: r.fetched_at, accountId: r.account_id };
@@ -320,14 +342,14 @@ export class Abouts {
   }
 
   /** Native ids to hub ids, media to signed paths, pins to the messages the hub has. */
-  view(kind: Kind, id: string, network: P.Network, accountId: string | null, about: P.About, fetchedAt: number, stale: string | undefined, configurable: boolean): P.AboutView {
+  view(kind: Kind, id: string, network: P.Network, accountId: string | null, about: P.About, fetchedAt: number, stale: string | undefined, configurable: boolean, readOnlyMode = false): P.AboutView {
     const s = this.d.store;
     const acc = accountId ? s.account(accountId) : null;
     const fields: P.AboutFields = { ...about.fields };
     if (fields.avatar?.value) fields.avatar = { ...fields.avatar, value: s.mediaUrl(fields.avatar.value, accountId) ?? '' };
     const members = about.members && {
       list: about.members.list.map((m) => ({
-        identityId: acc ? s.ensureIdentity(acc, m.id) : hubId('idn', network, m.id),
+        identityId: acc && !readOnlyMode ? s.ensureIdentity(acc, m.id) : hubId('idn', network, m.id),
         ...(m.role ? { role: m.role } : {}),
         ...(m.rank !== undefined ? { rank: m.rank } : {}),
         ...(m.color ? { color: m.color } : {}),
@@ -349,7 +371,7 @@ export class Abouts {
     const adding = addingOf(s, kind, id, network, accountId, about.adding, stale);
     const canConfigure =
       configurable && !stale && (Object.values(fields).some((f) => f?.canEdit) || !!about.invite?.canCreate || !!about.invite?.canRevoke || !!about.pinned?.canEdit || !!about.nick?.canEdit);
-    const moderation = moderationView(s, acc, network, about.moderation);
+    const moderation = moderationView(s, acc, network, about.moderation, readOnlyMode);
     const named = [...(members?.list.map((m) => m.identityId) ?? []), ...(moderation?.banned ?? []), ...(moderation?.requesting ?? [])];
     return {
       ...about,
@@ -359,7 +381,7 @@ export class Abouts {
       identities: s.identitiesByIds([...new Set(named)]),
       pinned,
       // A group's owner in hub ids, as the members are (threads.ts AboutOwnership).
-      ...(about.ownership ? { ownership: { ...about.ownership, ...(about.ownership.owner ? { owner: acc ? s.ensureIdentity(acc, about.ownership.owner) : hubId('idn', network, about.ownership.owner) } : {}) } } : {}),
+      ...(about.ownership ? { ownership: { ...about.ownership, ...(about.ownership.owner ? { owner: acc && !readOnlyMode ? s.ensureIdentity(acc, about.ownership.owner) : hubId('idn', network, about.ownership.owner) } : {}) } } : {}),
       ...(adding ? { adding } : { adding: undefined }),
       ...(coverage ? { coverage } : {}),
       target: { kind, id },

@@ -444,7 +444,10 @@ export function registerServiceWorker() {
   });
   // Each time the hub's data is in, the worker hears which accounts there are: pictures kept for one that left go.
   new PerformanceObserver((list) => {
-    if (list.getEntriesByName('dither:fresh').length) navigator.serviceWorker.controller?.postMessage({ t: 'keepAccounts', ids: [...db.accounts.keys()] });
+    if (list.getEntriesByName('dither:fresh').length) {
+      navigator.serviceWorker.controller?.postMessage({ t: 'keepAccounts', ids: [...db.accounts.keys()] });
+      void import('./storage.ts').then((m) => m.syncMediaBudget());
+    }
   }).observe({ type: 'mark', buffered: true });
   let pendingCheck = false;
   let last = 0;

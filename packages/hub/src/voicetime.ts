@@ -150,11 +150,16 @@ function sharing(list: VoiceStretch[]): (t: number) => number {
 
 const DAY = 86_400_000;
 
+/** Shared 90-day voice window for batch profile reads so every profile in a batch reuses one scan. */
+export function voiceWindow90d(db: Database, now = Date.now()): VoiceStretch[] | null {
+  return voiceLogged(db) ? voiceStretches(db, now, now - 90 * DAY) : null;
+}
+
 /**
  * A person's voice for their profile (GET /api/persons/:id/voice): their latest stretches, their minutes this month,
  * in the past 30 days and in all, and who they were in voice with most in the past 90 days. Null with the log off.
  */
-export function personVoice(db: Database, ids: string[], keyOf: (identityId: string) => string, now = Date.now()): P.PersonVoiceView | null {
+export function personVoice(db: Database, ids: string[], keyOf: (identityId: string) => string, now = Date.now(), sharedAll90d?: VoiceStretch[] | null): P.PersonVoiceView | null {
   if (!voiceLogged(db) || !ids.length) return null;
   const mine = voiceStretches(db, now, 0, ids);
   const first = mine[0]?.from ?? null;
@@ -175,7 +180,7 @@ export function personVoice(db: Database, ids: string[], keyOf: (identityId: str
   const mineKey = new Set(ids.map(keyOf));
   const withMs = new Map<string, { identityId: string; ms: number }>();
   if (convs.size) {
-    const all = voiceStretches(db, now, since).filter((s) => convs.has(s.conversationId));
+    const all = (sharedAll90d ?? voiceStretches(db, now, since)).filter((s) => convs.has(s.conversationId));
     together(all, (a, b, _from, ms) => {
       const other = self.has(a) && !self.has(b) ? b : self.has(b) && !self.has(a) ? a : null;
       if (!other) return;

@@ -11,8 +11,9 @@ import { activityView, closeTo } from '../closeness.ts';
 import { eventsOf } from '../eventseen.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from '../graph.ts';
 import { mailPeople } from '../mail/people.ts';
+import { buildProfileBundle, MAX_PROFILE_BATCH, parseProfileKey } from '../profilebundle.ts';
 import type { Router } from '../router.ts';
-import { personVoice } from '../voicetime.ts';
+import { personVoice, voiceWindow90d } from '../voicetime.ts';
 import type { HubRouteContext } from './context.ts';
 
 const NICKNAME_MOVED = 'A nickname is { nickname }: PATCH /api/persons/:id for the person, /api/identities/:id for one account of theirs';
@@ -105,6 +106,84 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
   });
 
   router.get('/api/profiles/collect', ({ ctx, ok }) => ok(ctx.collector.status()));
+
+  // Unified hub-local profile bundles with ETag validation and batch prefetch (profilebundle.ts, docs/profile.md).
+  router.post('/api/profiles/batch', async ({ ctx, json, ok, bad }) => {
+    const b = await json<Partial<P.ProfileBatchRequest>>();
+    if (!Array.isArray(b?.items)) return bad('items: [{ key, etag? }]');
+    if (b.items.length > MAX_PROFILE_BATCH) return bad(`at most ${MAX_PROFILE_BATCH} items per batch`, 400);
+    const coreOnly = b.coreOnly === true;
+    const hasPerson = !coreOnly && b.items.some((x) => typeof x?.key === 'string' && (x.key.startsWith('p:') || x.key.startsWith('i:')));
+    // Share expensive closeness + 90-day voice scans once across the whole batch.
+    const preloadedClose = hasPerson ? await ctx.closeness.get().catch(() => null) : undefined;
+    const sharedVoice90d = hasPerson ? voiceWindow90d(ctx.store.db) : undefined;
+    const seen = new Map<string, P.ProfileBatchItemResponse>();
+    const results: P.ProfileBatchItemResponse[] = [];
+    for (const item of b.items) {
+      if (!item || typeof item.key !== 'string') return bad('each item requires a string key', 400);
+      const parsed = parseProfileKey(item.key);
+      if (!parsed) {
+        results.push({ key: item.key, notFound: true });
+        continue;
+      }
+      const etag = typeof item.etag === 'string' ? item.etag : undefined;
+      const dedupeKey = `${parsed.key}|${etag ?? ''}`;
+      const prev = seen.get(dedupeKey);
+      if (prev) {
+        results.push(prev);
+        continue;
+      }
+      let out: P.ProfileBatchItemResponse;
+      try {
+        const r = await buildProfileBundle(ctx, parsed, {
+          tz: typeof b.tz === 'string' ? b.tz : undefined,
+          offset: typeof b.offset === 'number' ? b.offset : undefined,
+          days: typeof b.days === 'number' ? b.days : undefined,
+          coreOnly,
+          ifNoneMatch: etag,
+          preloadedClose,
+          sharedVoice90d,
+        });
+        if (r.status === 'notFound') out = { key: parsed.key, notFound: true };
+        else if (r.status === 'notModified') out = { key: parsed.key, notModified: true, etag: r.etag };
+        else out = { key: parsed.key, bundle: r.bundle };
+      } catch {
+        out = { key: parsed.key, notFound: true };
+      }
+      seen.set(dedupeKey, out);
+      results.push(out);
+    }
+    return ok({ items: results } satisfies P.ProfileBatchResponse);
+  });
+
+  router.get(/^\/api\/profiles\/([^/]+)$/, async ({ req, match, url, ctx, bad }) => {
+    let rawKey = match[1]!;
+    if (rawKey.includes('%')) {
+      try {
+        rawKey = decodeURIComponent(rawKey);
+      } catch {
+        return bad('bad profile key', 400);
+      }
+    }
+    const parsed = parseProfileKey(rawKey);
+    if (!parsed) return bad('bad profile key', 400);
+    const ifNoneMatch = req.headers.get('if-none-match') ?? url.searchParams.get('etag');
+    const r = await buildProfileBundle(ctx, parsed, {
+      tz: url.searchParams.get('tz'),
+      offset: url.searchParams.get('offset'),
+      days: url.searchParams.get('days'),
+      coreOnly: url.searchParams.get('core') === '1',
+      accountId: url.searchParams.get('account'),
+      ifNoneMatch,
+    });
+    if (r.status === 'notFound') return bad('nobody by that id', 404);
+    if (r.status === 'notModified') {
+      return new Response(null, { status: 304, headers: { ETag: r.etag, 'Cache-Control': 'private, no-cache' } });
+    }
+    return Response.json(r.bundle, {
+      headers: { ETag: r.bundle.etag, 'Cache-Control': 'private, no-cache' },
+    });
+  });
 
   // Clocks, usual day, answer latency, time zone pin
   router.get('/api/people/clocks', ({ url, ctx, ok, bad }) => {

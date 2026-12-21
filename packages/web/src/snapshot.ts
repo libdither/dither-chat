@@ -17,7 +17,8 @@
 import type * as P from '@dither-chat/protocol';
 import { hasArrivedOverlay } from './arrived.ts';
 import { afterContent } from './boot.ts';
-import { INDEX_KEY, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
+import { openAppDb, PAGES_STORE as PAGES, resetAppDbForTest, SNAPSHOT_STORE as STORE } from './idb.ts';
+import { INDEX_KEY, MAX_PAGES, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
 import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines } from './store.ts';
 import { calendarLink } from './plans.ts';
 import { changed, dataVersion, flush, mailChanged, mailDataVersion, timelineChanged } from './versions.ts';
@@ -203,10 +204,6 @@ function currentBootstrap(): P.Bootstrap {
 
 // ------------------------------------------------------------------ IndexedDB
 
-const DB_NAME = 'dither-chat';
-const STORE = 'snapshot';
-/** Kept message pages, one record per timeline, and their index (keptpages.ts). */
-const PAGES = 'pages';
 const KEY = 'last';
 /** The rest alone, written while the app stays open; newer than KEY's rest when its savedAt is. */
 const REST_KEY = 'rest';
@@ -216,31 +213,7 @@ interface RestRecord {
   rest: string;
 }
 
-function open(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    // 2: the page store. A build from before it cannot open this database, and starts from the hub.
-    const req = indexedDB.open(DB_NAME, 2);
-    req.onupgradeneeded = () => {
-      const d = req.result;
-      if (!d.objectStoreNames.contains(STORE)) d.createObjectStore(STORE);
-      if (!d.objectStoreNames.contains(PAGES)) d.createObjectStore(PAGES);
-    };
-    req.onsuccess = () => {
-      // A newer build's tab upgrading the database waits for this one to let go.
-      req.result.onversionchange = () => {
-        req.result.close();
-        dbp = null;
-      };
-      resolve(req.result);
-    };
-    req.onerror = () => reject(req.error);
-  });
-}
-
-let dbp: Promise<IDBDatabase> | null = null;
-function idb() {
-  return (dbp ??= open().catch((e) => ((dbp = null), Promise.reject(e))));
-}
+const idb = openAppDb;
 
 function tx<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   return idb().then(
@@ -371,9 +344,11 @@ export const dropSnapshot = () => (
   }).catch(() => {})
 );
 
-/** Every kept page too: what a start that could not render drops (main.tsx). */
-export const dropPages = () =>
-  idb()
+/** Every kept page too: what a start that could not render drops (main.tsx), or Settings → Clear cached data. */
+export const dropPages = () => {
+  pages.clear();
+  lastIndex = '';
+  return idb()
     .then(
       (d) =>
         new Promise<void>((resolve, reject) => {
@@ -384,6 +359,13 @@ export const dropPages = () =>
         }),
     )
     .catch(() => {});
+};
+
+/** Stored kept-page counts and character size (for Settings → Storage). */
+export function keptPagesStats(): { count: number; bytes: number } {
+  const s = pages.stats();
+  return { count: s.count, bytes: s.chars };
+}
 
 // ------------------------------------------------------------------ restoring
 
@@ -625,11 +607,21 @@ async function runPersist(full = true) {
   ]);
 }
 
+let pageBudgetBytes: number | null = null;
+
+/** Called lazily by storage/prefetch once loaded or when the per-device cache limit changes. */
+export function applyPagesBudget(bytes: number): void {
+  pageBudgetBytes = bytes;
+  void savePages();
+}
+
 let lastIndex = '';
 /** The kept pages that changed, and those that go (keptpages.ts). */
 async function savePages() {
   // Ensure existing stored pages are adopted before saving so an early persist cannot evict unadopted records.
   if (!pagesHydrated) await hydratePages();
+  const maxChars = pageBudgetBytes ?? undefined;
+  const maxPages = pageBudgetBytes !== null ? Math.max(MAX_PAGES, Math.min(300, Math.floor(pageBudgetBytes / 50_000))) : undefined;
   const w: PageWrites = pages.save({
     // What a timeline is current to: a kept copy not yet caught up, its own position; one loaded here, the client's.
     live: (k) => {
@@ -639,6 +631,8 @@ async function savePages() {
     exists: (k) => (k.startsWith('c:') || k.startsWith('k:') ? db.conversations.has(k.slice(2)) : k.startsWith('p:') && db.persons.has(k.slice(2))),
     identities: db.identities,
     quoted,
+    maxChars,
+    maxPages,
   });
   const index = JSON.stringify(w.index);
   if (!w.put.length && !w.del.length && index === lastIndex) return;
@@ -657,7 +651,16 @@ async function savePages() {
           t.onerror = t.onabort = () => reject(t.error);
         }),
     )
-    .catch((e) => console.warn('kept pages not saved', e));
+    .catch((e) => {
+      lastIndex = '';
+      if (e && typeof e === 'object' && 'name' in e && (e as { name: string }).name === 'QuotaExceededError') {
+        void import('./storage.ts').then((m) => {
+          const next = m.noteQuotaPressure();
+          pageBudgetBytes = next.pagesBytes;
+        });
+      }
+      console.warn('kept pages not saved', e);
+    });
 }
 
 /** Only the inbox changed: the stored bootstrap stays, unread and unwritten. */
@@ -696,13 +699,7 @@ export async function resetSnapshotForTest(): Promise<void> {
   pagesHydrated = false;
   pagesHydratePromise = null;
   earlyTakenPages.clear();
-  const openDb = dbp;
-  dbp = null;
-  if (openDb) {
-    try {
-      (await openDb).close();
-    } catch {}
-  }
+  await resetAppDbForTest();
 }
 
 if (typeof document !== 'undefined') {

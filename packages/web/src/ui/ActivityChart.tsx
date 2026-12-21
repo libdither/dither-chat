@@ -31,12 +31,37 @@ function savedDays(): number {
 }
 
 /** The page's own zone, so hours are the owner's. */
-function zoneQuery(): string {
+function currentTz(): string | null {
   try {
-    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    if (tz) return `tz=${encodeURIComponent(tz)}`;
-  } catch {}
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  } catch {
+    return null;
+  }
+}
+
+function zoneQuery(): string {
+  const tz = currentTz();
+  if (tz) return `tz=${encodeURIComponent(tz)}`;
   return `offset=${-new Date().getTimezoneOffset()}`;
+}
+
+function matchPrefetched(
+  prefetched: P.ActivityChartView | undefined,
+  days: number,
+  statusesKept: boolean,
+  presenceKept: boolean,
+): P.ActivityChartView | null {
+  if (!prefetched || prefetched.days !== days) return null;
+  const tz = currentTz();
+  if (tz && prefetched.zone && prefetched.zone !== tz) return null;
+  const hidePres = !presenceKept && prefetched.presence != null;
+  const hideStat = !statusesKept && !!prefetched.statuses?.length;
+  if (!hidePres && !hideStat) return prefetched;
+  return {
+    ...prefetched,
+    ...(hidePres ? { presence: undefined } : {}),
+    ...(hideStat ? { statuses: undefined } : {}),
+  };
 }
 
 const dayShort = (firstDay: string, d: number) => dayDate(firstDay, d).toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
@@ -77,14 +102,36 @@ function Tip({ x, y, width, children }: { x: number; y: number; width: number; c
   );
 }
 
-export function ActivityChart({ path, self, statusesKept, presenceKept }: { path: string; self: boolean; statusesKept: boolean; presenceKept: boolean }) {
+export function ActivityChart({
+  path,
+  self,
+  statusesKept,
+  presenceKept,
+  prefetched,
+}: {
+  path: string;
+  self: boolean;
+  statusesKept: boolean;
+  presenceKept: boolean;
+  /** Activity chart carried by a cached profile bundle: skips the HTTP fetch when its range matches `days`. */
+  prefetched?: P.ActivityChartView;
+}) {
   const [days, setDays] = useState(savedDays);
-  const [v, setV] = useState<P.ActivityChartView | null>(null);
-  const [loading, setLoading] = useState(true);
+  const matching = matchPrefetched(prefetched, days, statusesKept, presenceKept);
+  const [v, setV] = useState<P.ActivityChartView | null>(matching);
+  const [loading, setLoading] = useState(!matching);
   const [failed, setFailed] = useState(false);
   const shown = useRef(path);
   useEffect(() => {
     let live = true;
+    const hit = matchPrefetched(prefetched, days, statusesKept, presenceKept);
+    if (hit) {
+      shown.current = path;
+      setV(hit);
+      setFailed(false);
+      setLoading(false);
+      return;
+    }
     // Another person: start afresh; another range: keep the last one, dimmed, until the new one comes.
     if (shown.current !== path) setV(null);
     shown.current = path;
@@ -96,7 +143,7 @@ export function ActivityChart({ path, self, statusesKept, presenceKept }: { path
       )
       .finally(() => live && setLoading(false));
     return () => void (live = false);
-  }, [path, days, statusesKept, presenceKept]);
+  }, [path, days, statusesKept, presenceKept, prefetched]);
   const pick = (d: number) => {
     setDays(d);
     try {

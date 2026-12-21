@@ -9,7 +9,9 @@ import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
-import { absorbIdentities, api, db, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { absorbIdentities, api, db, eventHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { getProfileSync, patchProfileCached, subscribeProfile } from '../profilecache.ts';
+import { loadProfileBundle, profileCacheKey } from '../profileloader.ts';
 import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { noteTimer } from './Disappearing.tsx';
@@ -82,38 +84,142 @@ const NUMERIC: P.AboutKey[] = ['disappearing', 'slowMode', 'autoArchive', 'userL
 const BOOLEAN: P.AboutKey[] = ['nsfw', 'announceOnly', 'joinApproval', 'encrypted'];
 const TOP: P.AboutKey[] = ['name', 'topic', 'avatar'];
 
+/** How recent a kept place About must be before opening the place skips asking the hub/network again. */
+const PLACE_ABOUT_FRESH_MS = 5 * 60_000;
+
 /**
- * A place's About, as the network has it now through one of your accounts (`as` picks which), and a way to change
- * one setting through it.
+ * A place's About, served immediately from the local profile cache (RAM/IndexedDB) and revalidated in the background
+ * through one of your accounts (`as` picks which), plus a way to change one setting through it.
  */
 export function useAbout(target: AboutTarget) {
+  const key = `${target.kind === 'space' ? 's' : 'c'}:${target.id}` as P.ProfileBundleKey;
   const [as, setAs] = useState<string | undefined>(undefined);
-  const [view, setView] = useState<P.AboutView | null>(null);
+  const cKey = profileCacheKey(key, as);
+  const syncHit = (() => {
+    const b = getProfileSync(cKey);
+    return b?.kind === 'place' && (!as || b.accountId === as) ? b : null;
+  })();
+
+  const [view, setView] = useState<P.AboutView | null>(syncHit?.about ?? null);
+  const [changes, setChanges] = useState<P.ChangeView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.changes?.changes : undefined);
+  const [stories, setStories] = useState<P.StoryView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.stories : undefined);
+  const [bundleLoading, setBundleLoading] = useState<boolean>(!(syncHit && !syncHit.coreOnly));
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const path = `/api/${target.kind === 'space' ? 'spaces' : 'conversations'}/${target.id}/about`;
+  const activeScopeRef = useRef(`${cKey}|${as ?? ''}`);
+  activeScopeRef.current = `${cKey}|${as ?? ''}`;
 
-  const show = (v: P.AboutView) => {
-    if (v.identities?.length) absorbIdentities(v.identities, { quietUnasked: true });
+  const show = (v: P.AboutView, persist = true, expectedScope = activeScopeRef.current) => {
+    if (activeScopeRef.current !== expectedScope) return;
+    if (as && v.accountId !== as) return;
+    if (v.identities?.length) absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
     if (!v.stale) noteTimer(v);
     setView(v);
+    if (persist) {
+      void patchProfileCached(cKey, (cur) => (cur.kind === 'place' ? { ...cur, accountId: v.accountId, about: v } : null));
+    }
   };
   useEffect(() => {
     let live = true;
+    let liveAboutInFlight = false;
+    let latestAboutAt = 0;
+    let pendingEvAt = 0;
+    const scope = `${cKey}|${as ?? ''}`;
     setError(null);
-    setView(null);
-    api<P.AboutView>(`${path}${as ? `?account=${encodeURIComponent(as)}` : ''}`)
-      .then((v) => live && show(v))
-      .catch((e: Error) => live && setError(e.message));
-    return () => void (live = false);
-  }, [path, as]);
+    const hit = getProfileSync(cKey);
+    const initial = hit?.kind === 'place' && (!as || hit.accountId === as) ? hit : null;
+    if (initial?.about) latestAboutAt = initial.about.fetchedAt;
+    setView(initial?.about ?? null);
+    setChanges(initial && !initial.coreOnly ? initial.changes?.changes : undefined);
+    setStories(initial && !initial.coreOnly ? initial.stories : undefined);
+    setBundleLoading(!(initial && !initial.coreOnly));
+
+    const applyBundle = (b: P.PlaceProfileBundle) => {
+      if (as && b.accountId !== as) return;
+      if (b.about) {
+        if (b.about.fetchedAt > latestAboutAt) latestAboutAt = b.about.fetchedAt;
+        show(b.about, false, scope);
+      }
+      if (!b.coreOnly) {
+        if (b.changes) setChanges(b.changes.changes);
+        if (b.stories !== undefined) setStories(b.stories);
+        setBundleLoading(false);
+      }
+    };
+
+    const askLiveIfNeeded = (kept: P.AboutView | null) => {
+      if (kept && !kept.stale && Date.now() - kept.fetchedAt < PLACE_ABOUT_FRESH_MS && (!as || kept.accountId === as)) return;
+      liveAboutInFlight = true;
+      api<P.AboutView>(`${path}${as ? `?account=${encodeURIComponent(as)}` : ''}`)
+        .then((v) => {
+          if (!live) return;
+          if (as && v.accountId !== as) return;
+          if (v.fetchedAt > latestAboutAt) latestAboutAt = v.fetchedAt;
+          show(v, true, scope);
+        })
+        .catch((e: Error) => live && !kept && setError(e.message))
+        .finally(() => {
+          liveAboutInFlight = false;
+          if (live && pendingEvAt > latestAboutAt) {
+            pendingEvAt = 0;
+            void loadProfileBundle(key, { accountId: as, force: true }).then((res) => {
+              if (live && typeof res === 'object' && res.kind === 'place') applyBundle(res);
+            });
+          }
+        });
+    };
+
+    void loadProfileBundle(key, {
+      accountId: as,
+      onCached: (b) => {
+        if (!live || b.kind !== 'place') return;
+        applyBundle(b);
+      },
+    }).then((res) => {
+      if (!live) return;
+      setBundleLoading(false);
+      if (typeof res === 'object' && res.kind === 'place') {
+        applyBundle(res);
+        askLiveIfNeeded(res.about);
+      } else {
+        askLiveIfNeeded(null);
+      }
+    });
+
+    const unsub = subscribeProfile(cKey, (b) => {
+      if (live && b.kind === 'place' && (!as || b.accountId === as)) applyBundle(b);
+    });
+    const onEv = (ev: P.ClientEvent) => {
+      if (!live || ev.t !== 'about' || ev.targetKind !== target.kind || ev.targetId !== target.id) return;
+      if (liveAboutInFlight) {
+        if (ev.at > pendingEvAt) pendingEvAt = ev.at;
+        return;
+      }
+      if (latestAboutAt >= ev.at) return;
+      void loadProfileBundle(key, { accountId: as, force: true }).then((res) => {
+        if (live && typeof res === 'object' && res.kind === 'place') applyBundle(res);
+      });
+    };
+    eventHooks.add(onEv);
+
+    return () => {
+      live = false;
+      unsub();
+      eventHooks.delete(onEv);
+    };
+  }, [key, cKey, path, as]);
 
   const change = async (c: P.AboutChange, what?: string) => {
     if (busy) return false;
+    // Never send a mutation through the wrong account while switching "Seen as".
+    if (as && view?.accountId !== as) return false;
+    const scope = activeScopeRef.current;
+    const accountId = as ?? view?.accountId;
     setBusy(c.key);
     try {
-      const v = await api<P.AboutView>(path, { body: { change: c, ...(view?.accountId ? { accountId: view.accountId } : {}) } });
-      show(v);
+      const v = await api<P.AboutView>(path, { body: { change: c, ...(accountId ? { accountId } : {}) } });
+      show(v, true, scope);
       if (what) toast({ kind: 'info', title: what, body: '' }, 2500);
       return true;
     } catch (e) {
@@ -123,7 +229,7 @@ export function useAbout(target: AboutTarget) {
       setBusy(null);
     }
   };
-  return { view, error, busy, as, setAs, change, replace: show };
+  return { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace: show };
 }
 
 /** The settings a network has here, beyond name, description and picture, that this About carries. */

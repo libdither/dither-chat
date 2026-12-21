@@ -1,0 +1,282 @@
+/**
+ * Profile bundle loading, ETag revalidation, and hub-only batch prefetching (docs/profile.md).
+ *
+ * Uses `profilecache.ts` (RAM LRU + compressed IndexedDB) so opening a cached profile renders at 0 ms and skips
+ * redundant hub fetches whenever the journal hasn't dirtied it. When dirty or missing, a single GET with
+ * `If-None-Match` (or POST /api/profiles/batch for prefetch) revalidates cheaply with 304s.
+ *
+ * Strictly hub-local: never triggers external network adapter commands or external `/media/` fetches during prefetch;
+ * live network refreshes (`GET /api/identities/:id/about` or `GET /api/(conversations|spaces)/:id/about`) only happen
+ * when the user actually opens a profile.
+ */
+import type * as P from '@dither-chat/protocol';
+import { api, hubFetch } from './api.ts';
+import { isLoginRefusal, needLogin } from './login.ts';
+import {
+  ensureProfileIndex,
+  forgetProfile,
+  getCacheGen,
+  getDirtyRev,
+  getProfileCached,
+  getProfileMeta,
+  getProfileSync,
+  markProfileClean,
+  putProfileCached,
+  sanitizeBundle,
+} from './profilecache.ts';
+import { absorbIdentities, db } from './store.ts';
+
+/** How long a clean (non-dirty) cached full bundle skips even an If-None-Match check on open. */
+const CLEAN_SKIP_MS = 5 * 60_000;
+/** How long a clean cached bundle skips re-prefetching in background batches. */
+const PREFETCH_CLEAN_MS = 30 * 60_000;
+/** Maximum keys per batch prefetch POST. */
+export const PROFILE_BATCH_SIZE = 15;
+
+const DAYS_KEY = 'dither.activityDays';
+
+function preferredActivityDays(): number {
+  if (typeof localStorage === 'undefined') return 30;
+  try {
+    const d = Number(localStorage.getItem(DAYS_KEY));
+    return d === 7 || d === 30 || d === 90 ? d : 30;
+  } catch {
+    return 30;
+  }
+}
+
+function clientTimeZone(): { tz?: string; offset?: number; label: string } {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (tz) return { tz, label: tz };
+  } catch {}
+  const offset = -new Date().getTimezoneOffset();
+  return { offset, label: `off:${offset}` };
+}
+
+/** Cache storage key: place views requested for a specific "Seen as" account are scoped by accountId. */
+export function profileCacheKey(key: P.ProfileBundleKey, accountId?: string): string {
+  if (accountId && (key.startsWith('c:') || key.startsWith('s:'))) return `${key}@${accountId}`;
+  return key;
+}
+
+/** Absorb missing identities carried inside a profile bundle without overwriting fresher live `db.identities`. */
+function absorbBundleIdentities(bundle: P.ProfileBundle): void {
+  const list: P.IdentityView[] = [];
+  if (bundle.kind === 'person') {
+    list.push(...bundle.profile.identities, ...bundle.profile.mentioned);
+    for (const a of bundle.profile.abouts) list.push(...a.identities);
+    if (bundle.close?.identities.length) list.push(...bundle.close.identities);
+    if (bundle.voice?.identities.length) list.push(...bundle.voice.identities);
+    if (bundle.changes?.identities.length) list.push(...bundle.changes.identities);
+    if (bundle.statusChanges?.identities.length) list.push(...bundle.statusChanges.identities);
+    if (bundle.presenceChanges?.identities.length) list.push(...bundle.presenceChanges.identities);
+  } else {
+    if (bundle.about?.identities?.length) list.push(...bundle.about.identities);
+    if (bundle.changes?.identities.length) list.push(...bundle.changes.identities);
+  }
+  if (list.length) absorbIdentities(list, { overwrite: false, quietUnasked: true });
+}
+
+/** Single-flight deduplication for open/hover fetches. */
+const inFlight = new Map<string, Promise<P.ProfileBundle | 'notFound' | 'offline'>>();
+
+interface LoadProfileOpts {
+  coreOnly?: boolean;
+  accountId?: string;
+  days?: number;
+  force?: boolean;
+  /** Keep in hot RAM LRU (default true on open/hover; false on bulk idle crawl). */
+  promoteRam?: boolean;
+  /** Pin in local storage (e.g. self profile). */
+  pinned?: boolean;
+}
+
+/**
+ * Load a profile bundle, returning a clean cached copy immediately when valid, or revalidating with `If-None-Match`.
+ * `onCached` is called as soon as a matching cached copy (RAM or IDB) is available, even if a background revalidation runs.
+ */
+export async function loadProfileBundle(
+  key: P.ProfileBundleKey,
+  opts: LoadProfileOpts & { onCached?: (b: P.ProfileBundle) => void } = {},
+): Promise<P.ProfileBundle | 'notFound' | 'offline'> {
+  const days = opts.days ?? preferredActivityDays();
+  const z = clientTimeZone();
+  const coreOnly = opts.coreOnly === true;
+  const pinned = opts.pinned ?? (key.startsWith('p:') && key.slice(2) === db.selfPersonId);
+  const cKey = profileCacheKey(key, opts.accountId);
+
+  // Fast path: check RAM LRU synchronously, else point-read IDB.
+  const rawCached = getProfileSync(cKey) ?? (await getProfileCached(cKey, { promoteRam: opts.promoteRam !== false }));
+  const accountMismatch = rawCached?.kind === 'place' && !!opts.accountId && rawCached.accountId !== opts.accountId;
+  const cached = rawCached && !accountMismatch ? rawCached : undefined;
+  if (cached) {
+    absorbBundleIdentities(cached);
+    opts.onCached?.(cached);
+  }
+
+  const meta = getProfileMeta(cKey);
+  const now = Date.now();
+  const chartMismatch =
+    cached?.kind === 'person' &&
+    !coreOnly &&
+    !cached.coreOnly &&
+    !!cached.chart &&
+    (cached.chart.days !== days || (!!z.tz && cached.chart.zone !== z.tz));
+  const needsUpgrade = !coreOnly && !!cached?.coreOnly;
+
+  // If clean, fresh enough, and covers the requested detail level & timezone, skip the hub completely!
+  if (
+    cached &&
+    !opts.force &&
+    !meta?.dirty &&
+    !needsUpgrade &&
+    !chartMismatch &&
+    meta &&
+    now - meta.checkedAt < CLEAN_SKIP_MS
+  ) {
+    return cached;
+  }
+
+  const flightKey = `${cKey}|${coreOnly ? 'c' : 'f'}|${days}|${z.label}`;
+  const live = inFlight.get(flightKey);
+  if (live) return live;
+
+  const startGen = getCacheGen();
+  const startDirtyRev = getDirtyRev(cKey);
+
+  const p = (async (): Promise<P.ProfileBundle | 'notFound' | 'offline'> => {
+    const qs = new URLSearchParams();
+    if (coreOnly) qs.set('core', '1');
+    else {
+      if (z.tz) qs.set('tz', z.tz);
+      else if (z.offset !== undefined) qs.set('offset', String(z.offset));
+      qs.set('days', String(days));
+    }
+    if (opts.accountId) qs.set('account', opts.accountId);
+    const url = `/api/profiles/${key.slice(0, 2)}${encodeURIComponent(key.slice(2))}?${qs.toString()}`;
+    const canConditional = !!cached && !needsUpgrade && !chartMismatch && !opts.force;
+    const headers: Record<string, string> = {};
+    if (canConditional && cached.etag) headers['if-none-match'] = cached.etag;
+
+    try {
+      const { res, text } = await hubFetch(url, { method: 'GET', headers });
+      if (startGen !== getCacheGen()) return 'offline';
+      if (res.status === 304 && cached) {
+        markProfileClean(cKey, res.headers.get('etag') ?? cached.etag, startGen, startDirtyRev);
+        return cached;
+      }
+      if (res.status === 404) {
+        await forgetProfile(cKey);
+        return 'notFound';
+      }
+      const data = text ? JSON.parse(text) : null;
+      if (!res.ok) {
+        if (isLoginRefusal(res.status, data)) needLogin(!!data?.setup);
+        return cached ?? 'offline';
+      }
+      const bundle = sanitizeBundle(data as P.ProfileBundle);
+      // Reject mismatched account responses defensively.
+      if (opts.accountId && bundle.kind === 'place' && bundle.accountId !== opts.accountId) {
+        return cached ?? 'offline';
+      }
+      absorbBundleIdentities(bundle);
+      await putProfileCached(bundle, {
+        cacheKey: cKey,
+        pinned,
+        promoteRam: opts.promoteRam !== false,
+        expectedGen: startGen,
+        expectedDirtyRev: startDirtyRev,
+      });
+      return bundle;
+    } catch {
+      // Offline or hub unreachable: gracefully stay on cached bundle if we have one.
+      return cached ?? 'offline';
+    }
+  })().finally(() => {
+    inFlight.delete(flightKey);
+  });
+
+  inFlight.set(flightKey, p);
+  return p;
+}
+
+/**
+ * Warm a single hub-local profile on user intent (hover, pointerdown, or opening a DM/chat).
+ * If already cached cleanly in IDB, promotes it into RAM LRU so the click is 0 ms synchronous; otherwise fetches from hub.
+ */
+export async function warmProfile(key: P.ProfileBundleKey, opts: { coreOnly?: boolean } = {}): Promise<void> {
+  await ensureProfileIndex();
+  const meta = getProfileMeta(key);
+  const now = Date.now();
+  const needsUpgrade = !opts.coreOnly && !!meta?.coreOnly;
+  if (meta && !meta.dirty && !needsUpgrade && now - meta.checkedAt < PREFETCH_CLEAN_MS) {
+    const hit = await getProfileCached(key, { promoteRam: true });
+    if (hit) {
+      absorbBundleIdentities(hit);
+      return;
+    }
+  }
+  await loadProfileBundle(key, { coreOnly: opts.coreOnly, promoteRam: true });
+}
+
+/**
+ * Prefetch a batch of hub-local profiles in one `POST /api/profiles/batch` round trip (never calls external networks).
+ * Writes directly to IndexedDB without evicting the hot RAM LRU.
+ */
+export async function prefetchProfileBatch(
+  keys: P.ProfileBundleKey[],
+  opts: { coreOnly?: boolean } = {},
+): Promise<{ fetched: number; notModified: number }> {
+  await ensureProfileIndex();
+  const startGen = getCacheGen();
+  const now = Date.now();
+  const coreOnly = opts.coreOnly === true;
+  const todo: P.ProfileBatchItemRequest[] = [];
+  const startRevs = new Map<string, number>();
+  for (const key of keys) {
+    if (todo.length >= PROFILE_BATCH_SIZE) break;
+    const meta = getProfileMeta(key);
+    const needsUpgrade = !coreOnly && !!meta?.coreOnly;
+    if (meta && !meta.dirty && !needsUpgrade && now - meta.checkedAt < PREFETCH_CLEAN_MS) continue;
+    const etag = meta && !needsUpgrade ? meta.etag : undefined;
+    todo.push(etag ? { key, etag } : { key });
+    startRevs.set(key, getDirtyRev(key));
+  }
+  if (!todo.length) return { fetched: 0, notModified: 0 };
+
+  const z = clientTimeZone();
+  const days = preferredActivityDays();
+  const body: P.ProfileBatchRequest = {
+    items: todo,
+    coreOnly,
+    ...(!coreOnly ? { days, ...(z.tz ? { tz: z.tz } : { offset: z.offset }) } : {}),
+  };
+
+  const resp = await api<P.ProfileBatchResponse>('/api/profiles/batch', { method: 'POST', body });
+  if (startGen !== getCacheGen()) return { fetched: 0, notModified: 0 };
+  let fetched = 0;
+  let notModified = 0;
+
+  for (const item of resp.items) {
+    if (startGen !== getCacheGen()) break;
+    if ('notFound' in item) {
+      await forgetProfile(item.key);
+    } else if ('notModified' in item) {
+      markProfileClean(item.key, item.etag, startGen, startRevs.get(item.key));
+      notModified++;
+    } else if ('bundle' in item) {
+      const pinned = item.bundle.key.startsWith('p:') && item.bundle.key.slice(2) === db.selfPersonId;
+      await putProfileCached(item.bundle, {
+        pinned,
+        promoteRam: false,
+        expectedGen: startGen,
+        expectedDirtyRev: startRevs.get(item.key),
+        rejectCoreDowngrade: true,
+      });
+      fetched++;
+    }
+  }
+
+  return { fetched, notModified };
+}

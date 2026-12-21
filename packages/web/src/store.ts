@@ -4,11 +4,15 @@
  * (docs/testing.md "Import cycles"). state.ts re-exports all of it; components keep importing from there.
  */
 import { signal } from '@preact/signals';
+import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { diffRules, emptyDb, identityShown, prefKey, putIdentity, type Db } from './syncmodel.ts';
 import { changed, mailChanged, reactionUsageChanged, type ScopedChanges } from './versions.ts';
 
 export const loaded = signal(false);
+
+/** Shared retention settings signal (loaded/updated by history.ts, read by profilecache.ts without an import cycle). */
+export const retention = signal<P.RetentionSettings>(DEFAULT_RETENTION);
 
 /** The hub's state as this client knows it; syncmodel.ts says how bootstraps and events change it. */
 export const db = emptyDb();

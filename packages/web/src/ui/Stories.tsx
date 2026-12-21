@@ -43,16 +43,23 @@ function StoryFace({ s, big }: { s: P.StoryView; big?: boolean }) {
   );
 }
 
-export function StoriesCard({ identityId, conversationId }: { identityId?: string; conversationId?: string }) {
+export function StoriesCard({ identityId, conversationId, prefetched }: { identityId?: string; conversationId?: string; prefetched?: P.StoryView[] }) {
   metaRev.value; // authors' names
-  const [list, setList] = useState<P.StoryView[] | null>(null);
+  const liveOf = (xs: P.StoryView[] | undefined) => (xs ? xs.filter((s) => s.expiresAt > Date.now()) : null);
+  const [list, setList] = useState<P.StoryView[] | null>(() => liveOf(prefetched));
   const [open, setOpen] = useState<number | null>(null);
   const q = identityId ? `identity=${identityId}` : `conversation=${conversationId}`;
   const load = () =>
     api<P.StoryView[]>(`/api/stories?${q}`)
-      .then(setList)
+      .then((xs) => setList(xs.filter((s) => s.expiresAt > Date.now())))
       .catch(() => setList([]));
-  useEffect(() => void load(), [q]);
+  useEffect(() => {
+    if (prefetched !== undefined) {
+      setList(liveOf(prefetched));
+      return;
+    }
+    void load();
+  }, [q, prefetched]);
   if (!list?.length) return null;
   return (
     <Card title="Stories" icon="sparkles" count={list.length} class="pf-stories">

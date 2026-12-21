@@ -238,6 +238,60 @@ self.addEventListener('message', (e) => {
     cancelMediaFlush();
     e.waitUntil(withMediaLock(() => resetMediaState()));
   }
+  // Per-device cache budget (storage.ts): adjust the media byte ceiling, persist independently, and trim immediately if over.
+  if (e.data?.t === 'setMediaBudget' && typeof e.data.bytes === 'number' && Number.isFinite(e.data.bytes) && e.data.bytes > 0) {
+    const next = Math.max(4 * 1024 * 1024, Math.floor(e.data.bytes));
+    e.waitUntil(
+      withMediaLock(async () => {
+        mediaBudgetExplicit = true;
+        mediaBudgetLoaded = true;
+        mediaBudgetBytes = next;
+        await saveMediaBudget(next);
+        const hasMedia = typeof caches.has === 'function' ? await caches.has(MEDIA) : true;
+        if (!hasMedia) return;
+        const c = await caches.open(MEDIA);
+        const idx = await ensureMediaIndex(c);
+        await trimMedia(c, idx, true);
+      }),
+    );
+  }
+  // Storage breakdown for Settings (storage.ts).
+  if (e.data?.t === 'mediaStats') {
+    const port = e.ports?.[0] ?? e.source;
+    e.waitUntil(
+      withMediaLock(async () => {
+        await loadMediaBudget();
+        const hasMedia = typeof caches.has === 'function' ? await caches.has(MEDIA) : true;
+        if (!hasMedia) {
+          port?.postMessage({ t: 'mediaStats', bytes: 0, count: 0, budget: mediaBudgetBytes });
+          return;
+        }
+        const c = await caches.open(MEDIA);
+        const idx = await ensureMediaIndex(c);
+        port?.postMessage({ t: 'mediaStats', bytes: mediaBytes, count: idx.size, budget: mediaBudgetBytes });
+      }),
+    );
+  }
+  // Settings → Clear cached data: drop cached pictures while keeping the current session and explicit budget.
+  if (e.data?.t === 'clearMedia') {
+    const port = e.ports?.[0] ?? e.source;
+    mediaEpoch++;
+    cancelMediaFlush();
+    e.waitUntil(
+      withMediaLock(async () => {
+        let ok = true;
+        try {
+          resetMediaState();
+          await caches.delete(MEDIA);
+          await caches.delete(MEDIA_META);
+          if (mediaBudgetExplicit) await saveMediaBudget(mediaBudgetBytes);
+        } catch {
+          ok = false;
+        }
+        port?.postMessage({ t: 'clearMedia', ok });
+      }),
+    );
+  }
   // Wait for or trigger background fill of __LAZY__ (e.g. from tests); `waitOnly: true` joins an active fill without starting one.
   if (e.data?.t === 'warmLazy') {
     const port = e.ports?.[0] ?? e.source;
@@ -346,6 +400,9 @@ function keepable(res) {
 // trims stay O(1) / O(excess) instead of matching thousands of entries on every trim. All mutations run single-flight.
 let mediaIndex = null;
 let mediaBytes = 0;
+let mediaBudgetBytes = MEDIA_BYTES;
+let mediaBudgetExplicit = false;
+let mediaBudgetLoaded = false;
 let mediaPersisted = false;
 let mediaNeedsSave = false;
 let mediaEpoch = 0;
@@ -377,6 +434,36 @@ function withMediaLock(fn) {
 
 function mediaMetaRequest() {
   return new Request(new URL(MEDIA_INDEX_PATH, location.origin).href);
+}
+
+function mediaBudgetRequest() {
+  return new Request(new URL('/__media-budget.json', location.origin).href);
+}
+
+async function saveMediaBudget(bytes) {
+  try {
+    const meta = await caches.open(MEDIA_META);
+    await meta.put(
+      mediaBudgetRequest(),
+      new Response(JSON.stringify({ v: 1, budget: bytes }), { headers: { 'content-type': 'application/json' } }),
+    );
+  } catch {}
+}
+
+async function loadMediaBudget() {
+  if (mediaBudgetExplicit || mediaBudgetLoaded) return;
+  mediaBudgetLoaded = true;
+  try {
+    const hasMeta = typeof caches.has === 'function' ? await caches.has(MEDIA_META) : true;
+    if (!hasMeta) return;
+    const meta = await caches.open(MEDIA_META);
+    const stored = await meta.match(mediaBudgetRequest());
+    if (!stored) return;
+    const data = await stored.clone().json();
+    if (!mediaBudgetExplicit && data && typeof data.budget === 'number' && Number.isFinite(data.budget) && data.budget >= 4 * 1024 * 1024) {
+      mediaBudgetBytes = Math.floor(data.budget);
+    }
+  } catch {}
 }
 
 /** Reads sizes for `urls` in bounded batches, used only on one-time rebuild or cold-start delta reconciliation. */
@@ -417,7 +504,7 @@ async function saveMediaIndex(idx) {
     const meta = await caches.open(MEDIA_META);
     await meta.put(
       mediaMetaRequest(),
-      new Response(JSON.stringify({ v: 1, entries: [...idx.entries()] }), { headers: { 'content-type': 'application/json' } }),
+      new Response(JSON.stringify({ v: 1, budget: mediaBudgetBytes, entries: [...idx.entries()] }), { headers: { 'content-type': 'application/json' } }),
     );
     mediaPersisted = true;
     mediaNeedsSave = false;
@@ -456,6 +543,7 @@ async function ensureMediaIndex(c, skipUrl) {
   const idx = new Map();
   let total = 0;
   let parsed = null;
+  await loadMediaBudget();
   try {
     const hasMeta = typeof caches.has === 'function' ? await caches.has(MEDIA_META) : true;
     if (hasMeta) {
@@ -465,6 +553,9 @@ async function ensureMediaIndex(c, skipUrl) {
         const data = await stored.clone().json();
         if (data && data.v === 1 && Array.isArray(data.entries)) {
           parsed = data.entries;
+          if (!mediaBudgetExplicit && typeof data.budget === 'number' && Number.isFinite(data.budget) && data.budget >= 4 * 1024 * 1024) {
+            mediaBudgetBytes = Math.floor(data.budget);
+          }
           mediaPersisted = true;
         }
       }
@@ -515,10 +606,10 @@ async function ensureMediaIndex(c, skipUrl) {
   return idx;
 }
 
-/** Evicts least-recently-used entries until within both MEDIA_COUNT and MEDIA_BYTES: O(excess), zero cache.match(). */
+/** Evicts least-recently-used entries until within both MEDIA_COUNT and mediaBudgetBytes: O(excess), zero cache.match(). */
 async function trimMedia(c, idx, forceSave = false) {
   let evicted = false;
-  while (idx.size > MEDIA_COUNT || mediaBytes > MEDIA_BYTES) {
+  while (idx.size > MEDIA_COUNT || mediaBytes > mediaBudgetBytes) {
     const oldest = idx.keys().next().value;
     if (oldest === undefined) break;
     const sz = idx.get(oldest) ?? 0;
@@ -570,7 +661,7 @@ async function touchMedia(url, res, epoch) {
     idx.set(url, sz);
     // If an unindexed entry was discovered (or cold-start reconciliation repaired drift), trim if over limit and save.
     if (!existed || mediaNeedsSave) {
-      if (idx.size > MEDIA_COUNT || mediaBytes > MEDIA_BYTES) await trimMedia(c, idx, true);
+      if (idx.size > MEDIA_COUNT || mediaBytes > mediaBudgetBytes) await trimMedia(c, idx, true);
       else await saveMediaIndex(idx);
       return;
     }

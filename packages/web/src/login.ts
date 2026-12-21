@@ -14,6 +14,9 @@ import { forgetArrived } from './arrived.ts';
 /** Set while this device has to sign in: `setup` when the hub has no password yet. */
 export const login = signal<{ setup: boolean } | null>(null);
 
+/** Hooks notified on sign-out / 401 so caches can abort in-flight work and clear RAM without import cycles. */
+export const logoutHooks = new Set<() => void>();
+
 /** The IndexedDB database the snapshot and kept pages live in (snapshot.ts DB_NAME). */
 const DB_NAME = 'dither-chat';
 /** Sends waiting for the hub (outbox.ts). */
@@ -27,6 +30,12 @@ export function needLogin(setup = false) {
 
 /** What this device kept of the hub's answers: gone, so nothing of it outlives a session. */
 async function forgetLocal(): Promise<void> {
+  // Abort in-flight cache writes/prefetches and clear RAM before deleting IndexedDB.
+  for (const h of logoutHooks) {
+    try {
+      h();
+    } catch {}
+  }
   // Pushes' copies of messages, here and in the Android app (arrived.ts).
   forgetArrived();
   try {

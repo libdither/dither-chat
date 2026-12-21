@@ -78,15 +78,20 @@ function Place({ target }: { target: P.ChangeView['target'] }) {
 const SHOWN = 8;
 
 /** `person`: a person's History, where roles they were given in places show with the place. */
-export function HistoryCard({ path, network, person }: { path: string; network?: P.Network; person?: boolean }) {
+export function HistoryCard({ path, network, person, prefetched, defer }: { path: string; network?: P.Network; person?: boolean; prefetched?: P.ChangeView[]; defer?: boolean }) {
   rev.value;
-  const [changes, setChanges] = useState<P.ChangeView[] | null>(null);
+  const [changes, setChanges] = useState<P.ChangeView[] | null>(prefetched ?? null);
   const [all, setAll] = useState(false);
   useEffect(() => {
+    if (prefetched !== undefined) {
+      setChanges(prefetched);
+      return;
+    }
+    if (defer) return;
     let live = true;
     loadChanges(path).then((c) => live && setChanges(c), () => live && setChanges([]));
     return () => void (live = false);
-  }, [path]);
+  }, [path, prefetched, defer]);
   if (!changes) return null;
   if (!changes.length && !retention.value.changes) return null;
   const shown = all ? changes : changes.slice(0, SHOWN);

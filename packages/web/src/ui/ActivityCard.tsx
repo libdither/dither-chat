@@ -29,6 +29,9 @@ type CardProps = {
   at?: number;
   /** Whose status dot to say in words when presence is not logged (PresenceDot.tsx). */
   presence?: PresenceOf;
+  prefetchedChart?: P.ActivityChartView;
+  prefetchedStatuses?: P.ChangeView[];
+  prefetchedPresence?: P.ChangeView[];
 };
 const sameStatus = (a: CardProps['status'], b: CardProps['status']) =>
   a === b || (!!a && !!b && a.text === b.text && a.emoji === b.emoji && a.emojiUrl === b.emojiUrl);
@@ -47,29 +50,41 @@ export const ActivityCard = memo(
     a.chart === b.chart &&
     a.at === b.at &&
     sameStatus(a.status, b.status) &&
-    whoseDot(a.presence) === whoseDot(b.presence),
+    whoseDot(a.presence) === whoseDot(b.presence) &&
+    a.prefetchedChart === b.prefetchedChart &&
+    a.prefetchedStatuses === b.prefetchedStatuses &&
+    a.prefetchedPresence === b.prefetchedPresence,
 );
 
-function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: whose }: CardProps) {
+function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: whose, prefetchedChart, prefetchedStatuses, prefetchedPresence }: CardProps) {
   // "since …" moves with the clock; the dot with presence frames (dotLooks reads them).
   readMinute();
   identitiesRev.value;
   const dot = whose && dotLooks(whose) ? dotFor(whose) : null;
   const r = retention.value;
-  const [statuses, setStatuses] = useState<P.ChangeView[]>([]);
-  const [presence, setPresence] = useState<P.ChangeView[]>([]);
+  const [statuses, setStatuses] = useState<P.ChangeView[]>(prefetchedStatuses ?? []);
+  const [presence, setPresence] = useState<P.ChangeView[]>(prefetchedPresence ?? []);
   const [all, setAll] = useState({ statuses: false, presence: false });
   useEffect(() => {
     let live = true;
-    setStatuses([]);
-    setPresence([]);
     // The hub leaves both out while adversarial features are hidden.
-    if (r.adversarial) {
+    if (!r.adversarial) {
+      setStatuses([]);
+      setPresence([]);
+      return;
+    }
+    if (prefetchedStatuses !== undefined) setStatuses(prefetchedStatuses);
+    else {
+      setStatuses([]);
       loadChanges(`${path}?fields=status&limit=200`).then((c) => live && setStatuses(c), () => {});
+    }
+    if (prefetchedPresence !== undefined) setPresence(prefetchedPresence);
+    else {
+      setPresence([]);
       loadChanges(`${path}?fields=presence&limit=500`).then((c) => live && setPresence(c), () => {});
     }
     return () => void (live = false);
-  }, [path, r.adversarial]);
+  }, [path, r.adversarial, prefetchedStatuses, prefetchedPresence]);
 
   const hasStatus = !!(status?.text || status?.emoji);
   if (!chart && !hasStatus && !statuses.length && !presence.length && !dot) return null;
@@ -110,7 +125,7 @@ function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: 
         )}
       </div>
 
-      {chart && <ActivityChart path={chartPath} self={self} statusesKept={keeping(r, 'statuses')} presenceKept={keeping(r, 'presence')} />}
+      {chart && <ActivityChart path={chartPath} self={self} statusesKept={keeping(r, 'statuses')} presenceKept={keeping(r, 'presence')} prefetched={prefetchedChart} />}
 
       {r.adversarial && (statuses.length > 0 || r.statuses) && (
         <details class="act-sub pf-status-history">

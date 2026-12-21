@@ -72,6 +72,9 @@ export function changesOf(events: P.ClientEvent[]): Change[] {
       case 'message.deleted':
         out.push({ kind: 'message', id: e.id, conv: e.conversationId });
         break;
+      case 'about':
+        out.push({ kind: 'about', id: `${e.targetKind}:${e.targetId}` });
+        break;
       case 'attention':
         if (e.replace) out.push({ kind: 'attention', id: '*' });
         for (const a of e.items) out.push({ kind: 'attention', id: a.id });

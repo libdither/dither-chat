@@ -19,7 +19,10 @@ import { countText, countTitle } from '../msgcount.ts';
 import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
-import { absorbIdentities, absorbMailThreads, api, db, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
+import { retention } from '../history.ts';
+import { absorbIdentities, absorbMailThreads, api, db, eventHooks, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
+import { getProfileSync, patchProfileCached, subscribeProfile } from '../profilecache.ts';
+import { loadProfileBundle } from '../profileloader.ts';
 import { hasMyCode } from '../qrApps.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { Avatar, Empty, Linked, NetBadge, NetGlyph } from './bits.tsx';
@@ -338,49 +341,208 @@ function FriendsCard({ said, of, mutual }: { said: P.PersonAboutView[]; of: (a: 
   );
 }
 
-/** The profile and what each network says, the kept answers first and fresh ones as they come. */
-function useProfile(personId?: string, identityId?: string) {
+/** How recent a kept network About must be before opening a profile skips asking the network again (matches hub people.ts). */
+const ABOUT_FRESH_MS = 10 * 60_000;
+/** Stable empty closeness array so `useCloseTo` never triggers a rerender loop while loading or on self profiles. */
+const EMPTY_CLOSE: P.CloseView[] = [];
+
+/** Lightweight instant placeholder built from `db` so a cold cache miss still paints the hero at 0 ms. */
+function localProfileShell(personId?: string, identityId?: string): P.ProfileView | null {
   const person = personId ? db.persons.get(personId) : undefined;
-  const signature = person ? `${person.identityIds.join()}|${person.name}` : identityId;
-  const [profile, setProfile] = useState<P.ProfileView | null | 'none'>(null);
-  const [abouts, setAbouts] = useState<Record<string, P.PersonAboutView>>({});
+  const ids = person ? person.identityIds : identityId && db.identities.has(identityId) ? [identityId] : [];
+  if (!ids.length && !person) return null;
+  const identities = ids.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i);
+  return {
+    personId: person?.id ?? identities[0]?.personId ?? null,
+    note: null,
+    identityIds: ids,
+    identities,
+    conversations: [],
+    recent: [],
+    mentioned: [],
+    totalMessages: 0,
+    firstSeenTs: null,
+    abouts: [],
+  };
+}
+
+/** The profile bundle from RAM/IndexedDB first, revalidated with ETag, plus live network refreshes only when stale. */
+function useProfile(personId?: string, identityId?: string) {
+  const key = (personId ? `p:${personId}` : `i:${identityId ?? ''}`) as P.ProfileBundleKey;
+  const person = personId ? db.persons.get(personId) : undefined;
+  const idSignature = person ? person.identityIds.join() : (identityId ?? '');
+
+  const syncHit = (() => {
+    const b = getProfileSync(key);
+    return b?.kind === 'person' ? b : null;
+  })();
+
+  const [bundle, setBundle] = useState<P.PersonProfileBundle | null>(syncHit);
+  const [missing, setMissing] = useState(false);
+  const [abouts, setAbouts] = useState<Record<string, P.PersonAboutView>>(() =>
+    syncHit ? Object.fromEntries(syncHit.profile.abouts.map((a) => [a.identityId, a])) : {},
+  );
   const [asking, setAsking] = useState(0);
-  const [counts, setCounts] = useState<Record<string, P.MessageCountEstimate>>({});
-  const learn = (a: P.PersonAboutView) => {
-    absorbIdentities(a.identities, { quietUnasked: true });
+  const askedRef = useRef<Set<string>>(new Set());
+  const aboutAtRef = useRef<Map<string, number>>(new Map());
+  const liveAboutRef = useRef<Set<string>>(new Set());
+  const pendingAboutEvRef = useRef<Map<string, number>>(new Map());
+  const activeKeyRef = useRef(key);
+  activeKeyRef.current = key;
+
+  const applyBundle = (b: P.PersonProfileBundle) => {
+    setMissing(false);
+    setBundle(b);
+    for (const a of b.profile.abouts) {
+      if (a.fetchedAt > (aboutAtRef.current.get(a.identityId) ?? 0)) aboutAtRef.current.set(a.identityId, a.fetchedAt);
+    }
+    setAbouts((prev) => {
+      const next = { ...prev };
+      for (const a of b.profile.abouts) {
+        if (!next[a.identityId] || a.fetchedAt >= next[a.identityId]!.fetchedAt) next[a.identityId] = a;
+      }
+      return next;
+    });
+  };
+
+  const learn = (a: P.PersonAboutView, forKey = activeKeyRef.current) => {
+    if (activeKeyRef.current !== forKey) return;
+    if (a.fetchedAt > (aboutAtRef.current.get(a.identityId) ?? 0)) aboutAtRef.current.set(a.identityId, a.fetchedAt);
+    absorbIdentities(a.identities, { overwrite: false, quietUnasked: true });
     setAbouts((x) => ({ ...x, [a.identityId]: a }));
+    void patchProfileCached(forKey, (cur) => {
+      if (cur.kind !== 'person') return null;
+      const others = cur.profile.abouts.filter((x) => x.identityId !== a.identityId);
+      return { ...cur, profile: { ...cur.profile, abouts: [...others, a] } };
+    });
   };
-  const ask = (all: string[], fresh = false) => {
-    // Mail has no profiles to ask for.
-    const ids = all.filter((id) => db.identities.get(id)?.network !== 'email');
+
+  const ask = (all: string[], fresh = false, known?: Record<string, P.PersonAboutView>) => {
+    const now = Date.now();
+    const reqKey = activeKeyRef.current;
+    // Mail has no profiles to ask for; skip identities whose kept network answer is still fresh unless forced.
+    const ids = all.filter((id) => {
+      if (db.identities.get(id)?.network === 'email') return false;
+      if (fresh) return true;
+      const cur = (known ?? abouts)[id];
+      return !cur || cur.unasked || now - cur.fetchedAt >= ABOUT_FRESH_MS;
+    });
+    if (!ids.length) return;
     setAsking((n) => n + ids.length);
-    for (const id of ids)
+    for (const id of ids) {
+      liveAboutRef.current.add(id);
       api<P.PersonAboutView>(`/api/identities/${id}/about${fresh ? '?fresh=1' : ''}`)
-        .then(learn, () => {})
-        .finally(() => setAsking((n) => n - 1));
+        .then((a) => learn(a, reqKey), () => {})
+        .finally(() => {
+          liveAboutRef.current.delete(id);
+          setAsking((n) => Math.max(0, n - 1));
+          const pendingAt = pendingAboutEvRef.current.get(id) ?? 0;
+          pendingAboutEvRef.current.delete(id);
+          if (activeKeyRef.current === reqKey && pendingAt > (aboutAtRef.current.get(id) ?? 0)) {
+            void loadProfileBundle(reqKey, { force: true }).then((res) => {
+              if (activeKeyRef.current === reqKey && typeof res === 'object' && res.kind === 'person') applyBundle(res);
+            });
+          }
+        });
+    }
   };
+
   useEffect(() => {
     let live = true;
-    setAbouts({});
-    api<P.ProfileView>(personId ? `/api/persons/${personId}/profile` : `/api/identities/${identityId}/profile`)
-      .then((p) => {
-        if (!live) return;
-        absorbIdentities([...p.identities, ...p.mentioned], { quietUnasked: true });
-        p.abouts.forEach(learn);
-        setProfile(p);
-        ask(p.identityIds);
-      })
-      .catch(() => live && setProfile('none'));
-    // Their message count per server, estimated from what the hub holds: after the profile, it can wait.
-    setCounts({});
-    api<P.ActivityView>(personId ? `/api/persons/${personId}/activity` : `/api/identities/${identityId}/activity`)
-      .then((v) => live && setCounts(Object.fromEntries(v.spaces.map((e) => [e.spaceId, e]))))
-      .catch(() => {});
-    return () => void (live = false);
-  }, [personId, identityId, signature]);
-  // A change made from this page (ProfileSelf.tsx: a note, an ignore, a block), until the profile is fetched again.
-  const update = (patch: Partial<P.ProfileView>) => setProfile((p) => (p && p !== 'none' ? { ...p, ...patch } : p));
-  return { profile, abouts, counts, learn, update, asking: asking > 0, refresh: () => profile && profile !== 'none' && ask(profile.identityIds, true) };
+    askedRef.current = new Set();
+    aboutAtRef.current = new Map();
+    pendingAboutEvRef.current = new Map();
+    const hit = getProfileSync(key);
+    const initial = hit?.kind === 'person' ? hit : null;
+    if (initial) {
+      for (const a of initial.profile.abouts) aboutAtRef.current.set(a.identityId, a.fetchedAt);
+    }
+    setMissing(false);
+    setBundle(initial);
+    setAbouts(initial ? Object.fromEntries(initial.profile.abouts.map((a) => [a.identityId, a])) : {});
+
+    const maybeAskStale = (b: P.PersonProfileBundle) => {
+      const byId = Object.fromEntries(b.profile.abouts.map((a) => [a.identityId, a]));
+      const unaskedYet = b.profile.identityIds.filter((id) => !askedRef.current.has(id));
+      for (const id of unaskedYet) askedRef.current.add(id);
+      if (unaskedYet.length) ask(unaskedYet, false, byId);
+    };
+
+    if (initial) maybeAskStale(initial);
+
+    void loadProfileBundle(key, {
+      onCached: (b) => {
+        if (!live || b.kind !== 'person') return;
+        applyBundle(b);
+        maybeAskStale(b);
+      },
+    }).then((res) => {
+      if (!live) return;
+      if (res === 'notFound') {
+        setBundle(null);
+        setMissing(true);
+        return;
+      }
+      if (res === 'offline') {
+        if (!initial) setMissing(false);
+        return;
+      }
+      if (res.kind === 'person') {
+        applyBundle(res);
+        maybeAskStale(res);
+      }
+    });
+
+    const unsub = subscribeProfile(key, (b) => {
+      if (live && b.kind === 'person') applyBundle(b);
+    });
+
+    // When hub background SWR finishes updating one of this person's identities, revalidate the bundle in place.
+    const onEv = (ev: P.ClientEvent) => {
+      if (!live || ev.t !== 'about' || ev.targetKind !== 'identity') return;
+      const p = personId ? db.persons.get(personId) : undefined;
+      const matches = p ? p.identityIds.includes(ev.targetId) : identityId === ev.targetId;
+      if (!matches) return;
+      if (liveAboutRef.current.has(ev.targetId)) {
+        const prev = pendingAboutEvRef.current.get(ev.targetId) ?? 0;
+        if (ev.at > prev) pendingAboutEvRef.current.set(ev.targetId, ev.at);
+        return;
+      }
+      if ((aboutAtRef.current.get(ev.targetId) ?? 0) >= ev.at) return;
+      void loadProfileBundle(key, { force: true }).then((res) => {
+        if (live && typeof res === 'object' && res.kind === 'person') applyBundle(res);
+      });
+    };
+    eventHooks.add(onEv);
+
+    return () => {
+      live = false;
+      unsub();
+      eventHooks.delete(onEv);
+    };
+  }, [key, idSignature]);
+
+  // A change made from this page (ProfileSelf.tsx: a note, an ignore, a block), persisted to local cache immediately.
+  const update = (patch: Partial<P.ProfileView>) => {
+    setBundle((b) => (b ? { ...b, profile: { ...b.profile, ...patch } } : b));
+    void patchProfileCached(key, (cur) => (cur.kind === 'person' ? { ...cur, profile: { ...cur.profile, ...patch } } : null));
+  };
+
+  const shell = !missing && !bundle ? localProfileShell(personId, identityId) : null;
+  const profile: P.ProfileView | null | 'none' = missing ? 'none' : (bundle?.profile ?? shell);
+  const fullBundle = bundle && !bundle.coreOnly ? bundle : null;
+  const counts = bundle?.counts ?? {};
+  return {
+    profile,
+    bundle,
+    fullBundle,
+    abouts,
+    counts,
+    learn,
+    update,
+    asking: asking > 0 || (!bundle && !missing),
+    refresh: () => profile && profile !== 'none' && ask(profile.identityIds, true),
+  };
 }
 
 /** Your own bio on one network, and a way to change it, within the network's limit. */
@@ -552,7 +714,7 @@ function EventsCard({ events }: { events: P.PersonEventView[] }) {
 export function ProfilePane({ personId, identityId, onBack }: { personId?: string; identityId?: string; onBack: () => void }) {
   rev.value;
   metaRev.value;
-  const { profile, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
+  const { profile, bundle, fullBundle, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
   const S = selfParts.value;
   useEffect(() => void loadSelf(), []);
   const mergeInput = useRef<HTMLInputElement>(null);
@@ -578,7 +740,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   // Same person? suggestions with them in: by their person, or the identity when no person holds it.
   const sameSide = personId ?? (identityId ? (db.identities.get(identityId)?.personId ?? identityId) : null);
   const sideIsSelf = !!person?.isSelf || (identityId ? isSelfIdentity(identityId) : false);
-  const sideMatches = useSideMatches(sideIsSelf ? null : sameSide);
+  const sideMatches = useSideMatches(!sideIsSelf && fullBundle ? sameSide : null, fullBundle?.matches);
   // The hub's merge search: people by any name or handle (an email address too), and loose identities no person holds.
   const [found, setFound] = useState<{ q: string; persons: P.PersonView[]; identities: P.IdentityView[] } | null>(null);
   const q = filter.trim();
@@ -596,8 +758,8 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   }, [q, exceptId, sideIsSelf]);
 
   // Your own picture (PictureEditor.tsx): only your own profile's Abouts list what you may change.
-  // The people graph's ties of theirs, for People in common and the glance.
-  const closeTo = useCloseTo(personId ? `/api/persons/${personId}` : `/api/identities/${identityId}`);
+  // The people graph's ties of theirs, for People in common and the glance (served from bundle when loaded).
+  const closeTo = useCloseTo(personId ? `/api/persons/${personId}` : `/api/identities/${identityId}`, fullBundle ? (fullBundle.close?.close ?? EMPTY_CLOSE) : EMPTY_CLOSE);
   const pe = usePictureEditor(Object.values(abouts).some((a) => a.editable?.includes('avatar')));
   // The editor, open on a picture, ticked to the network it came from (an account tile's menu), else the page's.
   const [picturing, setPicturing] = useState<(PictureStart & { came?: string }) | null>(null);
@@ -669,7 +831,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       if (s) spaces.set(s.id, { s, messages: 0, nick: m.nick, roles: m.roles, bio: m.bio, pronouns: m.pronouns });
     }
   // Servers your accounts saw them in as a member (the adversarial members setting), where no profile said so.
-  for (const m of profile.memberOf ?? []) {
+  for (const m of retention.value.adversarial && retention.value.members ? (profile.memberOf ?? []) : []) {
     const s = db.spaces.get(m.spaceId);
     if (!s) continue;
     const cur = spaces.get(s.id);
@@ -1233,31 +1395,35 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
 
   const activityCard = (
     <>
-      <ActivityCard
-        path={changesPath}
-        chartPath={chartPath}
-        self={isSelf}
-        chart={profile.totalMessages > 0 || profile.conversations.length > 0}
-        status={status}
-        at={live && heard === live ? live.at : undefined}
-        presence={isSelf ? undefined : person ? { person: person.id } : { identity: first?.id }}
-      />
+      {fullBundle && (
+        <ActivityCard
+          path={changesPath}
+          chartPath={chartPath}
+          self={isSelf}
+          chart={profile.totalMessages > 0 || profile.conversations.length > 0}
+          status={status}
+          at={live && heard === live ? live.at : undefined}
+          presence={isSelf ? undefined : person ? { person: person.id } : { identity: first?.id }}
+          prefetchedChart={fullBundle.chart}
+          prefetchedStatuses={fullBundle.statusChanges?.changes}
+          prefetchedPresence={fullBundle.presenceChanges?.changes}
+        />
+      )}
     </>
   );
 
   const voiceCard = (
     <>
-      <VoiceCard base={person ? `/api/persons/${person.id}` : `/api/identities/${first.id}`} self={isSelf} />
+      {fullBundle && <VoiceCard base={person ? `/api/persons/${person.id}` : `/api/identities/${first.id}`} self={isSelf} prefetched={fullBundle.voice?.voice ?? null} />}
     </>
   );
 
   const storiesEl = (
     <>
-      {ids
-        .filter((i) => i.network === 'signal' && !isSelfIdentity(i.id))
-        .map((i) => (
-          <Stories identityId={i.id} network={i.network} />
-        ))}
+      {fullBundle &&
+        ids
+          .filter((i) => i.network === 'signal' && !isSelfIdentity(i.id))
+          .map((i) => <Stories identityId={i.id} network={i.network} prefetched={fullBundle.stories?.[i.id]} />)}
     </>
   );
 
@@ -1269,7 +1435,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
 
   const historyCard = (
     <>
-      <HistoryCard path={`${changesPath}?except=status,presence,voice`} person />
+      {fullBundle && <HistoryCard path={`${changesPath}?except=status,presence,voice`} person prefetched={fullBundle.changes?.changes} />}
     </>
   );
 
@@ -1477,7 +1643,11 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           </span>
         </label>
       )}
-      <ProfileNote targetKey={person?.id ?? first?.id ?? ''} saved={profile.note ?? ''} onSave={saveNote} />
+      {bundle ? (
+        <ProfileNote targetKey={person?.id ?? first?.id ?? ''} saved={profile.note ?? ''} onSave={saveNote} />
+      ) : (
+        <Loading inline label="Loading note…" />
+      )}
     </Card>
   );
   const rest = (
