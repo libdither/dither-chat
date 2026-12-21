@@ -199,6 +199,7 @@ export function putIdentity(db: Db, i: P.IdentityView): boolean {
  * every row of the sidebar again each time it comes.
  */
 export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t']>([
+  'about',
   'typing',
   'notify',
   'cleared',

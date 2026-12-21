@@ -51,7 +51,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   rev.value;
   const conv = kind === 'conversation' ? db.conversations.get(id) : undefined;
   const space = kind === 'space' ? db.spaces.get(id) : undefined;
-  const { view, error, busy, as, setAs, change, replace } = useAbout({ kind, id });
+  const { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace } = useAbout({ kind, id });
   // A server's scheduled events (ServerParts.tsx): how many, for the Events button.
   const [events, setEvents] = useState(0);
   const sp = useServerParts((kind === 'space' && db.spaces.get(id)?.kind === 'community') || !!view?.leaving || !!view?.nick || !!view?.invite?.options);
@@ -226,7 +226,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
           <MembersSection m={view.members} adding={view.adding} onAdd={addPeople} extra={md && view.moderation ? (x) => md.memberEntries(view, x, replace) : undefined} />
         </div>
       )}
-      <HistoryCard path={`/api/${kind === 'space' ? 'spaces' : 'conversations'}/${id}/changes`} network={network} />
+      <HistoryCard path={`/api/${kind === 'space' ? 'spaces' : 'conversations'}/${id}/changes`} network={network} prefetched={changes} defer={bundleLoading} />
     </>
   );
 
@@ -273,7 +273,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
 
       <MentionFinds kind={kind} id={id} network={network} refs={accountIds.some((a) => db.accounts.get(a)?.capabilities.includes('personRefs'))} />
 
-      {conv && conv.shape === 'group' && <Stories conversationId={conv.id} network={conv.network} />}
+      {conv && conv.shape === 'group' && <Stories conversationId={conv.id} network={conv.network} prefetched={stories} defer={bundleLoading} />}
       {conv && retention.value.adversarial && <KeptHere conversationId={conv.id} />}
 
       {conv && conv.shape === 'group' && view && view.blocked !== undefined && GroupBlock && (

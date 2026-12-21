@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test';
 import type { ChangeView, ProfileView } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { Abouts } from '../src/about.ts';
 import { closeness } from '../src/closeness.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
@@ -73,7 +74,7 @@ function hazards(path: string, { sql, plan, sorts }: RecordedQuery): string[] {
     const scan = /^SCAN (\w+)/i.exec(line);
     if (!scan || !names.has(scan[1].toLowerCase())) return false;
     // The graph folds identities into people once per cached closeness run, across all its ties.
-    return !(path.endsWith('/close') && sql === 'SELECT id, person_id FROM identity');
+    return !((path.endsWith('/close') || path.startsWith('profiles/')) && sql === 'SELECT id, person_id FROM identity');
   });
   if (sorts && /\b(?:from|join)\s+(?:message|change_log)\b/.test(normalized) && /\blimit\b/.test(normalized)) bad.push('full sort before LIMIT');
   if (/^(insert|replace|update|delete)\b/.test(normalized)) bad.push('write in GET');
@@ -138,12 +139,19 @@ test('profile and chat GETs use indexed reads', async () => {
       triage: new Triage(store),
       clocks: new Clocks({ db }),
       people: new People({ store, online: () => false, command: async () => { throw new Error('unexpected network'); } }),
-      closeness: { get: async () => run },
+      abouts: new Abouts({ store, online: () => false, pickAccount: (_cid, req) => req ?? null, command: async () => { throw new Error('unexpected network'); } }),
+      closeness: { get: async () => run, lastAt: 1 },
+      matches: { stamp: '1:0:0', view: () => ({ suggestions: [], groups: [], faint: [], at: 1, running: false, picturesWaiting: 0, learned: { yes: 0, no: 0, fitted: false }, profiles: { kept: 0, collecting: false } }) },
+      kinds: { stories: () => [] },
       flush() {},
     } as unknown as HubRouteContext;
     const paths = [
       ...['profile', 'activity', 'close', 'voice', 'changes?fields=presence', 'changes?fields=status', 'changes?except=status,presence,voice'].flatMap((tail) =>
         [`persons/${person}/${tail}`, `identities/${id}/${tail}`]),
+      `profiles/p:${person}?offset=0`,
+      `profiles/i:${id}?offset=0`,
+      `profiles/c:${room}`,
+      `profiles/s:${space}`,
       `persons/${person}/changes?limit=1`,
       `conversations/${room}/changes`,
       `spaces/${space}/changes`,

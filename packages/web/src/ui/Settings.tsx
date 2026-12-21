@@ -57,6 +57,38 @@ function CatchUpLazy() {
   );
 }
 
+/** Settings → Storage on this device (StorageSettings.tsx): lazy chunk so startup and Settings stay lean. */
+function StorageSettingsLazy() {
+  const [Section, setSection] = useState<(typeof import('./StorageSettings.tsx'))['StorageSettings'] | null>(null);
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    setFailed(false);
+    void import('./StorageSettings.tsx').then(
+      (m) => live && setSection(() => m.StorageSettings),
+      () => live && setFailed(true),
+    );
+    return () => void (live = false);
+  }, [attempt]);
+  if (Section) return <Section />;
+  return (
+    <section class="set-block" id="set-storage">
+      <h3>Storage on this device</h3>
+      {failed ? (
+        <div class="set-rule">
+          <span class="set-note" role="alert">Could not load storage settings.</span>
+          <button type="button" class="btn ghost small" onClick={() => setAttempt((n) => n + 1)}>
+            Retry
+          </button>
+        </div>
+      ) : (
+        <Loading inline label="Loading…" />
+      )}
+    </section>
+  );
+}
+
 /** A phone's way to any section without scrolling past the rest: a button in the header, and the sections in a sheet. */
 function SectionsButton() {
   const [open, setOpen] = useState(false);
@@ -491,6 +523,7 @@ export function SettingsPane() {
           <TranslateSettings />
 
           <DeskSettings />
+          <StorageSettingsLazy />
           <SessionSettings />
 
           <MailSettings />

@@ -89,6 +89,11 @@ export class SameMatches {
     }
   }
 
+  /** Cheap monotonic stamp for profile bundle ETag checks without triggering a refresh. */
+  get stamp(): string {
+    return `${this.at ?? 0}:${this.running ? 1 : 0}:${this.viewRev}`;
+  }
+
   /** The list, as last worked out; starts a run when there is none or it is old. */
   view(opts: { side?: string } = {}): P.MatchesView {
     if (!this.running && (!this.at || Date.now() - this.at > STALE_MS)) void this.refresh();

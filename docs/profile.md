@@ -625,3 +625,46 @@ when the network last said).
 
 Everything that changes something goes through the same checks as before (docs/group-settings.md): the network's
 rules, then a fresh About through the account whose view it is.
+
+## Local cache and prefetching
+
+Opening a profile used to fire up to nine HTTP requests every time (the person, each account's `/about`, stories,
+activity, history, closeness, name changes, and match suggestions) and show a blank spinner on cold opens. Profiles now
+come as one hub-local bundle kept in IndexedDB and warmed ahead of time.
+
+- **One hub-local bundle (`packages/hub/src/profilebundle.ts`)**: `GET /api/profiles/:key` (where `key` is `p:<personId>`,
+  `i:<identityId>`, `c:<conversationId>`, or `s:<spaceId>`) returns everything the hub already holds for that profile —
+  person/identities, saved `about` records, stories, activity chart, history, closeness, name/bio changes, and match
+  suggestions — with a weak `ETag` computed from SQLite metadata (`If-None-Match` returns `304`). Passing `?core=1`
+  returns the lighter core fields (header, bio/about, links, mutuals, recent messages) without the heavier charts,
+  history, closeness, or stories. `POST /api/profiles/batch` fetches up to 40 keys in one round trip (each with its own
+  `etag`, plus a batch-wide `coreOnly` flag). Neither endpoint ever contacts an external network adapter or writes to
+  SQLite.
+- **Background live refresh (`about` events)**: when a profile is opened and a saved `about` record is missing or stale
+  (10 minutes for people, 5 minutes for places), the client still triggers `/api/identities/:id/about` (or `/about` on a
+  place) to let the hub ask the network via SWR. When the hub stores an updated `about` record, it emits
+  `{ t: 'about', targetKind, targetId, at }` on `/api/live` and journals it in `sync_change` (docs/sync.md), so every
+  open device marks that profile dirty and picks up the update without polling.
+- **Persistent cache (`packages/web/src/profilecache.ts`, `packages/web/src/idb.ts`)**: stored in IndexedDB (`dither-chat`
+  v3, object store `profiles`, gzip-compressed via `CompressionStream` for records >= 512 bytes), paired with a bounded
+  20-entry RAM LRU (`profilesHeld` in `memory.ts`) and a compact metadata `#index` updated transactionally across tabs.
+  Opening a profile reads RAM first, then IndexedDB, and falls back to a local shell built from `db` on a cold miss so
+  the header renders immediately; clean entries less than 5 minutes old skip the hub completely, while stale or dirty
+  entries revalidate conditionally with `If-None-Match`.
+- **Two-tier hub-only prefetching (`packages/web/src/profileprefetch.ts`)**: loaded lazily from `ahead.ts`, never
+  touching external networks or `/media/` URLs in the background. Hovering (120 ms) or pressing down (40 ms) on a
+  person/identity chip warms that profile; opening a DM warms the other person; and idle background batches
+  (`POST /api/profiles/batch`) fill Tier 1 full bundles (your own pinned profile, inbox partners, recent DM partners, up
+  to 40) and Tier 2 core-only bundles (remaining known people and community spaces) up to 85% of the profile cache
+  budget. Disabled completely under `?ahead=0` or `?perf=1`.
+- **Per-device storage cap (`packages/web/src/storage.ts`, `ui/StorageSettings.tsx`)**: Settings → **Storage on this
+  device** lets each device pick a total cache limit (presets 25 MB, 100 MB default, 250 MB, 500 MB, Auto, or custom
+  10–4096 MB), always clamped to 25% of the browser's reported storage quota and automatically halved on
+  `QuotaExceededError`. The cap is split across three pools — 15% kept pages (`keptpages.ts`), 35% profiles (two-pass
+  eviction: first strip oldest non-pinned full profiles to core-only, then evict lowest-value LRU while keeping your own
+  profile pinned), and 50% cached avatars/media (`sw.js` via `setMediaBudget`) — with a live breakdown and a one-click
+  "Clear cached data" button that leaves offline state and pending sends intact.
+
+Code: protocol `api/profiles.ts`; hub `profilebundle.ts`, `routes/people.ts`; web `idb.ts`, `storage.ts`,
+`profilecache.ts`, `profileloader.ts`, `profileprefetch.ts`, `ui/StorageSettings.tsx`. Tests:
+`packages/hub/test/profilebundle.test.ts`, `packages/web/test/profilecache.test.ts`.

@@ -16,7 +16,8 @@ objects that changed, not with the number of changes.
 
 - **Kinds**: `account`, `identity`, `person`, `space`, `conversation`, `message` (with its conversation),
   `attention` (the inbox score of a conversation), `usage` (`kind:id` of a place), `presence` (an identity's status
-  dot, docs/profile.md), and the lists kept whole, under id
+  dot, docs/profile.md), `about` (`targetKind:targetId` when saved profile/place About info changes, docs/profile.md),
+  and the lists kept whole, under id
   `*`: `folders`, `placePrefs`, `categories`, `rules`, `arrange`, and `attention:*` / `usage:*` for "all of them".
   Typing, notifications (and `cleared`, which closes them) and mark-all-read progress are of the moment and not kept.
 - **Epoch**: a random id for the journal. Every position belongs to one; a position from another epoch is void.
@@ -422,8 +423,11 @@ epoch) is replaced by the hub's newest page; when the hub cannot say at all, the
 hub no longer has in its range go. A catch-up that got no answer while the socket stayed up is tried again by itself
 (2 s, then twice as long each time, up to 30 s), unless a reconnect's sync caught it up first.
 
-- **Bounds**: 60 pages and 3 million characters of JSON, the least recently used going first. 60 kept served 80% of
-  a week's opens from the device in a replay, 40 77.5%, the 12 of before 60.5% (perf.md).
+- **Bounds**: capped dynamically by the kept-pages pool (15% of the device's storage limit in Settings → Storage on this
+  device, `packages/web/src/storage.ts`, falling back to 60 pages and 3 million characters of JSON), the least recently
+  used going first. 60 kept served 80% of a week's opens from the device in a replay, 40 77.5%, the 12 of before 60.5%
+  (perf.md). The same `dither-chat` IndexedDB database (version 3, `packages/web/src/idb.ts`) also holds the `profiles`
+  store (docs/profile.md).
 - **Writes**: a page is written only when its messages changed (a new one, an edit, a reaction: the client replaces
   the message object), the conversations a person's chat spans changed, or its position's epoch did. The live socket
   moving the position along is not a change: the page keeps its older position, which is still right (catching up

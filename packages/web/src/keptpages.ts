@@ -19,6 +19,9 @@ export const MAX_PAGES_CHARS = 3_000_000;
 /** The index's key in the store; no timeline key starts with '#'. */
 export const INDEX_KEY = '#index';
 
+const UTF8 = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const utf8Bytes = (s: string) => (UTF8 ? UTF8.encode(s).byteLength : s.length);
+
 /** One kept page, as stored (its text) and as shown (parsed). */
 export interface KeptPage {
   key: string;
@@ -105,6 +108,22 @@ export class PageCache {
     return this.at.size;
   }
 
+  /** Stored page count and total serialized UTF-8 bytes (for Settings → Storage). */
+  stats(): { count: number; chars: number } {
+    let chars = 0;
+    for (const sz of this.stored.values()) if (Number.isFinite(sz)) chars += sz;
+    return { count: this.stored.size, chars };
+  }
+
+  /** Clear in-memory bookkeeping after wiping the `pages` store. */
+  clear(): void {
+    this.at.clear();
+    this.unread.clear();
+    this.stored.clear();
+    this.wrote.clear();
+    this.loose.clear();
+  }
+
   constructor(
     readonly schema: string,
     private now: () => number = Date.now,
@@ -117,7 +136,7 @@ export class PageCache {
       if ('at' in r) index = r;
       else if (r.schema === this.schema) {
         this.unread.set(r.key, r);
-        this.stored.set(r.key, r.text.length);
+        this.stored.set(r.key, utf8Bytes(r.text));
         this.at.set(r.key, 0);
       } else this.stored.set(r.key, Infinity);
     }
@@ -181,7 +200,9 @@ export class PageCache {
    * (catching up from it asks for a little more), so a page that did not change keeps its record. `live` is the
    * timeline in memory for a key, if any; `exists` says whether its conversation or person is still there.
    */
-  save(o: { live: (key: string) => LiveTimeline | undefined; exists: (key: string) => boolean; identities: Map<string, P.IdentityView>; quoted: Map<string, P.MessageView> }): PageWrites {
+  save(o: { live: (key: string) => LiveTimeline | undefined; exists: (key: string) => boolean; identities: Map<string, P.IdentityView>; quoted: Map<string, P.MessageView>; maxChars?: number; maxPages?: number }): PageWrites {
+    const maxChars = o.maxChars ?? MAX_PAGES_CHARS;
+    const maxPages = o.maxPages ?? MAX_PAGES;
     for (const k of [...this.at.keys()]) if (!o.exists(k)) this.forget(k);
     const order = [...this.at.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
     const put: PageRecord[] = [];
@@ -206,15 +227,15 @@ export class PageCache {
         }
       } else if (this.loose.has(key)) text = this.loose.get(key)!;
       // Nothing to keep for it: not in memory and never stored (one opened and left before it loaded).
-      const size = text?.length ?? this.stored.get(key);
+      const size = text !== null ? utf8Bytes(text) : this.stored.get(key);
       if (size === undefined) continue;
-      if (n + 1 > MAX_PAGES || chars + size > MAX_PAGES_CHARS) continue;
+      if (n + 1 > maxPages || chars + size > maxChars) continue;
       n++;
       chars += size;
       keep.add(key);
       if (text !== null) {
         put.push({ schema: this.schema, key, text });
-        this.stored.set(key, text.length);
+        this.stored.set(key, size);
         this.loose.delete(key);
         if (made) this.wrote.set(key, made);
       }

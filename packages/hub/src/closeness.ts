@@ -1495,6 +1495,11 @@ export class Closeness {
     (this.workerIdle as { unref?: () => void }).unref?.();
   }
 
+  /** Non-blocking timestamp of the latest completed closeness run (0 if none yet). */
+  get lastAt(): number {
+    return this.at;
+  }
+
   /** Non-blocking read of the latest cached run, kicking off a background compute if missing or stale. */
   peek(): ClosenessRun | null {
     if (!this.stopped && (!this.last || Date.now() - this.at >= KEEP_MS)) void this.get().catch(() => {});

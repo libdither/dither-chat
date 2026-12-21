@@ -10,6 +10,7 @@ import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
 import { authorName, communitiesOf, convTitle, faceOf, identityName, netName } from '../model.ts';
 import { absorbIdentities, api, db, go, isSelfIdentity, metaRev, openProfile, rev } from '../state.ts';
+import { retention } from '../store.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { Card } from './ProfileShell.tsx';
 
@@ -23,10 +24,14 @@ function minutesText(m: number): string {
   return r && h < 10 ? `${h} h ${r} min` : `${h} h`;
 }
 
-/** Loads one of the two, keeping the identities it names. */
-function useLoad<T>(path: string, pick: (r: any) => T): T | undefined {
-  const [v, setV] = useState<T | undefined>(undefined);
+/** Loads one of the two, keeping the identities it names. Skips the HTTP request when `prefetched` is provided. */
+function useLoad<T>(path: string, pick: (r: any) => T, prefetched?: T): T | undefined {
+  const [v, setV] = useState<T | undefined>(prefetched);
   useEffect(() => {
+    if (prefetched !== undefined) {
+      setV((prev) => (prev === prefetched ? prev : prefetched));
+      return;
+    }
     let live = true;
     setV(undefined);
     api<{ identities: P.IdentityView[] }>(path).then(
@@ -38,7 +43,7 @@ function useLoad<T>(path: string, pick: (r: any) => T): T | undefined {
       () => live && setV(pick({})),
     );
     return () => void (live = false);
-  }, [path]);
+  }, [path, prefetched]);
   return v;
 }
 
@@ -58,9 +63,9 @@ function Someone({ id, sub, title }: { id: string; sub: string; title?: string }
 }
 
 /** `base`: /api/persons/:id or /api/identities/:id. */
-export function VoiceCard({ base, self }: { base: string; self: boolean }) {
+export function VoiceCard({ base, self, prefetched }: { base: string; self: boolean; prefetched?: P.PersonVoiceView | null }) {
   rev.value;
-  const v = useLoad(`${base}/voice`, (r) => (r.voice ?? null) as P.PersonVoiceView | null);
+  const v = useLoad(`${base}/voice`, (r) => (r.voice ?? null) as P.PersonVoiceView | null, prefetched);
   const [all, setAll] = useState(false);
   if (!v || !v.sessions.length) return null;
   const { minutes: m } = v;
@@ -123,9 +128,9 @@ interface Tie {
 }
 
 /** The people graph's ties of theirs (`base`: /api/persons/:id or /api/identities/:id), strongest first; undefined while loading. */
-export function useCloseTo(base: string): P.CloseView[] | undefined {
+export function useCloseTo(base: string, prefetched?: P.CloseView[]): P.CloseView[] | undefined {
   rev.value;
-  return useLoad(`${base}/close?limit=200`, (r) => (r.close ?? []) as P.CloseView[]);
+  return useLoad(`${base}/close?limit=200`, (r) => (r.close ?? []) as P.CloseView[], prefetched);
 }
 
 /**
@@ -160,7 +165,7 @@ function why(t: Tie, short = false): string {
       n(c?.mentions, 'mention', 'mentions'),
       n(c?.reactions, 'reaction', 'reactions'),
       short ? null : n(c?.turns, 'turn in a small chat', 'turns in small chats'),
-      c?.voiceMinutes ? `${minutesText(c.voiceMinutes)} in voice` : null,
+      c?.voiceMinutes && retention.value.adversarial && retention.value.voice ? `${minutesText(c.voiceMinutes)} in voice` : null,
       n(c?.events, 'shared event', 'shared events'),
       !short && c?.mutual && !t.friendOn.length ? 'two-way' : null,
     ]

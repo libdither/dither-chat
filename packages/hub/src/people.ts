@@ -20,6 +20,8 @@ interface PeopleDeps {
   note?: (accountId: string, line: string) => void;
   /** A profile's posts, logged as messages (posts.ts). */
   posts?: (accountId: string, posts: P.PostFact[]) => void;
+  /** Flush newly kept abouts to connected clients after background SWR completes. */
+  changed?: () => void;
 }
 
 type PeopleCommand =
@@ -111,7 +113,12 @@ export class People {
       const accountId = o.accountId ?? this.accountFor(identityId);
       if (k && !k.about.unasked && accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('profile')) {
         if (Date.now() - k.at >= FRESH_MS && !this.asking.has(identityId)) {
-          const bg = this.ask(identityId, { ...o, swr: false }).finally(() => this.asking.delete(identityId));
+          const bg = this.ask(identityId, { ...o, swr: false })
+            .then((v) => {
+              this.d.changed?.();
+              return v;
+            })
+            .finally(() => this.asking.delete(identityId));
           this.asking.set(identityId, bg);
           void bg.catch(() => {});
         }
@@ -449,6 +456,8 @@ export function keepAbout(store: Store, identityId: string, accountId: string, n
     .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
     .run(identityId, accountId, JSON.stringify(about), at);
   keepVersion(s, identityId, accountId, about, at, k);
+  s.dirty.extra = s.dirty.extra.filter((e) => !(e.t === 'about' && e.targetKind === 'identity' && e.targetId === identityId));
+  s.dirty.extra.push({ t: 'about', targetKind: 'identity', targetId: identityId, at });
   return true;
 }
 

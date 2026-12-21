@@ -95,6 +95,11 @@ export type ClientEvent =
   | { t: 'devices'; devices: DeviceView[] }
   /** What the hub keeps of deleted, disappeared and edited messages changed (docs/history.md). */
   | { t: 'retention'; retention: RetentionSettings }
+  /**
+   * The hub kept a newer About/profile for an identity, conversation or space (people.ts, about.ts): clients with a
+   * cached profile bundle mark it dirty and revalidate lazily. Journaled per target.
+   */
+  | { t: 'about'; targetKind: 'identity' | 'conversation' | 'space'; targetId: HubId; at: number }
   /** Same person? background match run completed (samepeople.ts): open pages reload without 2s polling. Ephemeral. */
   | { t: 'matches'; at: number | null; running: boolean }
   /** Triage's learned policy updated after a deferred or scheduled retrain (votes.ts). Ephemeral, not journaled. */

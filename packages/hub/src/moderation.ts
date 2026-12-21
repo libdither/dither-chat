@@ -354,9 +354,9 @@ function logLine(network: P.Network, a: P.ModAction, who: string, roles?: P.Abou
 }
 
 /** About.moderation in hub terms: the banned and those asking to join as hub identity ids. */
-export function moderationView(store: Store, acc: AccountRow | null, network: P.Network, m: P.AboutModeration | undefined): P.AboutModerationView | undefined {
+export function moderationView(store: Store, acc: AccountRow | null, network: P.Network, m: P.AboutModeration | undefined, readOnlyMode = false): P.AboutModerationView | undefined {
   if (!m || typeof m !== 'object') return undefined;
-  const ids = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string' && !!x).map((x) => (acc ? store.ensureIdentity(acc, x) : hubId('idn', network, x))) : undefined);
+  const ids = (xs: unknown) => (Array.isArray(xs) ? xs.filter((x): x is string => typeof x === 'string' && !!x).map((x) => (acc && !readOnlyMode ? store.ensureIdentity(acc, x) : hubId('idn', network, x))) : undefined);
   const { banned, requesting, ...rest } = m;
   const b = ids(banned);
   const r = ids(requesting);

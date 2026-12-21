@@ -33,6 +33,7 @@ describe('SECTIONS parity with Settings.tsx', () => {
       'set-appearance': 'id="set-appearance"',
       'set-translate': '<TranslateSettings />',
       'set-desk': '<DeskSettings />',
+      'set-storage': '<StorageSettingsLazy />',
       'set-sessions': '<SessionSettings />',
       'set-mail': '<MailSettings />',
       'set-calls': 'id="set-calls"',

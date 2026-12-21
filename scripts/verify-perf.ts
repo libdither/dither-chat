@@ -467,21 +467,17 @@ async function run(cpu: number, world: World): Promise<Metrics> {
 /** Count the reads for this profile, including requests still pending after the cards settle. Same-person
  * suggestions can refresh on a matches event, independently of the profile's own reads. */
 async function profileRequests(page: Page, person: string, identity: string) {
+  const bundle = `/api/profiles/p:${person}`;
   const base = `/api/persons/${person}/`;
   const chart = `/api/people/${person}/`;
   const about = `/api/identities/${identity}/about`;
-  const initial = ['profile', 'activity', 'close'].map((k) => base + k);
-  const expected = [...initial, base + 'voice', base + 'changes', chart + 'activity', about];
+  const expected = [bundle, about];
   const reads = new Map<string, { path: string; status?: number; done?: boolean }>();
-  // Hold the independent reads until all three start. Comparing their times would race a fast response.
-  const waiting = new Set(initial);
-  if (CI) {
-    page.on('Fetch.requestPaused', ({ request }) => waiting.delete(new URL(request.url).pathname));
-    await page.send('Fetch.enable', { patterns: initial.map((path) => ({ urlPattern: '*' + path + '*' })) });
-  }
   page.on('Network.requestWillBeSent', ({ requestId, request }) => {
-    const path = new URL(request.url).pathname;
-    if (request.method === 'GET' && (path.startsWith(base) || path.startsWith(chart) || path === about)) reads.set(requestId, { path });
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    if (request.method === 'GET' && (path === bundle || path.startsWith(base) || path.startsWith(chart) || path === about)) {
+      reads.set(requestId, { path });
+    }
   });
   page.on('Network.responseReceived', ({ requestId, response }) => {
     const r = reads.get(requestId);
@@ -498,22 +494,13 @@ async function profileRequests(page: Page, person: string, identity: string) {
   const all = () => [...reads.values()];
   return {
     async loaded() {
-      if (CI) {
-        try {
-          await until(async () => !waiting.size, 10_000, 'profile reads did not start together');
-        } catch (e) {
-          throw new Error(`${e}. Missing ${[...waiting].join(', ')}`);
-        } finally {
-          await page.send('Fetch.disable');
-        }
-      }
       await until(async () => reads.size >= expected.length && all().every((r) => r.done), 10_000, 'profile requests did not finish')
         .catch((e) => { throw new Error(`${e}. Received ${JSON.stringify(all())}`); });
     },
     check() {
       const got = all();
       if (got.some((r) => !r.done || r.status !== 200) || got.map((r) => r.path).sort().join() !== expected.sort().join()) {
-        throw new Error(`expected one successful read of each profile endpoint ${expected.join(', ')}; got ${JSON.stringify(got)}`);
+        throw new Error(`expected bundled profile read plus live about (${expected.join(', ')}); got ${JSON.stringify(got)}`);
       }
       return got.length;
     },

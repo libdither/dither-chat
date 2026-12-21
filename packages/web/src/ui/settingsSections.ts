@@ -23,6 +23,7 @@ export const SECTIONS: SettingsSection[] = [
   ['Appearance', 'eye', 'set-appearance'],
   ['Translation', 'globe', 'set-translate'],
   ['Desktop helper', 'monitor', 'set-desk'],
+  ['Storage on this device', 'archive', 'set-storage'],
   ['Signed-in devices', 'lock', 'set-sessions'],
   ['Mail', 'mail', 'set-mail'],
   ['Calls', 'phone', 'set-calls'],

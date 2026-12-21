@@ -7,6 +7,7 @@
 
 export * from './api/accounts.ts';
 export * from './api/people.ts';
+export * from './api/profiles.ts';
 export * from './api/conversations.ts';
 export * from './api/messages.ts';
 export * from './api/feed.ts';

@@ -4,11 +4,11 @@
  */
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { askConfirm } from './confirm.ts';
 import { absorbIdentities, api, connected, eventHooks, toast } from './state.ts';
+import { retention } from './store.ts';
 
-export const retention = signal<P.RetentionSettings>(DEFAULT_RETENTION);
+export { retention };
 /** The load in flight, or the last one that worked; null after one that failed, so the next call asks again. */
 let loading: Promise<void> | null = null;
 let inFlight = false;

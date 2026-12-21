@@ -3,7 +3,9 @@
  * is up; it imports none of the app, so the startup set's chunks stay as they were.
  */
 import { effect } from '@preact/signals';
+import type * as P from '@dither-chat/protocol';
 import type { Deps } from './prefetch.ts';
+import type { ProfilePrefetchDeps } from './profileprefetch.ts';
 import { inboxSnap, shownInbox } from './inbox.ts';
 import { chatPersonOf, directsOf, inboxRows } from './model.ts';
 import { channelKey } from './channelrows.ts';
@@ -79,6 +81,58 @@ const deps: Deps = {
   onOpen: (fn) => void openHooks.add(fn),
 };
 
+const profileDeps: ProfilePrefetchDeps = {
+  loaded: () => loaded.value,
+  connected: () => connected.value,
+  fresh: () => !fromSnapshot && performance.getEntriesByName('dither:fresh').length > 0,
+  busy: () => updateReady.value || [...timelines.values()].some((t) => t.loading && !t.glance),
+  selfPersonId: () => db.selfPersonId,
+  inboxProfiles: () => {
+    const out: P.ProfileBundleKey[] = [];
+    for (const r of shownInbox('all')) {
+      if (r.kind !== 'conv') continue;
+      if (r.chat) out.push(`p:${r.chat.person.id}`);
+      else if (r.conv.shape === 'direct' && r.conv.peerPersonId) out.push(`p:${r.conv.peerPersonId}`);
+      else out.push(`c:${r.conv.id}`);
+      if (out.length >= 24) break;
+    }
+    return out;
+  },
+  allProfiles: () => {
+    const out: P.ProfileBundleKey[] = [];
+    // Sort persons by most recent direct conversation activity so close contacts fill first.
+    const recency = new Map<string, number>();
+    for (const c of db.conversations.values()) {
+      if (c.shape === 'direct' && c.peerPersonId && c.lastMessageAt) {
+        const prev = recency.get(c.peerPersonId) ?? 0;
+        if (c.lastMessageAt > prev) recency.set(c.peerPersonId, c.lastMessageAt);
+      }
+    }
+    const persons = [...db.persons.values()]
+      .filter((p) => !p.isSelf)
+      .sort((a, b) => (recency.get(b.id) ?? 0) - (recency.get(a.id) ?? 0) || b.identityIds.length - a.identityIds.length);
+    for (const p of persons) out.push(`p:${p.id}`);
+    for (const s of db.spaces.values()) if (s.kind === 'community') out.push(`s:${s.id}`);
+    return out;
+  },
+  identityProfileKey: (identityId) => {
+    const pid = db.identities.get(identityId)?.personId;
+    return pid ? `p:${pid}` : `i:${identityId}`;
+  },
+  openedProfileKey: (timelineKey) => {
+    if (timelineKey.startsWith('p:')) return { key: timelineKey as P.ProfileBundleKey, coreOnly: false };
+    if (timelineKey.startsWith('c:')) {
+      const c = db.conversations.get(timelineKey.slice(2));
+      if (!c) return null;
+      if (c.shape === 'direct' && c.peerPersonId) return { key: `p:${c.peerPersonId}`, coreOnly: false };
+      return { key: `c:${c.id}`, coreOnly: true };
+    }
+    return null;
+  },
+  onOpen: (fn) => void openHooks.add(fn),
+};
+
 export function startAhead() {
   void import('./prefetch.ts').then((m) => m.startPrefetch(deps));
+  void import('./profileprefetch.ts').then((m) => m.startProfilePrefetch(profileDeps));
 }

@@ -19,9 +19,9 @@ interface SideMatches {
 }
 
 /** Shared `/api/matches?side=` state for a profile's "Maybe the same person" card and Accounts merge box. */
-export function useSideMatches(side: string | null): SideMatches {
-  const [suggestions, setSuggestions] = useState<P.MatchSuggestion[]>([]);
-  const [faint, setFaint] = useState<P.MatchSuggestion[]>([]);
+export function useSideMatches(side: string | null, prefetched?: P.MatchesView): SideMatches {
+  const [suggestions, setSuggestions] = useState<P.MatchSuggestion[]>(prefetched?.suggestions ?? []);
+  const [faint, setFaint] = useState<P.MatchSuggestion[]>(prefetched?.faint ?? []);
   const [busy, setBusy] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
@@ -45,7 +45,13 @@ export function useSideMatches(side: string | null): SideMatches {
           setSuggestions([]);
           setFaint([]);
         });
-    void load();
+    if (prefetched !== undefined) {
+      setSuggestions(prefetched.suggestions);
+      setFaint(prefetched.faint ?? []);
+      if (prefetched.running) timer.current = setTimeout(load, 15_000);
+    } else {
+      void load();
+    }
     const onEv = (ev: P.ClientEvent) => {
       if (ev.t === 'matches') void load();
     };
@@ -55,7 +61,7 @@ export function useSideMatches(side: string | null): SideMatches {
       eventHooks.delete(onEv);
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [side]);
+  }, [side, prefetched]);
   const drop = (key: string) => {
     setSuggestions((xs) => xs.filter((x) => x.key !== key));
     setFaint((xs) => xs.filter((x) => x.key !== key));
