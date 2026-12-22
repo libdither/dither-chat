@@ -25,6 +25,7 @@
     "packages/web": {
       "entry": [
         "index.html",
+        "proto/writing/main.tsx",
         "test/**/*.{ts,tsx}",
         "public/sw.js",
         "src/mail/api.ts",
