@@ -19,6 +19,8 @@
  *
  *   bun scripts/verify-response.ts                       # builds the app, seeds a world, starts a hub of its own
  *   bun scripts/verify-response.ts --web <dist>          # a build to use (built with --minify false: it reads names)
+ *   bun scripts/verify-response.ts --prepare <dir>       # build and seed once, without starting a hub
+ *   bun scripts/verify-response.ts --prepared <dir>      # use that build and a private copy of its world
  *   bun scripts/verify-response.ts --only <text>         # pages or controls whose name has this in it
  *   bun scripts/verify-response.ts --out <file.json>     # every click's numbers
  *   bun scripts/verify-response.ts --cpu 4               # slower, to see the times as a slower machine would
@@ -30,13 +32,13 @@
  * part. Nothing that sends, deletes, leaves, calls or signs out is
  * pressed (SKIP).
  */
-import { appendFileSync, cpSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { Database } from 'bun:sqlite';
 import { launch, type Page } from './browser.ts';
 import { buildWebDist, cleanDemoEnv, freePort, until as waitUntil } from './demo-harness.ts';
-import { seedWorld } from './perf-world.ts';
+import { keepWorld, reuseWorld, seedWorld } from './perf-world.ts';
 
 const argv = process.argv.slice(2);
 const opt = (name: string, dflt: string) => {
@@ -74,18 +76,31 @@ process.on('exit', () => {
   rmSync(work, { recursive: true, force: true });
 });
 
-let web = opt('web', '');
-const build = web
-  ? Promise.resolve()
-  : (async () => {
-      // Not minified, so a component reads as its own name.
-      web = await buildWebDist(join(work, 'web'), { minify: false });
-    })();
-// The world is seeded once and settled by a first hub; each page then gets a hub of its own on a copy of it, so what
-// one page's clicks change (a chat read, a rule) is not there for the next, and a page reads the same in any part.
+const prepare = opt('prepare', '');
+const prepared = opt('prepared', '');
+for (const flag of ['prepare', 'prepared']) {
+  if (argv.includes(`--${flag}`) && !/^(?!--).+/.test(opt(flag, ''))) throw new Error(`--${flag} needs a directory`);
+}
+if ([prepare, prepared, opt('web', '')].filter(Boolean).length > 1) throw new Error('choose one of --prepare, --prepared and --web');
+if (prepare && existsSync(prepare) && readdirSync(prepare).length) throw new Error(`--prepare needs an empty directory: ${prepare}`);
+
+// Build in parallel with seeding. Component names must survive for the render counts.
+const dist = prepared ? resolve(prepared, 'web') : opt('web', '');
+if (prepared && !existsSync(join(dist, 'index.html'))) throw new Error(`missing prepared web build in ${dist}`);
+const build = dist || buildWebDist(join(prepare || work, 'web'), { minify: false });
 const seeded = join(work, 'world');
-const world = seedWorld(seeded, { scale: SCALE });
-await build;
+// Only share the database as seeded, before a hub creates any secrets or media. Allow a run spanning midnight.
+const kept = prepared && reuseWorld(join(prepared, 'world'), seeded, SCALE, { allowRecentAnchorMs: 2 * 3600_000 });
+const world = kept ? { ...kept.world, ms: kept.ms } : seedWorld(seeded, { scale: SCALE });
+const web = await build;
+if (prepare) {
+  // Source maps can reference the build runner's checkout and are unused by the click checks.
+  for (const map of new Bun.Glob('**/*.map').scanSync(web)) rmSync(join(web, map));
+  // seedWorld closes the last connection, checkpointing the WAL. Never publish a live database.
+  if (readdirSync(seeded).some((f) => f.endsWith('-wal') || f.endsWith('-shm'))) throw new Error('seed database still has SQLite sidecars');
+  keepWorld(join(prepare, 'world'), seeded, world, SCALE);
+  process.exit(0);
+}
 let base = '';
 let hubs = 0;
 const getJson = async (path: string) => (await fetch(`${base}${path}`)).json() as Promise<any>;

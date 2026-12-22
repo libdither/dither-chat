@@ -32,9 +32,14 @@ const TRIGGER_PATHS: RegExp[] = [
   /^packages\/hub\/src\/schema\.sql$/,
   /^packages\/hub\/src\/mail\/schema.*\.sql$/,
   /^packages\/hub\/src\/(store|schemasync)\.ts$/,
+  /^packages\/hub\/src\/store\/.*\.ts$/,
   /^packages\/hub\/src\/mail\/store\.ts$/,
   /^scripts\/check-schema-compat\.ts$/,
 ];
+
+export function triggersSchemaCheck(path: string): boolean {
+  return TRIGGER_PATHS.some((re) => re.test(path));
+}
 
 function git(cmd: string[], cwd = root): { ok: boolean; out: string; err: string } {
   const r = Bun.spawnSync(['git', ...cmd], { cwd, stdout: 'pipe', stderr: 'pipe' });
@@ -60,7 +65,7 @@ function resolveBaseRef(): string {
 
 function changedFilesSince(baseRef: string): string[] {
   const inCi = process.env.GITHUB_EVENT_NAME === 'pull_request' || process.env.GITHUB_EVENT_NAME === 'push';
-  const diff = inCi ? git(['diff', '--name-only', baseRef, 'HEAD']) : git(['diff', '--name-only', baseRef]);
+  const diff = inCi ? git(['diff', '--name-only', '--no-renames', baseRef, 'HEAD']) : git(['diff', '--name-only', '--no-renames', baseRef]);
   if (!diff.ok) throw new Error(`git diff against ${baseRef} failed: ${diff.err}`);
   const files = diff.out ? diff.out.split('\n').filter(Boolean) : [];
   if (!inCi) {
@@ -275,7 +280,7 @@ async function main() {
   }
   const baseSha = baseCheck.out;
   const changed = changedFilesSince(baseRef);
-  const relevant = changed.filter((f) => TRIGGER_PATHS.some((re) => re.test(f)));
+  const relevant = changed.filter(triggersSchemaCheck);
   if (!relevant.length && !force) {
     console.log(`schema-compat: no hub schema/store files changed since ${baseRef} (${baseSha.slice(0, 10)}); skipping`);
     return;
@@ -343,4 +348,4 @@ async function main() {
   }
 }
 
-await main();
+if (import.meta.main) await main();

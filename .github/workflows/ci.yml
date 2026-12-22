@@ -3,9 +3,8 @@
 # in-memory hubs), so no network binaries are needed. The remote-account tests (hub test/remote.test.ts) need a
 # dither-accounts checkout beside this one and skip here. The hub's tests also start it on databases older hubs left
 # (test/old-database.test.ts).
-# A pull request that only changes docs (*.md, docs/) or the Android app skips the work (scripts/ci-changes.ts); a push
-# to main and a manual run always run everything, including `mail`. On a pull request, `mail` runs only for a change to
-# what mail is made of (the same script's MAIL list). The same locally: bun run typecheck, bun run test,
+# Pull requests select jobs by workspace and test dependencies (scripts/ci-changes.ts). Pushes to main
+# and manual runs validate everything before deployment. The same locally: bun run typecheck, bun run test,
 # bun run web:build, bun run check:boot, bun run check:icons, bun scripts/verify-login.ts, bun scripts/verify-clear.ts, bun run check:offline,
 # bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts,
 # bun scripts/verify-notification-click.ts --web packages/web/dist,
@@ -37,6 +36,11 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      hub: ${{ steps.changes.outputs.hub }}
+      hub_mail: ${{ steps.changes.outputs.hub_mail }}
+      packages: ${{ steps.changes.outputs.packages }}
+      web: ${{ steps.changes.outputs.web }}
+      browser: ${{ steps.changes.outputs.browser }}
       mail: ${{ steps.changes.outputs.mail }}
     steps:
       # A pull request checks out its merge commit; the parent is enough to see what it changes.
@@ -81,7 +85,7 @@ jobs:
   # which runs beside it in test-hub-mail.
   test-hub:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.hub == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -101,7 +105,21 @@ jobs:
             bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
       # cjxl and djxl for the JPEG XL tests (hub test/jxl.test.ts), which skip without them.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libjxl-tools
+      - id: distro
+        run: echo "release=$(lsb_release -rs)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/jxl/*.deb
+          key: libjxl-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.distro.outputs.release }}-v1
+      - name: Install JPEG XL tools
+        run: |
+          cache="$RUNNER_TEMP/jxl"
+          mkdir -p "$cache"
+          if ! compgen -G "$cache/*.deb" > /dev/null || ! sudo dpkg -i "$cache"/*.deb; then
+            sudo apt-get update -qq
+            sudo apt-get -o Dir::Cache::archives="$cache" install -y -qq --fix-broken --no-install-recommends libjxl-tools
+          fi
+          command -v cjxl && command -v djxl
       - run: bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts
       # Real base <-> HEAD forward upgrade and code-only rollback check when hub schema/store files changed (fast-skips otherwise).
       - run: bun run check:schema
@@ -110,7 +128,7 @@ jobs:
   # the hub's suite on four workers.
   test-hub-mail:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.hub_mail == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -129,7 +147,7 @@ jobs:
 
   test-packages:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -150,7 +168,7 @@ jobs:
   # Check one production build and share it with boot, back, memory, perf and mail.
   web:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.web == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -184,7 +202,7 @@ jobs:
   # overflow/loading/timeline/presence/calibration/edit/context-menus/x-kinds, shard 3 covers pictures/video/playing/their-time/sidebar/surfaces.
   boot:
     needs: [changes, web]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -322,7 +340,7 @@ jobs:
   # hub of its own (scripts/verify-back.ts, docs/desktop.md "Escape and back").
   back:
     needs: [changes, web]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -347,11 +365,35 @@ jobs:
   # Every control on each kind of page clicked in turn, against a demo hub on a tenth-size world: a click that draws
   # most of a list again (every message, every row) fails, unless scripts/response-known.json lists it from before.
   # Its times go in the job's summary and are never judged (scripts/verify-response.ts, docs/perf.md "Every click").
-  # Needs an unminified build (--minify false) so component names survive, built inside the script in parallel with
-  # seeding the world, so it does not wait on `web`. The pages in four parts side by side: about four minutes each.
-  response:
+  # Component names must survive. Share an unminified build and the seed before any hub starts.
+  response-seed:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      - run: bun scripts/verify-response.ts --prepare "$RUNNER_TEMP/response-prep"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: response-prep
+          path: ${{ runner.temp }}/response-prep
+          if-no-files-found: error
+          retention-days: 1
+
+  response:
+    needs: [changes, response-seed]
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
@@ -371,7 +413,11 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun scripts/verify-response.ts --shard ${{ matrix.shard }}/4
+      - uses: actions/download-artifact@v4
+        with:
+          name: response-prep
+          path: ${{ runner.temp }}/response-prep
+      - run: bun scripts/verify-response.ts --prepared "$RUNNER_TEMP/response-prep" --shard ${{ matrix.shard }}/4
 
   # The same round of clicks again and again on a tenth-size world, a desktop's and a phone's side by side: DOM nodes,
   # listeners, intervals, object URLs, sockets, observers, marks and the app's own caches may not grow from the second
@@ -379,7 +425,7 @@ jobs:
   # docs/perf.md "Memory").
   memory:
     needs: [changes, web]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -407,7 +453,7 @@ jobs:
   # Both checks reuse web-dist and the same seeded world.
   perf:
     needs: [changes, web]
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -468,7 +514,7 @@ jobs:
   # `changes` said the pull request does not need it (`mail`: because it said the change does not reach mail). It runs
   # on failure and cancellation too, so it never reads as skipped (which GitHub would count as passed).
   check:
-    needs: [changes, typecheck, test-hub, test-hub-mail, test-packages, web, boot, back, response, memory, perf, mail]
+    needs: [changes, typecheck, test-hub, test-hub-mail, test-packages, web, boot, back, response-seed, response, memory, perf, mail]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -477,9 +523,17 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<<"$NEEDS"
-          code=$(jq -r '.changes.outputs.code // ""' <<<"$NEEDS")
-          mail=$(jq -r '.changes.outputs.mail // ""' <<<"$NEEDS")
-          # A skipped job counts as passed only when `changes` said to skip it: `mail` by its own output, the rest by `code`.
-          bad=$(jq -r --arg code "$code" --arg mail "$mail" 'to_entries[] | select(.value.result != "success" and (.key == "changes" or .value.result != "skipped" or (if .key == "mail" then $mail else $code end) != "false")) | .key' <<<"$NEEDS")
-          if [ -n "$bad" ]; then echo "not passed: $(echo $bad)"; exit 1; fi
-          echo "code=$code mail=$mail: all passed"
+          # Require the exact job set and explicit decisions. A missing result or output fails closed.
+          jq -e '
+            . as $jobs | .changes.outputs as $flags |
+            {
+              typecheck: "code", "test-hub": "hub", "test-hub-mail": "hub_mail", "test-packages": "packages",
+              web: "web", boot: "browser", back: "browser", "response-seed": "browser", response: "browser",
+              memory: "browser", perf: "browser", mail: "mail"
+            } as $gates |
+            ($jobs.changes.result == "success") and
+            (($jobs | keys) == ($gates + {changes: null} | keys)) and
+            all($gates | to_entries[];
+              $jobs[.key].result as $result | $flags[.value] as $flag |
+              ($flag == "true" and $result == "success") or ($flag == "false" and $result == "skipped"))
+          ' <<<"$NEEDS"

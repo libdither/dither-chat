@@ -30,7 +30,6 @@
     "packages/hub/test/signal-v2.test.ts": {"sleep": 1},
     "packages/hub/test/sync.test.ts": {"sleep": 2},
     "packages/hub/test/typing.test.ts": {"sleep": 4},
-    "packages/web/test/upload.test.ts": {"sleep": 1},
     "packages/web/test/versions.test.ts": {"sleep": 1}
   }
 }
