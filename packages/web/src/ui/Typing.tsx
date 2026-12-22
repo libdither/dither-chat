@@ -4,7 +4,7 @@
  */
 import { typingLine } from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { authorName, personOf } from '../model.ts';
+import { authorName, personOf } from '../model/identity.ts';
 import { db, pending, typing } from '../state.ts';
 import { typersIn, type Typer } from '../typers.ts';
 import { typingNow } from '../typing.ts';

@@ -11,7 +11,7 @@ import { convTitle, netName } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { db } from '../state.ts';
 import { leaveActivity, surfaces, surfaceShown } from '../surfaces.ts';
-import { metaRev, rev } from '../versions.ts';
+import { metaRev } from '../versions.ts';
 import { LiveView } from './Accounts.tsx';
 import { Icon } from './icons.tsx';
 import './Surface.css';
@@ -20,7 +20,6 @@ const close = () => (surfaceShown.value = null);
 
 export function SurfaceLayer() {
   const shown = surfaceShown.value;
-  rev.value; // the account, which may be removed under it
   const account = shown && db.accounts.get(shown.accountId);
   if (!shown || !account) return null;
   // The app by itself is a laptop's: a phone gets the client's whole screen, as its live view always was.

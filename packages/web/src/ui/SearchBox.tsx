@@ -2,7 +2,9 @@ import { foldSearch, NETWORKS, SEARCH_HAS, SEARCH_IS, SEARCH_OPS, SEARCH_SORT, s
 import type { ComponentChildren, Ref } from 'preact';
 import { useState } from 'preact/hooks';
 import { retention } from '../history.ts';
-import { allCommunities, communitiesOf, convLabel, convTitle, netName, people, visibleConv } from '../model.ts';
+import { convLabel, convTitle, people, visibleConv } from '../model/conversation.ts';
+import { netName } from '../model/identity.ts';
+import { allCommunities, communitiesOf } from '../model/places.ts';
 import { db, metaRev } from '../state.ts';
 import { Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';

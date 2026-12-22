@@ -6,7 +6,7 @@
  */
 import { effect, signal } from '@preact/signals';
 import { beforeOrderChange, isInteracting } from './arrange.ts';
-import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model.ts';
+import { inboxKeyOf, inboxRows, mailRowsWaiting, rowConvs, rowDirect, rowLast, rowMuted, type InboxRow } from './model/inbox.ts';
 import { filterKeeps, inboxSnapshot, inboxView, sameInbox, shouldResort, type Hold, type InboxSnapshot, type Ranked, type ResortReason } from './ordering.ts';
 import { approvalRev, loadApprovalChats } from './approvals.ts';
 import { sized } from './perf.ts';

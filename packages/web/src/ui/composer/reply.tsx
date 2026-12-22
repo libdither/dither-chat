@@ -3,7 +3,7 @@ import type { ComponentChildren } from 'preact';
 import { useEffect } from 'preact/hooks';
 import { draftRepliesRev, getDraftReply, pruneExpiredDrafts, touchDraftReply } from '../../composerDrafts.ts';
 import { authorName, plainBody } from '../../model.ts';
-import { accountsRev, identitiesRev, isSelfIdentity, quoted, timelineRev, timelines } from '../../state.ts';
+import { accountsRev, convNamesRev, identitiesRev, isSelfIdentity, quoted, timelineRev, timelines } from '../../state.ts';
 import { Icon } from '../icons.tsx';
 
 /**
@@ -33,6 +33,7 @@ export function ReplyBanner({
 }) {
   identitiesRev.value;
   accountsRev.value;
+  convNamesRev.value;
   timelineRev(tkey).value;
   const live = timelines.get(tkey)?.messages.find((m) => m.id === reply.id) ?? quoted.get(reply.id) ?? reply;
   return (

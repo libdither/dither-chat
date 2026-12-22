@@ -22,7 +22,7 @@ import {
   visibleAccount,
 } from '../../model.ts';
 import { openAbout, openConv } from '../../opening.ts';
-import { accountsRev, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
+import { accountsRev, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, metaRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
 import { Avatar, FromChips, Menu, variantIcon } from '../bits.tsx';
 import { WorthMenu } from '../ChatWorth.tsx';
 import { Icon } from '../icons.tsx';
@@ -196,6 +196,7 @@ function LevelMenu({ c, also }: { c: P.ConversationView; /** A person's other ch
 
 /** The notification rules, as the header's bell lists them and a phone's ⋯ menu does. */
 function LevelItems({ c, also, close }: { c: P.ConversationView; also?: P.ConversationView[]; close: () => void }) {
+  metaRev.value;
   const eff = effectiveLevel(c);
   const own = ruleOn('conversation', c.id);
   const com = c.spaceIds[0] ?? (c.parentId ? db.conversations.get(c.parentId)?.spaceIds[0] : undefined);
@@ -432,7 +433,6 @@ function mayShowCallButton(c: P.ConversationView): boolean {
   });
 }
 function JoinCallButtonLazy({ c }: { c: P.ConversationView }) {
-  accountsRev.value;
   const need = mayShowCallButton(c);
   const C = callUiChunk.use(need).mod?.JoinCallButton;
   return C ? <C c={c} /> : null;

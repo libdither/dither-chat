@@ -8,7 +8,8 @@ import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { askConfirm } from './confirm.ts';
 import { MUTE_TIMERS, muteTimerLabel, THREAD_NOTIFY_LABEL } from '@dither-chat/protocol';
-import { netName, threadWords } from './model.ts';
+import { threadWords } from './model/conversation.ts';
+import { netName } from './model/identity.ts';
 import { api, db, isSelfIdentity, toast } from './state.ts';
 import type { MenuEntry } from './ui/menuState.tsx';
 

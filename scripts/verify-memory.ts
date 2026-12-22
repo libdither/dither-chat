@@ -75,6 +75,7 @@ const GATES: Record<string, number> = {
   'held.timelines': 0,
   'held.messagesHeld': 0,
   'held.quoted': 0,
+  'held.tableSignals': 0,
   'held.keptPages': 0,
   'held.identities': 0,
   'held.readTimers': 0,

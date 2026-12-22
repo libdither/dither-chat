@@ -50,6 +50,7 @@ function TagChips({ forum, ids }: { forum: P.ForumView | undefined; ids: string[
 }
 
 function PostRow({ t, forum, gallery }: { t: P.ConversationView; forum: P.ForumView | undefined; gallery: boolean }) {
+  rev.value;
   const first = t.thread?.first ?? null;
   const shown = first ?? t.lastMessage;
   const by = t.thread?.ownerId ?? first?.authorId ?? null;

@@ -11,7 +11,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { clock, dayLabel, fullTime, sameDay } from '../format.ts';
 import { changesInContext, historyItems, type HistoryItem } from '../historyRows.ts';
 import { historyOf, type HistoryFocus } from '../messageHistory.ts';
-import { identityName, netName, plainBody } from '../model.ts';
+import { identityLabel, identityName, netName, plainBody } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { whenTitle } from '../reactions.ts';
 import { absorbIdentities, api, db, isSelfIdentity, metaRev, rev } from '../state.ts';
@@ -297,7 +297,7 @@ const and = (xs: string[]) => (xs.length <= 1 ? (xs[0] ?? '') : `${xs.slice(0, -
 function Face({ id, size = 20 }: { id?: string | null; size?: number }) {
   const i = db.identities.get(id ?? '');
   const p = i?.personId ? db.persons.get(i.personId) : null;
-  return <Avatar id={p?.id ?? id ?? '?'} name={p?.name ?? (id ? identityName(id) : '?')} url={p?.avatar ?? i?.avatar} size={size} />;
+  return <Avatar id={p?.id ?? id ?? '?'} name={p?.name ?? (id ? identityLabel(i) : '?')} url={p?.avatar ?? i?.avatar} size={size} />;
 }
 
 function Diff({ parts }: { parts: (Part | { k: 'gap' })[] }) {

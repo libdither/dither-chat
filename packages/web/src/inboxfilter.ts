@@ -4,7 +4,9 @@
  * `InboxFound`); this part never waits for it.
  */
 import { foldSearch, parseSearch, SEARCH_OPS } from '@dither-chat/protocol';
-import { communitiesOf, convLabel, convTitle, rowConvs, type InboxRow } from './model.ts';
+import { convLabel, convTitle } from './model/conversation.ts';
+import { rowConvs, type InboxRow } from './model/inbox.ts';
+import { communitiesOf } from './model/places.ts';
 import { db } from './state.ts';
 import { threadName } from './mail/model.ts';
 

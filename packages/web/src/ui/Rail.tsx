@@ -1,7 +1,11 @@
 import { startRetention } from '../history.ts';
 import type * as P from '@dither-chat/protocol';
 import { Fragment } from 'preact';
-import { accountsNeedingYou, convTitle, directsOf, folderConvs, folderLeaves, people, inboxBadge, placePref, spaceUnread, sumUnread, netName, unreadOf, visibleConv, type RailEntry } from '../model.ts';
+import { convTitle, directsOf, people, visibleConv } from '../model/conversation.ts';
+import { netName } from '../model/identity.ts';
+import { accountsNeedingYou, inboxBadge } from '../model/inbox.ts';
+import { folderConvs, folderLeaves, placePref, type RailEntry } from '../model/places.ts';
+import { spaceUnread, sumUnread, unreadOf } from '../model/unread.ts';
 import { db, everLinked, go, identitiesRev, markAllRead, patchPlaces, placesRev, pref, route, type Route } from '../state.ts';
 import { memo } from './memo.ts';
 import { applyUpdate, updateReady, updateUi } from '../pwa.ts';
@@ -68,6 +72,7 @@ function SpaceIcon({ space }: { space: P.SpaceView }) {
 
 /** A folder's first places in a 2×2 grid; `small` is the one beside a list row (Sidebar.tsx). */
 export function FolderIcon({ folder, small }: { folder: P.FolderView; small?: boolean }) {
+  placesRev.value;
   // A folder of folders shows its folders' first places; its own come after.
   const minis = folderLeaves(folder).slice(0, 4).map((it) => {
     if (it.kind === 'space') {

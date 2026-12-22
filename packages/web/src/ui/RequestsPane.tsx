@@ -6,7 +6,7 @@
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel, fullTime, sameDay, since } from '../format.ts';
-import { identityName } from '../model.ts';
+import { identityLabel } from '../model/identity.ts';
 import { homeRoute } from '../opening.ts';
 import { fetchRequestHistory, requestFeedRev } from '../requestfeed.ts';
 import {
@@ -257,7 +257,7 @@ function RequestCard({
   collapseNote?: string;
 }) {
   const who = r.from ? db.identities.get(r.from) : undefined;
-  const name = r.from ? identityName(r.from) : 'Someone';
+  const name = r.from ? identityLabel(who) : 'Someone';
   const account = db.accounts.get(r.accountId);
   const conv = r.kind === 'message' && r.target?.kind === 'conversation' && r.target.id ? db.conversations.get(r.target.id) : undefined;
   const members = targetMembers(r);
@@ -335,7 +335,7 @@ function CollapsedRequestRow({ r, focused, onAnswered }: { r: P.RequestView; foc
   }
 
   const who = r.from ? db.identities.get(r.from) : undefined;
-  const name = r.from ? identityName(r.from) : 'Someone';
+  const name = r.from ? identityLabel(who) : 'Someone';
   const account = db.accounts.get(r.accountId);
   const members = targetMembers(r);
   const conv = r.target?.kind === 'conversation' && r.target.id ? db.conversations.get(r.target.id) : undefined;
@@ -448,7 +448,7 @@ function JoinApproverNote({ notice }: { notice: ApproverNotice | null }) {
       </p>
     );
   }
-  const items: (string | { id: string; name: string })[] = notice.ids.map((id) => ({ id, name: identityName(id) }));
+  const items: (string | { id: string; name: string })[] = notice.ids.map((id) => ({ id, name: identityLabel(db.identities.get(id)) }));
   if (notice.overflow > 0) items.push(`${notice.overflow} ${notice.also || items.length ? 'other ' : ''}${notice.role}`);
   return (
     <p class="set-help request-note">

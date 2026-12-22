@@ -5,7 +5,8 @@
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
-import { convLabel, convTitle, folderLeaves } from './model.ts';
+import { convLabel, convTitle } from './model/conversation.ts';
+import { folderLeaves } from './model/places.ts';
 import { db } from './state.ts';
 
 /** What the index dialog is open for. */

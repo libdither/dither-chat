@@ -8,6 +8,7 @@ import type { TypingState } from '../typers.ts';
 import type { Route } from '../routes.ts';
 import type { Prefs } from '../prefs.ts';
 import type { LinkPhase } from '../reconnect.ts';
+import { ObservableTable } from './observable-table.ts';
 import { createPreferences } from './prefs.ts';
 
 export interface Timeline {
@@ -110,7 +111,12 @@ export function createClientStore(options: ClientOptions = {}) {
 
   const timelines = new Map<string, Timeline>();
   /** Messages referenced by replies that are outside the loaded page. */
-  const quoted = new Map<string, P.MessageView>();
+  const quoted = new ObservableTable<string, P.MessageView>();
+  const { accounts, identities, persons, spaces, conversations } = db;
+  const tables = [accounts, identities, persons, spaces, conversations, quoted];
+  const pruneTables = () => tables.forEach((table) => table.pruneSignals());
+  versions.onBootstrapReset(pruneTables);
+  const tableSignalCount = () => tables.reduce((n, table) => n + table.signalCount(), 0);
   const inbox = signal<P.MessageView[]>([]);
   /** How it sorts' mail (docs/mail.md): what triage decided on new mail this week, newest first. */
   const mailTriage = signal<P.MailTriageItem[]>([]);
@@ -187,7 +193,7 @@ export function createClientStore(options: ClientOptions = {}) {
     let changedIds: Set<string> | null = null;
     let changedPersons: Set<string> | null = null;
     for (const i of list) {
-      if (!overwrite && target.identities.has(i.id)) continue;
+      if (!overwrite && target.identities.peekHas(i.id)) continue;
       // Use `.peek()` so reading before `identityShown()` does not record unseen strangers as missed lookups.
       const prevPersonId = target.identities.peek(i.id)?.personId;
       const shown = identityShown(target, i);
@@ -376,9 +382,10 @@ export function createClientStore(options: ClientOptions = {}) {
     batch(() => {
       loaded.value = false;
       retention.value = structuredClone(DEFAULT_RETENTION);
-      Object.assign(db, emptyDb());
+      for (const table of tables) table.clear();
+      identities.missed.clear();
+      Object.assign(db, emptyDb(), { accounts, identities, persons, spaces, conversations });
       timelines.clear();
-      quoted.clear();
       inbox.value = [];
       mailTriage.value = [];
       eventHooks.clear();
@@ -407,11 +414,12 @@ export function createClientStore(options: ClientOptions = {}) {
       rulesHubGen = 0;
       resetPrefs();
       versions.reset();
+      versions.onBootstrapReset(pruneTables);
     });
   }
 
   return {
-    versions, reset, loaded, retention, db, timelines, quoted, inbox, mailTriage, eventHooks, connected,
+    versions, reset, tableSignalCount, loaded, retention, db, timelines, quoted, inbox, mailTriage, eventHooks, connected,
     noticesBoot, pending, hubSends, sentHere, typing, route, notificationMessage, editing, savingIds, deletingIds,
     editDrafts, readProgress, linkPhase, unreachable, everLinked, restarting, nextTry, catchingUp, caught,
     firstLoad, translation, absorbIdentitiesInto, absorbIdentities, absorbMailThreadsInto, absorbMailThreads,

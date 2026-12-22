@@ -8,7 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { SEND_FAILURE_WORDS } from '@dither-chat/protocol';
 import { bytes } from '../format.ts';
 import { authorName, netName, plainBody } from '../model.ts';
-import { api, db, isSelfIdentity, openProfile } from '../state.ts';
+import { api, db, identitiesRev, isSelfIdentity, openProfile } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { openPaletteLazy as openPalette } from './paletteOpen.tsx';
 
@@ -92,6 +92,7 @@ function knownBy(value: string): string | null {
 /** A shared contact: name, organisation, numbers, emails and addresses; "Message" where someone has that number here. */
 export function ContactCards({ m }: { m: P.MessageView }) {
   if (!m.contacts?.length) return null;
+  identitiesRev.value;
   const canStart = [...db.accounts.values()].some((a) => a.status === 'online' && a.capabilities.includes('openDirect') && (a.network === 'signal' || a.network === 'whatsapp'));
   return (
     <div class="contact-cards">

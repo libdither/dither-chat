@@ -6,29 +6,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/ho
 import { personInput } from '../searchInput.ts';
 import { setInboxView } from '../activity.ts';
 import { ago, since } from '../format.ts';
-import {
-  accountsNeedingYou,
-  authorName,
-  communitiesOf,
-  convLabel,
-  convTitle,
-  directsOf,
-  effectiveLevel,
-  heldByRequest,
-  inboxKeyOf,
-  kindLabel,
-  mailRowsWaiting,
-  netName,
-  placeConv,
-  plainBody,
-  rowConvs,
-  ruleIcon,
-  sumUnread,
-  threadWords,
-  unreadOf,
-  unreadThreadsOf,
-  type InboxRow,
-} from '../model.ts';
+import { convLabel, convTitle, directsOf, heldByRequest, kindLabel, plainBody, threadWords } from '../model/conversation.ts';
+import { authorName, netName } from '../model/identity.ts';
+import { accountsNeedingYou, inboxKeyOf, mailRowsWaiting, rowConvs, unreadThreadsOf, type InboxRow } from '../model/inbox.ts';
+import { communitiesOf, placeConv } from '../model/places.ts';
+import { effectiveLevel, ruleIcon } from '../model/rules.ts';
+import { sumUnread, unreadOf } from '../model/unread.ts';
 import { convPresence } from './PresenceDot.tsx';
 import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, pref, readMinute, rev, route, setPrefs, spacesRev, type InboxFilter } from '../state.ts';
 import { identityRev, personRev } from '../versions.ts';
@@ -125,6 +108,7 @@ export function VirtualListWindow<T>({
 
 /** Only there if some connected account can actually start a conversation, or join or add (docs/add.md). */
 export function NewMessageButton() {
+  mailRev.value;
   if (![...db.accounts.values()].some((a) => a.status === 'online' && (a.capabilities.includes('openDirect') || a.capabilities.includes('resolve'))) && !db.mail.accounts.size) return null;
   return (
     <button class="icon-btn small side-new" data-track="new message" title="New message, join or add" aria-label="New message" onClick={() => openPalette({ kind: 'new' })}>

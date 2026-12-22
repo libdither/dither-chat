@@ -56,6 +56,7 @@ function PhoneRow({ f, picks, open }: { f: DeviceFile; picks: Picks; open: (path
 }
 
 function HubRow({ f, picks }: { f: HubFile; picks: Picks }) {
+  metaRev.value;
   const conv = db.conversations.get(f.message.conversationId);
   const who = f.message.authorId && isSelfIdentity(f.message.authorId) ? 'You' : authorName(f.message.authorId);
   return (

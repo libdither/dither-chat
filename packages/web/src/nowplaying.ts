@@ -16,7 +16,7 @@
  */
 import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { authorName, faceOf } from './model.ts';
+import { authorName, faceOf } from './model/identity.ts';
 import { db, quoted, timelines } from './state.ts';
 
 /** What the system shows of it: the notification, the lock screen, the browser's media controls. */

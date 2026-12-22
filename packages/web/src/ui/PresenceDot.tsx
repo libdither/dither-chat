@@ -4,7 +4,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { db, isSelfIdentity } from '../state.ts';
-import { authorName, peerIdentity } from '../model.ts';
+import { peerIdentity } from '../model/conversation.ts';
+import { authorName } from '../model/identity.ts';
 import { groupDot, identityDot, personDot, type Dot } from '../presence.ts';
 import { presenceRev } from '../versions.ts';
 import { memoOn } from './memo.ts';

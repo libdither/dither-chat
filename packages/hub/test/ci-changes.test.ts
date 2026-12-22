@@ -115,6 +115,7 @@ test('what mail is drawn in, client/hub core, the demo world, the check and the 
     'packages/web/src/escape.ts',
     'packages/web/src/api.ts',
     'packages/web/src/model.ts',
+    'packages/web/src/model/inbox.ts',
     'packages/web/src/store.ts',
     'packages/web/src/syncmodel.ts',
     'packages/web/src/ws.ts',

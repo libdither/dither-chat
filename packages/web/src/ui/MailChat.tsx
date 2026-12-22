@@ -991,6 +991,7 @@ const PEOPLE_MENU = 'People on this thread';
 
 /** Under a thread's name: up to two of the people on it, then "+3"; a hover names everyone, a click or tap lists them. */
 function ThreadPeople({ c }: { c: P.ConversationView }) {
+  mailRev.value;
   timelineRev(timelineKey('c', c.id)).value;
   identitiesRev.value;
   const people = threadPeopleOf(c);
@@ -1064,6 +1065,7 @@ export function MailThreadHeader({ c, onBack }: { c: P.ConversationView; onBack?
  * mailPost). `tkey`: the thread's timeline, whose newest mail says who reply all reaches.
  */
 export function MailThreadLead({ c, tkey }: { c: P.ConversationView; tkey: string }) {
+  mailRev.value;
   onlyTo.value;
   timelineRev(tkey).value;
   identitiesRev.value;

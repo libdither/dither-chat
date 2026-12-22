@@ -10,7 +10,7 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import { afterContent } from '../boot.ts';
-import { convTitle } from '../model.ts';
+import { convTitle } from '../model/conversation.ts';
 import { routeTitle } from '../routes.ts';
 import { db, mailRev, pref, rev, route, type Route } from '../state.ts';
 import { variantIcon } from './bits.tsx';

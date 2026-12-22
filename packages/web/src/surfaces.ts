@@ -7,7 +7,7 @@ import { signal } from '@preact/signals';
 import { askConfirm } from './confirm.ts';
 import type * as P from '@dither-chat/protocol';
 import { api } from './api.ts';
-import { netName } from './model.ts';
+import { netName } from './model/identity.ts';
 import { db, eventHooks, freshHooks, toast } from './state.ts';
 
 /** The apps running in a conversation, by conversation id. Only conversations with one. */

@@ -7,7 +7,7 @@
 import type * as P from '@dither-chat/protocol';
 import { MENTION_SCOPES } from '@dither-chat/protocol';
 import { convTitle, netName, placePref, placesAbove } from '../model.ts';
-import { db, patchPlaces } from '../state.ts';
+import { db, patchPlaces, rev } from '../state.ts';
 import { Card } from './ProfileShell.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 
@@ -18,6 +18,7 @@ const placeName = (kind: P.PlaceKind, id: string) =>
 
 /** `refs`: the place's account keeps references (the Calendar chat): everyone by default, and no network to keep to. */
 export function MentionFinds({ kind, id, network, refs }: { kind: P.PlaceKind; id: string; network?: P.Network; refs?: boolean }) {
+  rev.value;
   const own = placePref(kind, id);
   const up = <K extends 'mentionScope' | 'mentionSameNetwork'>(f: K) => {
     for (const [k, i] of placesAbove(kind, id)) {

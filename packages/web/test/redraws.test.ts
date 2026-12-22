@@ -13,6 +13,11 @@ function runCheck(componentSource: string) {
       items: new Map<string, string>(),
       spaces: new Map<string, string>(),
       rules: [] as string[],
+      persons: new Map(),
+      conversations: new Map(),
+      folders: [],
+      placePrefs: new Map(),
+      mail: { threads: new Map() },
       accounts: new Map<string, string>(),
       identities: new Map<string, string>(),
     };`,
@@ -75,14 +80,14 @@ function runCheck(componentSource: string) {
   return analyzeRedraws(program, srcDir);
 }
 
-test('the facade, bound helpers and injected stores all expose plain data reads', () => {
+test('the facade, bound helpers and injected stores distinguish plain fields from reactive tables', () => {
   const res = runCheck(`
     import { db } from './state.ts';
     import { createClientStore } from './client/store.ts';
     import { memo } from './memo.ts';
     const useClient = createClientStore;
     function bind({ db } = useClient()) {
-      function rooms() { return db.spaces.size; }
+      function rooms() { return db.spaces.peekSize; }
       return { rooms };
     }
     const { rooms } = bind(useClient());
@@ -100,7 +105,7 @@ test('the facade, bound helpers and injected stores all expose plain data reads'
       return <span>{c.db.spaces.size}</span>;
     });
   `);
-  expect(res.found.sort()).toEqual(['Facade', 'Page', 'Quote', 'Renamed', 'ViaHelper'].map((name) => 'Test.tsx ' + name));
+  expect(res.found.sort()).toEqual(['Facade', 'Page', 'ViaHelper'].map((name) => 'Test.tsx ' + name));
 });
 
 describe('check-redraws memo() and memoOn() coverage', () => {
@@ -230,12 +235,12 @@ describe('check-redraws memo() and memoOn() coverage', () => {
       import { memo } from './memo.ts';
 
       function readSpaceHelper(id: string) {
-        return db.spaces.get(id);
+        return db.spaces.peek(id);
       }
 
       export const BadSpaces = memo(function BadSpaces({ id }: { id: string }) {
         reactionScopeRev(id).value;
-        return <span>{db.spaces.get(id)}</span>;
+        return <span>{db.spaces.peek(id)}</span>;
       });
 
       export const BadSpacesViaHelper = memo(function BadSpacesViaHelper({ id }: { id: string }) {
@@ -250,12 +255,12 @@ describe('check-redraws memo() and memoOn() coverage', () => {
 
       export const BadAccounts = memo(function BadAccounts({ id }: { id: string }) {
         identitiesRev.value;
-        return <span>{db.accounts.get(id)}</span>;
+        return <span>{db.accounts.peek(id)}</span>;
       });
 
       export const BadIdentities = memo(function BadIdentities({ id }: { id: string }) {
         placesRev.value;
-        return <span>{db.identities.get(id)}</span>;
+        return <span>{db.identities.peek(id)}</span>;
       });
     `);
     expect(res.found.sort()).toEqual([
@@ -279,17 +284,17 @@ describe('check-redraws memo() and memoOn() coverage', () => {
 
       function menuThatReadsRev() {
         rev.value;
-        return db.spaces.size;
+        return db.spaces.peekSize;
       }
 
       export const GoodSpaces = memo(function GoodSpaces({ id }: { id: string }) {
         spacesRev.value;
-        return <span>{db.spaces.get(id)}</span>;
+        return <span>{db.spaces.peek(id)}</span>;
       });
 
       export const GoodSpacesViaPlaces = memo(function GoodSpacesViaPlaces({ id }: { id: string }) {
         placesRev.value;
-        return <span>{db.spaces.get(id)}</span>;
+        return <span>{db.spaces.peek(id)}</span>;
       });
 
       export const GoodRules = memo(function GoodRules() {
@@ -304,26 +309,64 @@ describe('check-redraws memo() and memoOn() coverage', () => {
 
       export const GoodAccounts = memo(function GoodAccounts({ id }: { id: string }) {
         accountsRev.value;
-        return <span>{db.accounts.get(id)}</span>;
+        return <span>{db.accounts.peek(id)}</span>;
       });
 
       export const GoodAccountsAndRulesViaPlaces = memo(function GoodAccountsAndRulesViaPlaces({ id }: { id: string }) {
         placesRev.value;
-        return <span>{db.accounts.get(id)}{db.rules.length}</span>;
+        return <span>{db.accounts.peek(id)}{db.rules.length}</span>;
       });
 
       export const GoodIdentities = memo(function GoodIdentities({ id }: { id: string }) {
         identitiesRev.value;
-        return <span>{db.identities.get(id)}</span>;
+        return <span>{db.identities.peek(id)}</span>;
       });
 
       // useMenu callback runs lazily on context menu, so its rev.value does not mask missing render subscriptions.
       export const MenuDoesNotMask = memo(function MenuDoesNotMask({ id }: { id: string }) {
         identitiesRev.value;
         useMenu(() => menuThatReadsRev());
-        return <span>{db.spaces.get(id)}</span>;
+        return <span>{db.spaces.peek(id)}</span>;
       });
     `);
     expect(res.found).toEqual(['Test.tsx MenuDoesNotMask']);
   });
+});
+
+test('key, structure and iteration reads subscribe without a manual revision', () => {
+  const res = runCheck(`
+    import { db } from './state.ts';
+    import { createClientStore } from './client/store.ts';
+    import { memo } from './memo.ts';
+    const { quoted } = createClientStore();
+    function name() { return db.identities.get('a'); }
+    export const Row = memo(() => {
+      db.spaces.forEach(() => {});
+      return <span>{name()}{db.persons.has('b')}{db['accounts'].size}{db.conversations.keys()}
+        {db.spaces.values()}{quoted.entries()}{quoted.get('q')}{[...db.accounts]}</span>;
+    });
+  `);
+  expect(res.problems).toEqual([]);
+});
+
+test('a tracked read makes a component skippable and covers only that read', () => {
+  const res = runCheck(`
+    import { db } from './state.ts';
+    import { createClientStore } from './client/store.ts';
+    import { memo } from './memo.ts';
+    import { accountsRev, timelineRev } from './versions.ts';
+    const { quoted, timelines } = createClientStore();
+    function lookup() { return db.identities.get('a'); }
+    export function Mixed() { return <span>{lookup()}{db.identities.peek('b')}</span>; }
+    export function Plain() { return <span>{quoted.get('q')}{timelines.get('t')}</span>; }
+    export const Quote = memo(() => <span>{quoted.peek('q')}</span>);
+    export const Read = memo(() => <span>{db.spaces.peekHas('s')}</span>);
+    export const Rules = memo(() => <span>{db.spaces.size}{db.rules.length}</span>);
+    export const Folders = memo(() => <span>{accountsRev.value}{db.folders.length}</span>);
+    export const Prefs = memo(() => <span>{accountsRev.value}{db.placePrefs.get('p')}</span>);
+    export const Mail = memo(() => <span>{accountsRev.value}{db.mail.threads.size}</span>);
+    export const Timeline = memo(() => <span>{accountsRev.value}{timelines.size}</span>);
+    export const Good = memo(() => <span>{timelineRev('t').value}{timelines.get('t')}{quoted.get('q')}</span>);
+  `);
+  expect(res.found.sort()).toEqual(['Folders', 'Mail', 'Mixed', 'Plain', 'Prefs', 'Quote', 'Read', 'Rules', 'Timeline'].map((n) => 'Test.tsx ' + n));
 });

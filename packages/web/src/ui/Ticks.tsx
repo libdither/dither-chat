@@ -6,14 +6,16 @@ import type * as P from '@dither-chat/protocol';
 import { fullTime } from '../format.ts';
 import { historyOf, historyOnMenu } from '../messageHistory.ts';
 import { identityName } from '../model.ts';
-import { db, isSelfIdentity } from '../state.ts';
+import { db, identitiesRev, isSelfIdentity } from '../state.ts';
 import { Icon } from './icons.tsx';
 
 export const STATE: Record<P.ReceiptState, string> = { delivered: 'Delivered to', read: 'Read by', played: 'Played by' };
 
 export function Ticks({ m }: { m: P.MessageView }) {
   const r = m.receipts;
-  if (!r || !isSelfIdentity(m.authorId)) return null;
+  if (!r) return null;
+  identitiesRev.value;
+  if (!isSelfIdentity(m.authorId)) return null;
   const top: P.ReceiptState = r.played ? 'played' : r.read ? 'read' : 'delivered';
   const n = r[top];
   const who = r.latest.state === top ? (db.persons.get(db.identities.get(r.latest.identityId)?.personId ?? '')?.name ?? identityName(r.latest.identityId)) : null;

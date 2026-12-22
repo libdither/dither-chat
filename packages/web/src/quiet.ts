@@ -6,7 +6,8 @@
 import { signal } from '@preact/signals';
 import { arrange } from './arrange.ts';
 import { placesDataVersion } from './versions.ts';
-import { activityOfSpace, spaceUnread } from './model.ts';
+import { activityOfSpace } from './model/places.ts';
+import { spaceUnread } from './model/unread.ts';
 import { db, route } from './state.ts';
 import { hasVisitedSpace } from './usage.ts';
 
