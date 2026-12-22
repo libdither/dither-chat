@@ -1,50 +1,20 @@
-/**
- * Size and count budgets (docs/perf.md "Budgets"): ordinary tests measure what the hub sends a client
- * (packages/hub/test/budgets.test.ts) and what the web build weighs (packages/web/test/bundle.test.ts), and hold each
- * number to its budget in budgets.json at the repo root. Sizes and counts only, never times: they are the same on every
- * run and every machine.
- *
- * - Over a budget fails. Well under one prints a hint to lower it.
- * - `bun scripts/budgets.ts --update` (or BUDGETS_UPDATE=1 on one of the tests) writes the measured values and new
- *   budgets: bytes get 2% of headroom (plus an optional minimum floor for web bundle budgets, 512 B raw / 256 B
- *   compressed), counts none. A budget only goes down that way, unless `--reason "why"` (BUDGETS_REASON) says why it
- *   goes up; the reason is written beside it, so it shows in the diff.
- * - A budget raised since the base commit (BUDGETS_BASE, else HEAD^1 on GitHub Actions, else the merge base with
- *   origin/main) without a new reason fails. On GitHub Actions, a missing base commit also fails instead of skipping
- *   the raise check.
- * - On GitHub Actions each test adds a table to the job summary ($GITHUB_STEP_SUMMARY).
- */
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+/** Hub wire and web build budgets (docs/perf.md). Measurements live in the job summary, only caps in git. */
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const ROOT = join(import.meta.dir, '..');
-const BUDGETS_FILE = join(ROOT, 'budgets.json');
 /** The tests that measure, by section. */
 const TESTS: Record<string, { cwd: string; file: string }> = {
   hub: { cwd: 'packages/hub', file: 'test/budgets.test.ts' },
   web: { cwd: 'packages/web', file: 'test/bundle.test.ts' },
 };
 const RERUN = 'bun scripts/budgets.ts --update';
-/** Headroom on bytes. Counts get none: the world is the same every run, so any change in a count is a real one. */
-const BYTES_HEADROOM = 0.02;
-
-interface ByteFloor {
-  readonly raw: number;
-  readonly compressed: number;
-}
-
-/** Minimum byte headroom for web bundle budgets so tiny shifts (e.g. mangled import names) do not trip CI. */
-export const WEB_BYTE_FLOOR: ByteFloor = { raw: 512, compressed: 256 };
-
-const floorFor = (key: string, floor?: ByteFloor) => (!floor ? 0 : /\.(gzip|zstd)$/.test(key) ? floor.compressed : floor.raw);
-
 export interface Measure {
   key: string;
   value: number;
   kind: 'bytes' | 'count';
 }
-export interface Entry {
-  measured: number;
+interface Entry {
   budget: number;
   /** Why the budget was raised; required by the check when it goes up. */
   reason?: string;
@@ -52,12 +22,18 @@ export interface Entry {
 type Section = Record<string, Entry>;
 type File = Record<string, Section | string>;
 
-export const allowance = (m: Pick<Measure, 'key' | 'value' | 'kind'>, floor?: ByteFloor) =>
-  m.kind === 'bytes' ? Math.max(Math.ceil(m.value * (1 + BYTES_HEADROOM)), m.value + floorFor(m.key, floor)) : m.value;
+/** Exact counts, 2% for hub payloads. Round new web caps up to a KiB after allowing for small build shifts. */
+export function allowance(m: Measure, section: string) {
+  if (m.kind === 'count') return m.value;
+  if (section !== 'web') return Math.ceil(m.value * 1.02);
+  const floor = m.key.endsWith('.gzip') ? 1536 : 4096;
+  return Math.ceil(Math.max(m.value * 1.05, m.value + floor) / 1024) * 1024;
+}
 
-/** Well under: below what --update would set by more than the headroom again (bytes), or below at all (counts). */
-export const wellUnder = (m: Measure, e: Entry, floor?: ByteFloor) =>
-  m.kind === 'bytes' ? m.value + 2 * (allowance(m, floor) - m.value) < e.budget : m.value < e.budget;
+/** Hint once there is more than twice the normal headroom, or any slack in a count. */
+function wellUnder(m: Measure, e: Entry, section: string) {
+  return m.value + 2 * (allowance(m, section) - m.value) < e.budget;
+}
 
 function readFile(text: string | null): File {
   return text ? (JSON.parse(text) as File) : {};
@@ -67,7 +43,7 @@ function readFile(text: string | null): File {
 function format(f: File): string {
   const sections = Object.entries(f).map(([name, sec]) => {
     if (typeof sec === 'string') return `  ${JSON.stringify(name)}: ${JSON.stringify(sec)}`;
-    const entries = Object.entries(sec).map(([k, e]) => `    ${JSON.stringify(k)}: { "measured": ${e.measured}, "budget": ${e.budget}${e.reason ? `, "reason": ${JSON.stringify(e.reason)}` : ''} }`);
+    const entries = Object.entries(sec).map(([k, e]) => `    ${JSON.stringify(k)}: { "budget": ${e.budget}${e.reason ? `, "reason": ${JSON.stringify(e.reason)}` : ''} }`);
     return `  ${JSON.stringify(name)}: {\n${entries.join(',\n')}\n  }`;
   });
   return `{\n${sections.join(',\n')}\n}\n`;
@@ -78,20 +54,11 @@ const sectionOf = (f: File, name: string): Section => {
   return s && typeof s === 'object' ? s : {};
 };
 
-/** Keys currently recorded in budgets.json for `section`. */
-export function budgetKeys(section: string): Set<string> {
-  try {
-    return new Set(Object.keys(sectionOf(readFile(readFileSync(BUDGETS_FILE, 'utf8')), section)));
-  } catch {
-    return new Set();
-  }
-}
-
 /** budgets.json as the base commit had it, or null when there is none to compare with (and why). */
-function baseFile(): { file: File; ref: string } | { file: null; why: string } {
-  const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: ROOT, stdout: 'pipe', stderr: 'pipe' });
-  let ref = process.env.BUDGETS_BASE ?? '';
-  if (!ref && process.env.GITHUB_ACTIONS) ref = 'HEAD^1';
+function baseFile(root: string, env: NodeJS.ProcessEnv): { file: File; ref: string } | { file: null; why: string } {
+  const git = (...args: string[]) => Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' });
+  let ref = env.BUDGETS_BASE ?? '';
+  if (!ref && env.GITHUB_ACTIONS) ref = 'HEAD^1';
   if (!ref) {
     const mb = git('merge-base', 'HEAD', 'origin/main');
     if (mb.exitCode !== 0) return { file: null, why: 'no origin/main to compare with' };
@@ -113,10 +80,9 @@ export interface Report {
 
 interface CheckOptions {
   title: string;
-  /** Minimum byte headroom floor (enabled for web bundle budgets; omitted by hub wire-size budgets). */
-  byteFloor?: ByteFloor;
-  /** Return true for keys whose absence from budgets.json should be reported as a non-fatal hint rather than a failure. */
-  missingAsHint?: (key: string) => boolean;
+  breakdown?: Array<{ file: string; module?: string; bytes: number; gzip: number }>;
+  root?: string;
+  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -130,82 +96,69 @@ export function checkBudgets(section: string, measures: Measure[], opts: CheckOp
     if (seen.has(m.key)) throw new Error(`${section}: ${m.key} measured twice`);
     seen.add(m.key);
   }
-  const text = (() => {
-    try {
-      return readFileSync(BUDGETS_FILE, 'utf8');
-    } catch {
-      return null;
-    }
-  })();
+  const { root = ROOT, env = process.env } = opts;
+  const path = join(root, 'budgets.json');
+  const text = existsSync(path) ? readFileSync(path, 'utf8') : null;
   const file = readFile(text);
-  let budgets = sectionOf(file, section);
-  const update = process.env.BUDGETS_UPDATE === '1';
-  const reason = process.env.BUDGETS_REASON?.trim() || undefined;
+  const budgets = sectionOf(file, section);
+  const update = env.BUDGETS_UPDATE === '1';
+  const tighten = env.BUDGETS_TIGHTEN === '1';
+  const reason = env.BUDGETS_REASON?.trim();
   const fmt = (n: number) => n.toLocaleString('en-US');
 
-  if (update) {
-    const next: Section = {};
-    const refused: string[] = [];
+  if (update || tighten) {
+    if (update) for (const key of Object.keys(budgets)) if (!seen.has(key)) delete budgets[key];
     for (const m of measures) {
       const old = budgets[m.key];
-      const fresh = allowance(m, opts.byteFloor);
-      if (!old) next[m.key] = { measured: m.value, budget: fresh };
-      else if (m.value <= old.budget) {
-        // Down to what the headroom allows, never up while it fits.
-        next[m.key] = fresh < old.budget ? { measured: m.value, budget: fresh } : { ...old, measured: m.value };
-      } else if (reason) next[m.key] = { measured: m.value, budget: fresh, reason };
-      else {
-        next[m.key] = old;
-        refused.push(`${m.key}: ${fmt(m.value)} is over its budget of ${fmt(old.budget)}`);
+      if (update && (!old || (m.value > old.budget && reason))) {
+        budgets[m.key] = { budget: allowance(m, section), reason };
+      } else if (tighten && old && wellUnder(m, old, section)) {
+        budgets[m.key] = { budget: allowance(m, section) };
       }
     }
-    if (refused.length) {
-      report.over.push(...refused.map((r) => `${r} (not raised: say why with --reason "…")`));
-    }
-    const out = format({ '//': 'Sizes and counts the tests hold the hub and the web build to: docs/perf.md, "Budgets".', ...file, [section]: next });
+    // Formatting selects just budget and reason, so updating also migrates legacy measured entries.
+    const out = format({ '//': 'Sizes and counts the tests hold the hub and the web build to: docs/perf.md, "Budgets".', ...file, [section]: budgets });
     if (out !== text) {
-      writeFileSync(BUDGETS_FILE, out);
+      writeFileSync(path, out);
       report.notes.push(`wrote ${section} budgets to budgets.json`);
     }
-    budgets = next;
   }
 
   for (const m of measures) {
     const e = budgets[m.key];
     if (!e) {
       const msg = `${m.key} (${fmt(m.value)}) has no budget: add it with ${RERUN}`;
-      if (opts.missingAsHint?.(m.key)) report.hints.push(msg);
-      else report.missing.push(msg);
+      report.missing.push(msg);
       continue;
     }
     if (m.value > e.budget) {
-      if (!update) report.over.push(`${m.key}: ${fmt(m.value)} is over its budget of ${fmt(e.budget)} (+${fmt(m.value - e.budget)})`);
-    } else if (wellUnder(m, e, opts.byteFloor)) report.hints.push(`${m.key}: ${fmt(m.value)} is well under its budget of ${fmt(e.budget)}; lower it with ${RERUN}`);
+      report.over.push(`${m.key}: ${fmt(m.value)} is over its budget of ${fmt(e.budget)} (+${fmt(m.value - e.budget)})${update ? ' (say why with --reason "…")' : ''}`);
+    } else if (wellUnder(m, e, section)) report.hints.push(`${m.key}: ${fmt(m.value)} is well under its budget of ${fmt(e.budget)}; lower it with bun scripts/budgets.ts --tighten`);
   }
   for (const k of Object.keys(budgets)) if (!seen.has(k)) report.hints.push(`${k} is no longer measured; ${RERUN} drops it`);
 
   // A raise needs a reason that the base did not have.
-  const base = baseFile();
+  const base = baseFile(root, env);
   if (base.file) {
     const was = sectionOf(base.file, section);
     for (const [k, e] of Object.entries(budgets)) {
       const b = was[k];
-      if (b && e.budget > b.budget && (!e.reason || e.reason === b.reason))
+      if (b && e.budget > b.budget && (!e.reason?.trim() || e.reason.trim() === b.reason?.trim()))
         report.raisedWithoutReason.push(`${k}: raised from ${fmt(b.budget)} to ${fmt(e.budget)} since ${base.ref.slice(0, 12)} without a new "reason" beside it`);
     }
-  } else if (process.env.GITHUB_ACTIONS) {
+  } else if (env.GITHUB_ACTIONS) {
     report.raisedWithoutReason.push(`raises not checked in CI: ${base.why}`);
   } else report.notes.push(`raises not checked: ${base.why}`);
 
-  summary(opts.title, measures, budgets, report);
+  summary(opts, measures, budgets, report);
   for (const h of report.hints) console.log(`budget hint: ${h}`);
   for (const n of report.notes) console.log(`budgets: ${n}`);
   return report;
 }
 
 /** Measured against budget, into the GitHub job summary when there is one. */
-function summary(title: string, measures: Measure[], budgets: Section, report: Report) {
-  const out = process.env.GITHUB_STEP_SUMMARY;
+function summary({ title, breakdown, env = process.env }: CheckOptions, measures: Measure[], budgets: Section, report: Report) {
+  const out = env.GITHUB_STEP_SUMMARY;
   if (!out) return;
   const fmt = (n: number) => n.toLocaleString('en-US');
   const rows = measures.map((m) => {
@@ -225,16 +178,21 @@ function summary(title: string, measures: Measure[], budgets: Section, report: R
     ...report.notes.map((n) => `- ${n}`),
     '',
   ];
+  if (breakdown) {
+    lines.push('#### Web files by raw size (informational)', '', '| file | module | bytes | gzip |', '|---|---|---:|---:|');
+    for (const row of breakdown) lines.push(`| \`${row.file}\` | ${row.module ?? ''} | ${fmt(row.bytes)} | ${fmt(row.gzip)} |`);
+  }
   appendFileSync(out, lines.join('\n') + '\n');
 }
 
-/** Both tests, as CI runs them: `bun scripts/budgets.ts [--update [--reason "why"]]`. */
+/** Both tests, as CI runs them: `bun scripts/budgets.ts [--update [--reason "why"]] [--tighten]`. */
 if (import.meta.main) {
   const args = process.argv.slice(2);
   const at = args.indexOf('--reason');
   const env: Record<string, string> = { ...(process.env as Record<string, string>) };
-  if (args.includes('--update')) env.BUDGETS_UPDATE = '1';
-  if (at >= 0) env.BUDGETS_REASON = args[at + 1] ?? '';
+  env.BUDGETS_UPDATE = args.includes('--update') ? '1' : '0';
+  env.BUDGETS_TIGHTEN = args.includes('--tighten') ? '1' : '0';
+  env.BUDGETS_REASON = at >= 0 ? args[at + 1] ?? '' : '';
   let failed = false;
   for (const [name, t] of Object.entries(TESTS)) {
     console.log(`\n== ${name}: ${t.cwd}/${t.file}`);

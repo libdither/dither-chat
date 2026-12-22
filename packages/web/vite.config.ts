@@ -207,6 +207,11 @@ function devBuildMeta(): Plugin {
   };
 }
 
+// Vite warns about any large chunk in decimal kB. Use the same threshold as the lazy JS gate
+// when available (a checkout bootstrapping its budgets can still build with Vite's default).
+const budgets = join(import.meta.dirname, '../../budgets.json');
+const lazyBytes = existsSync(budgets) ? JSON.parse(readFileSync(budgets, 'utf8')).web?.['lazy.maxJs.bytes']?.budget : undefined;
+
 export default defineConfig({
   plugins: [preact(), devBuildMeta(), serviceWorkerBuild(), chunkCycleGuard()],
   server: {
@@ -220,6 +225,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2022',
+    chunkSizeWarningLimit: lazyBytes ? Math.ceil(lazyBytes / 1000) : undefined,
     sourcemap: true,
     rolldownOptions: {
       output: {

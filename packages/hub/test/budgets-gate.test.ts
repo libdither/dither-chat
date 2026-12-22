@@ -1,133 +1,101 @@
-/**
- * Budget raise-gate behavior when the base commit cannot be read (scripts/budgets.ts): on GitHub Actions, a missing
- * base commit (such as a shallow checkout without fetch-depth: 2) fails instead of silently skipping the raise check;
- * locally, it degrades to a note.
- */
-import { afterEach, describe, expect, test } from 'bun:test';
-import { allowance, checkBudgets, WEB_BYTE_FLOOR, wellUnder } from '../../../scripts/budgets.ts';
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { allowance, checkBudgets, type Measure } from '../../../scripts/budgets.ts';
 
-const KEYS = ['GITHUB_ACTIONS', 'BUDGETS_BASE', 'BUDGETS_UPDATE', 'GITHUB_STEP_SUMMARY'] as const;
-const saved = new Map<string, string | undefined>();
+let root: string;
+let file: string;
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'budget-gate-'));
+  file = join(root, 'budgets.json');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-function setEnv(next: Partial<Record<(typeof KEYS)[number], string | undefined>>) {
-  for (const k of KEYS) {
-    if (!saved.has(k)) saved.set(k, process.env[k]);
-    const v = next[k];
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
+const bytes = (key: string, value: number): Measure => ({ key, value, kind: 'bytes' });
+const count = (key: string, value: number): Measure => ({ key, value, kind: 'count' });
+const read = () => readFileSync(file, 'utf8');
+const write = (web: object) => writeFileSync(file, JSON.stringify({ web }));
+const check = (measures: Measure[], env: NodeJS.ProcessEnv = {}) => checkBudgets('web', measures, { title: 'test', root, env });
+const update = { BUDGETS_UPDATE: '1' };
+
+test('a missing base fails on GitHub Actions and stays a note locally', () => {
+  const base = { BUDGETS_BASE: 'nonexistentref' };
+  const ci = check([], { ...base, GITHUB_ACTIONS: '1' });
+  expect(ci.raisedWithoutReason).toHaveLength(1);
+  expect(ci.raisedWithoutReason[0]).toContain('nonexistentref');
+  expect(ci.raisedWithoutReason[0]).toContain('fetch-depth: 2');
+  const local = check([], base);
+  expect(local.raisedWithoutReason).toEqual([]);
+  expect(local.notes.some((n) => n.includes('nonexistentref'))).toBe(true);
+});
+
+test('a raise from a legacy base needs a new reason, including against the first parent in CI', () => {
+  function git(...args: string[]) {
+    const result = Bun.spawnSync(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', ...args], { cwd: root });
+    if (result.exitCode) throw new Error(result.stderr.toString());
   }
-}
-
-afterEach(() => {
-  for (const [k, v] of saved) {
-    if (v === undefined) delete process.env[k];
-    else process.env[k] = v;
+  git('init', '-q');
+  write({ 'startup.files': { measured: 2, budget: 3, reason: 'original split' } });
+  git('add', 'budgets.json');
+  git('commit', '-qm', 'legacy budget');
+  git('commit', '--allow-empty', '-qm', 'current build');
+  const measures = [count('startup.files', 4)];
+  for (const reason of [undefined, '  ', 'original split']) {
+    write({ 'startup.files': { budget: 4, reason } });
+    expect(check(measures, { GITHUB_ACTIONS: '1' }).raisedWithoutReason).toHaveLength(1);
   }
-  saved.clear();
+  write({ 'startup.files': { budget: 4, reason: 'separate entry stylesheet' } });
+  expect(check(measures, { BUDGETS_BASE: 'HEAD^1' }).raisedWithoutReason).toEqual([]);
 });
 
-describe('checkBudgets base-commit gate', () => {
-  test('fails on GitHub Actions when the base commit is missing', () => {
-    setEnv({ GITHUB_ACTIONS: '1', BUDGETS_BASE: 'nonexistentref', BUDGETS_UPDATE: undefined, GITHUB_STEP_SUMMARY: undefined });
-    const r = checkBudgets('__budgets_gate_test__', [], { title: 'test' });
-    expect(r.raisedWithoutReason).toHaveLength(1);
-    expect(r.raisedWithoutReason[0]).toContain('nonexistentref');
-    expect(r.raisedWithoutReason[0]).toContain('fetch-depth: 2');
-  });
-
-  test('stays a note locally when the base commit is missing', () => {
-    setEnv({ GITHUB_ACTIONS: undefined, BUDGETS_BASE: 'nonexistentref', BUDGETS_UPDATE: undefined, GITHUB_STEP_SUMMARY: undefined });
-    const r = checkBudgets('__budgets_gate_test__', [], { title: 'test' });
-    expect(r.raisedWithoutReason).toEqual([]);
-    expect(r.notes.some((n) => n.includes('nonexistentref'))).toBe(true);
-  });
+test('checks are read-only, missing and duplicate measurements fail, and update is idempotent', () => {
+  const measures = [bytes('shell.bytes', 1000), count('startup.files', 3)];
+  write({ 'js/retired.bytes': { budget: 900 }, 'startup.files': { measured: 4, budget: 4, reason: 'split' } });
+  const before = read();
+  expect(check(measures).missing[0]).toContain('shell.bytes');
+  expect(checkBudgets('hub', [bytes('bootstrap.bytes', 100)], { root, title: 'hub', env: {} }).missing).toHaveLength(1);
+  expect(() => check([...measures, measures[0]], update)).toThrow('measured twice');
+  expect(read()).toBe(before);
+  expect(check(measures, update).missing).toEqual([]);
+  const first = read();
+  expect(JSON.parse(first).web).toEqual({ 'startup.files': { budget: 4, reason: 'split' }, 'shell.bytes': { budget: 5120 } });
+  check(measures, update);
+  expect(read()).toBe(first);
 });
 
-describe('checkBudgets missing vs missingAsHint', () => {
-  test('treats missing hub budgets as fatal when missingAsHint is not provided', () => {
-    setEnv({ GITHUB_ACTIONS: undefined, BUDGETS_BASE: 'nonexistentref', BUDGETS_UPDATE: undefined, GITHUB_STEP_SUMMARY: undefined });
-    const r = checkBudgets(
-      '__budgets_gate_test__',
-      [
-        { key: 'bootstrap.bytes', value: 389_946, kind: 'bytes' },
-        { key: 'live.triaged.bytes', value: 849, kind: 'bytes' },
-      ],
-      { title: 'test hub' },
-    );
-    expect(r.missing).toHaveLength(2);
-    expect(r.missing[0]).toContain('bootstrap.bytes');
-    expect(r.missing[1]).toContain('live.triaged.bytes');
-    expect(r.hints).toEqual([]);
+test('only exceeded caps rise with a reason, only well-under caps fall with --tighten', () => {
+  const measures = [bytes('shell.bytes', 1024), bytes('total.bytes', 2048), count('startup.files', 3), bytes('startup.gzip', 500)];
+  write({ 'shell.bytes': { budget: 1023 }, 'total.bytes': { budget: 2000 }, 'startup.files': { budget: 4 }, 'startup.gzip': { budget: 501 } });
+  expect(check(measures).over).toHaveLength(2);
+  expect(check(measures, update).over).toHaveLength(2);
+  const reason = 'precache an icon';
+  expect(check(measures, { ...update, BUDGETS_REASON: reason }).over).toEqual([]);
+  const raised = JSON.parse(read()).web;
+  expect(raised).toEqual({
+    'shell.bytes': { budget: 5120, reason }, 'total.bytes': { budget: 6144, reason },
+    'startup.files': { budget: 4 }, 'startup.gzip': { budget: 501 },
   });
-
-  test('keeps missing startup/total keys fatal while reporting a new lazy chunk as a non-fatal hint', () => {
-    setEnv({ GITHUB_ACTIONS: undefined, BUDGETS_BASE: 'nonexistentref', BUDGETS_UPDATE: undefined, GITHUB_STEP_SUMMARY: undefined });
-    const required = new Set(['startup.bytes', 'startup.files', 'total.bytes', 'html/index.html.bytes', 'js/entry.bytes']);
-    const r = checkBudgets(
-      '__budgets_gate_test__',
-      [
-        { key: 'startup.bytes', value: 1_000_000, kind: 'bytes' },
-        { key: 'startup.files', value: 4, kind: 'count' },
-        { key: 'total.bytes', value: 6_500_000, kind: 'bytes' },
-        { key: 'html/index.html.bytes', value: 8_078, kind: 'bytes' },
-        { key: 'js/entry.bytes', value: 1_453, kind: 'bytes' },
-        { key: 'js/src/ui/NewLazy.tsx.bytes', value: 8_500, kind: 'bytes' },
-        { key: 'js/src/ui/NewLazy.tsx.gzip', value: 3_200, kind: 'bytes' },
-      ],
-      {
-        title: 'test web',
-        byteFloor: WEB_BYTE_FLOOR,
-        missingAsHint: (key) => !required.has(key),
-      },
-    );
-    expect(r.missing).toHaveLength(5);
-    expect(r.missing.every((m) => [...required].some((k) => m.startsWith(`${k} `)))).toBe(true);
-    expect(r.hints).toHaveLength(2);
-    expect(r.hints[0]).toContain('js/src/ui/NewLazy.tsx.bytes');
-    expect(r.hints[1]).toContain('js/src/ui/NewLazy.tsx.gzip');
-  });
+  check(measures, { BUDGETS_TIGHTEN: '1' });
+  expect(JSON.parse(read()).web).toEqual({ ...raised, 'startup.files': { budget: 3 } });
 });
 
-describe('allowance and wellUnder headroom floor', () => {
-  test('keeps hub wire-size budgets at strict 2% headroom when no floor is passed', () => {
-    expect(allowance({ key: 'live.triaged.bytes', value: 849, kind: 'bytes' })).toBe(866);
-    expect(allowance({ key: 'sync.missed.bytes', value: 1206, kind: 'bytes' })).toBe(1231);
-    expect(allowance({ key: 'page.first.zstd', value: 5420, kind: 'bytes' })).toBe(5529);
-    expect(allowance({ key: 'live.triaged.fields', value: 41, kind: 'count' })).toBe(41);
-  });
+test('byte hints and tightening require more than twice the normal headroom', () => {
+  const m = bytes('shell.bytes', 1024);
+  write({ 'shell.bytes': { budget: 1024 + 2 * 4096 } });
+  expect(check([m]).hints).toEqual([]);
+  write({ 'shell.bytes': { budget: 1024 + 2 * 4096 + 1 } });
+  expect(check([m]).hints[0]).toContain('--tighten');
+  check([m], { BUDGETS_TIGHTEN: '1' });
+  expect(JSON.parse(read()).web['shell.bytes'].budget).toBe(5120);
+});
 
-  test('enforces minimum byte headroom floors (512 B raw, 256 B compressed) for web budgets and 2% for larger entries', () => {
-    // Small raw bytes: floor of 512 B wins over 2%.
-    expect(allowance({ key: 'js/entry.bytes', value: 1453, kind: 'bytes' }, WEB_BYTE_FLOOR)).toBe(1453 + 512);
-    // Small compressed bytes (.gzip / .zstd): floor of 256 B wins over 2%.
-    expect(allowance({ key: 'js/entry.gzip', value: 835, kind: 'bytes' }, WEB_BYTE_FLOOR)).toBe(835 + 256);
-    // Large entries: 2% wins over the floor.
-    expect(allowance({ key: 'startup.bytes', value: 1_000_000, kind: 'bytes' }, WEB_BYTE_FLOOR)).toBe(1_020_000);
-    expect(allowance({ key: 'startup.gzip', value: 300_000, kind: 'bytes' }, WEB_BYTE_FLOOR)).toBe(306_000);
-    // Counts get zero headroom.
-    expect(allowance({ key: 'startup.files', value: 4, kind: 'count' }, WEB_BYTE_FLOOR)).toBe(4);
-  });
-
-  test('wellUnder respects the same headroom floor (or strict 2% without one) so freshly updated budgets never hint', () => {
-    // Without floor (hub): strict 2% headroom.
-    const hubMsg = { key: 'live.triaged.bytes', value: 849, kind: 'bytes' as const };
-    expect(wellUnder(hubMsg, { measured: 849, budget: allowance(hubMsg) })).toBe(false);
-    expect(wellUnder(hubMsg, { measured: 849, budget: 849 + 2 * (866 - 849) })).toBe(false);
-    expect(wellUnder(hubMsg, { measured: 849, budget: 849 + 2 * (866 - 849) + 1 })).toBe(true);
-
-    // With WEB_BYTE_FLOOR: 512 B raw / 256 B compressed floor.
-    const raw = { key: 'js/entry.bytes', value: 1453, kind: 'bytes' as const };
-    expect(wellUnder(raw, { measured: 1453, budget: allowance(raw, WEB_BYTE_FLOOR) }, WEB_BYTE_FLOOR)).toBe(false);
-    expect(wellUnder(raw, { measured: 1453, budget: 1453 + 2 * 512 }, WEB_BYTE_FLOOR)).toBe(false);
-    expect(wellUnder(raw, { measured: 1453, budget: 1453 + 2 * 512 + 1 }, WEB_BYTE_FLOOR)).toBe(true);
-
-    const gz = { key: 'js/entry.gzip', value: 835, kind: 'bytes' as const };
-    expect(wellUnder(gz, { measured: 835, budget: allowance(gz, WEB_BYTE_FLOOR) }, WEB_BYTE_FLOOR)).toBe(false);
-    expect(wellUnder(gz, { measured: 835, budget: 835 + 2 * 256 }, WEB_BYTE_FLOOR)).toBe(false);
-    expect(wellUnder(gz, { measured: 835, budget: 835 + 2 * 256 + 1 }, WEB_BYTE_FLOOR)).toBe(true);
-
-    const cnt = { key: 'startup.files', value: 4, kind: 'count' as const };
-    expect(wellUnder(cnt, { measured: 4, budget: 4 }, WEB_BYTE_FLOOR)).toBe(false);
-    expect(wellUnder(cnt, { measured: 4, budget: 5 }, WEB_BYTE_FLOOR)).toBe(true);
-  });
+test('web bytes get 5% or the floor rounded up to a KiB, hub bytes get 2% and counts stay exact', () => {
+  expect(allowance(bytes('live.triaged.bytes', 849), 'hub')).toBe(866);
+  expect(allowance(bytes('page.first.zstd', 5420), 'hub')).toBe(5529);
+  expect(allowance(count('live.triaged.fields', 41), 'hub')).toBe(41);
+  expect(allowance(bytes('shell.bytes', 1025), 'web')).toBe(6144);
+  expect(allowance(bytes('shell.gzip', 512), 'web')).toBe(2048);
+  expect(allowance(bytes('total.bytes', 1_000_000), 'web')).toBe(1_050_624);
+  expect(allowance(count('startup.files', 4), 'web')).toBe(4);
 });

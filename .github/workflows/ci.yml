@@ -141,8 +141,29 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          # HEAD^1 too: packages/web/test/bundle.test.ts (scripts/budgets.ts) fails a budget raised since it without a reason.
+          bun-version: 1.4.2
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+      - run: bun install --frozen-lockfile
+      # The web job runs the bundle test against the build it uploads.
+      - run: bun scripts/test-all.ts --except hub -- --path-ignore-patterns=test/bundle.test.ts
+
+  # Check one production build and share it with boot, back, memory, perf and mail.
+  web:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Bundle budgets compare against HEAD^1.
           fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
@@ -154,27 +175,11 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
-      - run: bun scripts/test-all.ts --except hub
-
-  # Builds packages/web/dist once and shares it with boot, back, memory and mail so they do not each rebuild it.
-  web:
-    needs: changes
-    if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.2
-      - uses: actions/cache@v4
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            bun-${{ runner.os }}-
-      - run: bun install --frozen-lockfile
-      - run: bun run web:build
+      - run: bun scripts/build-web-ci.ts --record "$RUNNER_TEMP/web-record.json"
+      - run: bun test packages/web/test/bundle.test.ts
+        env:
+          DITHER_WEB_BUILD_RECORD: ${{ runner.temp }}/web-record.json
+          DITHER_WEB_DIST: packages/web/dist
       - uses: actions/upload-artifact@v4
         with:
           name: web-dist
@@ -406,41 +411,36 @@ jobs:
   # Load and chat switching on a tenth-size world in the runner's browser, a warm-up and then one run: renders, DOM
   # nodes and bytes against scripts/perf-baseline-ci.json; its times go in the job's summary and are never judged
   # (docs/perf.md, "In CI").
-  # Starts at once without waiting for `changes` or `web`, asks the same script, skips its steps when `changes` would
-  # skip it, builds packages/web/dist once and keeps the seeded world so verify-scroll-up.ts reuses both.
+  # Both checks reuse web-dist and the same seeded world.
   perf:
+    needs: [changes, web]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       # The browser's files from a cold disk in the background, as in boot.
       - run: b=$(command -v chromium || command -v google-chrome) && (find -L "$(dirname "$(readlink -f "$b")")" -type f -print0 | xargs -0 cat > /dev/null 2>&1 &) || true
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 2
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.2
-      - id: changes
-        run: bun scripts/ci-changes.ts --github
-      - if: steps.changes.outputs.code == 'true'
-        uses: actions/cache@v4
+      - uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
           restore-keys: |
             bun-${{ runner.os }}-
-      - if: steps.changes.outputs.code == 'true'
-        run: bun install --frozen-lockfile
-      - if: steps.changes.outputs.code == 'true'
-        run: bun run web:build
-      - if: steps.changes.outputs.code == 'true'
-        # The hub records event-loop stalls. Keep the disposable database, trace and browser profile
-        # on tmpfs so shared disk contention does not block the hub during measurement.
+      - run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: packages/web/dist
+      # The hub records event-loop stalls. Keep the disposable database, trace and browser profile
+      # on tmpfs so shared disk contention does not block the hub during measurement.
+      - run: bun scripts/verify-perf.ts --ci --web packages/web/dist --keep-world "$RUNNER_TEMP/perf-world"
         env:
           TMPDIR: /dev/shm
-        run: bun scripts/verify-perf.ts --ci --web packages/web/dist --keep-world "$RUNNER_TEMP/perf-world"
-      - if: steps.changes.outputs.code == 'true'
-        run: bun scripts/verify-scroll-up.ts --ci --web packages/web/dist --world "$RUNNER_TEMP/perf-world"
+      - run: bun scripts/verify-scroll-up.ts --ci --web packages/web/dist --world "$RUNNER_TEMP/perf-world"
 
   # Mail as chats, clicked and typed through on a phone and a computer in both themes against a demo hub of its own:
   # reading, filing, search, the full editor in a chat's place, sending, and a designed mail's frame (--html).
