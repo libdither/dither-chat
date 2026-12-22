@@ -45,18 +45,6 @@ const PREVIEW_EVERY = HOUR;
 /** The levels the list can be set to, for the preview. */
 export const LIST_LEVELS = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9];
 
-/**
- * What else triage decides on with the same model (mail/triage.ts): its marks are kept there, join these examples,
- * and teach the same weights, so "less like this" on Sam's mail moves Sam's chats too.
- */
-export interface OtherVotes {
-  examples(now: number): Example[];
-  /** A mark on one of its messages; undefined when the message is not one of its own. */
-  mark(messageId: string, marks: P.TriageMarks, now: number): P.TriageMarks | undefined;
-  /** Names for its conversations and spaces, in what was learned; null when the id is not its own. */
-  names?: { conversation?(id: string): string | null; space?(id: string): string | null };
-}
-
 export class TriageVotes {
   readonly retrain: RetrainThread;
   /** Debounce window for per-click feedback retrains (coalesces rapid clicks before fitting off-main-thread). */
@@ -69,8 +57,6 @@ export class TriageVotes {
   private learnRunning: Promise<void> | null = null;
   private learnWaiters: (() => void)[] = [];
   private stopped = false;
-  /** Mail's marks (mail/triage.ts). */
-  readonly others: OtherVotes[] = [];
   /** Told of a mark taken by a route of its own (mail's vote), so the loudness scale learns it too (main.ts). */
   onMark: ((messageId: string, marks: P.TriageMarks) => void) | null = null;
   /** Called after an off-main-thread retrain saves a new model, so listeners (e.g. HubServer) can push the fresh policy. */
@@ -138,14 +124,14 @@ export class TriageVotes {
       per.set(e.facts.conversation, n + 1);
       out.push(e);
     }
-    for (const o of this.others) out.push(...o.examples(now));
+    out.push(...this.triage.inbox.voteExamples(now));
     return out;
   }
 
   /** Marks and older votes only (what `view()` backtests against, avoiding an unnecessary 14-day implicit scan). */
   private votedExamples(now: number): Example[] {
     const out = this.marked(now);
-    for (const o of this.others) out.push(...o.examples(now));
+    out.push(...this.triage.inbox.voteExamples(now));
     return out;
   }
 
@@ -225,9 +211,8 @@ export class TriageVotes {
 
   /** Mark a decision (null takes a mark back), then learn again (or schedule a debounced off-main-thread fit when `defer` is set). */
   mark(messageId: string, marks: P.TriageMarks, now = Date.now(), o?: { defer?: boolean }): { marks: P.TriageMarks; policy: P.TriagePolicyView } {
-    for (const other of this.others) {
-      const made = other.mark(messageId, marks, now);
-      if (made === undefined) continue;
+    const made = this.triage.inbox.mark(messageId, marks, now);
+    if (made !== undefined) {
       if (o?.defer) {
         void this.scheduleLearn('a mark', now);
         return { marks: made, policy: this.view(now, this.votedExamples(now)) };
@@ -462,23 +447,15 @@ export class TriageVotes {
     this.triage.namer ??= this.namer();
   }
 
-  private otherName(kind: 'conversation' | 'space', id: string): string | null {
-    for (const o of this.others) {
-      const n = o.names?.[kind]?.(id);
-      if (n) return n;
-    }
-    return null;
-  }
-
   namer(): Namer {
     const s = this.store;
     return {
       conversation: (id) => {
         const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', id);
-        if (!c) return this.otherName('conversation', id) ?? 'a conversation';
+        if (!c) return this.triage.inbox.name('conversation', id) ?? 'a conversation';
         return c.shape === 'direct' ? `your DM with ${this.triage.placeName(c)}` : this.triage.placeName(c);
       },
-      space: (id) => s.one<Row>('SELECT name FROM space WHERE id = ?', id)?.name ?? this.otherName('space', id) ?? 'a server',
+      space: (id) => s.one<Row>('SELECT name FROM space WHERE id = ?', id)?.name ?? this.triage.inbox.name('space', id) ?? 'a server',
       person: (id) =>
         s.one<Row>('SELECT name FROM person WHERE id = ?', id)?.name ??
         s.one<Row>(`SELECT ${SHOWN} AS n FROM identity i WHERE id = ?`, id)?.n ??

@@ -4,6 +4,7 @@
  * (Discord server channels, Matrix rooms in a space, Telegram supergroups). Nothing in an answer is stored.
  */
 
+import { MENTION_NETWORKS } from './networks/rules.generated.ts';
 import type { Network } from './ontology.ts';
 
 /**
@@ -11,7 +12,7 @@ import type { Network } from './ontology.ts';
  * the name). Elsewhere (Messenger, Instagram, Partiful, Luma and the rest) it would go out as written, so the hub turns
  * every mention into a plain @Name on send there (mentionrefs.ts).
  */
-export const MENTION_NETWORKS: readonly Network[] = ['discord', 'signal', 'matrix', 'whatsapp', 'telegram', 'zulip', 'gmessages', 'x'];
+export { MENTION_NETWORKS };
 export const sendsMentions = (network: Network | undefined) => !!network && MENTION_NETWORKS.includes(network);
 /**
  * Whether the network notifies whom a mention names: one that sends mentions, but not Google Messages, whose SMS and

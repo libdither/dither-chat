@@ -343,7 +343,7 @@ function AndroidPushSettings() {
     // The app asks for the notification permission, picks the distributor, and registers its endpoint with the hub
     // itself (so a rotated endpoint reaches the hub even with the page closed). This waits for the outcome.
     try {
-      const p = await app.ask<{ endpoint: string }>({ t: 'push.register', vapid: info.value!.publicKey }, 'push', 30_000);
+      const p = await app.ask({ t: 'push.register', vapid: info.value!.publicKey }, 'push', 30_000);
       setProblem(null);
       setPrefs({ pushEnabled: true });
       return p;

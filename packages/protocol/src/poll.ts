@@ -10,6 +10,7 @@
  *
  * All additive: an adapter says what it has with a capability, and the hub and the web offer it only then.
  */
+import { POLL_RULES } from './networks/rules.generated.ts';
 import type { Network } from './ontology.ts';
 
 export type PollCapability =
@@ -113,12 +114,7 @@ export interface PollRules {
 }
 
 /** What each network lets a poll be. Networks without polls are absent. */
-export const POLL_RULES: Partial<Record<Network, PollRules>> = {
-  discord: { minOptions: 2, maxOptions: 10, questionMax: 300, optionMax: 55, hours: [1, 4, 8, 24, 72, 168], defaultHours: 24, voteChangeable: true },
-  signal: { minOptions: 2, maxOptions: 10, questionMax: 200, optionMax: 150, voteChangeable: true },
-  // Zulip's /poll: any number of options, each person votes for as many as they like and can change it; no end.
-  zulip: { minOptions: 2, maxOptions: 20, questionMax: 300, optionMax: 300, voteChangeable: true, multiOnly: true },
-};
+export { POLL_RULES };
 
 /** Why this poll cannot be made on this network, or null. */
 export function pollDraftProblem(network: Network, d: PollDraft): string | null {
@@ -150,9 +146,7 @@ export function pollHoursLabel(h: number): string {
  * How long a pin lasts, in seconds (null: until unpinned), as each network's own client offers it; the first is its
  * default. Networks whose pins have no timer are absent. The `pin` change's `seconds` is one of these.
  */
-export const PIN_DURATIONS: Partial<Record<Network, (number | null)[]>> = {
-  signal: [24 * 3600, 7 * 24 * 3600, 30 * 24 * 3600, null],
-};
+export { PIN_DURATIONS } from './networks/rules.generated.ts';
 
 // ---------------------------------------------------------------- views (MessageView.poll)
 

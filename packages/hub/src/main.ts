@@ -140,12 +140,10 @@ const triage = new Triage(store, activity);
 triage.activityTimeoutMs = 500;
 const votes = new TriageVotes(store, triage);
 // One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
-const loud = new LoudLearner(store);
+const loud = new LoudLearner(store, triage.inbox);
 triage.loud = loud;
 loud.mark = (id, marks) => void votes.mark(id, marks, undefined, { defer: true });
 loud.namer = votes.namer();
-// Notices' and mail's marks teach the scale too (loudlearn.ts otherExamples), and mail's own vote route says so.
-loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
 votes.onMark = (id, marks) => loud.fromMark(id, marks, undefined, { defer: true });
 /** When the last sound went out: a second one minutes later costs more (loudness.ts momentKeys). */
 let lastSoundAt: number | null = null;
@@ -209,15 +207,6 @@ triage.estimateTimeOf = (cid, shape, personKey, pReply, now) => {
 };
 // New requests from someone you know notify once (docs/add.md "Requests").
 const requestNotices = new RequestNotifier(store);
-devices.otherChain = (id) => otherChain(id);
-/** Rule keys for what is not a chat conversation: a request (its account, its network), a mail thread once mail is on (below). */
-let mailChain: ((id: string) => string[] | null) | null = null;
-let noticeChain: ((id: string) => string[] | null) | null = null;
-function otherChain(id: string): string[] | null {
-  if (id.startsWith('req_')) return requestChain(store.db, id);
-  if (id.startsWith('apv_chat:')) return [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'];
-  return mailChain?.(id) ?? noticeChain?.(id) ?? null;
-}
 attention.activity = activity;
 // Message embeddings and jev's answers as content features (docs/embeddings.md): made in the background, never blocking.
 const embeddings = flag('embeddings') ? new Embeddings(store.db, join(dataDir, 'embeddings.sqlite'), { jev: new Jev(process.env.DITHER_JEV_URL ?? 'http://127.0.0.1:7862') }) : null;
@@ -542,7 +531,6 @@ ranker.mailOwedTable = () => mailAttention(mail)?.owedTable;
 const mailTriaged = mailTriage(mail);
 if (mailTriaged) {
   mailTriaged.connect({ store, triage, votes, deliver: (n) => deliverMail(n) });
-  mailChain = (id) => mailTriaged.chain(id);
 }
 // Mail not from a person sorted into buckets by the local model and your reading (mail/sort.ts): DITHER_SORT_MODEL
 // `off` asks nothing (codes and your reading alone), `keyword` is the demo hub's stand-in.
@@ -563,10 +551,8 @@ if (sorter) {
 // Notices (docs/notices.md): dither-accounts' notifications interface, or a fake source in a demo world; off otherwise.
 const demoNotices = demoRuntime ? new demoRuntime.FakeNoticeSource() : null;
 const noticeLink = demoNotices ?? (sup instanceof RoutedSupervisor ? { call: (a: string, op: string, input: Record<string, unknown>, t: number) => sup.callNotices(a, op, input, t), askAgain: () => sup.askNoticesAgain() } : null);
-const notices = noticeLink ? new Notices({ store, triage, votes, link: noticeLink, deliver: (n) => deliverNotice(n), managerUrl: accountsPage, access: demoNotices ? 'granted' : 'unreachable' }) : null;
+const notices = noticeLink ? new Notices({ store, triage, link: noticeLink, deliver: (n) => deliverNotice(n), managerUrl: accountsPage, access: demoNotices ? 'granted' : 'unreachable' }) : null;
 const noticeAttention = notices ? new NoticeAttention(store) : null;
-if (noticeAttention) attention.sources.push(noticeAttention);
-if (notices) noticeChain = (id) => notices.chain(id);
 if (sup instanceof RoutedSupervisor && notices) sup.notices = notices;
 // Approvals (docs/approvals.md): what services ask you, answered on a paired device (through the manager's `approver`
 // account) or on the page; each request is a notice too, so it notifies. A demo world has invented devices.
@@ -583,13 +569,14 @@ const approvals = new Approvals({
 });
 if (demoApprovals) demoApprovals.approvals = approvals;
 if (sup instanceof RoutedSupervisor) sup.approvals = approvals;
-// Mail threads and groups of notices: their lines, and when they were read (delivery.ts).
-delivery.other = {
-  gather: (id, m) => mailTriaged?.gather(id, m) ?? notices?.gather(id, m) ?? null,
-  readTs: (id) => mailTriaged?.readTs(id) ?? notices?.readTs(id) ?? null,
-};
-// Notifications sent before a restart still leave the phones when their chat is read (delivery.ts).
-delivery.restore();
+// Device rule precedence is requests, approvals, mail, notices. A missing request still owns its prefix.
+const mailSource = mailTriaged?.source() ?? mailAttention(mail)?.source();
+triage.inbox.start([
+  { id: 'requests', resolveChain: (id) => id.startsWith('req_') ? requestChain(store.db, id) ?? [] : null },
+  { id: 'approvals', resolveChain: (id) => id.startsWith('apv_chat:') ? [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'] : null },
+  ...(mailSource ? [mailSource] : []),
+  ...(notices ? [notices.source(noticeAttention ?? undefined)] : []),
+], delivery);
 
 const readQueue = new ReadQueue(store, sup);
 readQueue.start();

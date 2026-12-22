@@ -7,6 +7,8 @@ import android.webkit.WebView
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
+import org.libdither.chat.BridgeContract.rid as parseRid
+import org.libdither.chat.BridgeContract.withRid
 import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
@@ -113,7 +115,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             postToUi: (() -> Unit) -> Unit,
         ) {
             if (!channel.connected) return
-            channel.sendLive(JSONObject().put("t", "resume"))
+            channel.sendLive(BridgeEvent.RESUME.message())
             sendInfoAsync(channel, executor, buildInfo, postToUi)
         }
 
@@ -128,23 +130,10 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         ): Boolean =
             isMainFrame && Hub.sameOrigin(sourceScheme, sourceHost, sourcePort, expectedScheme, expectedHost, expectedPort)
 
-        internal fun parseMessage(raw: String?): JSONObject? =
-            runCatching { JSONObject(raw ?: return null) }.getOrNull()
-
-        internal fun parseRid(m: JSONObject): Any? {
-            val rid = m.opt("rid")
-            return if (rid == null || rid === JSONObject.NULL) null else rid
-        }
-
-        internal fun parseCrashAck(m: JSONObject): Boolean = m.optInt("crashAck", 0) >= 1
-
-        internal fun withRid(o: JSONObject, rid: Any?): JSONObject {
-            if (rid != null && rid !== JSONObject.NULL) o.put("rid", rid)
-            return o
-        }
+        internal fun parseCrashAck(m: JSONObject): Boolean = m.optInt(BridgeField.CRASH_ACK, 0) >= 1
 
         internal fun parseCrashIds(m: JSONObject): List<String> {
-            val arr = m.optJSONArray("ids") ?: return emptyList()
+            val arr = m.optJSONArray(BridgeField.IDS) ?: return emptyList()
             val out = ArrayList<String>(arr.length())
             for (i in 0 until arr.length()) {
                 val id = arr.optString(i).ifEmpty { continue }
@@ -154,12 +143,12 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         }
 
         internal fun parseClearItems(m: JSONObject): List<ClearItem> {
-            val items = m.optJSONArray("items") ?: return emptyList()
+            val items = m.optJSONArray(BridgeField.ITEMS) ?: return emptyList()
             val out = ArrayList<ClearItem>(items.length())
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
                 val tag = item.optString("tag").ifEmpty { continue }
-                val upTo = if (item.opt("upTo") is Number) item.getLong("upTo") else null
+                val upTo = if (item.opt(BridgeField.UP_TO) is Number) item.getLong(BridgeField.UP_TO) else null
                 out.add(ClearItem(tag, upTo))
             }
             return out
@@ -167,20 +156,20 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
 
         internal fun parseMediaQuery(m: JSONObject): MediaQuery = MediaQuery(
             rid = parseRid(m),
-            album = m.optString("album").ifEmpty { null },
-            before = m.optString("before").ifEmpty { null },
-            limit = m.optInt("limit", 60).coerceIn(1, 300),
+            album = m.optString(BridgeField.ALBUM).ifEmpty { null },
+            before = m.optString(BridgeField.BEFORE).ifEmpty { null },
+            limit = m.optInt(BridgeField.LIMIT, 60).coerceIn(1, 300),
         )
 
         internal fun parseFilesQuery(m: JSONObject): FilesQuery = FilesQuery(
             rid = parseRid(m),
-            path = m.optString("path"),
-            query = m.optString("q").ifEmpty { null },
-            recent = m.optBoolean("recent"),
+            path = m.optString(BridgeField.PATH),
+            query = m.optString(BridgeField.Q).ifEmpty { null },
+            recent = m.optBoolean(BridgeField.RECENT),
         )
 
         internal fun parseKeyboard(m: JSONObject, sdkInt: Int): Boolean =
-            m.optBoolean("page") && sdkInt >= 30
+            m.optBoolean(BridgeField.PAGE) && sdkInt >= 30
 
         internal fun opensForSdk(sdkInt: Int): List<String> =
             listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera", "crashes.done") +
@@ -189,57 +178,57 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
 
         internal fun dispatch(m: JSONObject, channel: BridgeChannel, attach: () -> Unit, handler: Handler, sdkInt: Int): Boolean {
             val rid = parseRid(m)
-            when (val t = m.optString("t")) {
-                "hello" -> {
+            when (val command = BridgeCommand.decode(m)) {
+                BridgeCommand.HELLO -> {
                     attach()
-                    handler.onHello(channel, parseCrashAck(m), m.optBoolean("shares"))
+                    handler.onHello(channel, parseCrashAck(m), m.optBoolean(BridgeField.SHARES))
                     channel.flushQueue()
                 }
-                "arrived.done" -> handler.onArrivedDone(m.optLong("upTo"))
-                "crashes.list", "crashes.take" -> handler.onCrashesList(rid, channel)
-                "crashes.done" -> handler.onCrashesDone(parseCrashIds(m), rid, channel)
-                "ready" -> handler.onPageTiming("content", m.optLong("ms"), m.optString("source"))
-                "fresh" -> handler.onPageTiming("fresh from the hub", m.optLong("ms"), null)
-                "probe" -> handler.onProbe(m.optLong("ms"), m.optLong("at"), m.optLong("origin"))
-                "call" -> handler.onCall(m)
-                "media" -> handler.onMedia(m)
-                "audio.get" -> handler.onAudioGet(rid, channel)
-                "audio.set" -> handler.onAudioSet(m.optInt("id"), rid, channel)
-                "push.register" -> handler.onPushRegister(m.optString("vapid"), rid)
-                "push.unregister" -> handler.onPushUnregister()
-                "push.status" -> handler.onPushStatus(rid, channel)
-                "theme" -> handler.onTheme(m.optString("bg"))
-                "links.set" -> {
-                    val a = m.optJSONArray("kinds") ?: return false
+                BridgeCommand.ARRIVED_DONE -> handler.onArrivedDone(m.optLong(BridgeField.UP_TO))
+                BridgeCommand.CRASHES_LIST, BridgeCommand.CRASHES_TAKE -> handler.onCrashesList(rid, channel)
+                BridgeCommand.CRASHES_DONE -> handler.onCrashesDone(parseCrashIds(m), rid, channel)
+                BridgeCommand.READY -> handler.onPageTiming("content", m.optLong(BridgeField.MS), m.optString(BridgeField.SOURCE))
+                BridgeCommand.FRESH -> handler.onPageTiming("fresh from the hub", m.optLong(BridgeField.MS), null)
+                BridgeCommand.PROBE -> handler.onProbe(m.optLong(BridgeField.MS), m.optLong(BridgeField.AT), m.optLong(BridgeField.ORIGIN))
+                BridgeCommand.CALL -> handler.onCall(m)
+                BridgeCommand.MEDIA -> handler.onMedia(m)
+                BridgeCommand.AUDIO_GET -> handler.onAudioGet(rid, channel)
+                BridgeCommand.AUDIO_SET -> handler.onAudioSet(m.optInt(BridgeField.ID), rid, channel)
+                BridgeCommand.PUSH_REGISTER -> handler.onPushRegister(m.optString(BridgeField.VAPID), rid)
+                BridgeCommand.PUSH_UNREGISTER -> handler.onPushUnregister()
+                BridgeCommand.PUSH_STATUS -> handler.onPushStatus(rid, channel)
+                BridgeCommand.THEME -> handler.onTheme(m.optString(BridgeField.BG))
+                BridgeCommand.LINKS_SET -> {
+                    val a = m.optJSONArray(BridgeField.KINDS) ?: return false
                     handler.onLinks((0 until a.length()).map { a.optString(it) }.toSet())
                 }
-                "link.done" -> {
-                    val accepted = handler.onLinkDone(m.optInt("id", -1), m.optBoolean("handled"))
-                    channel.send(withRid(JSONObject().put("t", t).put("accepted", accepted), rid))
+                BridgeCommand.LINK_DONE -> {
+                    val accepted = handler.onLinkDone(m.optInt(BridgeField.ID, -1), m.optBoolean(BridgeField.HANDLED))
+                    channel.send(withRid(BridgeEvent.LINK_DONE.message().put(BridgeField.ACCEPTED, accepted), rid))
                 }
-                "hub.change" -> handler.onHubChange()
-                "open" -> handler.onOpen(m.optString("what"), m.optString("pkg").ifEmpty { null })
-                "upload.pick" -> handler.onUploadPick(m.optString("accountId"), m.optString("mode"))
-                "upload.pause" -> handler.onUploadPause()
-                "upload.resume" -> handler.onUploadResume()
-                "upload.forget" -> handler.onUploadForget()
-                "upload.status" -> handler.onUploadStatus(rid, channel)
-                "device.media" -> handler.onDeviceMedia(parseMediaQuery(m), channel)
-                "device.files" -> handler.onDeviceFiles(parseFilesQuery(m), channel)
-                "device.mediaAccess" -> handler.onDeviceMediaAccess()
-                "device.filesAccess" -> handler.onDeviceFilesAccess()
-                "share.done" -> handler.onShareDone(m.optInt("id", -1))
-                "keyboard" -> handler.onKeyboard(parseKeyboard(m, sdkInt))
-                "file" -> handler.onFile(m.optString("url"), m.optString("name").ifEmpty { null }, m.optString("mime").ifEmpty { null })
-                "notifications.clear" -> {
+                BridgeCommand.HUB_CHANGE -> handler.onHubChange()
+                BridgeCommand.OPEN -> handler.onOpen(m.optString(BridgeField.WHAT), m.optString(BridgeField.PKG).ifEmpty { null })
+                BridgeCommand.UPLOAD_PICK -> handler.onUploadPick(m.optString(BridgeField.ACCOUNT_ID), m.optString(BridgeField.MODE))
+                BridgeCommand.UPLOAD_PAUSE -> handler.onUploadPause()
+                BridgeCommand.UPLOAD_RESUME -> handler.onUploadResume()
+                BridgeCommand.UPLOAD_FORGET -> handler.onUploadForget()
+                BridgeCommand.UPLOAD_STATUS -> handler.onUploadStatus(rid, channel)
+                BridgeCommand.DEVICE_MEDIA -> handler.onDeviceMedia(parseMediaQuery(m), channel)
+                BridgeCommand.DEVICE_FILES -> handler.onDeviceFiles(parseFilesQuery(m), channel)
+                BridgeCommand.DEVICE_MEDIA_ACCESS -> handler.onDeviceMediaAccess()
+                BridgeCommand.DEVICE_FILES_ACCESS -> handler.onDeviceFilesAccess()
+                BridgeCommand.SHARE_DONE -> handler.onShareDone(m.optInt(BridgeField.ID, -1))
+                BridgeCommand.KEYBOARD -> handler.onKeyboard(parseKeyboard(m, sdkInt))
+                BridgeCommand.FILE -> handler.onFile(m.optString(BridgeField.URL), m.optString(BridgeField.NAME).ifEmpty { null }, m.optString(BridgeField.MIME).ifEmpty { null })
+                BridgeCommand.NOTIFICATIONS_CLEAR -> {
                     for (item in parseClearItems(m)) handler.onClearNotification(item.tag, item.upTo)
                 }
-                "locus" -> handler.onLocus(m.optString("conversationId").ifEmpty { null })
-                "camera.open", "camera.close", "camera.rect", "camera.mode", "camera.flip", "camera.flash",
-                "camera.torch", "camera.zoom", "camera.exposure", "camera.focus", "camera.settings",
-                "camera.shoot", "camera.recordStart", "camera.recordPause", "camera.recordResume",
-                "camera.recordStop", "camera.system" -> handler.onCamera(t, m)
-                else -> return false
+                BridgeCommand.LOCUS -> handler.onLocus(m.optString(BridgeField.CONVERSATION_ID).ifEmpty { null })
+                BridgeCommand.CAMERA_OPEN, BridgeCommand.CAMERA_CLOSE, BridgeCommand.CAMERA_RECT, BridgeCommand.CAMERA_MODE, BridgeCommand.CAMERA_FLIP, BridgeCommand.CAMERA_FLASH,
+                BridgeCommand.CAMERA_TORCH, BridgeCommand.CAMERA_ZOOM, BridgeCommand.CAMERA_EXPOSURE, BridgeCommand.CAMERA_FOCUS, BridgeCommand.CAMERA_SETTINGS,
+                BridgeCommand.CAMERA_SHOOT, BridgeCommand.CAMERA_RECORD_START, BridgeCommand.CAMERA_RECORD_PAUSE, BridgeCommand.CAMERA_RECORD_RESUME,
+                BridgeCommand.CAMERA_RECORD_STOP, BridgeCommand.CAMERA_SYSTEM -> handler.onCamera(command.tag, m)
+                null -> return false
             }
             return true
         }
@@ -259,7 +248,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             activity.pageKeyboard = false
             activity.nativeCamera?.close()
             // What the old page played went with it.
-            activity.onMedia(JSONObject().put("state", "none"))
+            activity.onMedia(JSONObject().put(BridgeField.STATE, "none"))
             channel.send(info())
             acceptsShares = shares
             offerShare()
@@ -268,22 +257,22 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             // What took the app down since a page last heard (Crashes.kt): only read non-destructively when
             // the web page advertises `crashAck >= 1` in `hello`; older pages fall back to legacy destructive
             // `take()` so persisted crashes aren't re-uploaded forever.
-            Crashes.pending(activity, crashAck).takeIf { it.length() > 0 }?.let { channel.send(JSONObject().put("t", "crashes").put("list", it)) }
+            Crashes.pending(activity, crashAck).takeIf { it.length() > 0 }?.let { channel.send(BridgeEvent.CRASHES.message().put(BridgeField.LIST, it)) }
             // What pushes brought since the hub last caught this app up (Arrived.kt): shown before it answers. Read
             // off the main thread; always sent, so the page knows there is nothing more to come.
             Arrived.work.execute {
                 val list = runCatching { Arrived.list(activity) }.getOrDefault(JSONArray())
-                activity.runOnUiThread { channel.send(JSONObject().put("t", "arrived").put("list", list)) }
+                activity.runOnUiThread { channel.send(BridgeEvent.ARRIVED.message().put(BridgeField.LIST, list)) }
             }
         }
 
         override fun onArrivedDone(upTo: Long) = Arrived.work.execute { runCatching { Arrived.done(activity, upTo) } }
         override fun onCrashesList(rid: Any?, channel: BridgeChannel) {
-            channel.send(withRid(JSONObject().put("t", "crashes").put("list", Crashes.list(activity)), rid))
+            channel.send(withRid(BridgeEvent.CRASHES.message().put(BridgeField.LIST, Crashes.list(activity)), rid))
         }
         override fun onCrashesDone(ids: List<String>, rid: Any?, channel: BridgeChannel) {
             val removed = runCatching { Crashes.done(activity, ids) }.getOrDefault(0)
-            if (rid != null) channel.send(withRid(JSONObject().put("t", "crashes.done").put("ok", true).put("removed", removed), rid))
+            if (rid != null) channel.send(withRid(BridgeEvent.CRASHES_DONE.message().put(BridgeField.OK, true).put(BridgeField.REMOVED, removed), rid))
         }
         override fun onPageTiming(kind: String, ms: Long, source: String?) = activity.onPageTiming(kind, ms, source)
         override fun onProbe(ms: Long, at: Long, origin: Long) = activity.onProbe(ms, at, origin)
@@ -308,10 +297,10 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onUploadForget() = activity.forgetUpload()
         override fun onUploadStatus(rid: Any?, channel: BridgeChannel) = channel.send(withRid(Uploads.state(activity), rid))
         override fun onDeviceMedia(query: MediaQuery, channel: BridgeChannel) {
-            Device.run(activity, { Device.media(activity, query.album, query.before, query.limit) }) { channel.send(withRid(it.put("t", "device.media"), query.rid)) }
+            Device.run(activity, { Device.media(activity, query.album, query.before, query.limit) }) { channel.send(withRid(BridgeEvent.DEVICE_MEDIA.message(it), query.rid)) }
         }
         override fun onDeviceFiles(query: FilesQuery, channel: BridgeChannel) {
-            Device.run(activity, { Device.files(activity, query.path, query.query, query.recent) }) { channel.send(withRid(it.put("t", "device.files"), query.rid)) }
+            Device.run(activity, { Device.files(activity, query.path, query.query, query.recent) }) { channel.send(withRid(BridgeEvent.DEVICE_FILES.message(it), query.rid)) }
         }
         override fun onDeviceMediaAccess() = activity.askMediaAccess()
         override fun onDeviceFilesAccess() = activity.askFilesAccess()
@@ -323,23 +312,23 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onCamera(action: String, m: JSONObject) {
             val cam = activity.nativeCamera ?: return
             when (action) {
-                "camera.open" -> cam.open(m)
-                "camera.close" -> cam.close()
-                "camera.rect" -> cam.setRect(m.optDouble("x"), m.optDouble("y"), m.optDouble("w"), m.optDouble("h"))
-                "camera.mode" -> cam.setMode(m.optString("mode"))
-                "camera.flip" -> cam.flip()
-                "camera.flash" -> cam.setFlash(m.optString("flash"))
-                "camera.torch" -> cam.setTorch(m.optBoolean("on"))
-                "camera.zoom" -> cam.setZoom(m.optDouble("ratio", 1.0).toFloat())
-                "camera.exposure" -> cam.setExposure(m.optInt("index", 0))
-                "camera.focus" -> cam.focus(m.optDouble("x", -1.0).toFloat(), m.optDouble("y", -1.0).toFloat(), m.optBoolean("lock", false))
-                "camera.settings" -> cam.updateSettings(m)
-                "camera.shoot" -> cam.shoot(m)
-                "camera.recordStart" -> cam.startRecording(m)
-                "camera.recordPause" -> cam.pauseRecording()
-                "camera.recordResume" -> cam.resumeRecording()
-                "camera.recordStop" -> cam.stopRecording()
-                "camera.system" -> cam.openSystemCamera()
+                BridgeCommand.CAMERA_OPEN.tag -> cam.open(m)
+                BridgeCommand.CAMERA_CLOSE.tag -> cam.close()
+                BridgeCommand.CAMERA_RECT.tag -> cam.setRect(m.optDouble(BridgeField.X), m.optDouble(BridgeField.Y), m.optDouble(BridgeField.W), m.optDouble(BridgeField.H))
+                BridgeCommand.CAMERA_MODE.tag -> cam.setMode(m.optString(BridgeField.MODE))
+                BridgeCommand.CAMERA_FLIP.tag -> cam.flip()
+                BridgeCommand.CAMERA_FLASH.tag -> cam.setFlash(m.optString(BridgeField.FLASH))
+                BridgeCommand.CAMERA_TORCH.tag -> cam.setTorch(m.optBoolean(BridgeField.ON))
+                BridgeCommand.CAMERA_ZOOM.tag -> cam.setZoom(m.optDouble(BridgeField.RATIO, 1.0).toFloat())
+                BridgeCommand.CAMERA_EXPOSURE.tag -> cam.setExposure(m.optInt(BridgeField.INDEX, 0))
+                BridgeCommand.CAMERA_FOCUS.tag -> cam.focus(m.optDouble(BridgeField.X, -1.0).toFloat(), m.optDouble(BridgeField.Y, -1.0).toFloat(), m.optBoolean(BridgeField.LOCK, false))
+                BridgeCommand.CAMERA_SETTINGS.tag -> cam.updateSettings(m)
+                BridgeCommand.CAMERA_SHOOT.tag -> cam.shoot(m)
+                BridgeCommand.CAMERA_RECORD_START.tag -> cam.startRecording(m)
+                BridgeCommand.CAMERA_RECORD_PAUSE.tag -> cam.pauseRecording()
+                BridgeCommand.CAMERA_RECORD_RESUME.tag -> cam.resumeRecording()
+                BridgeCommand.CAMERA_RECORD_STOP.tag -> cam.stopRecording()
+                BridgeCommand.CAMERA_SYSTEM.tag -> cam.openSystemCamera()
             }
         }
     }
@@ -347,8 +336,8 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     override fun onPostMessage(view: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean, replyProxy: JavaScriptReplyProxy) {
         if (!acceptOrigin(isMainFrame, sourceOrigin.scheme, sourceOrigin.host, sourceOrigin.port, origin.scheme, origin.host, origin.port)) return
         if (activity.bridge !== this) return
-        val m = parseMessage(message.data) ?: return
-        if (m.optString("t") == "hello" && !m.optBoolean("links")) activity.links.unavailable()
+        val m = BridgeContract.parse(message.data) ?: return
+        if (BridgeCommand.decode(m) == BridgeCommand.HELLO && !m.optBoolean(BridgeField.LINKS)) activity.links.unavailable()
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
     }
 
@@ -370,7 +359,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
 
     /** Active transport, VPN, or IP addresses changed while the app is visible: wake the live socket immediately. */
     fun networkChanged() {
-        sendLive(JSONObject().put("t", "network"))
+        sendLive(BridgeEvent.NETWORK.message())
     }
 
     /** Version, the UnifiedPush distributors and whether Android lets them run in the background, and what can be opened. */
@@ -378,17 +367,16 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         val power = activity.getSystemService(PowerManager::class.java)
         val distributors = JSONArray()
         for (pkg in UnifiedPush.getDistributors(activity)) {
-            distributors.put(JSONObject().put("pkg", pkg).put("label", activity.appLabel(pkg)).put("batteryOk", power.isIgnoringBatteryOptimizations(pkg)))
+            distributors.put(JSONObject().put(BridgeField.PKG, pkg).put("label", activity.appLabel(pkg)).put("batteryOk", power.isIgnoringBatteryOptimizations(pkg)))
         }
-        return JSONObject()
-            .put("t", "info")
-            .put("version", activity.packageManager.getPackageInfo(activity.packageName, 0).versionName)
-            .put("distributors", distributors)
-            .put("current", UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
-            .put("notifications", activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
-            .put("opens", JSONArray(opensForSdk(android.os.Build.VERSION.SDK_INT)))
-            .put("linkHosts", activity.links.selectedHosts()?.let { JSONArray(it) })
-            .put("device", Device.access(activity))
+        return BridgeEvent.INFO.message()
+            .put(BridgeField.VERSION, activity.packageManager.getPackageInfo(activity.packageName, 0).versionName)
+            .put(BridgeField.DISTRIBUTORS, distributors)
+            .put(BridgeField.CURRENT, UnifiedPush.getAckDistributor(activity) ?: UnifiedPush.getSavedDistributor(activity) ?: JSONObject.NULL)
+            .put(BridgeField.NOTIFICATIONS, activity.getSystemService(NotificationManager::class.java).areNotificationsEnabled())
+            .put(BridgeField.OPENS, JSONArray(opensForSdk(android.os.Build.VERSION.SDK_INT)))
+            .put(BridgeField.LINK_HOSTS, activity.links.selectedHosts()?.let { JSONArray(it) })
+            .put(BridgeField.DEVICE, Device.access(activity))
     }
 
     /** To the page if one is listening, else dropped: for what is stale a moment later (the keyboard's height). */

@@ -40,16 +40,16 @@ object Push {
 
     internal fun buildRegisterReplies(rids: List<Any>, build: () -> JSONObject): List<JSONObject> =
         if (rids.isEmpty()) listOf(build())
-        else rids.map { rid -> Bridge.withRid(build(), rid) }
+        else rids.map { rid -> BridgeContract.withRid(build(), rid) }
 
     private fun replyRegister(rids: List<Any>, build: () -> JSONObject) {
         for (o in buildRegisterReplies(rids, build)) toPage(o)
     }
 
-    fun error(msg: String): JSONObject = JSONObject().put("t", "push.error").put("error", msg)
+    fun error(msg: String): JSONObject = BridgeEvent.PUSH_ERROR.message().put(BridgeField.ERROR, msg)
 
     internal fun statusJson(endpoint: String?, p256dh: String?, auth: String?): JSONObject {
-        val o = JSONObject().put("t", "push")
+        val o = BridgeEvent.PUSH.message()
         if (endpoint == null) return o.put("endpoint", JSONObject.NULL)
         return o.put("endpoint", endpoint).put("p256dh", p256dh ?: "").put("auth", auth ?: "")
     }
@@ -132,7 +132,7 @@ object Push {
     }
 
     internal fun arrivedEvent(kept: List<JSONObject>): JSONObject? =
-        if (kept.isEmpty()) null else JSONObject().put("t", "arrived").put("list", JSONArray().also { a -> kept.forEach { a.put(it) } })
+        if (kept.isEmpty()) null else BridgeEvent.ARRIVED.message().put(BridgeField.LIST, JSONArray().also { a -> kept.forEach { a.put(it) } })
 
     internal fun testConfirmationId(d: JSONObject): String? {
         val device = d.optString("device")

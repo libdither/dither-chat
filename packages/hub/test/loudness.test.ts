@@ -10,6 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { asBand, bandOf, LOUD_BANDS } from '@dither-chat/protocol';
 import { judgedAlert, type Example, type Facts } from '../src/learn.ts';
 import { BAND_DECISION, emptyAttnModel, intimacyOf, loudness, momentKeys, NEGATIVE_HALF_LIFE, negativeAnswerWeight, participationOf, readAffinityOf, trainAttn, wantPrior, type AttnExample, type LoudInput, type Moment } from '../src/loudness.ts';
+import { InboxSourceRegistry } from '../src/sources/registry.ts';
 import { behaviourLabel, isNegativeAnswer, LoudLearner, markRouted, reengagementTurns, routed } from '../src/loudlearn.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
@@ -702,14 +703,15 @@ describe('what you said in place teaches the scale', () => {
 
   test("notices' and mail's marks teach it too, from where they are kept, and the old route takes them", async () => {
     const T = Date.now();
-    const l = fresh(new LoudLearner(store));
+    const inbox = new InboxSourceRegistry();
+    const l = fresh(new LoudLearner(store, inbox));
     const facts = { network: 'email', shape: 'direct', conversation: 'mail-thread', spaces: [], author: 'sender', bot: false, urgent: false, media: false, base: 'drop' } as never;
     const others: Example[] = [
       { facts, words: ['newsletter'], y: { important: 0 }, weight: 1, vote: true, at: T - HOUR },
       { facts, words: ['newsletter'], y: { alert: 0 }, weight: 1, vote: true, at: T - HOUR },
       { facts, words: ['newsletter'], label: 'drop', weight: 0.5, vote: true, at: T - DAY },
     ];
-    l.others = () => others;
+    inbox.register({ id: 'mail', voteExamples: () => others });
     const before = l.signals(T);
     const ex = l.otherExamples(T, true);
     expect(ex.map((x) => [x.want, x.wait?.[0], x.weight])).toEqual([

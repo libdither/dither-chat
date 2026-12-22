@@ -138,7 +138,8 @@ function world(o: { judge?: (t: string) => Promise<number | null>; level?: 'read
   const fake = new FakeNoticeSource();
   const sent: NoticeDelivery[] = [];
   const clock = new FakeClock(T0);
-  const notices = new Notices({ store, triage, votes, link: fake, deliver: (n) => (sent.push(n), o.sends?.() ?? true), clock });
+  const notices = new Notices({ store, triage, link: fake, deliver: (n) => (sent.push(n), o.sends?.() ?? true), clock });
+  triage.inbox.register(notices.source());
   fake.addAccount(GH, 'github', 'GitHub', o.level ?? 'write');
   cleanup = () => {
     votes.stop();
@@ -580,8 +581,6 @@ describe('Notifier.notice', () => {
     const w = world();
     const devices = new Devices(w.store, w.triage);
     const delivery = new Delivery(w.store, w.triage);
-    delivery.other = w.notices;
-    devices.otherChain = (id) => w.notices.chain(id);
     const pushes: { title: string; body: string; conv: string | undefined; extra: Record<string, unknown>; skip: string[]; level: string }[] = [];
     const pages: Extract<P.ClientEvent, { t: 'notify' }>[] = [];
     const notifier = new Notifier({

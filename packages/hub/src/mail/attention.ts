@@ -15,7 +15,7 @@
  * more slowly than a chat, so a turn by mail stays owed for two weeks (MAIL_WINDOW), not three days, and weighs what
  * mail's own owed table says (owed.ts DEFAULT_MAIL_OWED_TABLE, fitted on this hub's mail turns once a day). The views
  * go out as `AttentionView`s with `kind: 'mail'` in the same `attention` events as the chats', through
- * `Attention.sources`. The learned order with mail (slice 10, ranker.ts) runs in shadow: each mail row gets its score
+ * `Attention.inbox`. The learned order with mail (slice 10, ranker.ts) runs in shadow: each mail row gets its score
  * as the view's `shadow` and keeps its formula points, until DITHER_INBOX_MAIL=model sorts by it (docs/inbox.md, "Mail
  * in the learned order").
  *
@@ -23,6 +23,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
+import type { InboxSource } from '../sources/types.ts';
 import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, RESCORE_STEP, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
 import { whole } from '../slices.ts';
 import type { Store } from '../store.ts';
@@ -154,13 +155,15 @@ class MailAttention implements AttentionSource {
     });
   }
 
+  source(): InboxSource {
+    return { id: 'mail', attention: this, tallies: (author) => this.mailTallies(author) };
+  }
+
   /** Into the chat inbox: listed and sent with the conversations, author tallies summed both ways. */
   connect(chat: Store, attention: Attention, now: () => number = Date.now) {
     this.chat = chat;
     this.attention = attention;
     this.now = now;
-    if (!attention.sources.includes(this)) attention.sources.push(this);
-    attention.otherTallies = (key) => this.mailTallies(key);
     mailClassifier(this.hub)?.connect(chat);
     mailClassifier(this.hub)?.changed.push((c) => this.touch(c.threadId, true));
     this.later(1000);
@@ -324,7 +327,7 @@ class MailAttention implements AttentionSource {
     return this.hub.store.all<{ native_id: string }>(`SELECT native_id FROM identity WHERE person_id = ? AND network = 'email'`, personId).map((r) => r.native_id);
   }
 
-  /** For chat's scoring: how you answer this person by mail (attention.ts otherTallies). */
+  /** For chat's scoring: how you answer this person by mail (inbox sources). */
   private mailTallies(authorKey: string): Tally[] {
     if (!this.tallies || !authorKey.startsWith('per_')) return [];
     const addrs = this.addressesOfPerson(authorKey);

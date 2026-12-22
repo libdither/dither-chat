@@ -24,6 +24,19 @@ Chat adapters speak the hub's JSON-over-WebSocket protocol (`packages/protocol/s
 - **Network-only extractors** (`telegram`, `gmessages`, `messenger`, `instagram`, `x`, `t3`) live only in
   `dither-accounts`; the hub knows their network metadata and wire protocol without keeping duplicate code here.
 
+## Network descriptors
+
+Each `Network` has one [descriptor](../packages/protocol/src/networks/index.ts) for its name, colour, nouns,
+feature defaults, limits and rules. The union in `ontology.ts` includes `email` for identities. The ordered
+`NETWORKS` list there contains chat account kinds and omits `email`. Keep both declarations explicit.
+The adapter contract check reads the union. A connected adapter's capabilities, reported limits and
+per-conversation permissions remain authoritative.
+
+After editing descriptors, run `bun scripts/generate-networks.ts --write`. Commit the generated tables beside
+the descriptors. Separate modules let the page load names without loading the composer rules. Import tables
+such as `NETWORK_META` and `ABOUT_RULES` through their existing protocol exports. The protocol, hub and web
+network tests cover complete tables and intentional omissions.
+
 ## Adapter contract
 
 Every `packages/adapter-<network>` must satisfy:

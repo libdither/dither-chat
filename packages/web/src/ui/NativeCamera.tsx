@@ -9,8 +9,9 @@ import './Attach.css';
 import './ChatTimeline.css';
 import { createPortal } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import type { CameraEvent } from '../android-bridge.generated.ts';
 import { android, onNativeCamera } from '../android.ts';
-import { clockOf, modeLabel, nextFlash, nextTimer, zoomLabel, type FlashMode, type TimerSec } from '../camera.ts';
+import { clockOf, modeLabel, nextFlash, nextTimer, zoomLabel, type TimerSec } from '../camera.ts';
 import { captureFile } from '../device.ts';
 import { bytes } from '../format.ts';
 import { useLayer, useOverlay } from '../phone.ts';
@@ -31,30 +32,7 @@ interface NativeCameraProps {
   viewOnce?: boolean;
 }
 
-interface CamState {
-  ready: boolean;
-  facing: 'back' | 'front';
-  canFlip: boolean;
-  mode: string;
-  modes: string[];
-  hasFlash: boolean;
-  flash: FlashMode;
-  torch: boolean;
-  canSnapshot: boolean;
-  recording: 'idle' | 'recording' | 'paused';
-  ultraHdrSupported: boolean;
-  zoom: { ratio: number; min: number; max: number; presets: number[] };
-  exposure: { index: number; min: number; max: number; step: number };
-  settings: {
-    aspect: '4:3' | '16:9';
-    photoQuality: 'fast' | 'quality';
-    videoQuality: '720p' | '1080p' | '4k';
-    stabilize: boolean;
-    mirrorFront: boolean;
-    saveGallery: boolean;
-    ultraHdr: boolean;
-  };
-}
+type CamState = Omit<Extract<CameraEvent, { t: 'camera.state' }>, 't' | 'open' | 'rid' | 'error'>;
 
 const INITIAL: CamState = {
   ready: false,

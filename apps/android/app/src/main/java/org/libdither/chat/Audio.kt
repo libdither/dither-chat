@@ -67,8 +67,7 @@ object Audio {
         else @Suppress("DEPRECATION") run { am(c).isSpeakerphoneOn = false }
     }
 
-    fun state(c: Context): JSONObject = JSONObject()
-        .put("t", "audio")
+    fun state(c: Context): JSONObject = BridgeEvent.AUDIO.message()
         .put("routes", JSONArray(routes(c).map { JSONObject().put("id", it.id).put("kind", it.kind).put("name", it.name) }))
         .put("current", current(c) ?: JSONObject.NULL)
 }

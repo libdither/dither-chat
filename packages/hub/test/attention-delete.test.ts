@@ -205,7 +205,7 @@ test('a full rescore started before a deletion cannot send the old arrow after t
   flush();
   const initial = att.view(cid);
   // An extra source gives the hub a chance to flush after it has scored the chat.
-  att.sources.push({ rescore: () => ({ items: [], removed: [] }), view: () => undefined, list: () => [] });
+  att.inbox.register({ id: 'extra', attention: { rescore: () => ({ items: [], removed: [] }), view: () => undefined, list: () => [] } });
   let deleted = false;
   const events = await att.rescoreAllSliced(now + 6 * 3_600_000, {
     clock: () => 0,

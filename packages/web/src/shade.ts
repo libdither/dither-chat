@@ -4,8 +4,9 @@
  * catch-up with the hub, against what the page now knows. A notification's tag is its chat, mail thread or group of
  * notices, and its data's `ts` the newest message it shows (sw.js `show`). One with `keep` in its data (a reminder you
  * set, the summary when quiet hours end, "Reply not sent" with what you typed) is never closed here: only a tap or a
- * swipe ends it. Imports no module's code (state.ts uses it).
+ * swipe ends it. Only imports the standalone codec (state.ts uses it).
  */
+import { encodeCommand } from './android-bridge.generated.ts';
 import type * as P from '@dither-chat/protocol';
 
 /** What a notification's data says that a check may read (sw.js `show`): the notice it shows, for a group of notices. */
@@ -70,7 +71,7 @@ export function trackNotification(tag: string, n: Notification, data: Record<str
 /** Forward clears to the Android app when running inside its WebView (without importing android.ts). */
 function clearAndroid(items: { tag: string; upTo?: number }[]) {
   const port = (globalThis as { DitherAndroid?: { postMessage(msg: string): void } }).DitherAndroid;
-  if (port && items.length) port.postMessage(JSON.stringify({ t: 'notifications.clear', items }));
+  if (port && items.length) port.postMessage(encodeCommand({ t: 'notifications.clear', items }));
 }
 
 async function showing(): Promise<Shown[]> {

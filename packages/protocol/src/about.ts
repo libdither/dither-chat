@@ -9,6 +9,7 @@
  * What a network has at all, and the choices its own client offers, is in ABOUT_RULES, the way REACTION_RULES says
  * how reactions work there. What is allowed in one place comes from the adapter, as ReactionContext does.
  */
+import { GROUP_RULES, ABOUT_RULES } from './networks/rules.generated.ts';
 import type { MediaUrl } from './adapter.ts';
 import type { PostFact } from './feed.ts';
 import { NETWORK_META, type Network } from './ontology.ts';
@@ -205,16 +206,7 @@ export interface GroupRule {
 }
 
 /** The networks where a group can be made from here. WhatsApp is left out on purpose (createGroupNotBuilt). */
-export const GROUP_RULES: Partial<Record<Network, GroupRule>> = {
-  discord: { noun: 'group DM', who: 'friends', mode: 'add', name: 'optional', nameMax: 100, min: 2, max: 9 },
-  signal: { noun: 'group', who: 'known', mode: 'add', name: 'required', nameMax: 32, min: 1, max: 10 },
-  matrix: { noun: 'room', who: 'known', mode: 'invite', name: 'required', nameMax: 255, min: 1, max: 10 },
-  telegram: { noun: 'group', who: 'known', mode: 'add', name: 'required', nameMax: 128, min: 1, max: 10 },
-  // XChat (X's web client): New message → Create a group, people its search offers as addable, a name of up to 32.
-  x: { noun: 'group', who: 'known', mode: 'add', name: 'optional', nameMax: 32, min: 1, max: 10 },
-  // Zulip's group direct message: anyone in the organization, no name of its own, made by its first message.
-  zulip: { noun: 'group conversation', who: 'known', mode: 'add', name: 'optional', nameMax: 0, min: 2, max: 50 },
-};
+export { GROUP_RULES };
 
 /** What `createGroup` answers, in native ids. */
 export interface CreateGroupResult {
@@ -326,99 +318,7 @@ export interface AboutRules {
 const HOUR = 3600;
 const DAY = 24 * HOUR;
 
-export const ABOUT_RULES: Record<Network, AboutRules> = {
-  discord: {
-    conversation: ['name', 'topic', 'avatar', 'slowMode', 'nsfw', 'announceOnly', 'autoArchive', 'userLimit', 'bitrate'],
-    space: ['name', 'topic', 'avatar', 'nsfw'],
-    slowMode: [0, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, HOUR, 2 * HOUR, 6 * HOUR],
-    autoArchive: [60, 1440, 4320, 10080],
-    userLimit: [0, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25, 30, 50, 75, 99],
-    bitrate: [8000, 16000, 24000, 32000, 48000, 64000, 80000, 96000, 128000, 256000, 384000],
-    nameMax: 100,
-    topicMax: 1024,
-  },
-  signal: {
-    conversation: ['name', 'topic', 'avatar', 'disappearing', 'announceOnly', 'editInfo', 'addMembers', 'joinApproval', 'encrypted'],
-    space: [],
-    disappearing: [0, 30, 5 * 60, HOUR, 8 * HOUR, DAY, 7 * DAY, 28 * DAY],
-    disappearingFree: true,
-    nameMax: 32,
-    topicMax: 480,
-  },
-  matrix: {
-    conversation: ['name', 'topic', 'avatar', 'announceOnly', 'joinRule', 'history', 'encrypted'],
-    space: ['name', 'topic', 'avatar', 'joinRule'],
-    nameMax: 255,
-  },
-  whatsapp: {
-    conversation: ['name', 'topic', 'avatar', 'disappearing', 'announceOnly', 'editInfo', 'addMembers', 'joinApproval', 'encrypted'],
-    space: ['name', 'topic', 'avatar', 'addMembers', 'joinApproval'],
-    disappearing: [0, DAY, 7 * DAY, 90 * DAY],
-    nameMax: 100,
-    topicMax: 2048,
-  },
-  telegram: {
-    conversation: ['name', 'topic', 'avatar', 'slowMode', 'joinApproval'],
-    space: ['name', 'topic', 'avatar'],
-    slowMode: [0, 10, 30, 60, 5 * 60, 15 * 60, HOUR],
-    nameMax: 128,
-    topicMax: 255,
-  },
-  gmessages: {
-    conversation: ['name'],
-    space: [],
-    nameMax: 100,
-  },
-  messenger: {
-    conversation: ['name', 'avatar'],
-    space: [],
-  },
-  instagram: {
-    conversation: ['name', 'avatar'],
-    space: [],
-  },
-  // XChat groups: a name of up to 32 characters, a picture and a description of up to 500 (X's web client).
-  x: {
-    conversation: ['name', 'avatar', 'topic'],
-    space: [],
-    nameMax: 32,
-    topicMax: 500,
-  },
-  // Mail has no conversations or spaces to set anything on.
-  email: {
-    conversation: [],
-    space: [],
-  },
-  // Nor have the calendar's chats.
-  calendar: {
-    conversation: [],
-    space: [],
-  },
-  t3: {
-    conversation: [],
-    space: [],
-  },
-  // Networks of posts: their feed and posts conversations are read-only (docs/feed.md).
-  mastodon: { conversation: [], space: [] },
-  reddit: { conversation: [], space: [] },
-  lemmy: { conversation: [], space: [] },
-  substack: { conversation: [], space: [] },
-  bluesky: { conversation: [], space: [] },
-  lesswrong: { conversation: [], space: [] },
-  // Event sites: an event's name and picture are the host's, changed on the site (docs/events.md).
-  luma: { conversation: [], space: [] },
-  partiful: { conversation: [], space: [] },
-  // Patreon: a creator's chats and their page are the creator's to name (docs/feed.md "Patreon").
-  patreon: { conversation: [], space: [] },
-  // Zulip: a channel's name, description, who may post, public or private, and whether new members see its history;
-  // a topic's name (renaming moves its messages); the organization's name and description. Names are at most 60.
-  zulip: {
-    conversation: ['name', 'topic', 'announceOnly', 'joinRule', 'history'],
-    space: ['name', 'topic'],
-    nameMax: 60,
-    topicMax: 1024,
-  },
-};
+export { ABOUT_RULES };
 
 export const ABOUT_LABEL: Record<AboutKey, string> = {
   name: 'Name',
@@ -634,7 +534,7 @@ export interface SafetyNumber {
  * How long your own bio may be on each network that lets you change it (capability 'editProfile'), in characters
  * as bioLength counts them. Matrix has no bio.
  */
-export const BIO_LIMIT: Partial<Record<Network, number>> = { discord: 190, signal: 140, whatsapp: 139 };
+export { BIO_LIMIT } from './networks/rules.generated.ts';
 
 /** A bio's length the way the limits count it: one per character, so an emoji is one. */
 export const bioLength = (s: string) => [...s].length;

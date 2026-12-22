@@ -8,7 +8,6 @@
  * is an older one, and the hub and page offer each part only where the account's capabilities name it.
  */
 
-import type { Network } from './ontology.ts';
 
 export type SelfCapability =
   /**
@@ -130,9 +129,7 @@ export type SelfCommand =
   | { t: 'sessions'; id: string };
 
 /** The networks' limits on these, in characters as bioLength counts them (about.ts). */
-export const SELF_LIMITS: Partial<Record<Network, { note?: number; statusText?: number; name?: number; pronouns?: number; avatarBytes?: number }>> = {
-  discord: { note: 256, statusText: 128, name: 32, pronouns: 40, avatarBytes: 10 * 1024 * 1024 },
-};
+export { SELF_LIMITS } from './networks/rules.generated.ts';
 
 export const PRESENCE_LABEL: Record<OwnPresenceState, string> = {
   online: 'Online',

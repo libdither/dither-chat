@@ -251,7 +251,7 @@ class NativeCamera(private val activity: MainActivity) {
         if (activity.checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             activity.askForCamera { granted ->
                 if (granted) startCamera()
-                else send(JSONObject().put("t", "camera.error").put("code", "denied").put("message", "Camera permission is not allowed."))
+                else send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "denied").put(BridgeField.MESSAGE, "Camera permission is not allowed."))
             }
             return
         }
@@ -320,7 +320,7 @@ class NativeCamera(private val activity: MainActivity) {
             val p = runCatching { pf.get() }.getOrElse { e ->
                 Log.w(TAG, "CameraProvider failed", e)
                 if (isOpen) {
-                    send(JSONObject().put("t", "camera.error").put("code", "init").put("message", e.message ?: "Could not open the camera."))
+                    send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "init").put(BridgeField.MESSAGE, e.message ?: "Could not open the camera."))
                     close()
                 }
                 return@addListener
@@ -495,7 +495,7 @@ class NativeCamera(private val activity: MainActivity) {
                 mode = "photo"
                 bind()
             } else {
-                send(JSONObject().put("t", "camera.error").put("code", "bind").put("message", e.message ?: "Could not start the camera."))
+                send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "bind").put(BridgeField.MESSAGE, e.message ?: "Could not start the camera."))
             }
         }
     }
@@ -691,13 +691,13 @@ class NativeCamera(private val activity: MainActivity) {
                     Log.w(TAG, "reading saved photo failed", e)
                     activity.runOnUiThread {
                         shooting = false
-                        send(JSONObject().put("t", "camera.error").put("code", "save").put("message", e.message ?: "Could not save photo."))
+                        send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "save").put(BridgeField.MESSAGE, e.message ?: "Could not save photo."))
                     }
                     return
                 }
                 activity.runOnUiThread {
                     shooting = false
-                    send(JSONObject().put("t", "camera.shot").put("item", item))
+                    send(BridgeEvent.CAMERA_SHOT.message().put(BridgeField.ITEM, item))
                 }
             }
 
@@ -705,7 +705,7 @@ class NativeCamera(private val activity: MainActivity) {
                 Log.w(TAG, "takePicture failed", e)
                 activity.runOnUiThread {
                     shooting = false
-                    send(JSONObject().put("t", "camera.error").put("code", "capture").put("message", e.message ?: "Could not take photo."))
+                    send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "capture").put(BridgeField.MESSAGE, e.message ?: "Could not take photo."))
                 }
             }
         })
@@ -756,24 +756,24 @@ class NativeCamera(private val activity: MainActivity) {
             when (ev) {
                 is VideoRecordEvent.Start -> {
                     recordingState = "recording"
-                    send(JSONObject().put("t", "camera.rec").put("state", "recording").put("ms", 0).put("bytes", 0))
+                    send(BridgeEvent.CAMERA_REC.message().put(BridgeField.STATE, "recording").put(BridgeField.MS, 0).put(BridgeField.BYTES, 0))
                 }
                 is VideoRecordEvent.Pause -> {
                     recordingState = "paused"
                     val st = ev.recordingStats
-                    send(JSONObject().put("t", "camera.rec").put("state", "paused").put("ms", st.recordedDurationNanos / 1_000_000).put("bytes", st.numBytesRecorded))
+                    send(BridgeEvent.CAMERA_REC.message().put(BridgeField.STATE, "paused").put(BridgeField.MS, st.recordedDurationNanos / 1_000_000).put(BridgeField.BYTES, st.numBytesRecorded))
                 }
                 is VideoRecordEvent.Resume -> {
                     recordingState = "recording"
                     val st = ev.recordingStats
-                    send(JSONObject().put("t", "camera.rec").put("state", "recording").put("ms", st.recordedDurationNanos / 1_000_000).put("bytes", st.numBytesRecorded))
+                    send(BridgeEvent.CAMERA_REC.message().put(BridgeField.STATE, "recording").put(BridgeField.MS, st.recordedDurationNanos / 1_000_000).put(BridgeField.BYTES, st.numBytesRecorded))
                 }
                 is VideoRecordEvent.Status -> {
                     val now = System.currentTimeMillis()
                     if (now - lastRecSendMs >= 250) {
                         lastRecSendMs = now
                         val st = ev.recordingStats
-                        send(JSONObject().put("t", "camera.rec").put("state", recordingState).put("ms", st.recordedDurationNanos / 1_000_000).put("bytes", st.numBytesRecorded))
+                        send(BridgeEvent.CAMERA_REC.message().put(BridgeField.STATE, recordingState).put(BridgeField.MS, st.recordedDurationNanos / 1_000_000).put(BridgeField.BYTES, st.numBytesRecorded))
                     }
                 }
                 is VideoRecordEvent.Finalize -> {
@@ -783,12 +783,12 @@ class NativeCamera(private val activity: MainActivity) {
                     pendingRecFile = null
                     recording = null
                     recordingState = "idle"
-                    send(JSONObject().put("t", "camera.rec").put("state", "idle").put("ms", 0).put("bytes", 0))
+                    send(BridgeEvent.CAMERA_REC.message().put(BridgeField.STATE, "idle").put(BridgeField.MS, 0).put(BridgeField.BYTES, 0))
                     val err = ev.error
                     if (err != VideoRecordEvent.Finalize.ERROR_NONE && err != VideoRecordEvent.Finalize.ERROR_SOURCE_INACTIVE) {
                         Log.w(TAG, "video finalize error=$err", ev.cause)
                         if (err != VideoRecordEvent.Finalize.ERROR_NO_VALID_DATA) {
-                            send(JSONObject().put("t", "camera.error").put("code", "video").put("message", "Could not finish recording (code $err)."))
+                            send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "video").put(BridgeField.MESSAGE, "Could not finish recording (code $err)."))
                         }
                         return@start
                     }
@@ -815,7 +815,7 @@ class NativeCamera(private val activity: MainActivity) {
                             }
                         }.getOrNull()
                         activity.runOnUiThread {
-                            if (item != null) send(JSONObject().put("t", "camera.shot").put("item", item))
+                            if (item != null) send(BridgeEvent.CAMERA_SHOT.message().put(BridgeField.ITEM, item))
                             sendState()
                         }
                     }
@@ -883,7 +883,7 @@ class NativeCamera(private val activity: MainActivity) {
         }
         val uri = runCatching { activity.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv) }.getOrNull()
         if (uri == null) {
-            send(JSONObject().put("t", "camera.error").put("code", "system").put("message", "Could not create a photo entry."))
+            send(BridgeEvent.CAMERA_ERROR.message().put(BridgeField.CODE, "system").put(BridgeField.MESSAGE, "Could not create a photo entry."))
             return
         }
         systemCamCaptureUri = uri
@@ -903,7 +903,7 @@ class NativeCamera(private val activity: MainActivity) {
                 val item = runCatching { mediaItemForUri(u, "image", name, "image/jpeg", 0L, savedToGallery = true) }.getOrNull()
                 if (item != null) {
                     activity.runOnUiThread {
-                        send(JSONObject().put("t", "camera.systemResult").put("items", JSONArray().put(item)))
+                        send(BridgeEvent.CAMERA_SYSTEM_RESULT.message().put(BridgeField.ITEMS, JSONArray().put(item)))
                     }
                 }
             }
@@ -918,7 +918,7 @@ class NativeCamera(private val activity: MainActivity) {
             val found = queryMediaSince(afterId, since - 2)
             if (found.length() > 0) {
                 activity.runOnUiThread {
-                    send(JSONObject().put("t", "camera.systemResult").put("items", found))
+                    send(BridgeEvent.CAMERA_SYSTEM_RESULT.message().put(BridgeField.ITEMS, found))
                 }
             }
         }
@@ -1037,8 +1037,7 @@ class NativeCamera(private val activity: MainActivity) {
         val modes = JSONArray()
         for (m in availableModes) modes.put(m)
         send(
-            JSONObject()
-                .put("t", "camera.state")
+            BridgeEvent.CAMERA_STATE.message()
                 .put("open", isOpen)
                 .put("ready", camera != null)
                 .put("facing", if (facing == CameraSelector.LENS_FACING_FRONT) "front" else "back")

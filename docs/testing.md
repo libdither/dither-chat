@@ -7,7 +7,7 @@
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only --no-renames origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | incremental TypeScript checks for every package and scripts, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
+| `typecheck` | incremental TypeScript checks for every package and scripts, generated file checks, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
 | `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | other packages in parallel, with isolated web tests except the bundle test run by `web` | `bun scripts/test-all.ts --except hub -- --path-ignore-patterns=test/bundle.test.ts` |
@@ -25,7 +25,8 @@
   `if`. Every job must have the expected result. Missing outputs or jobs, unexpected skips and cancellations fail.
 - Pushes to main and manual runs always run everything. Pull requests also run everything for an empty or
   unreadable diff, unknown paths, shared configuration, the protocol and common harnesses. Changes confined to
-  Markdown, `docs/`, `apps/android/` or the two Android workflows skip everything except `changes` and `check`.
+  Markdown, `docs/`, `apps/android/` or the two Android workflows skip everything except `changes` and `check`,
+  with one exception. A change to `BridgeContract.generated.kt` also runs `typecheck` to catch drift.
 - For other pull requests, `code` selects typechecking and static checks. `scripts/ci-graph.ts` follows workspace
   manifests and TypeScript imports, keeping test dependencies separate. `hub` and `packages` select the hub and
   remaining suites. Hub source changes reach Discord's pipeline test, and web changes reach the hub's sync tests.
@@ -72,7 +73,11 @@ Use `bun scripts/typecheck.ts --clean --diagnostics` for a cold run, then omit `
 compiler timings and elapsed time. CI restores this directory from a matching OS, architecture, lockfile,
 TypeScript configuration and runner script, then saves it under the current commit.
 
-`bun run check:static` runs `check:tests`, `check:css`, `check:ui`, `check:cycles`, `check:escape` and
+`bun run check:static` first checks both [Android bridge outputs](android.md#changing-the-bridge) and the
+[network tables](adapters.md#network-descriptors). Run `bun scripts/generate-android-bridge.ts --check` or
+`bun scripts/generate-networks.ts --check` separately to verify one set. Use `--write` to regenerate it.
+
+The same command runs `check:tests`, `check:css`, `check:ui`, `check:cycles`, `check:escape` and
 `check:redraws` in one process. The checks share the web TypeScript program, syntax trees and file reads.
 Each reports its own result and duration. Run a check individually for its options, such as
 `bun run check:redraws --why` or `bun run check:tests --update`.
@@ -173,7 +178,8 @@ The Android app is tested in three layers, outside the required `check`:
   docs/notifications.md, "A copy in the push"). The debug build, an API 35 x86_64 emulator with KVM on a standard
   runner, its booted snapshot cached between runs. About 4 minutes of tests on a local emulator, plus the builds and
   the boot. It runs on pull requests that change `apps/android/`, the web files that talk to the app
-  (`packages/web/src/android.ts`, `arrived.ts`, `nowplaying.ts`), the Android scripts or workflows
+  (the bridge, arrival, playback, device, notification, call, camera and push modules), the bridge schema and
+  generator, or the Android scripts and workflows
   (`scripts/android-device.ts`, `android-release.ts`, `android-testpush.ts`, `verify-android*.ts`, `android.yml`,
   `android-device.yml`), on main for the same, and every night on main.
   The push test's pushes reach the app through the debug build's `DebugPushReceiver`, which takes the same path as a

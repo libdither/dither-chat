@@ -7,7 +7,7 @@
  */
 import type { AccountView } from './api.ts';
 import type { MailAccountView } from './mail.ts';
-import type { AccountStatus, Network } from './ontology.ts';
+import type { AccountStatus } from './ontology.ts';
 
 /** What an account does here, as its row's icons say it: a small fixed set. */
 export type AccountFeature = 'chat' | 'calls' | 'spaces' | 'feed' | 'mail' | 'calendar' | 'notices';
@@ -19,33 +19,7 @@ export const FEATURES: readonly AccountFeature[] = ['chat', 'mail', 'calendar', 
  * What an account of each network can do here at most (Add account's tiles): what dither-chat's adapters for it do
  * today, not all the network can. A real account's icons come from its capabilities and what it sees.
  */
-export const NETWORK_FEATURES: Record<Network, AccountFeature[]> = {
-  discord: ['chat', 'calls', 'spaces'],
-  signal: ['chat'],
-  matrix: ['chat', 'spaces'],
-  whatsapp: ['chat', 'spaces'],
-  telegram: ['chat', 'notices', 'spaces'],
-  gmessages: ['chat'],
-  messenger: ['chat'],
-  instagram: ['chat'],
-  x: ['chat', 'feed'],
-  t3: ['chat'],
-  zulip: ['chat'],
-  // Event sites: their chats and event conversations, and the Feed page's events (docs/events.md).
-  luma: ['chat', 'feed'],
-  partiful: ['chat', 'feed'],
-  // Patreon: DMs with creators and their community chats (a space each), and the Feed page's posts (docs/feed.md).
-  patreon: ['chat', 'spaces', 'feed'],
-  email: ['mail'],
-  calendar: ['chat', 'calendar'],
-  // Posts only, on the Feed page (docs/feed.md): no chats.
-  mastodon: ['feed'],
-  reddit: ['feed'],
-  lemmy: ['feed'],
-  substack: ['feed'],
-  bluesky: ['feed'],
-  lesswrong: ['feed'],
-};
+export { NETWORK_FEATURES } from './networks/rules.generated.ts';
 
 /** The features a kind of dither-accounts' offers here, from its interfaces. */
 export function kindFeatures(interfaces: readonly string[]): AccountFeature[] {

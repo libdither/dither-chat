@@ -23,7 +23,7 @@ raises its own too: each approval request ([approvals.md](approvals.md)) is a no
                                             ▼
                      hub: notices/  (RoutedSupervisor.notices, mail's sibling)
      keep (notice table) → triage (urgency start + local model + your marks) → Notifier.notice → push
-     marks → votes.ts `others` (chat's model)        read sync ⇄ notify.markRead / notify.read
+     marks → inbox sources (chat's model)           read sync ⇄ notify.markRead / notify.read
                                             ▼
                phone (Android app) / browsers (sw.js) / open pages: #/notices/<id>
 ```
@@ -122,7 +122,7 @@ immediately and move that notice group, actor, and account.
 ## Unified inbox
 
 Every unread notice rated `inbox`, `show`, or `sound` joins the unified inbox (`notices/attention.ts` ->
-`Attention.sources`, `AttentionView.kind = 'notice'`) ranked by physical value and recency with its estimated time
+`InboxSourceRegistry.attention`, `AttentionView.kind = 'notice'`) ranked by physical value and recency with its estimated time
 (`estMin`). Clicking a notice row opens `#/notices/<id>` and marks it read, removing it from the unified inbox
 immediately; `drop` and `silent` notices stay out of the inbox.
 

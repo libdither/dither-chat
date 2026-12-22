@@ -61,6 +61,7 @@ async function world(seed: (put: (i: FakeInput) => void) => void, at = T0 + 10 *
   const attention = new Attention(chat, new Triage(chat), () => clock.now);
   mailPeople(hub)!.connect(chat);
   mailAttention(hub)!.connect(chat, attention, () => clock.now);
+  attention.inbox.register(mailAttention(hub)!.source());
   hub.start();
   await hub.sync(ACC)!.whenSynced();
   // Who you wrote to makes their other mail from a person: the classifier's and people's background steps finish.
@@ -373,11 +374,11 @@ describe('how you answer someone, over all of it', () => {
     const exp = w.attention.explain(tid(w.hub, '<q3@x>')) as { relationship: number; parts: Record<string, number> };
     expect(exp.relationship).toBeGreaterThan(0.25);
     expect(exp.parts.relationship).toBeGreaterThan(6);
-    // Chat's scoring of the same person sums these (attention.ts otherTallies), and nobody else's.
+    // Chat's scoring of the same person sums these (inbox sources), and nobody else's.
     const person = w.chat.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', hubId('idn', 'email', SAM.email))!.person_id;
-    const t = w.attention.otherTallies!(person);
+    const t = w.attention.inbox.tallies(person);
     expect(t.reduce((n, x) => n + x.replied, 0)).toBeGreaterThan(1.5);
-    expect(w.attention.otherTallies!('per_nobody')).toEqual([]);
+    expect(w.attention.inbox.tallies('per_nobody')).toEqual([]);
   });
 });
 

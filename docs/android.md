@@ -28,7 +28,7 @@ Around the WebView:
 | Launch | Theme, splash and WebView background are the page's own colour (`#14151b`, or the light theme's after the page reports it), so there is no white flash |
 | System bars | Edge to edge; the bars are padding around the WebView, and so is the keyboard for a page that doesn't keep its room itself (below) |
 | Keyboard | A page that says it keeps the keyboard's room (`{ t: 'keyboard', page: true }`, after `info` lists `keyboard`) gets the WebView's whole height, and the keyboard's height over the navigation bar on every frame of its slide (`{ t: 'ime', h, done }`, from a `WindowInsetsAnimation` callback; Android 11+). The page then sizes itself to what the keyboard leaves, so the message box rides on the keyboard, and a panel can take the keyboard's place without the box moving ([phone.md](phone.md), "The keyboard and the panel"). Each new page starts with the app making room, until it says so again |
-| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `crashes.list`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
+| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `link.done`, `crashes.list`, legacy `crashes.take`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
 | Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute when speaking is available, Audio when there is a choice) |
 | Playing in the background | `MediaService`: a `mediaPlayback` foreground service while the page plays a voice message or a sound file, with a media notification and session (play and pause, the position, Close, the lock screen, a headset's button). See [Playing in the background](#playing-in-the-background) |
 | Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. When there is a choice, the notification’s Audio button cycles through the outputs. The call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
@@ -43,6 +43,18 @@ Why not something else:
 - **A Trusted Web Activity** (Chrome in full screen) would get Web Push through Google's relay for free. But it has no
   bridge, so no foreground service for calls, no audio routing and no native snapshot of startup state. Chrome also
   decides when it starts, and it requires Chrome. The WebView is updated by the Play Store, like Chrome.
+
+### Changing the bridge
+
+Edit [the bridge schema](../packages/protocol/src/android-bridge/schema.ts) for commands, events and the
+request-to-reply mapping. Run `bun scripts/generate-android-bridge.ts --write` and commit both outputs,
+`packages/web/src/android-bridge.generated.ts` and the app's `BridgeContract.generated.kt`.
+`bun scripts/generate-android-bridge.ts --check` compares both files byte for byte.
+
+The revision identifies the source schema only. The page and APK update independently. Keep existing tags and
+fields, accept missing optional fields, and advertise new features to the page through `info.opens`. The page
+keeps unknown fields, including extra error details. The APK ignores unknown commands and echoes request IDs
+unchanged. The main-frame, origin and active-bridge checks in `Bridge.kt` run before decoding a message.
 
 ### Opening chat links
 

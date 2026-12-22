@@ -5,6 +5,12 @@ import { runRedraws } from './check-redraws.ts';
 import { SourceIndex } from './check-source.ts';
 import { runTests } from './check-tests.ts';
 import { runUi } from './check-ui.ts';
+import { generateAndroidBridge } from './generate-android-bridge.ts';
+import { generateNetworks } from './generate-networks.ts';
+
+await generateAndroidBridge(false);
+await generateNetworks(false);
+console.log('Generated Android bridge and network tables are current');
 
 const index = new SourceIndex();
 // Build the redraw check's Program first so all the syntax checks use its parent-linked trees.

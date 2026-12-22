@@ -116,14 +116,17 @@ describe('one notification per conversation', () => {
       gather: (id: string) => (id === 'mth_1' ? { count: 1, conv: { title: 'Subject', shape: 'group' as const }, sender: { name: 'Ann', key: 'k' }, lines: [{ author: 'Ann', key: 'k', body: 'mail', ts: t }], icons: {} } : null),
       readTs: (id: string) => (id === 'mth_1' ? mailRead : null),
     };
-    const first = new Delivery(store, new Triage(store));
-    first.other = other;
+    const restart = () => {
+      const triage = new Triage(store);
+      triage.inbox.register({ id: 'mail', gatherDelivery: other.gather, readTs: other.readTs });
+      return new Delivery(store, triage);
+    };
+    const first = restart();
     say('p_a', 'pers', 'ann', t, 'ping', 'push');
     expect(first.plan(conv('pers'), msg('p_a'), 'push', false, t)!.alert).toBe(true);
     expect(first.plan('mth_1', 'mml_1', 'digest', false, t)).not.toBeNull();
     // Restart with an empty activity log (`notification` has 0 rows): both chat and mail thread restore cleanly.
-    const second = new Delivery(store, new Triage(store));
-    second.other = other;
+    const second = restart();
     expect(second.restore(t + 1000)).toBe(2);
     // Burst and rate-limit state survived the restart.
     say('p_b', 'pers', 'bo', t + 30_000, 'follow-up', 'push');
@@ -136,8 +139,7 @@ describe('one notification per conversation', () => {
       { id: conv('pers'), upTo: t + 30_000 },
       { id: 'mth_1', upTo: t },
     ].sort((a, b) => a.id.localeCompare(b.id)));
-    const third = new Delivery(store, new Triage(store));
-    third.other = other;
+    const third = restart();
     expect(third.restore(t + 61_000)).toBe(0);
   });
 

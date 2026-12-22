@@ -77,9 +77,9 @@ class MainActivity : Activity() {
          * Time to content, the same for any build of the page: the first frame with the app's layout in it (the
          * loading screen has none). docs/android.md compares builds with it.
          */
-        private const val PROBE = """(() => {
+        private val PROBE = """(() => {
   if (window.top !== window || !window.DitherAndroid) return;
-  const report = () => requestAnimationFrame(() => setTimeout(() => DitherAndroid.postMessage(JSON.stringify({ t: 'probe', ms: Math.round(performance.now()), at: Date.now(), origin: Math.round(performance.timeOrigin) }))));
+  const report = () => requestAnimationFrame(() => setTimeout(() => DitherAndroid.postMessage(JSON.stringify({ t: '${BridgeCommand.PROBE.tag}', ms: Math.round(performance.now()), at: Date.now(), origin: Math.round(performance.timeOrigin) }))));
   const seen = () => !!document.querySelector('#app > .app');
   document.addEventListener('DOMContentLoaded', () => {
     if (seen()) return report();
@@ -169,7 +169,7 @@ class MainActivity : Activity() {
         val a = runCatching { JSONObject(raw) }.getOrNull() ?: return
         Notifications.cancel(this, a.optString("tag").ifEmpty { "call:${a.optString("call")}" })
         Log.i(TAG, "answering call ${a.optString("call")}")
-        bridge?.send(a.put("t", "call.answer"))
+        bridge?.send(BridgeEvent.CALL_ANSWER.message(a))
     }
 
     // ---------------------------------------------------------------- splash
@@ -246,7 +246,7 @@ class MainActivity : Activity() {
         val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
         val nav = insets.getInsets(WindowInsets.Type.systemBars()).bottom
         val css = Math.max(0, ime - nav) / resources.displayMetrics.density
-        bridge?.sendLive(JSONObject().put("t", "ime").put("h", Math.round(css * 10) / 10.0).put("done", done))
+        bridge?.sendLive(BridgeEvent.IME.message().put(BridgeField.H, Math.round(css * 10) / 10.0).put(BridgeField.DONE, done))
     }
 
     private fun lightBars(light: Boolean) {
@@ -308,7 +308,7 @@ class MainActivity : Activity() {
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
         if (nativeCamera?.isOpen == true && (event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP || event.keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN)) {
             if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
-                bridge?.send(JSONObject().put("t", "camera.key").put("key", "shutter"))
+                bridge?.send(BridgeEvent.CAMERA_KEY.message().put(BridgeField.KEY, "shutter"))
             }
             return true
         }
@@ -656,7 +656,7 @@ class MainActivity : Activity() {
                     web?.onResume()
                     webPaused = false
                 }
-                b.send(JSONObject().put("t", "open").put("hash", hash))
+                b.send(BridgeEvent.OPEN.message().put(BridgeField.HASH, hash))
             } else hub?.let { showWeb(it, hash) }
         }
         answerFrom(intent)
@@ -779,7 +779,7 @@ class MainActivity : Activity() {
     fun pickUpload(accountId: String, mode: String) {
         val b = bridge ?: return
         if (accountId.isEmpty()) return
-        if (Uploads.load(this)?.state == "running") return b.send(JSONObject().put("t", "upload.error").put("error", "An upload is already running."))
+        if (Uploads.load(this)?.state == "running") return b.send(BridgeEvent.UPLOAD_ERROR.message().put(BridgeField.ERROR, "An upload is already running."))
         val i = if (mode == "folder") Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
         else Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         uploadFor = accountId to mode
@@ -788,7 +788,7 @@ class MainActivity : Activity() {
             startActivityForResult(i, REQ_UPLOAD)
         } catch (e: ActivityNotFoundException) {
             uploadFor = null
-            b.send(JSONObject().put("t", "upload.error").put("error", "This phone has no file picker."))
+            b.send(BridgeEvent.UPLOAD_ERROR.message().put(BridgeField.ERROR, "This phone has no file picker."))
         }
     }
 
@@ -797,8 +797,8 @@ class MainActivity : Activity() {
         uploadFor = null
         val uris = if (resultCode != RESULT_OK || data == null) emptyList()
         else data.clipData?.let { c -> List(c.itemCount) { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
-        if (uris.isEmpty()) return bridge?.send(JSONObject().put("t", "upload.error").put("error", "cancelled")) ?: Unit
-        bridge?.send(JSONObject().put("t", "upload").put("state", "listing").put("accountId", account))
+        if (uris.isEmpty()) return bridge?.send(BridgeEvent.UPLOAD_ERROR.message().put(BridgeField.ERROR, "cancelled")) ?: Unit
+        bridge?.send(BridgeEvent.UPLOAD.message().put(BridgeField.STATE, "listing").put(BridgeField.ACCOUNT_ID, account))
         Uploads.begin(this, account, if (mode == "folder") emptyList() else uris, if (mode == "folder") uris[0] else null)
         // Without notifications Android still runs the upload; it only can't show how far it got.
         ensureNotifications { }
@@ -830,7 +830,7 @@ class MainActivity : Activity() {
     fun registerPush(vapid: String, rid: Any? = null) {
         val b = bridge ?: return
         ensureNotifications { granted ->
-            if (!granted) return@ensureNotifications b.send(Bridge.withRid(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."), rid))
+            if (!granted) return@ensureNotifications b.send(BridgeContract.withRid(Push.error("Notifications are off for this app. Allow them in Android's settings, then try again."), rid))
             Push.vapid = vapid.ifEmpty { null }
             UnifiedPush.tryUseCurrentOrDefaultDistributor(this) { ok ->
                 runOnUiThread {
@@ -840,7 +840,7 @@ class MainActivity : Activity() {
                     }
                     val all = UnifiedPush.getDistributors(this)
                     when (all.size) {
-                        0 -> b.send(Bridge.withRid(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."), rid))
+                        0 -> b.send(BridgeContract.withRid(Push.error("No UnifiedPush distributor is installed. Install one, such as ntfy, and try again."), rid))
                         1 -> UnifiedPush.saveDistributor(this, all[0]).also {
                             Push.addPendingRegisterRid(rid)
                             Push.register(this)
@@ -852,7 +852,7 @@ class MainActivity : Activity() {
                                 Push.addPendingRegisterRid(rid)
                                 Push.register(this)
                             }
-                            .setOnCancelListener { b.send(Bridge.withRid(Push.error("No distributor picked."), rid)) }
+                            .setOnCancelListener { b.send(BridgeContract.withRid(Push.error("No distributor picked."), rid)) }
                             .show()
                     }
                 }

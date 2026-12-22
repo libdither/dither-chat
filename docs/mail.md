@@ -753,7 +753,7 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   (over 1,500 characters above the quote), and `notify`: whether a mail client would have notified you (the first
   case above). The model reads the subject and the first 2 KB of text above any quote. `native` is left out, so
   mail leaves what chat learned about the networks' settings alone.
-- **Shared with chat.** Marks on mail join chat's examples (`TriageVotes.others`), so "Less like this" on Sam's
+- **Shared with chat.** Marks on mail join chat's examples (`InboxSourceRegistry.voteExamples`), so "Less like this" on Sam's
   mail lowers Sam's importance on Signal once the two are one person, and the reverse. The author is read as it is
   now, so a merge after the mark counts. A mail notification you left alone teaches nothing: as in chat, only what
   you did counts.

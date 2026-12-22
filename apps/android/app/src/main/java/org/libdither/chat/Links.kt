@@ -105,7 +105,7 @@ internal class Links(private val activity: MainActivity) {
         val u = pending ?: return
         main.removeCallbacks(timeout)
         main.postDelayed(timeout, 12_000)
-        activity.bridge?.sendLive(JSONObject().put("t", "link").put("id", serial).put("url", u.toString()))
+        activity.bridge?.sendLive(BridgeEvent.LINK.message().put(BridgeField.ID, serial).put(BridgeField.URL, u.toString()))
     }
 
     /** Grant the page only the tap it checked. A later tap, reload or timeout supersedes it. */
