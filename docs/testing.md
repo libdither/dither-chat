@@ -89,7 +89,7 @@ reach what it looks at:
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
   (`packages/hub/src/demo*.ts`); direct web mail imports and shared UI (`App.tsx`, the
   timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
-  shared stylesheet and its `styles/` partials, and client state including `store.ts` and `syncmodel.ts`). The check
+  shared stylesheet and its `styles/` partials, and client state including `client/`, `store.ts` and `syncmodel.ts`). The check
   also covers the hub server, routes, store and schema, the check itself and its harnesses, the workflow and build inputs such as
   manifests, `bun.lock` and Vite config. `packages/hub/test/ci-changes.test.ts` covers path and event selection.
 - `git diff --name-only --no-renames origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
@@ -109,6 +109,14 @@ finishes. The web suite uses Bun's `--isolate` so a file mocking the state modul
 calls seen by another file. Flags after `--` go to each package's `bun test`, e.g. `bun scripts/test-all.ts hub -- -t "gap fill"` or
 `-- --parallel=8`, and so do files: `-- test/mail-load.test.ts` runs that one, `-- --path-ignore-patterns=<glob>` all
 but those, as CI splits the hub. The hub in one process, as before: `cd packages/hub && bun test`.
+
+For web unit tests, call `createTestClient()` from `packages/web/test/fixtures/client.ts` inside each test.
+It creates a store with its own redraw signals, in-memory settings and fake API. Register a response with
+`client.answers.set(path, handler)` and inspect `client.asked` for requests. Missing paths reject locally.
+Pass the client to the feature under test, as in `stream.test.ts`, `apps.test.ts` and `retention-load.test.ts`.
+Components reading `useClient()` can take it through `<ClientProvider client={client}>`. Without a provider they
+use the browser store. Existing imports from `state.ts` still refer to that store, so the old module mock remains
+for tests of components that import it directly.
 
 ## Startup
 
@@ -382,8 +390,8 @@ be read before it exists: a TDZ error, or `undefined`, that shows in one load or
 bundler moves code between chunks. Type-only imports, `import()` and tests do not count.
 
 The way out is a module of its own for what both sides need, that imports neither. On 2026-11-14 there were four:
-- the web app's state.ts, snapshot.ts and ringing.ts: the client's data is in store.ts and the HTTP call in api.ts now,
-  and state.ts re-exports both;
+- the web app's state.ts, snapshot.ts and ringing.ts: the browser store in store.ts uses client/store.ts,
+  the HTTP call lives in api.ts, and state.ts re-exports both;
 - 34 components through menus.tsx and bits.tsx: one account's menu is in ui/accountMenu.tsx, opening a conversation
   (openConv, homeRoute, openAbout) in opening.ts, the long-press in ui/longpress.ts, the picture viewer's signal in
   viewer.ts, and openPlaceMenu in menus.tsx;

@@ -41,7 +41,7 @@ away.
 Each network takes so many files in one message (`ATTACHMENT_LIMITS[network].files`: 10 on most, 1 in an X direct
 message). Attach more and they all stay, and the row (or the phone's send screen) says `Goes as 3 messages: Discord
 takes 10 files in one`. Send makes that many messages, in the order the files were attached, each with as many as
-the network takes; the words and the reply go with the first, silent with all of them (`send` in `state.ts`,
+the network takes; the words and the reply go with the first, silent with all of them (`send` in `client/sends.ts`,
 `fileBatches` and `splitsFiles` in the protocol).
 
 - Each is a send of its own: its own pending copy, upload progress, retry and clientId. One that fails does not

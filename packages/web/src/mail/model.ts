@@ -42,10 +42,10 @@ interface MailState {
   rungs: Map<string, P.PlaceRungView>;
 }
 
-const OFF: P.MailAccess = { state: 'off', managerUrl: null };
+const noAccess = (): P.MailAccess => ({ state: 'off', managerUrl: null });
 
 export function emptyMail(): MailState {
-  return { access: OFF, accounts: new Map(), mailboxes: new Map(), threads: new Map(), lists: new Map(), outbox: new Map(), chats: new Map(), rungs: new Map() };
+  return { access: noAccess(), accounts: new Map(), mailboxes: new Map(), threads: new Map(), lists: new Map(), outbox: new Map(), chats: new Map(), rungs: new Map() };
 }
 
 /** Newest first; ties by id, as the hub pages them. */
@@ -141,7 +141,7 @@ export function updatesFold(s: MailState, key: string): UpdatesFold | null {
 }
 
 export function applyMailBootstrap(s: MailState, b: P.MailBootstrap | undefined) {
-  s.access = b?.access ?? OFF;
+  s.access = b?.access ?? noAccess();
   s.accounts = new Map((b?.accounts ?? []).map((a) => [a.id, a]));
   s.mailboxes = new Map((b?.mailboxes ?? []).map((m) => [m.id, m]));
   s.threads = new Map((b?.threads ?? []).map((t) => [t.id, t]));

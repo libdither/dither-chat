@@ -37,7 +37,8 @@ const SRC = join(WEB, 'src');
 const KNOWN_FILE = join(import.meta.dir, 'redraws-known.json');
 
 /** The data no signal stands for, and the signals that move when it changes, by the file that declares them. */
-const DATA: Record<string, Set<string>> = { 'store.ts': new Set(['db', 'timelines', 'quoted']) };
+const STORE_FIELDS = new Set(['db', 'timelines', 'quoted']);
+const DATA: Record<string, Set<string>> = { 'store.ts': STORE_FIELDS, 'client/store.ts': STORE_FIELDS };
 const VERSIONS: Record<string, Set<string>> = {
   'versions.ts': new Set([
     'rev',
@@ -152,6 +153,14 @@ export function analyzeRedraws(
   }
   function named(d: ts.Declaration | undefined, table: Record<string, Set<string>>): string | null {
     if (!d) return null;
+    // A destructured client or versions object, including aliases such as { db: local }.
+    if (ts.isBindingElement(d) && ts.isObjectBindingPattern(d.parent)) {
+      const key = d.propertyName ?? d.name;
+      if (ts.isIdentifier(key)) {
+        const field = checker.getTypeAtLocation(d.parent).getProperty(key.text)?.valueDeclaration;
+        if (field && !ts.isBindingElement(field)) d = field;
+      }
+    }
     const f = d.getSourceFile();
     if (!ours(f)) return null;
     const set = table[relative(srcDir, f.fileName)];
@@ -164,6 +173,11 @@ export function analyzeRedraws(
     const d = declOf(callee);
     if (!d || !ours(d.getSourceFile())) return undefined;
     if (isFn(d)) return d;
+    // Bound helpers returned by a factory, e.g. const { channelView } = createStream(client).
+    if (ts.isBindingElement(d) || ts.isShorthandPropertyAssignment(d)) {
+      const fn = checker.getTypeAtLocation(callee).getCallSignatures()[0]?.declaration;
+      if (fn && isFn(fn) && ours(fn.getSourceFile())) return fn;
+    }
     if (ts.isVariableDeclaration(d) && d.initializer) {
       let init: ts.Expression = d.initializer;
       // memo(function Row(…) {…}), forwardRef((…) => …), memoOn('Row', function Row(…) {…}, look)
@@ -281,9 +295,13 @@ export function analyzeRedraws(
         const f = fnOf(n.expression);
         if (f && f !== fn) take(readsOf(f), label(f), true);
       }
-      if (ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n)) {
-        const d = declOf(n);
-        const data = named(d, DATA);
+      // Both the compatibility exports and properties of an injected ClientStore carry these reads.
+      const field = ts.isPropertyAccessExpression(n) && STORE_FIELDS.has(n.name.text) ? n.name
+        : ts.isElementAccessExpression(n) && ts.isStringLiteral(n.argumentExpression) && STORE_FIELDS.has(n.argumentExpression.text) ? n.argumentExpression
+        : ts.isIdentifier(n) && !(ts.isPropertyAccessExpression(n.parent) && n.parent.name === n) ? n
+        : null;
+      if (field) {
+        const data = named(declOf(field), DATA);
         if (data) {
           if (!out.data) out.data = [data];
           if (data === 'db') {

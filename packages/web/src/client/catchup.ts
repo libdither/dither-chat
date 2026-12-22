@@ -1,0 +1,286 @@
+import type * as P from '@dither-chat/protocol';
+import { SYNC_VERSION } from '@dither-chat/protocol';
+import { afterContent } from '../boot.ts';
+import { freshFromHub, persistSoon } from '../snapshot.ts';
+import { doneArrived, dropArrived } from '../arrived.ts';
+import { api, hedged, hubFetch } from '../api.ts';
+import { isLoginRefusal, needLogin } from '../login.ts';
+import { advanceSyncSeq, db, loaded, timelines, catchingUp, firstLoad } from '../store.ts';
+import { loadCalls } from '../ringing.ts';
+import { toast } from '../toasts.ts';
+import { freshHooks } from './navigation.ts';
+import { applyBootstrap, applyEvents, isSelfIdentity, loadInbox, applySync } from './sync.ts';
+import { reload, timelineRequest, applyTimelines } from './timelines.ts';
+import { flushOutgoing } from './sends.ts';
+import { takeEarly, type Resume } from './handshake.ts';
+import { bindSync, openMs, ws, socketGen, link, catchFrom, noAnswer, sawHub, caughtUp, openedAt, socketOpen, resume, nudge } from './connection.ts';
+
+/** A catch-up or bootstrap with nothing coming for this long is given up, as no answer (api.ts hubFetch). */
+const SYNC_QUIET = 20_000;
+/** Conversations' edges as positions beside them, not as edges of their own (syncmodel.ts indexEdges); index.html asks the same. */
+const BOOTSTRAP_PATH = '/api/bootstrap?edges=spaces';
+/**
+ * A catch-up not answering is asked again on another connection after this many times the round trip the socket took
+ * to open, at least HEDGE_MIN, HEDGE_TRIES times in all (api.ts hedged).
+ */
+const HEDGE_ROUNDS = 4;
+const HEDGE_MIN = 1000;
+const HEDGE_TRIES = 8;
+/** This socket's events are applied on top of a synced copy: each frame's position is ours. */
+let synced = false;
+/**
+ * Frames that came while a sync was in flight, applied after its answer, in order, so the answer cannot undo them.
+ * Each carries whole objects, so one the answer already covers only sets the same thing again.
+ */
+let held: P.ClientEvent[][] | null = null;
+/** Waited for before the first sync: the snapshot read, so a cold start resumes from it rather than from nothing. */
+export const beforeSync = { wait: Promise.resolve() as Promise<unknown> };
+
+/** Pull to refresh: force a fresh socket if not open, else probe and load everything again. */
+export async function refresh() {
+  if (!ws || ws.readyState !== WebSocket.OPEN) {
+    nudge('manual');
+    return;
+  }
+  nudge('wake');
+  await bootstrap();
+}
+
+/** One sync at a time, in order. */
+let chain: Promise<unknown> = Promise.resolve();
+function serial(fn: () => Promise<void>): Promise<void> {
+  const p = chain.then(fn, fn);
+  chain = p.catch(() => {});
+  return p;
+}
+
+const frameSeq = (f: P.ClientEvent[]) => {
+  const last = f[f.length - 1];
+  return last?.t === 'sync' ? last.seq : null;
+};
+
+function applyFrame(f: P.ClientEvent[]) {
+  applyEvents(f);
+  const seq = frameSeq(f);
+  if (seq !== null && synced) advanceSyncSeq(seq);
+}
+
+let frameResync = false;
+function resyncAfterFrameError() {
+  if (frameResync) return;
+  frameResync = true;
+  synced = false;
+  void resync().finally(() => (frameResync = false));
+}
+
+function release() {
+  const h = held ?? [];
+  held = null;
+  let failed = false;
+  for (const f of h) {
+    try {
+      applyFrame(f);
+    } catch (err) {
+      console.error('held frame failed; resyncing', err);
+      failed = true;
+    }
+  }
+  if (failed && ws) resyncAfterFrameError();
+}
+
+function bootstrap() {
+  return serial(async () => {
+    held ??= [];
+    // Nothing shown yet: the start screen counts its bytes. Over a copy: a catch-up like any other.
+    const first = !loaded.value;
+    if (!first) catchingUp.value ??= Date.now();
+    let done = false;
+    const since = openedAt;
+    const gen = socketGen;
+    const early = takeEarly(gen);
+    // When this was asked: pushes kept before then are in the answer (arrived.ts doneArrived). One index.html asked for
+    // goes by when its socket began, before it was asked: a push kept in between stays for the next start.
+    const asked = early?.at ?? Date.now();
+    try {
+      // As text too: the snapshot keeps the hub's answer as it came, without serializing it again.
+      const onBytes = first ? (got: number, total: number | null) => void (firstLoad.value = { phase: 'download', got, total }) : undefined;
+      const { res, text } = await hubFetch(BOOTSTRAP_PATH, { quiet: SYNC_QUIET, signal: link.signal, early, onBytes });
+      if (res.status === 401) {
+        let body: { setup?: boolean } | null = null;
+        try {
+          body = JSON.parse(text);
+        } catch {}
+        if (isLoginRefusal(res.status, body)) return void needLogin(!!body?.setup);
+      }
+      if (!res.ok) throw new Error(text.slice(0, 200) || `${res.status}`);
+      if (first) {
+        // Setting it up holds the page for a while, with no bytes left to count: the start screen says so first.
+        firstLoad.value = { ...firstLoad.value, phase: 'draw' };
+        await painted();
+      }
+      const b = JSON.parse(text) as P.Bootstrap;
+      // What pushes laid over the snapshot goes in the same task as the hub's state comes (arrived.ts).
+      dropArrived();
+      applyBootstrap(b);
+      synced = !!b.sync && ws?.readyState === WebSocket.OPEN && gen === socketGen;
+      sawHub(b.boot, b.build);
+      freshFromHub();
+      doneArrived(asked);
+      if (!first) caughtUp(0);
+      done = true;
+      performance.mark('dither:fresh');
+      for (const h of freshHooks) h();
+      afterContent(() => {
+        loadInbox().catch(() => {});
+        void loadCalls();
+      });
+      // Timelines asked for before this socket may have missed anything: their newest pages again.
+      for (const [key, t] of [...timelines]) if (!t.fetchedAt || t.fetchedAt < since) void reload(key);
+      persistSoon(text);
+      void flushOutgoing();
+    } catch (e: any) {
+      // No answer: on the socket it was for, start again with a new one (the next sync asks again); one already
+      // replaced has its own on the way.
+      if (e instanceof TypeError) noAnswer(gen);
+      else toast({ kind: 'error', title: 'Could not load', body: String(e.message) });
+    } finally {
+      if (!done && !first) catchingUp.value = null;
+      release();
+    }
+  });
+}
+
+/** After the next frame is drawn, or a moment where none will be (a page out of sight draws none). */
+const painted = () =>
+  typeof requestAnimationFrame === 'function'
+    ? new Promise<void>((r) => (requestAnimationFrame(() => setTimeout(r)), setTimeout(r, 100)))
+    : Promise.resolve();
+
+/**
+ * The socket's catch-up (`Resume`), or null: not one (an older hub), or not come within `every` of the socket opening,
+ * the wait after which a catch-up by POST is asked again on another connection (api.ts hedged). A socket that opens
+ * and then says nothing is caught up by POST, as before.
+ */
+function resumeAnswer(sr: Resume, every: number): Promise<P.SyncResponse | null> {
+  return new Promise((done) => {
+    const t = setTimeout(() => done(null), Math.max(0, openedAt + every - Date.now()));
+    void sr.answer.then((r) => (clearTimeout(t), done(r)));
+  });
+}
+
+/** Catch up from this copy's position; a full bootstrap where that cannot be done. */
+function resync() {
+  return serial(async () => {
+    held ??= [];
+    catchingUp.value ??= Date.now();
+    const gen = socketGen;
+    // A cold start resumes from the snapshot, once it is read; IndexedDB can be slow, but not this slow.
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      beforeSync.wait,
+      new Promise<void>((r) => {
+        waitTimer = setTimeout(r, 1500);
+      }),
+    ]).finally(() => clearTimeout(waitTimer));
+    const pos = db.sync;
+    // Nothing to catch up from: a bootstrap, which says what it is itself (the start screen, or a catch-up over a copy).
+    if (!loaded.value || !pos || pos.v !== SYNC_VERSION) return void ((catchingUp.value = null), release(), bootstrap());
+    // A snapshot after all (index.html could not tell): the bootstrap it asked for is not wanted.
+    takeEarly(gen)?.abort();
+    // Timelines in memory are as current as `db`, or as their kept copy when it has not been caught up yet. One
+    // kept under another epoch loads afresh; those loading now catch up on their own.
+    const mine = [...timelines.values()].filter((t) => !t.loading && (t.fetchedAt || t.from));
+    const tls = mine.filter((t) => !t.from || (t.from.v === pos.v && t.from.epoch === pos.epoch));
+    let r: P.SyncResponse | null = null;
+    let asked = Date.now();
+    let onSocket = false;
+    const every = Math.max(HEDGE_MIN, HEDGE_ROUNDS * openMs);
+    const ask = (body: P.SyncRequest) => hedged((o) => api<P.SyncResponse>('/api/sync', { body, quiet: SYNC_QUIET, ...o }), { every, tries: HEDGE_TRIES, signal: link.signal });
+    const tlAsk = tls.map((t) => timelineRequest(t, t.from?.seq ?? pos.seq));
+    try {
+      // The socket's own catch-up, asked from this copy's position or one before it, came as its first frame (docs/sync.md
+      // "On the socket"): no request, no round trip. Timelines are not in it; they are asked for beside it.
+      const sr = resume?.gen === gen && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
+      let side: Promise<P.SyncResponse> | null = null;
+      if (sr) {
+        if (tlAsk.length) (side = ask({ v: pos.v, epoch: pos.epoch, timelines: tlAsk })).catch(() => {});
+        r = await resumeAnswer(sr, every);
+        // An answer older than this copy, or a refusal of a position older than its own: asked by POST, from its own.
+        if (r && (r.full ? sr.from.seq < pos.seq : r.sync.epoch !== pos.epoch || r.sync.seq < pos.seq)) r = null;
+        if (r) (asked = sr.startedAt), (onSocket = true);
+        else side = null;
+      }
+      r ??= await ask({ v: pos.v, epoch: pos.epoch, since: pos.seq, timelines: tlAsk });
+      if (side && !r.full) {
+        const t = await side;
+        // Refused (another epoch since): those timelines load afresh below.
+        r = t.full ? { ...r, timelines: [] } : { ...r, timelines: t.timelines, identities: [...r.identities, ...t.identities], quoted: [...r.quoted, ...t.quoted] };
+        if (t.full) tls.length = 0;
+      }
+    } catch (e) {
+      catchingUp.value = null;
+      release();
+      // No answer (or given up): the next socket tries again. An answer that is an error (a hub without /api/sync)
+      // means starting over.
+      if (e instanceof TypeError) noAnswer(gen);
+      else void bootstrap();
+      return;
+    }
+    if (r.full) {
+      release();
+      void bootstrap();
+      return;
+    }
+    // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
+    dropArrived();
+    applyTimelines(r);
+    const syncedAt = Date.now();
+    for (const t of tls) {
+      t.from = undefined;
+      t.fetchedAt = syncedAt;
+    }
+    for (const t of mine) if (!tls.includes(t)) void reload(t.key);
+    applySync(r);
+    synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
+    sawHub(r.boot, r.build);
+    freshFromHub();
+    doneArrived(asked);
+    // Device ownership and rings are live events, absent from a saved snapshot.
+    void loadCalls();
+    caughtUp(r.events.reduce((n, e) => n + (e.t === 'message' && e.message.ts > catchFrom && !e.message.editedTs && !isSelfIdentity(e.message.authorId) ? 1 : 0), 0));
+    // Which way the catch-up came, for scripts/manual/verify-sync.ts.
+    performance.mark('dither:fresh', { detail: { socket: onSocket } });
+    for (const h of freshHooks) h();
+    release();
+    persistSoon();
+    void flushOutgoing();
+  });
+}
+
+/** A promise that settles once the hub has been caught up with (or a few seconds have passed). For usage.ts. */
+export function afterSync(): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const settle = new Promise<void>((r) => {
+    timer = setTimeout(r, 4000);
+  });
+  return Promise.race([settle, socketOpen().then(() => chain).then(() => {})]).finally(() => clearTimeout(timer));
+}
+
+
+bindSync({
+  opened() {
+    held ??= [];
+    void resync();
+  },
+  disconnected() {
+    synced = false;
+  },
+  frame(f) {
+    if (held) held.push(f);
+    else applyFrame(f);
+  },
+  resyncAfterFrameError,
+  bootstrap,
+  settled: () => chain,
+  ready: () => synced && !held,
+});

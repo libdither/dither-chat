@@ -47,7 +47,7 @@ const { page: p, close } = await launch();
 type Paused = {
   requestId: string;
   url: string;
-  method: string;
+  networkId: string;
   offset: number;
 };
 const held: Paused[] = [];
@@ -70,7 +70,7 @@ p.on('Fetch.requestPaused', (e) => {
   held.push({
     requestId: e.requestId,
     url: r.url,
-    method: r.method,
+    networkId: e.networkId,
     offset: Number(new URL(r.url).searchParams.get('offset')),
   });
 });
@@ -80,8 +80,10 @@ p.on('Network.requestWillBeSent', (e) => {
   sendBodies.set(e.requestId, JSON.parse(e.request.postData ?? '{}').body ?? '');
 });
 const sendStatus = new Map<string, number>();
+const uploadStatus = new Map<string, number>();
 p.on('Network.responseReceived', (e) => {
   if (sendBodies.has(e.requestId)) sendStatus.set(e.requestId, e.response.status);
+  if (e.response.url.includes('/api/uploads/')) uploadStatus.set(e.requestId, e.response.status);
 });
 // Its queue row, once the answer is all in: whether the hub took it waiting for its files.
 p.on('Network.loadingFinished', (e) => {
@@ -118,12 +120,14 @@ async function letGo(id: string, size: number): Promise<number> {
   const h = await until(`a piece of ${id}`, () => held.find((x) => uploadId(x.url) === id));
   held.splice(held.indexOf(h), 1);
   went.set(id, [...(went.get(id) ?? []), h.offset]);
-  const before = await received(id, size);
   await p.send('Fetch.continueRequest', { requestId: h.requestId });
-  return until(`the hub to take the piece at ${h.offset}`, async () => {
-    const got = await received(id, size);
-    return got > before ? got : null;
-  });
+  // GET reports the file length even partway through a PUT. Only after this PUT answers is it the
+  // count the page sees, with the next piece still paused.
+  const status = await until(`the PUT at ${h.offset} to answer`, () => uploadStatus.get(h.networkId));
+  if (status !== 200) throw new Error(`PUT at ${h.offset}: ${status}`);
+  const got = await received(id, size);
+  if (got <= h.offset) throw new Error(`PUT at ${h.offset} left the hub with ${got} bytes`);
+  return got;
 }
 
 // ------------------------------------------------------------------ the page

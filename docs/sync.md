@@ -113,7 +113,13 @@ with a fresh bootstrap: every list, edge and score, the identities a bootstrap c
 fresh pages, the inbox, and the usage totals. It also covers each refusal, restarts clean and unclean, pruning, an
 adapter announcing the same things again, and a send retried after a lost answer going out once.
 
-## The client (`packages/web/src/state.ts`)
+## The client
+
+In `packages/web/src/client/`, `connection.ts` owns the live socket and `handshake.ts` adopts the socket and
+bootstrap that the page started early. `catchup.ts` registers frame handlers with the connection and serializes
+bootstrap and journal requests. `sync.ts` applies their answers and live events. `timelines.ts` loads and reconciles
+pages, `glances.ts` batches prefetches, and `sends.ts` drains the outbox after catch-up. They share the browser
+store exported by `store.ts` one directory up. `state.ts` keeps the existing imports working.
 
 - **Resume**: when the socket opens, the app syncs from the position in its copy of the state, which the snapshot
   keeps too, so a cold start resumes from the snapshot rather than starting over. It waits for the snapshot read
@@ -286,7 +292,7 @@ What the app is doing with the hub goes in the room the "Inbox" title leaves (`u
 |---|---|
 | A catch-up taking longer than 180 ms (on a relaunch it rarely does) | a small turning orb, "Catching up…", then "14 new · up to date" or "Up to date" for 1.6 s |
 | Reconnecting / out of reach (gradual, above) | 1.5–6 s: calm accent orb, "Reconnecting…" (or "Connecting…") and `next try X s` when waiting; 6–12 s: warming orb, "Still connecting…", `since … · next try X s`; 12 s+ (4 s if OS offline): amber orb, "Offline", `since 6:01 PM · next try 3 s` (or `saved 6:01 PM` before first connect). A tap tries at once; short of room, `since` goes |
-| The hub restarting ([above](#the-client-packageswebsrcstatets)) | "Hub restarting", "back in about 9 s" (or the seconds so far, before it knows a usual time), then "Hub updated" or "Hub restarted · up to date" |
+| The hub restarting ([above](#the-client)) | "Hub restarting", "back in about 9 s" (or the seconds so far, before it knows a usual time), then "Hub updated" or "Hub restarted · up to date" |
 | A new version of the app waiting or switching (`update.ts`, `Offline.tsx`) | "New version · ~3.2 s" (or "ready" before the first timed switch, tapping opens the update popover in the same slots as the offline indicator); while switching, a turning orb and thin progress line ("Switching version…", "Reloading…", "Finishing update…"), then "New version · 1.2 s · up to date" once caught up |
 
 A first start with nothing kept is the loading screen: its orb fills from the bottom as the bootstrap's bytes come

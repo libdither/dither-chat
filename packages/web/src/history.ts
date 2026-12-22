@@ -2,49 +2,15 @@
  * What the hub keeps of what changes and what the networks take back (docs/history.md): the settings, shared by
  * every device, and reading a place's or person's change log.
  */
-import { effect, signal } from '@preact/signals';
+import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { askConfirm } from './confirm.ts';
 import { absorbIdentities, api, connected, eventHooks, toast } from './state.ts';
 import { retention } from './store.ts';
+import { createRetention } from './client/retention.ts';
 
 export { retention };
-/** The load in flight, or the last one that worked; null after one that failed, so the next call asks again. */
-let loading: Promise<void> | null = null;
-let inFlight = false;
-
-export function loadRetention(): Promise<void> {
-  if (!loading) {
-    inFlight = true;
-    loading = api<P.RetentionSettings>('/api/retention').then(
-      (r) => void (retention.value = r),
-      () => void (loading = null),
-    );
-    void loading.finally(() => (inFlight = false));
-  }
-  return loading;
-}
-
-let started = false;
-/**
- * Load the settings, and again on every (re)connect: a start that found the hub out of reach (the device between
- * networks, as it woke) would otherwise show the defaults until the page reloaded, and a change made on another device
- * while this one was away comes in too.
- */
-export function startRetention(): void {
-  if (started) return;
-  started = true;
-  void loadRetention();
-  effect(() => {
-    if (!connected.value || inFlight) return;
-    loading = null;
-    void loadRetention();
-  });
-}
-
-eventHooks.add((ev) => {
-  if (ev.t === 'retention') retention.value = ev.retention;
-});
+export const { loadRetention, startRetention } = createRetention({ api, connected, eventHooks, retention });
 
 /**
  * Change some settings; shown at once, put back if the hub refuses. Only `patch` goes to the hub, so a device that

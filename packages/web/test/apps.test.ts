@@ -2,19 +2,22 @@
  * Bots and apps on the page (apps.ts, docs/apps.md): outcomes and forms heard from the hub, the words a status line
  * shows, and the composer's send claimed by a picked slash command.
  */
-import { expect, mock, test } from 'bun:test';
+import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { commandProblem, modalProblem } from '@dither-chat/protocol';
-import { stateMock } from './fixtures/state.ts';
+import { createAppEvents, stateWords } from '../src/client/apps.ts';
+import { createTestClient } from './fixtures/client.ts';
 
-mock.module('../src/state.ts', stateMock);
-const { claimSend, claimSends, closeForm, forms, interactions, stateWords } = await import('../src/apps.ts');
-const { eventHooks } = (await import('../src/state.ts')) as unknown as { eventHooks: Set<(ev: P.ClientEvent) => void> };
+function setup() {
+  const client = createTestClient();
+  const hear = (ev: P.ClientEvent) => client.eventHooks.forEach((h) => h(ev));
+  return { hear, ...createAppEvents(client) };
+}
 
-const hear = (ev: P.ClientEvent) => eventHooks.forEach((h) => h(ev));
 const outcome = (nonce: string, state: P.InteractionState, error?: string): P.InteractionView => ({ nonce, conversationId: 'cnv_a', messageId: 'msg_a', state, ts: 1, ...(error ? { error } : {}) });
 
 test('outcomes are kept by nonce, the latest state of each', () => {
+  const { hear, interactions } = setup();
   hear({ t: 'interaction', interaction: outcome('n1', 'sending') });
   hear({ t: 'interaction', interaction: outcome('n1', 'answered') });
   expect(interactions.value.get('n1')?.state).toBe('answered');
@@ -25,6 +28,7 @@ test('outcomes are kept by nonce, the latest state of each', () => {
 });
 
 test('a form a bot opened waits for the dialog once, and closes', () => {
+  const { hear, forms, closeForm } = setup();
   const f: P.AppModalView = { id: 'f1', nonce: 'n2', conversationId: 'cnv_a', accountId: 'acc', network: 'discord', app: { id: 'app', name: 'Helper' }, title: 'Ticket', fields: [], at: 1 };
   hear({ t: 'appModal', modal: f });
   hear({ t: 'appModal', modal: f });
@@ -34,6 +38,7 @@ test('a form a bot opened waits for the dialog once, and closes', () => {
 });
 
 test('a picked command claims the composer’s send; with none picked the text goes', () => {
+  const { claimSend, claimSends } = setup();
   let ran = 0;
   claimSends('cnv_a', () => (ran++, true));
   expect(claimSend('cnv_a')).toBe(true);
