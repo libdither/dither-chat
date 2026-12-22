@@ -3,6 +3,7 @@
  * wrong") and "Less like this". Two toggles; a mark teaches the next decision and does not move this one. Pure:
  * triage.ts hands `sendMark` the hub and the page's state.
  */
+import { buildPath, http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 
 const TIERS: P.NotifyTier[] = ['drop', 'digest', 'quiet', 'push'];
@@ -74,7 +75,7 @@ export async function sendMark(m: Markable, change: P.TriageMarks, d: MarkDeps):
   const before = withMarks(t.marks, {});
   d.apply(m.id, withMarks(before, change));
   try {
-    const r = mail ? await d.post(`/api/mail/triage/${m.id}/vote`, change) : await d.post(`/api/messages/${m.id}/feedback`, change);
+    const r = mail ? await d.post(`/api/mail/triage/${m.id}/vote`, change) : await d.post(buildPath(http.feedback, { id: m.id }, undefined), change);
     if (r?.marks) d.apply(m.id, withMarks(r.marks, {}));
     if (r?.policy) d.learned(r.policy);
   } catch (e) {

@@ -2,6 +2,7 @@
  * Calls to the hub's HTTP API. Its own module, importing nothing of state.ts, so that modules state.ts imports
  * (ringing.ts) can call the hub without an import cycle (docs/testing.md "Import cycles"); state.ts re-exports both.
  */
+import { buildPath, type Endpoint, type HttpMethod } from '@dither-chat/protocol';
 import { reportApiFailure } from './errors.ts';
 import { isLoginRefusal, needLogin } from './login.ts';
 
@@ -188,3 +189,23 @@ export async function api<T = any>(path: string, init?: HubCall): Promise<T> {
   }
   return data as T;
 }
+
+type Field<K extends string, V> = [V] extends [undefined] ? { [key in K]?: never } : { [key in K]: V };
+type Options<P, Q, B> = Omit<HubCall, 'method' | 'body'> & Field<'params', P> & Field<'body', B>
+  & ({} extends Q ? { query?: Q } : Field<'query', Q>);
+
+type Transport = (path: string, init: HubCall) => Promise<unknown>;
+
+/** Accept an injected transport for components that already supply their own API. */
+export function endpointClient(send: Transport) {
+  return function call<P, Q, B, R>(
+    endpoint: Endpoint<HttpMethod, string, P, Q, B, R>,
+    ...args: {} extends Options<P, Q, B> ? [options?: NoInfer<Options<P, Q, B>>] : [options: NoInfer<Options<P, Q, B>>]
+  ): Promise<R> {
+    const { params, query, ...init } = args[0] ?? {};
+    return send(buildPath(endpoint, params as P, query as Q), { ...init, method: endpoint.method }) as Promise<R>;
+  };
+}
+
+/** Same hooks, timeouts, error reporting and login handling as a handwritten API call. */
+export const callEndpoint = endpointClient(api);

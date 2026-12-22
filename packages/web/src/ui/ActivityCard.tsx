@@ -22,7 +22,7 @@ const SHOWN = 8;
 
 type CardProps = {
   path: string;
-  chartPath: string;
+  chartId: string;
   self: boolean;
   chart: boolean;
   status?: { text?: string; emoji?: string; emojiUrl?: string } | null;
@@ -45,7 +45,7 @@ export const ActivityCard = memo(
   ActivityCardBody,
   (a: CardProps, b: CardProps) =>
     a.path === b.path &&
-    a.chartPath === b.chartPath &&
+    a.chartId === b.chartId &&
     a.self === b.self &&
     a.chart === b.chart &&
     a.at === b.at &&
@@ -56,7 +56,7 @@ export const ActivityCard = memo(
     a.prefetchedPresence === b.prefetchedPresence,
 );
 
-function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: whose, prefetchedChart, prefetchedStatuses, prefetchedPresence }: CardProps) {
+function ActivityCardBody({ path, chartId, self, chart, status, at, presence: whose, prefetchedChart, prefetchedStatuses, prefetchedPresence }: CardProps) {
   // "since …" moves with the clock; the dot with presence frames (dotLooks reads them).
   readMinute();
   identitiesRev.value;
@@ -125,7 +125,7 @@ function ActivityCardBody({ path, chartPath, self, chart, status, at, presence: 
         )}
       </div>
 
-      {chart && <ActivityChart path={chartPath} self={self} statusesKept={keeping(r, 'statuses')} presenceKept={keeping(r, 'presence')} prefetched={prefetchedChart} />}
+      {chart && <ActivityChart chartId={chartId} self={self} statusesKept={keeping(r, 'statuses')} presenceKept={keeping(r, 'presence')} prefetched={prefetchedChart} />}
 
       {r.adversarial && (statuses.length > 0 || r.statuses) && (
         <details class="act-sub pf-status-history">

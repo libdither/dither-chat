@@ -2,9 +2,10 @@
  * The sign-in screen, in place of the app while this device has no session (login.ts, docs/login.md), and Settings →
  * Signed-in devices.
  */
+import { callEndpoint } from '../api.ts';
+import { http } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { login, signIn, signOut } from '../login.ts';
-import { api } from '../api.ts';
 
 export function LoginScreen() {
   // index.html draws the start logo as a full-screen layer in #app (#boot-static). The app's first render takes it
@@ -80,7 +81,7 @@ export function SessionSettings() {
   const [rows, setRows] = useState<SessionRow[] | null>(null);
   const [open, setOpen] = useState<boolean | null>(null);
   const load = () =>
-    void api<{ sessions: SessionRow[] }>('/api/sessions')
+    void callEndpoint(http.sessions)
       .then((r) => setRows(r.sessions))
       .catch(() => setRows([]));
   useEffect(() => {
@@ -113,7 +114,7 @@ export function SessionSettings() {
             </small>
           </span>
           {!r.current && (
-            <button class="btn ghost small" type="button" onClick={() => void api(`/api/sessions/${r.id}`, { method: 'DELETE' }).then(load, load)}>
+            <button class="btn ghost small" type="button" onClick={() => void callEndpoint(http.revokeSession, { params: { id: r.id } }).then(load, load)}>
               Sign out
             </button>
           )}
@@ -121,7 +122,7 @@ export function SessionSettings() {
       ))}
       <div class="btn-row">
         {others.length > 0 && (
-          <button class="btn ghost" type="button" onClick={() => void api('/api/sessions?others=1', { method: 'DELETE' }).then(load, load)}>
+          <button class="btn ghost" type="button" onClick={() => void callEndpoint(http.revokeSessions, { query: { others: '1' } }).then(load, load)}>
             Sign out other devices
           </button>
         )}

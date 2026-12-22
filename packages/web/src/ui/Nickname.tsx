@@ -4,6 +4,7 @@
  * of theirs: it stands for that account's name wherever the account's name shows, set from the account's row on a
  * profile or the identity menu.
  */
+import { http } from '@dither-chat/protocol';
 import './Pairs.css';
 import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
@@ -11,7 +12,7 @@ import { useState } from 'preact/hooks';
 import { accountName } from '../chatroutes.ts';
 import { netName } from '../model.ts';
 import { askPrompt } from '../confirm.ts';
-import { api, isSelfIdentity, toast } from '../state.ts';
+import { callEndpoint, isSelfIdentity, toast } from '../state.ts';
 import type { MenuEntry } from './menuState.tsx';
 
 /** What the account calls itself on its network, without your nickname. */
@@ -19,7 +20,7 @@ export const ownName = (i: P.IdentityView) => accountName({ ...i, nickname: null
 
 /** Gives one account a nickname, or takes it away (null or empty): whether it was saved. */
 async function saveNickname(identityId: string, nickname: string | null) {
-  return api(`/api/identities/${identityId}`, { method: 'PATCH', body: { nickname: nickname?.trim() || null } }).then(
+  return callEndpoint(http.nickname, { params: { id: identityId }, body: { nickname: nickname?.trim() || null } }).then(
     () => true,
     (e) => (toast({ kind: 'error', title: 'Could not save that', body: e.message }), false),
   );
@@ -27,7 +28,7 @@ async function saveNickname(identityId: string, nickname: string | null) {
 
 /** Gives a person a nickname, no account's, or takes it away (null or empty): whether it was saved. */
 async function savePersonNickname(personId: string, nickname: string | null) {
-  return api(`/api/persons/${personId}`, { method: 'PATCH', body: { nickname: nickname?.trim() || null } }).then(
+  return callEndpoint(http.editPerson, { params: { id: personId }, body: { nickname: nickname?.trim() || null } }).then(
     () => true,
     (e) => (toast({ kind: 'error', title: 'Could not save that', body: e.message }), false),
   );

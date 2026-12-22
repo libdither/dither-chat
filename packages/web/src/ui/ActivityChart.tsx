@@ -4,12 +4,13 @@
  * are logged, an adversarial feature), then a weekday-by-hour grid. Inline SVG; hover, a tap or the arrow keys show
  * the numbers, and a table lists them by day.
  */
+import { callEndpoint } from '../state.ts';
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { activitySummary, barHours, dayDate, dayTicks, duration, group, heatLevel, hourLabel, RANGES, shareLevel, spanLabel, sumHours } from '../activitychart.ts';
 import { netName } from '../model.ts';
-import { api } from '../state.ts';
 import { openAdversarial } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
@@ -39,10 +40,9 @@ function currentTz(): string | null {
   }
 }
 
-function zoneQuery(): string {
+function zoneQuery() {
   const tz = currentTz();
-  if (tz) return `tz=${encodeURIComponent(tz)}`;
-  return `offset=${-new Date().getTimezoneOffset()}`;
+  return tz ? { tz } : { offset: String(-new Date().getTimezoneOffset()) };
 }
 
 function matchPrefetched(
@@ -103,13 +103,13 @@ function Tip({ x, y, width, children }: { x: number; y: number; width: number; c
 }
 
 export function ActivityChart({
-  path,
+  chartId,
   self,
   statusesKept,
   presenceKept,
   prefetched,
 }: {
-  path: string;
+  chartId: string;
   self: boolean;
   statusesKept: boolean;
   presenceKept: boolean;
@@ -121,29 +121,29 @@ export function ActivityChart({
   const [v, setV] = useState<P.ActivityChartView | null>(matching);
   const [loading, setLoading] = useState(!matching);
   const [failed, setFailed] = useState(false);
-  const shown = useRef(path);
+  const shown = useRef(chartId);
   useEffect(() => {
     let live = true;
     const hit = matchPrefetched(prefetched, days, statusesKept, presenceKept);
     if (hit) {
-      shown.current = path;
+      shown.current = chartId;
       setV(hit);
       setFailed(false);
       setLoading(false);
       return;
     }
     // Another person: start afresh; another range: keep the last one, dimmed, until the new one comes.
-    if (shown.current !== path) setV(null);
-    shown.current = path;
+    if (shown.current !== chartId) setV(null);
+    shown.current = chartId;
     setLoading(true);
-    api<P.ActivityChartView>(`${path}?days=${days}&${zoneQuery()}`)
+    callEndpoint(http.activityChart, { params: { id: chartId }, query: { days: String(days), ...zoneQuery() } })
       .then(
         (x) => live && (setV(x), setFailed(false)),
         () => live && setFailed(true),
       )
       .finally(() => live && setLoading(false));
     return () => void (live = false);
-  }, [path, days, statusesKept, presenceKept, prefetched]);
+  }, [chartId, days, statusesKept, presenceKept, prefetched]);
   const pick = (d: number) => {
     setDays(d);
     try {

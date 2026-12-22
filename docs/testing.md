@@ -61,8 +61,8 @@
 ### TypeScript and static checks
 
 `bun run typecheck` checks all projects with up to four workers. To select projects, run
-`bun scripts/typecheck.ts hub web` or `bun scripts/typecheck.ts scripts`. The web project checks production code
-with browser globals and tests separately with Bun globals. Each project has its own `.tsbuildinfo` under
+`bun scripts/typecheck.ts hub web` or `bun scripts/typecheck.ts scripts`. The web checks run separately for the page
+with DOM globals, the service worker with WebWorker globals (`packages/web/tsconfig.sw.json`), and tests with Bun globals. Each project has its own `.tsbuildinfo` under
 `.cache/typecheck/`. Before checking any protocol consumers, the runner builds the protocol declarations once
 with `tsc -b tsconfig.build.json`. Project references redirect consumers to `.cache/typecheck/protocol/types/`.
 Bun and Vite still load the TypeScript source.
@@ -471,7 +471,46 @@ strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_EN
 present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
 directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
+## JSON endpoint contracts
+
+Define shared JSON calls under `packages/protocol/src/http/` and re-export them from `endpoints.ts`.
+Keep the inbox's startup dependencies in `inbox.ts` and group other contracts by feature so a lazy screen's
+paths and validators can stay in its chunk. Use type-only imports for payloads.
+
+```ts
+// protocol
+export const example = endpoint<{ saved: boolean }, { text: string }, { draft?: '1' }>()('PUT', '/api/example/:id');
+
+// hub
+route(router, http.example, async ({ params, query, json, ok }) => {
+  const { text } = await json();
+  return ok({ saved: save(params.id, text, query.draft === '1') });
+});
+
+// page
+const result = await callEndpoint(http.example, { params: { id }, query: { draft: '1' }, body: { text } });
+```
+
+The template supplies parameter names and any router constraints. `buildPath` escapes each segment and
+omits undefined query values. The hub takes the first value of each query key as a string by default.
+Use a query decoder for numbers. Optional `params`, `query` and `body` decoders return `ValidationResult`.
+A failure becomes a 400 with the decoder's error. The router still caps and checks the JSON object when
+the handler calls `json()`, so feature and access checks can run first. Keep domain checks in the handler
+where they need hub state. Types alone do not validate incoming data.
+
+The page uses the usual `api()` hooks, login handling and cancellation. For binary or streaming responses,
+keep the existing router and fetch APIs. Both packages' `test/http-contract.test.ts` cover the wire format and
+negative type checks. The hub test also checks every declaration against `buildApiRouter`.
+
 ## Web build entries
+
+`packages/web/build/worker.ts` compiles `src/worker/sw.ts` into one classic script for Vite dev, production
+and worker-scope tests. Production stamps the build id and both manifests after the app assets are known.
+The URL stays `/sw.js`. Pages and installed workers can span releases, including in Android WebViews.
+Keep both directions in `src/worker/messages.ts`, preserve the bare `skipWaiting` and `canReply` strings
+and tolerate unknown tags and missing optional fields. Check upgrades with `scripts/verify-update.ts`
+and offline startup with `bun run check:offline --web packages/web/dist` after a build.
+
 
 `packages/web/build/entries.ts` lists source paths relative to `packages/web`. Keep it free of app imports. Vite uses
 `CHAT_COMMON_ENTRIES` to group shared chat code, including protocol helpers. The service worker precaches the static

@@ -3,9 +3,10 @@
  * line chart per question, each with one y-axis. Hover, a tap or the arrow keys show a day's numbers and how many
  * they are of; a table lists them all. A chunk of its own, loaded when How it sorts opens.
  */
+import { callEndpoint } from '../state.ts';
+import { http } from '@dither-chat/protocol';
 import { formatScore, SCORE_CHARTS, scoreTrend, type ModelScoresView, type ScoreChart, type ScoreKind, type ScoreMetric } from '@dither-chat/protocol/scorecard';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
-import { api } from '../state.ts';
 import { Icon } from './icons.tsx';
 import './scorecard.css';
 
@@ -218,7 +219,7 @@ export function Scorecard() {
   const [v, setV] = useState<ModelScoresView | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    api<ModelScoresView>(`/api/model/scores?days=${DAYS}`).then(setV, () => setFailed(true));
+    callEndpoint(http.scores, { query: { days: DAYS } }).then(setV, () => setFailed(true));
   }, []);
   return (
     <div class="board-block scorecard" data-scorecard>

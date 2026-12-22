@@ -1,8 +1,9 @@
 /**
  * System, session, account, device, push, and notification rule routes.
  */
+import { route } from './contract.ts';
 import type * as P from '@dither-chat/protocol';
-import { CALENDAR_URL_DEFAULT, NETWORK_META, NETWORKS, RULE_LEVELS, calendarAccountUrl } from '@dither-chat/protocol';
+import { CALENDAR_URL_DEFAULT, NETWORK_META, NETWORKS, RULE_LEVELS, calendarAccountUrl, http } from '@dither-chat/protocol';
 import { ASK_LEVEL, isChatKind } from '../accounts-manager.ts';
 import { clientIp, COOKIE, fileTicket, sessionCookie } from '../auth.ts';
 import { BootstrapCalledOff } from '../bootstrap-thread.ts';
@@ -121,52 +122,52 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
       : bad('no password is set', 409);
   });
 
-  router.get('/api/sessions', ({ ctx, ok }) => {
+  route(router, http.sessions, ({ ctx, ok }) => {
     const current = ctx.me?.kind === 'session' ? ctx.me.id : null;
     return ok({ sessions: ctx.auth.list(current) }, 200, { 'cache-control': 'no-store' });
   });
 
-  router.delete('/api/sessions', ({ url, ctx, ok }) => {
+  route(router, http.revokeSessions, ({ query, ctx, ok }) => {
     const current = ctx.me?.kind === 'session' ? ctx.me.id : null;
-    return ok({ revoked: ctx.auth.revokeAll(url.searchParams.get('others') === '1' ? current : null) });
+    return ok({ revoked: ctx.auth.revokeAll(query.others === '1' ? current : null) });
   });
 
-  router.delete(/^\/api\/sessions\/([\w-]+)$/, ({ match, ctx, ok, bad }) =>
-    ctx.auth.revoke(match[1]!) ? ok({ revoked: 1 }) : bad('no such session', 404),
+  route(router, http.revokeSession, ({ params, ctx, ok, bad }) =>
+    ctx.auth.revoke(params.id) ? ok({ revoked: 1 }) : bad('no such session', 404),
   );
 
   // Per-device notification rules (docs/devices.md).
-  router.get('/api/devices', ({ ctx, ok, bad }) => {
+  route(router, http.devices, ({ ctx, ok, bad }) => {
     const d = ctx.opts.devices;
     if (!d) return bad('per-device rules are not available', 404);
     return ok({ devices: d.list() });
   });
 
-  router.post('/api/devices/hello', async ({ ctx, json, ok, bad }) => {
+  route(router, http.hello, async ({ ctx, json, ok, bad }) => {
     const d = ctx.opts.devices;
     if (!d) return bad('per-device rules are not available', 404);
-    const b = await json<{ id?: string; label?: string; endpoint?: string | null; clears?: boolean }>();
+    const b = await json();
     if (!Devices.validId(b.id)) return bad('which device?');
     d.hello(b.id, typeof b.label === 'string' ? b.label : '', typeof b.endpoint === 'string' ? b.endpoint : null, Date.now(), b.clears === true);
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.put('/api/devices/rules', async ({ ctx, json, ok, bad }) => {
+  route(router, http.deviceRule, async ({ ctx, json, ok, bad }) => {
     const d = ctx.opts.devices;
     if (!d) return bad('per-device rules are not available', 404);
-    const b = await json<{ device?: string; scope?: P.DeviceScope; target?: string; level?: P.DeviceLevel | null }>();
+    const b = await json();
     if (!Devices.validId(b.device) || typeof b.target !== 'string' || !b.target) return bad('which device and place?');
-    const err = d.setRule(b.device, b.scope as P.DeviceScope, b.target, b.level ?? null);
-    return err ? bad(err) : ok();
+    const err = d.setRule(b.device, b.scope, b.target, b.level ?? null);
+    return err ? bad(err) : ok({ ok: true });
   });
 
-  router.delete('/api/devices', async ({ ctx, json, ok, bad }) => {
+  route(router, http.forgetDevice, async ({ ctx, json, ok, bad }) => {
     const d = ctx.opts.devices;
     if (!d) return bad('per-device rules are not available', 404);
-    const b = await json<{ id?: string }>();
+    const b = await json();
     if (!Devices.validId(b.id)) return bad('which device?');
     d.forget(b.id);
-    return ok();
+    return ok({ ok: true });
   });
 
   // Push notifications
@@ -247,8 +248,8 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
   });
 
   // Notification rules
-  router.put('/api/rules', async ({ ctx, json, ok, bad }) => {
-    const b = await json<{ scope: P.NotifyScope; target: string | null; level: P.NotifyLevel | null }>();
+  route(router, http.rule, async ({ ctx, json, ok, bad }) => {
+    const b = await json();
     if (b.level != null && !(RULE_LEVELS as readonly string[]).includes(b.level)) {
       return bad('A rule is all (always alert), digest (list only) or none (mute); null for automatic');
     }
@@ -256,30 +257,30 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
       return bad('A person or a keyword can only be set to always alert (all); null takes the rule away');
     }
     ctx.store.setRule(b.scope, b.target ?? null, b.level ?? null);
-    return ok();
+    return ok({ ok: true });
   });
 
   // Accounts and dither-accounts manager routes
-  router.get('/api/accounts/kinds', async ({ ctx, ok }) => {
+  route(router, http.kinds, async ({ ctx, ok }) => {
     const mgr = ctx.opts.manager;
     return ok({ kinds: (await mgr?.kinds().catch(() => null)) ?? null, url: ctx.store.accountsManager?.url ?? null } satisfies P.KindsPage);
   });
 
-  router.post(/^\/api\/accounts\/kinds\/([\w.-]+)\/ask$/, async ({ match, ctx, ok, bad }) => {
+  route(router, http.askKind, async ({ params, ctx, ok, bad }) => {
     const mgr = ctx.opts.manager;
     if (!mgr) return bad('This hub has no dither-accounts', 409);
     try {
-      await mgr.askKind(match[1]!);
+      await mgr.askKind(params.kind);
     } catch (e) {
       return bad((e as Error).message, (e as { status?: number }).status ?? 502);
     }
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.post('/api/accounts/managed', async ({ ctx, json, ok, bad }) => {
+  route(router, http.managed, async ({ ctx, json, ok, bad }) => {
     const mgr = ctx.opts.manager;
     if (!mgr) return bad('This hub has no dither-accounts', 409);
-    const b = await json<{ kind?: unknown; label?: unknown; form?: unknown }>();
+    const b = await json();
     if (typeof b.kind !== 'string' || !/^[\w.-]{1,40}$/.test(b.kind)) return bad('kind is a kind name');
     if (isChatKind(b.kind)) return bad('Chat accounts are added with POST /api/accounts');
     const form: Record<string, string> = {};
@@ -296,22 +297,22 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
     }
   });
 
-  router.post(/^\/api\/accounts\/([\w-]+)\/ask$/, async ({ match, ctx, json, ok, bad }) => {
+  route(router, http.askAccount, async ({ params, ctx, json, ok, bad }) => {
     const mgr = ctx.opts.manager;
     if (!mgr) return bad('This hub has no dither-accounts', 409);
-    const b = await json<{ interface?: unknown }>();
+    const b = await json();
     if (typeof b.interface !== 'string' || !ASK_LEVEL[b.interface]) return bad(`interface is one of ${Object.keys(ASK_LEVEL).join(', ')}`);
     try {
-      await mgr.ask(match[1]!, b.interface);
+      await mgr.ask(params.id, b.interface);
     } catch (e) {
       return bad((e as Error).message, (e as { status?: number }).status ?? 502);
     }
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.post('/api/accounts', async ({ ctx, json, ok, bad }) => {
+  route(router, http.addAccount, async ({ ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const b = await json<{ network: P.Network; label?: string; color?: string; adapter?: string; config?: unknown; secret?: unknown }>();
+    const b = await json();
     if (!NETWORKS.includes(b.network)) return bad('unknown network');
     if (b.adapter !== undefined && !ctx.validAdapterName(b.adapter)) return bad('unknown adapter');
     if (s.accounts().some((a) => a.demo)) return bad('This is a demo hub. Real accounts go on a hub with its own data dir, started without --demo.');
@@ -344,14 +345,14 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
     return ok(s.accountView(acc));
   });
 
-  router.delete(/^\/api\/accounts\/([\w-]+)$/, async ({ match, url, ctx, ok, bad }) => {
-    const id = match[1]!;
+  route(router, http.removeAccount, async ({ params, query, ctx, ok, bad }) => {
+    const id = params.id;
     const s = ctx.store;
     const mgr = ctx.opts.manager;
     if (!s.account(id) && mgr?.managedOnly(id)) {
       try {
-        await mgr.remove(id, url.searchParams.get('purge') === '1');
-        return ok();
+        await mgr.remove(id, query.purge === '1');
+        return ok({ ok: true });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 502);
       }
@@ -359,30 +360,30 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
     const acc = s.account(id);
     if (!acc) return bad('no such account', 404);
     await ctx.sup.stop(acc.id);
-    await ctx.sup.forget?.(acc.id, url.searchParams.get('purge') === '1');
+    await ctx.sup.forget?.(acc.id, query.purge === '1');
     s.deleteAccount(acc.id);
     ctx.opts.calendar?.sync();
     ctx.flush();
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.patch(/^\/api\/accounts\/([\w-]+)$/, async ({ match, ctx, json, ok, bad }) => {
-    const id = match[1]!;
+  route(router, http.editAccount, async ({ params, ctx, json, ok, bad }) => {
+    const id = params.id;
     const s = ctx.store;
     const mgr = ctx.opts.manager;
     if (!s.account(id) && mgr?.managedOnly(id)) {
       try {
-        const b = await json<{ enabled?: unknown }>();
+        const b = await json();
         if (typeof b.enabled !== 'boolean') return bad('Only enabled can change here; rename it on dither-accounts’ page');
         await mgr.setEnabled(id, b.enabled);
-        return ok();
+        return ok({ ok: true });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 502);
       }
     }
     const acc = s.account(id);
     if (!acc) return bad('no such account', 404);
-    const b = await json<{ label?: string; color?: string; enabled?: boolean }>();
+    const b = await json();
     s.updateAccount(acc.id, {
       ...(b.label !== undefined ? { label: b.label } : {}),
       ...(b.color !== undefined ? { color: b.color } : {}),
@@ -394,27 +395,27 @@ export function registerAccountRoutes(router: Router<HubRouteContext>): void {
       s.updateAccount(acc.id, { status: 'disabled' });
     } else if (b.enabled === true) ctx.sup.start(acc.id);
     if (b.enabled !== undefined) ctx.opts.calendar?.sync();
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.post(/^\/api\/accounts\/([\w-]+)\/action$/, async ({ match, ctx, json, ok, bad }) => {
-    const id = match[1]!;
+  route(router, http.accountAction, async ({ params, ctx, json, ok, bad }) => {
+    const id = params.id;
     const s = ctx.store;
     const mgr = ctx.opts.manager;
     if (!s.account(id) && mgr?.managedOnly(id)) {
       try {
-        const b = await json<{ action?: string }>();
+        const b = await json();
         if (b.action !== 'restart') return bad('Only restart, for an account with no chats here');
         await mgr.restart(id);
-        return ok();
+        return ok({ ok: true });
       } catch (e) {
         return bad((e as Error).message, (e as { status?: number }).status ?? 502);
       }
     }
-    const b = await json<{ action: string; args?: unknown }>();
+    const b = await json();
     if (b.action === 'restart') {
       await ctx.sup.restart(id);
-      return ok();
+      return ok({ ok: true });
     }
     const r = await ctx.sup.command(id, { t: 'action', action: b.action, args: b.args }, 60_000);
     return ok({ ok: true, result: r });

@@ -64,7 +64,7 @@ The push payload and the `notify` event carry the network and a picture (`Store.
 person's, else their identity's), else the conversation's, as a signed hub media path. An inline picture goes only when
 it is under 1.5 KB, since a push carries about 4 KB.
 
-- **Browsers** (`public/sw.js`): the service worker draws the picture as a circle with the network's badge in a corner
+- **Browsers** (`src/worker/sw.ts`): the service worker draws the picture as a circle with the network's badge in a corner
   (its colour behind its white mark) as the notification's icon, and the network's mark alone as its badge, the small
   monochrome icon Android shows in the status bar. Without a picture, the title's first letter on a plain disc. An
   open page without push hands its notifications to the worker, so they look the same. Where a worker cannot draw

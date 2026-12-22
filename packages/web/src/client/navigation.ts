@@ -1,3 +1,4 @@
+import type { ToWorker } from '../worker/messages.ts';
 import { effect } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { leaveLayerEntry, takeOverLayers } from '../phone.ts';
@@ -210,7 +211,7 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
       // The worker draws the picture and the network's badge, as it does for a push (sw.js).
       // `keep`: a reminder or a held summary, which no read closes (shade.ts).
       // This fallback knows where to open, but has no push tier from which to offer notification actions.
-      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, tapMessageId: messageId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } });
+      if (reg?.active) return reg.active.postMessage({ t: 'notify', d: { title: ev.title, body: ev.body, conversationId: ev.conversationId, tapMessageId: messageId, inbox: !ev.conversationId && !cal, icon: ev.icon, network: ev.network, nid: ev.nid, ...(ts !== undefined ? { ts } : {}), ...(silent ? { alert: false } : {}), ...(conv ? { conv } : {}), ...(cal ? { calendar: cal } : {}), ...(notice ? { noticeId: notice } : {}), ...(approvalChat ? { approvalChat } : {}), ...(ev.keep ? { keep: true } : {}) } } satisfies ToWorker);
       const tag = cal ? `calendar:${cal.eventKey}` : (ev.conversationId ?? 'dither-inbox');
       const data = { conversationId: ev.conversationId, messageId, inbox: !ev.conversationId && !cal, calendar: cal, notice, ...(approvalChat ? { approvalChat } : {}), ...(ts !== undefined ? { ts } : {}), ...(ev.keep ? { keep: true } : {}) };
       const opts = { body: ev.body, tag, icon: conv?.icon ?? ev.icon, silent, data };

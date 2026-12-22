@@ -3,9 +3,10 @@
  * with them shows, again when a message comes or goes, and every few minutes while it stays open; and its times in
  * words.
  */
+import { callEndpoint } from './api.ts';
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
-import { api } from './api.ts';
 import { myOffset, wallClock } from './theirclock.ts';
 
 /** Asked again this often while a chat stays open: the chance moves as you wait. */
@@ -24,7 +25,7 @@ export function useAnswer(ref: string | null, last: number | null): P.TheirAnswe
     if (!ref) return setV(null);
     let live = true;
     const ask = () =>
-      api<P.TheirAnswerView>(`/api/people/${ref}/answer`).then(
+      callEndpoint(http.answer, { params: { id: ref } }).then(
         (x) => {
           if (kept.has(ref)) kept.delete(ref);
           else if (kept.size >= 500) kept.delete(kept.keys().next().value!);

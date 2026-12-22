@@ -12,7 +12,7 @@ export default {
       project: ['src/**/*.ts', 'test/**/*.ts'],
     },
     'packages/web': {
-      entry: ['index.html', 'test/**/*.{ts,tsx}', 'public/sw.js', ...LAZY_KNIP_ENTRIES],
+      entry: ['index.html', 'test/**/*.{ts,tsx}', 'src/worker/sw.ts', ...LAZY_KNIP_ENTRIES],
       project: ['src/**/*.{ts,tsx}', 'test/**/*.{ts,tsx}'],
     },
     'packages/protocol': {

@@ -6,11 +6,11 @@
  */
 import './ContextMenu.css';
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META, SELF_LIMITS } from '@dither-chat/protocol';
+import { http, NETWORK_META, SELF_LIMITS } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import './picture.css';
 import { askConfirm } from '../confirm.ts';
-import { api, toast } from '../state.ts';
+import { callEndpoint, api, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { centred, clamp, cover, cropRect, MAX_ZOOM, zoomAbout as zoomAt, type Place } from '../picturecrop.ts';
 import { phone } from '../phone.ts';
@@ -576,7 +576,7 @@ export function selfTarget(o: {
     ticked: [came.key],
     removable: true,
     historyPath: o.historyPath,
-    set: async (key, upload) => o.onSaved(await api<P.PersonAboutView>(`/api/identities/${key}/about`, { method: 'PUT', body: { avatar: upload } })),
+    set: async (key, upload) => o.onSaved(await callEndpoint(http.editAbout, { params: { id: key }, body: { avatar: upload } })),
   };
 }
 

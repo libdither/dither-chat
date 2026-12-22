@@ -135,7 +135,7 @@ export function jsonErr(message: string, status = 400, extra?: Record<string, un
 
 type RoutePattern = string | RegExp;
 
-interface RouteCall<Ctx> {
+export interface RouteCall<Ctx> {
   req: Request;
   url: URL;
   path: string;
@@ -163,7 +163,7 @@ export function safeDecode(s: string): string {
   }
 }
 
-function compilePattern(pattern: RoutePattern): CompiledPattern {
+function compilePattern(pattern: RoutePattern, lazyParams = false): CompiledPattern {
   if (pattern instanceof RegExp) {
     return {
       test(path) {
@@ -213,7 +213,13 @@ function compilePattern(pattern: RoutePattern): CompiledPattern {
       const params: Record<string, string> = {};
       for (let i = 0; i < names.length; i++) {
         const raw = m[i + 1];
-        params[names[i]!] = raw === undefined ? '' : safeDecode(raw);
+        // Some handlers check feature availability or the body before reading a free-form key.
+        // Keep that ordering even for malformed escapes, including a wrong method's 405.
+        if (lazyParams && raw?.includes('%')) {
+          Object.defineProperty(params, names[i]!, { enumerable: true, get: () => safeDecode(raw) });
+        } else {
+          params[names[i]!] = raw === undefined ? '' : safeDecode(raw);
+        }
       }
       return { params, match: m };
     },
@@ -233,10 +239,10 @@ export class Router<Ctx = undefined> {
 
   constructor(private readonly defaultMaxBytes = DEFAULT_JSON_MAX_BYTES) {}
 
-  on(methods: HttpMethod | readonly HttpMethod[], pattern: RoutePattern, handler: RouteHandler<Ctx>): this {
+  on(methods: HttpMethod | readonly HttpMethod[], pattern: RoutePattern, handler: RouteHandler<Ctx>, opts?: { lazyParams?: boolean }): this {
     const list = typeof methods === 'string' ? [methods] : methods;
     const order = this.nextOrder++;
-    const entry: RouteEntry<Ctx> = { kind: 'route', order, methods: list, compiled: compilePattern(pattern), handler };
+    const entry: RouteEntry<Ctx> = { kind: 'route', order, methods: list, compiled: compilePattern(pattern, opts?.lazyParams), handler };
     if (typeof pattern === 'string' && !pattern.includes(':')) {
       const bucket = this.exact.get(pattern);
       if (bucket) bucket.push(entry);

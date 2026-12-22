@@ -4,6 +4,7 @@
  * test uses this, which has what each of them reads. Its `db` is a real empty one (syncmodel.ts). `selfIds`: the
  * identities a test calls yours (none unless it says).
  */
+import { endpointClient } from '../../src/api.ts';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_PREFS, type Prefs } from '../../src/prefs.ts';
@@ -245,6 +246,7 @@ export const stateMock = () => ({
     toasted.push(t);
   },
   api: mockApi,
+  callEndpoint: endpointClient((path, init) => mockApi(path, { ...init })),
   apiHooks,
   absorbIdentities: (list: readonly P.IdentityView[], opts?: AbsorbIdentitiesOptions) => absorbIdentitiesInto(db, list, opts),
   absorbMailThreads: (list: readonly P.MailThreadView[], opts?: { notify?: boolean }) => absorbMailThreadsInto(db, list, opts),

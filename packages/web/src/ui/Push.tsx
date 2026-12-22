@@ -3,6 +3,7 @@
  * the hub may send through. A browser uses its vendor's relay; the Android app uses a UnifiedPush server (ntfy).
  * Either way the hub only POSTs to servers the owner allowed, and allowing one is a tap here, not a hub setting.
  */
+import type { ToWorker, FromWorker } from '../worker/messages.ts';
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
@@ -201,9 +202,9 @@ function WebPushSettings() {
       })
       .catch(() => {});
     // Only a service worker can tell: the event that carries the typed text does not exist in a page.
-    const heard = (e: MessageEvent) => e.data?.t === 'canReply' && setCanReply(!!e.data.value);
+    const heard = (e: MessageEvent<FromWorker>) => e.data?.t === 'canReply' && setCanReply(!!e.data.value);
     navigator.serviceWorker.addEventListener('message', heard);
-    navigator.serviceWorker.ready.then((r) => r.active?.postMessage('canReply')).catch(() => {});
+    navigator.serviceWorker.ready.then((r) => r.active?.postMessage('canReply' satisfies ToWorker)).catch(() => {});
     return () => navigator.serviceWorker.removeEventListener('message', heard);
   }, []);
   const relay = () => info.value?.devices.find((d) => d.id === mineId.value)?.relay ?? 'the push service';

@@ -3,18 +3,19 @@
  * stand in for the phone (docs/accounts.md, "Approving a Telegram sign-in"). The account actions are dither-accounts'
  * approveLogin, sessions and endSession.
  */
+import { callEndpoint } from '../state.ts';
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useReducer, useRef, useState } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { CAMERA_TEXT, type CameraState, type Decoder, readPicture, startCamera } from '../qrscan.ts';
-import { api } from '../state.ts';
 import { actionError, ARM_MS, type ApprovedSession, isOwnSession, roughlyIn, type SessionInfo, sessionApp, sessionPlace, step, type Step, undoBlockedUntil } from '../tglogin.ts';
 import { Modal } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { DitherOrb } from './Loader.tsx';
 
 const action = <T,>(a: P.AccountView, name: string, args?: Record<string, unknown>) =>
-  api<{ result: T }>(`/api/accounts/${a.id}/action`, { body: { action: name, ...(args ? { args } : {}) } }).then((r) => r.result);
+  callEndpoint(http.accountAction, { params: { id: a.id }, body: { action: name, ...(args ? { args } : {}) } }).then((r) => r.result as T);
 
 export function TelegramSignIns({ a }: { a: P.AccountView }) {
   const online = a.status === 'online';

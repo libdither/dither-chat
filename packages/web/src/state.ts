@@ -1,5 +1,5 @@
 /** Compatibility exports for the browser client. Only the browser starts navigation and live sync. */
-export { api, apiHooks } from './api.ts';
+export { api, apiHooks, callEndpoint } from './api.ts';
 export { toast } from './toasts.ts';
 export { href, parseHash, type Route } from './routes.ts';
 export type { DirectorySort } from './prefs.ts';

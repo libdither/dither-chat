@@ -24,7 +24,7 @@ class ReadRouter extends Router<HubRouteContext> {
   override on(...[methods, pattern, handler]: Parameters<Router<HubRouteContext>['on']>) {
     if (!methods.includes('GET')) return super.on(methods, pattern, handler);
     const name = typeof pattern === 'string' ? pattern : pattern.source.replaceAll('\\/', '/').replace(/^\^|\$$/g, '').replace(/\((?:tx_)?\[[^)]*\)/g, ':id');
-    const path = name.replace(/^\/api\//, '');
+    const path = name.replace(/:id\([^)]*\)/g, ':id').replace(/^\/api\//, '');
     if (this.unseen.has(path)) throw new Error(`Two GET registrations share the inventory key ${path}`);
     this.unseen.add(path);
     return super.on(methods, pattern, (call) => {

@@ -9,8 +9,9 @@
  * live network refreshes (`GET /api/identities/:id/about` or `GET /api/(conversations|spaces)/:id/about`) only happen
  * when the user actually opens a profile.
  */
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import { api, hubFetch } from './api.ts';
+import { callEndpoint, hubFetch } from './api.ts';
 import { isLoginRefusal, needLogin } from './login.ts';
 import {
   ensureProfileIndex,
@@ -253,7 +254,7 @@ export async function prefetchProfileBatch(
     ...(!coreOnly ? { days, ...(z.tz ? { tz: z.tz } : { offset: z.offset }) } : {}),
   };
 
-  const resp = await api<P.ProfileBatchResponse>('/api/profiles/batch', { method: 'POST', body });
+  const resp = await callEndpoint(http.profileBatch, { body });
   if (startGen !== getCacheGen()) return { fetched: 0, notModified: 0 };
   let fetched = 0;
   let notModified = 0;

@@ -5,12 +5,13 @@
  * looks that found nothing. Counts as they are: there is no budget to hold them to. A chunk of its own, loaded when the
  * page opens (HowItSorts.tsx AttentionPaneLazy), from Settings → Notifications and How it sorts.
  */
+import { http } from '@dither-chat/protocol';
 import type { AttentionReport, Pair } from '@dither-chat/protocol/scorecard';
 import { formatScore } from '@dither-chat/protocol/scorecard';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
 import { identityLabel, convTitle } from '../model.ts';
-import { api, db, go, metaRev, rev } from '../state.ts';
+import { callEndpoint, db, go, metaRev, rev } from '../state.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
@@ -175,7 +176,7 @@ export function AttentionPane({ onBack }: { onBack?: () => void }) {
   const [r, setR] = useState<AttentionReport | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    api<AttentionReport>('/api/attention/report').then(setR, () => setFailed(true));
+    callEndpoint(http.report).then(setR, () => setFailed(true));
   }, []);
   return (
     <section class="pane board attention-page" aria-label="Your attention" data-track-area="your attention">

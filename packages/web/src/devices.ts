@@ -3,13 +3,14 @@
  * id (the activity log's, in localStorage) and the push endpoint it holds, so the hub can tie the push registration
  * to it; after that, rules set here apply to this device's push and to the toasts this page shows.
  */
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { effect } from '@preact/signals';
 import { deviceId } from './activity.ts';
 import { android } from './android.ts';
 import { takesClear } from './appversion.ts';
 import { RetryLater } from './retrylater.ts';
-import { api, connected, db } from './state.ts';
+import { callEndpoint, connected, db } from './state.ts';
 
 export { deviceId };
 
@@ -50,7 +51,7 @@ export async function sayHello(force = false) {
   const key = JSON.stringify(body);
   if (!force && key === said) return;
   said = key;
-  await api('/api/devices/hello', { method: 'POST', body }).then(
+  await callEndpoint(http.hello, { body }).then(
     () => helloAgain.reset(),
     (e: unknown) => {
       said = '';
@@ -83,7 +84,7 @@ export function deviceRule(device: P.DeviceView | null, scope: P.DeviceScope, ta
 }
 
 export const setDeviceRule = (device: string, scope: P.DeviceScope, target: string, level: P.DeviceLevel | null) =>
-  api('/api/devices/rules', { method: 'PUT', body: { device, scope, target, level } });
+  callEndpoint(http.deviceRule, { body: { device, scope, target, level } });
 
-export const forgetDevice = (id: string) => api('/api/devices', { method: 'DELETE', body: { id } });
+export const forgetDevice = (id: string) => callEndpoint(http.forgetDevice, { body: { id } });
 

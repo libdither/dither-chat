@@ -33,7 +33,7 @@ import { pickedRoute } from '../pairpick.ts';
 import { chatKey } from '../chatroutes.ts';
 import { subThreads } from '../channelrows.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
-import { loudByConv, loudEdge, loudOf } from '../loudness.ts';
+import { loudByConv, loudEdge, loudOf } from '../inboxLoudness.ts';
 import { approvalChatStyle, approvalRev, markApprovalChatRead, type ApprovalChatSummary } from '../approvals.ts';
 import { requestFeedRev } from '../requestfeed.ts';
 import { noticesPage, readNotice } from '../notices.ts';

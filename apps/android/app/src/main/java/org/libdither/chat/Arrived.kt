@@ -10,7 +10,7 @@ import java.util.concurrent.Executors
 /**
  * Copies of the messages pushes were about, and reads elsewhere, kept for the page's next start (docs/notifications.md,
  * "A copy in the push"; the page's side is packages/web/src/arrived.ts). A WebView has no service worker push, so the
- * app keeps what public/sw.js keeps in a browser, as the same records, in a file, and hands them to each page that
+ * app keeps what src/worker/sw.ts keeps in a browser, as the same records, in a file, and hands them to each page that
  * says hello, and to an open page as they come. The page tells it which it has caught up past (`arrived.done`), and
  * those go; on sign-out, all of them. At most [MAX], none older than [KEEP_MS]. Holds what the notification itself
  * showed, on this phone only. The file is read and written on [work], one job at a time, never on the main thread.

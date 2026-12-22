@@ -2,6 +2,7 @@
  * An account's page (docs/accounts.md, "One list"): what it does here, then a section per part (its chats, its mail,
  * its notices), its controls and removing it. A chunk of its own: Accounts.tsx loads it the first time one opens.
  */
+import { http } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
@@ -10,7 +11,7 @@ import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { qrSvg } from '../qr.ts';
 import { askConfirm } from '../confirm.ts';
-import { api, db, go, mailRev, rev, toast } from '../state.ts';
+import { callEndpoint, api, db, go, mailRev, rev, toast } from '../state.ts';
 import { dropLayer, pushLayer } from '../phone.ts';
 import { KindBadge } from './AccountFeatures.tsx';
 import { FeatureStrip } from './AccountFeatureStrip.tsx';
@@ -61,7 +62,7 @@ function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) 
   const fresh = async () => {
     setBusy(true);
     try {
-      await api(`/api/accounts/${account.id}/action`, { body: { action: 'refreshLink' } });
+      await callEndpoint(http.accountAction, { params: { id: account.id }, body: { action: 'refreshLink' } });
     } catch (e: any) {
       toast({ kind: 'error', title: 'No new code', body: e.message });
     } finally {
@@ -71,7 +72,7 @@ function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) 
   const pair = async () => {
     setBusy(true);
     try {
-      await api(`/api/accounts/${account.id}/action`, { body: { action: 'pairPhone', args: { phone: phoneNo } } });
+      await callEndpoint(http.accountAction, { params: { id: account.id }, body: { action: 'pairPhone', args: { phone: phoneNo } } });
     } catch (e: any) {
       toast({ kind: 'error', title: tg ? 'No code sent' : 'No pairing code', body: e.message });
     } finally {
@@ -155,7 +156,7 @@ function VerifyDevice({ account, verification: v }: { account: P.AccountView; ve
   const step = async (name: string) => {
     setBusy(name);
     try {
-      await api(`/api/accounts/${account.id}/action`, { body: { action: 'verifyDevice', args: { step: name } } });
+      await callEndpoint(http.accountAction, { params: { id: account.id }, body: { action: 'verifyDevice', args: { step: name } } });
     } catch (e: any) {
       toast({ kind: 'error', title: 'Verification failed', body: e.message });
     } finally {
@@ -330,7 +331,7 @@ function AccountNotices({ a, openLive }: { a: P.AccountView; openLive: () => voi
 /** An account action from the attention, with a toast when it fails. */
 async function attentionAction(a: P.AccountView, action: string, args?: Record<string, unknown>): Promise<boolean> {
   try {
-    await api(`/api/accounts/${a.id}/action`, { body: { action, ...(args ? { args } : {}) } });
+    await callEndpoint(http.accountAction, { params: { id: a.id }, body: { action, ...(args ? { args } : {}) } });
     return true;
   } catch (e: any) {
     toast({ kind: 'error', title: 'That did not work', body: e.message });
@@ -428,7 +429,7 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState('');
   const [keyError, setKeyError] = useState('');
-  const call = (action: string, args?: unknown) => api<{ result: any }>(`/api/accounts/${a.id}/action`, { body: { action, ...(args ? { args } : {}) } }).then((r) => r.result);
+  const call = (action: string, args?: unknown) => callEndpoint(http.accountAction, { params: { id: a.id }, body: { action, ...(args ? { args } : {}) } }).then((r) => r.result);
   useEffect(() => {
     let dead = false;
     const load = () => call('encryptionStatus').then((s) => !dead && setSt(s), () => !dead && setSt(null));
@@ -700,10 +701,10 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
           <h3>Controls</h3>
           {runs ? (
             <div class="btn-row">
-              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => api(`/api/accounts/${row.id}/action`, { body: { action: 'restart' } }), 'restart')}>
+              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => callEndpoint(http.accountAction, { params: { id: row.id }, body: { action: 'restart' } }), 'restart')}>
                 <Icon name="refresh" size={14} /> {busy === 'restart' ? 'Restarting…' : a ? 'Restart adapter' : 'Restart'}
               </button>
-              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => api(`/api/accounts/${row.id}`, { method: 'PATCH', body: { enabled: disabled } }), 'toggle')}>
+              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => callEndpoint(http.editAccount, { params: { id: row.id }, body: { enabled: disabled } }), 'toggle')}>
                 <Icon name="power" size={14} /> {disabled ? 'Enable' : 'Disable'}
               </button>
               <button class="btn ghost" onClick={() => setShowLog(!showLog)}>
@@ -761,7 +762,7 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
                 }).then((ok) => {
                   if (!ok) return;
                   void act(async () => {
-                    await api(`/api/accounts/${row.id}${doPurge ? '?purge=1' : ''}`, { method: 'DELETE' });
+                    await callEndpoint(http.removeAccount, { params: { id: row.id }, query: { purge: doPurge ? '1' : undefined } });
                     go({ view: 'accounts' });
                   }, 'delete');
                 });

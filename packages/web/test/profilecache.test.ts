@@ -3,7 +3,8 @@
  * and service worker dynamic media budget messages.
  */
 import { describe, expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
+import { compileWorker } from '../build/worker.ts';
 import type * as P from '@dither-chat/protocol';
 import { ProfileIndex, sanitizeBundle, stripProfileBundleToCore, type ProfileMeta } from '../src/profilecache.ts';
 import { profileCacheKey } from '../src/profileloader.ts';
@@ -179,7 +180,7 @@ describe('planProfilePrefetch', () => {
 
 describe('sw.js dynamic media budget messages', () => {
   test('setMediaBudget trims cached media immediately, mediaStats reports counts, and clearMedia wipes cache', async () => {
-    const src = await Bun.file(resolve(import.meta.dir, '../public/sw.js')).text();
+    const src = await compileWorker();
     const store = new Map<string, Map<string, Response>>();
     const makeCache = (name: string) => {
       let m = store.get(name);
@@ -224,10 +225,10 @@ describe('sw.js dynamic media budget messages', () => {
     }
     store.set('dither-media-v1', mediaMap);
 
-    const sendMsg = async (data: unknown) => {
+    const sendMsg = async (data: ToWorker) => {
       let done: Promise<unknown> = Promise.resolve();
       let reply: any = null;
-      const port = { postMessage: (d: any) => (reply = d) };
+      const port = { postMessage: (d: FromWorker) => (reply = d) };
       listeners.message({ data, ports: [port], waitUntil: (p: Promise<unknown>) => (done = p) });
       await done;
       return reply;
@@ -254,7 +255,7 @@ describe('sw.js dynamic media budget messages', () => {
   });
 
   test('setMediaBudget before media cache exists persists across worker restart and is not reverted by older index', async () => {
-    const src = await Bun.file(resolve(import.meta.dir, '../public/sw.js')).text();
+    const src = await compileWorker();
     const store = new Map<string, Map<string, Response>>();
     const makeCaches = () => ({
       has: async (name: string) => store.has(name),
@@ -288,10 +289,10 @@ describe('sw.js dynamic media budget messages', () => {
         () => 1,
         () => {},
       );
-      return async (data: unknown) => {
+      return async (data: ToWorker) => {
         let done: Promise<unknown> = Promise.resolve();
         let reply: any = null;
-        const port = { postMessage: (d: any) => (reply = d) };
+        const port = { postMessage: (d: FromWorker) => (reply = d) };
         listeners.message({ data, ports: [port], waitUntil: (p: Promise<unknown>) => (done = p) });
         await done;
         return reply;

@@ -3,6 +3,8 @@
  * incoming `rev` ticks never overwrite typing, flushes unsaved edits for the previous target before switching targets,
  * guards stale in-flight commits across target switches, and saves in the background on unmount without navigating.
  */
+import { http } from '@dither-chat/protocol';
+import { endpointClient } from '../api.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 
 export interface SaveNoteOptions {
@@ -33,14 +35,15 @@ export async function saveProfileNote(
   opts?: SaveNoteOptions,
 ): Promise<boolean> {
   try {
+    const call = endpointClient(deps.api);
     let pid = target.personId;
     const promotedFrom = !pid ? target.identityId : undefined;
     if (!pid) {
       if (!promotedFrom) return false;
-      const r = await deps.api<{ personId: string }>(`/api/identities/${promotedFrom}/person`, { body: {} });
+      const r = await call(http.ensurePerson, { params: { id: promotedFrom }, body: {} });
       pid = r.personId;
     }
-    await deps.api(`/api/persons/${pid}`, { method: 'PATCH', body: { note } });
+    await call(http.editPerson, { params: { id: pid }, body: { note } });
     if (!opts?.background) {
       deps.onSaved?.(note);
       if (promotedFrom) deps.onPromoted?.(pid, promotedFrom);

@@ -38,6 +38,7 @@
  *   --world <dir>                      run on a copy of a kept or aged world instead of seeding: refused when its scale,
  *                                      its day or the code that seeds it differ from this run's
  */
+import type { ToWorker } from '../packages/web/src/worker/messages.ts';
 import { Database } from 'bun:sqlite';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -938,7 +939,7 @@ async function slowRun(cpu: number): Promise<Metrics> {
             const ch = new MessageChannel();
             const timer = setTimeout(() => res('timeout'), 90000);
             ch.port1.onmessage = (e) => { clearTimeout(timer); res(e.data); };
-            c.postMessage({ t: 'warmLazy', waitOnly: true }, [ch.port2]);
+            c.postMessage(${JSON.stringify({ t: 'warmLazy', waitOnly: true } satisfies ToWorker)}, [ch.port2]);
           })`,
         )
         .catch(() => {});

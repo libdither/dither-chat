@@ -87,6 +87,17 @@ test('build metadata lives in build.json (precached) instead of inlined into sta
   expect(code).not.toContain('__BUILD_SHA__');
 });
 
+test('lazy HTTP contracts and adapter validators stay out of startup', () => {
+  const startup = output.find((o) => o.type === 'chunk' && o.name === 'startup')!;
+  const code = readFileSync(join(out, startup.fileName), 'utf8');
+  const worker = readFileSync(join(out, 'sw.js'), 'utf8');
+  expect(worker).toContain('/api/loudness/answers');
+  expect(worker).not.toContain('/api/triage/factors/');
+  expect(code).not.toContain('/api/accounts/kinds');
+  expect(code).not.toContain('/api/triage/factors/');
+  expect(code).not.toContain('hello.network must be a non-empty string');
+});
+
 test('built startup.css establishes cascade layer order tokens -> base -> layout -> components -> overlays -> utilities', () => {
   const startupCss = output.find((o) => o.type === 'asset' && o.fileName.endsWith('.css') && (o.name === 'startup.css' || /^assets\/startup-/.test(o.fileName)));
   expect(startupCss).toBeDefined();
@@ -158,6 +169,9 @@ test('the service worker precaches only the critical app shell, leaving heavy la
   expect([...precacheAssets, ...lazy].sort()).toEqual([...written].sort());
   expect(precacheAssets.length).toBeLessThan(written.length / 2);
   expect(precache.every((f) => !f.endsWith('.map'))).toBe(true);
+  // Parse as a classic script. A module import or export would prevent registration.
+  expect(() => new Function(sw)).not.toThrow();
+  expect(sw).not.toMatch(/\b(?:import|importScripts)\s*\(/);
   expect(sw).toMatch(/const BUILD = '[0-9a-f]{12}';/);
 });
 

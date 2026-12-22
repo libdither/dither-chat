@@ -8,6 +8,7 @@
  * site's caches and storage (Clear-Site-Data), and drops sends still waiting (the outbox). Settings stay on a 401
  * (localStorage: the theme, layout choices).
  */
+import type { ToWorker } from './worker/messages.ts';
 import { signal } from '@preact/signals';
 import { forgetArrived } from './arrived.ts';
 
@@ -48,7 +49,7 @@ async function forgetLocal(): Promise<void> {
   try {
     if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
       const sw = navigator.serviceWorker.controller ?? (await navigator.serviceWorker.getRegistration?.())?.active;
-      sw?.postMessage({ t: 'mediaCleared' });
+      sw?.postMessage({ t: 'mediaCleared' } satisfies ToWorker);
     }
   } catch {}
 }

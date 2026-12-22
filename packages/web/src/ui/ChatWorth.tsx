@@ -6,10 +6,10 @@
  * how worth is calculated (proactive opens, two-way engagement, closeness bond, peer circle, rules, ratings)
  * and lets you answer once to cut uncertainty immediately — zero inbox nags or composer banners.
  */
+import { callEndpoint } from '../state.ts';
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { formatEstTime } from '@dither-chat/protocol';
-import { api } from '../state.ts';
+import { http, formatEstTime } from '@dither-chat/protocol';
 import { Menu } from './bits.tsx';
 import styles from './ChatWorth.module.css';
 
@@ -28,8 +28,7 @@ async function fetchWorth(convId: string, personId?: string | null): Promise<P.C
   const hit = worthCache.get(key);
   if (hit && Date.now() - hit.at < CACHE_MS) return hit.view;
   try {
-    const qs = personId ? `?person=${encodeURIComponent(personId)}` : '';
-    const view = await api<P.ConversationWorthView>(`/api/attention/worth/${encodeURIComponent(convId)}${qs}`);
+    const view = await callEndpoint(http.worth, { params: { id: convId }, query: { person: personId || undefined } });
     worthCache.set(key, { view, at: Date.now() });
     if (worthCache.size > 120) {
       const oldest = worthCache.keys().next().value;
@@ -76,8 +75,8 @@ function WorthPopover({
     if (busy) return;
     setBusy(true);
     try {
-      const res = await api<P.ConversationWorthAnswerResult>(`/api/attention/worth/${encodeURIComponent(convId)}`, {
-        method: 'POST',
+      const res = await callEndpoint(http.rateWorth, {
+        params: { id: convId },
         body: { rating, ...(personId ? { person: personId } : {}), ...(view.questionId ? { questionId: view.questionId } : {}) },
       });
       const key = `${convId}|${personId ?? ''}`;

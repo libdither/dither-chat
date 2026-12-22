@@ -1,8 +1,8 @@
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
+import { http, NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
-import { accountsRev, api, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
+import { callEndpoint, accountsRev, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
@@ -283,7 +283,7 @@ export function PersonDetails({ personId }: { personId: string }) {
                 </small>
               </span>
               {ids.length > 1 && (
-                <button class="icon-btn small" title="Split this identity into its own person" onClick={() => api(`/api/identities/${i.id}/split`, { body: {} })}>
+                <button class="icon-btn small" title="Split this identity into its own person" onClick={() => callEndpoint(http.splitIdentity, { params: { id: i.id }, body: {} })}>
                   <Icon name="unlink" size={14} />
                 </button>
               )}
@@ -300,7 +300,7 @@ export function PersonDetails({ personId }: { personId: string }) {
                 label: `${o.name} (${o.identityIds.map((x) => db.identities.get(x)?.network).filter(Boolean).join(', ')})`,
               }))}
               onChange={(from) => {
-                if (from) api('/api/persons/merge', { body: { into: p.id, from } }).then(() => setMerging(false));
+                if (from) callEndpoint(http.merge, { body: { into: p.id, from } }).then(() => setMerging(false));
               }}
             />
           ) : (

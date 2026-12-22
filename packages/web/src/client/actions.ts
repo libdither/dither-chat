@@ -1,7 +1,8 @@
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { restoreRule, streamChannelOf, withRule } from '../syncmodel.ts';
 import { convRevsSize, reactionScopeRevsSize } from '../versions.ts';
-import { api } from '../api.ts';
+import { callEndpoint, api } from '../api.ts';
 import { defaultClient, db, patchPlacePrefsLocal, rulesGeneration, setFoldersLocal, setRulesLocal, route, editing, savingIds, deletingIds, editDrafts, readProgress, translation } from '../store.ts';
 import { convById, isMailPlace, isMailThread } from '../mail/chats.ts';
 import { closeNotifications } from '../shade.ts';
@@ -187,7 +188,7 @@ export async function setRule(scope: P.NotifyScope, target: string | null, level
   if (!existing || existing.gen !== gen) ruleBaseline.set(key, { gen, prev });
   setRulesLocal(next);
   try {
-    await api('/api/rules', { method: 'PUT', body: { scope, target, level } });
+    await callEndpoint(http.rule, { body: { scope, target, level } });
     return true;
   } catch (e: any) {
     if (ruleSeq.get(key) === seq && rulesGeneration() === gen) {

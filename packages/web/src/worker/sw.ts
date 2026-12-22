@@ -3,14 +3,55 @@
 // remaining lazy chunks fill into a per-build runtime asset cache in the background without blocking startup or updates.
 // Live data is the page's business (its snapshot, then the hub). Each build gets its own caches, and a new build reaches
 // the page through the update flow in pwa.ts. The build fills in the three placeholders (vite.config.ts).
-const BUILD = '__BUILD__';
-const PRECACHE = '__PRECACHE__';
-const LAZY = '__LAZY__';
+import { buildPath, http, type AttnAnswer } from '@dither-chat/protocol';
+import type { NotificationEventKind, NotificationSeen, PushArrived } from '@dither-chat/protocol';
+import type { ArrivedRecord, FromWorker, LazyStatus, NotificationPayload, ToWorker } from './messages.ts';
+
+declare const BUILD: string, PRECACHE: string, LAZY: string;
+declare const self: ServiceWorkerGlobalScope & { Notification?: { maxActions?: number } };
+
+// Optional Chromium extensions beyond the standard WebWorker declarations.
+declare global {
+  interface ExtendableEvent {
+    addRoutes?(routes: { condition: { urlPattern: string }; source: 'network' }[]): Promise<void>;
+  }
+  interface NotificationOptions {
+    renotify?: boolean;
+    actions?: { action: string; title: string; type?: string; placeholder?: string }[];
+  }
+  interface NotificationEvent {
+    reply?: string | null;
+  }
+}
+
+interface Push extends NotificationPayload {
+  level?: string;
+  tier?: 'push' | 'quiet' | 'digest';
+  call?: { id: string; tag?: string; canAnswer?: boolean; canDecline?: boolean };
+  lines?: { body: string; author: string; ts?: number }[];
+  count?: number;
+  test?: boolean;
+  device?: string;
+  messageId?: string;
+  mailThreadId?: string;
+  requestId?: string;
+  canReply?: boolean;
+  replyTo?: string;
+  clear?: string;
+  upTo?: number;
+  more?: { clear: string; upTo?: number }[];
+  arrived?: PushArrived;
+}
+
+type Badge = { color: string; glyph: string };
+type Mark = { title: string; said: string } & ({ answer: AttnAnswer } | { body: { alert?: boolean; less?: boolean } });
+type MediaIndex = Map<string, number>;
+
 const CACHE = `dither-shell-${BUILD}`;
 const ASSETS = `dither-assets-${BUILD}`;
-const SHELL_URLS = PRECACHE.startsWith('[') ? [...new Set(['/index.html', '/manifest.webmanifest', ...JSON.parse(PRECACHE)])] : ['/index.html', '/manifest.webmanifest'];
+const SHELL_URLS: string[] = PRECACHE.startsWith('[') ? [...new Set(['/index.html', '/manifest.webmanifest', ...JSON.parse(PRECACHE)])] : ['/index.html', '/manifest.webmanifest'];
 const SHELL_SET = new Set(SHELL_URLS);
-const LAZY_URLS = LAZY.startsWith('[') ? JSON.parse(LAZY) : [];
+const LAZY_URLS: string[] = LAZY.startsWith('[') ? JSON.parse(LAZY) : [];
 const LAZY_SET = new Set(LAZY_URLS);
 /** Bounded concurrency for best-effort background fill of __LAZY__ after activate. */
 const LAZY_CONCURRENCY = 2;
@@ -58,7 +99,7 @@ self.addEventListener('install', (e) => {
 // the older builds' shell and runtime asset caches go. Run a final local carryLazy pass first so any lazy chunk fetched
 // by an old tab while this worker was waiting is preserved, then kick off a non-blocking background fill of __LAZY__.
 self.addEventListener('activate', (e) => {
-  const old = (k) =>
+  const old = (k: string) =>
     (k.startsWith('dither-shell-') && k !== CACHE) ||
     (k.startsWith('dither-assets-') && k !== ASSETS) ||
     (k.startsWith('dither-media-') && k !== MEDIA && k !== MEDIA_META);
@@ -82,7 +123,7 @@ self.addEventListener('activate', (e) => {
  * have fails the install, once the others are in (the browser tries the install again later, and then needs only what
  * is missing).
  */
-async function fillShell(urls) {
+async function fillShell(urls: string[]) {
   const c = await caches.open(CACHE);
   const older = await Promise.all(
     (await caches.keys())
@@ -91,7 +132,7 @@ async function fillShell(urls) {
   );
   // Bounded concurrency (4) so SW install does not flood slow links with 20+ simultaneous requests.
   let idx = 0;
-  let firstError = null;
+  let firstError: unknown = null;
   const worker = async () => {
     while (idx < urls.length) {
       const u = urls[idx++];
@@ -157,7 +198,7 @@ async function carryLazy() {
   } catch {}
 }
 
-let lazyFill = null;
+let lazyFill: Promise<LazyStatus> | null = null;
 let lazyDone = false;
 
 /**
@@ -213,34 +254,36 @@ function warmLazy() {
 const CAN_REPLY = typeof NotificationEvent !== 'undefined' && 'reply' in NotificationEvent.prototype;
 
 self.addEventListener('message', (e) => {
+  const data: ToWorker = e.data;
   // Do not pass skipWaiting()'s promise to e.waitUntil(): skipWaiting() resolves only after activation, while
   // Chromium can defer activation while the waiting worker still has an in-flight extendable message event.
-  if (e.data === 'skipWaiting') void self.skipWaiting();
+  if (data === 'skipWaiting') void self.skipWaiting();
+  if (data === 'canReply') e.source?.postMessage({ t: 'canReply', value: CAN_REPLY } satisfies FromWorker);
+  if (!data || typeof data !== 'object') return;
   // From a page out of sight (pwa.ts): only while no window of the app is in sight, so none is left on the old build.
-  if (e.data?.t === 'skipWaiting' && e.data.unlessSeen)
+  if (data.t === 'skipWaiting' && data.unlessSeen)
     e.waitUntil(
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
         if (!cs.some((c) => c.visibilityState === 'visible')) void self.skipWaiting();
       }),
     );
-  if (e.data === 'canReply') e.source?.postMessage({ t: 'canReply', value: CAN_REPLY });
   // An open page without push hands its notifications here, so they look the same as pushed ones.
-  if (e.data?.t === 'notify' && e.data.d) e.waitUntil(show(e.data.d));
+  if (data.t === 'notify' && data.d) e.waitUntil(show(data.d));
   // The hub's accounts, after each catch-up (pwa.ts): pictures fetched through one that left go from this device too.
   // If background lazy fill previously missed entries while offline, resume it non-blockingly once online again.
-  if (e.data?.t === 'keepAccounts' && Array.isArray(e.data.ids)) {
-    e.waitUntil(keepAccounts(e.data.ids));
+  if (data.t === 'keepAccounts' && Array.isArray(data.ids)) {
+    e.waitUntil(keepAccounts(data.ids));
     if (!lazyDone && LAZY_URLS.length) void warmLazy();
   }
   // Sign-out / 401 (login.ts): drop the in-memory media LRU index and cancel any pending flush so stale URLs cannot be written back.
-  if (e.data?.t === 'mediaCleared') {
+  if (data.t === 'mediaCleared') {
     mediaEpoch++;
     cancelMediaFlush();
     e.waitUntil(withMediaLock(() => resetMediaState()));
   }
   // Per-device cache budget (storage.ts): adjust the media byte ceiling, persist independently, and trim immediately if over.
-  if (e.data?.t === 'setMediaBudget' && typeof e.data.bytes === 'number' && Number.isFinite(e.data.bytes) && e.data.bytes > 0) {
-    const next = Math.max(4 * 1024 * 1024, Math.floor(e.data.bytes));
+  if (data.t === 'setMediaBudget' && typeof data.bytes === 'number' && Number.isFinite(data.bytes) && data.bytes > 0) {
+    const next = Math.max(4 * 1024 * 1024, Math.floor(data.bytes));
     e.waitUntil(
       withMediaLock(async () => {
         mediaBudgetExplicit = true;
@@ -256,24 +299,24 @@ self.addEventListener('message', (e) => {
     );
   }
   // Storage breakdown for Settings (storage.ts).
-  if (e.data?.t === 'mediaStats') {
+  if (data.t === 'mediaStats') {
     const port = e.ports?.[0] ?? e.source;
     e.waitUntil(
       withMediaLock(async () => {
         await loadMediaBudget();
         const hasMedia = typeof caches.has === 'function' ? await caches.has(MEDIA) : true;
         if (!hasMedia) {
-          port?.postMessage({ t: 'mediaStats', bytes: 0, count: 0, budget: mediaBudgetBytes });
+          port?.postMessage({ t: 'mediaStats', bytes: 0, count: 0, budget: mediaBudgetBytes } satisfies FromWorker);
           return;
         }
         const c = await caches.open(MEDIA);
         const idx = await ensureMediaIndex(c);
-        port?.postMessage({ t: 'mediaStats', bytes: mediaBytes, count: idx.size, budget: mediaBudgetBytes });
+        port?.postMessage({ t: 'mediaStats', bytes: mediaBytes, count: idx.size, budget: mediaBudgetBytes } satisfies FromWorker);
       }),
     );
   }
   // Settings → Clear cached data: drop cached pictures while keeping the current session and explicit budget.
-  if (e.data?.t === 'clearMedia') {
+  if (data.t === 'clearMedia') {
     const port = e.ports?.[0] ?? e.source;
     mediaEpoch++;
     cancelMediaFlush();
@@ -288,27 +331,27 @@ self.addEventListener('message', (e) => {
         } catch {
           ok = false;
         }
-        port?.postMessage({ t: 'clearMedia', ok });
+        port?.postMessage({ t: 'clearMedia', ok } satisfies FromWorker);
       }),
     );
   }
   // Wait for or trigger background fill of __LAZY__ (e.g. from tests); `waitOnly: true` joins an active fill without starting one.
-  if (e.data?.t === 'warmLazy') {
+  if (data.t === 'warmLazy') {
     const port = e.ports?.[0] ?? e.source;
-    const done = e.data.waitOnly
+    const done = data.waitOnly
       ? (lazyFill ?? Promise.resolve({ ok: lazyDone || !LAZY_URLS.length, cached: lazyDone ? LAZY_URLS.length : 0, total: LAZY_URLS.length, failed: 0 }))
       : warmLazy();
-    e.waitUntil(done.then((status) => port?.postMessage({ t: 'warmLazyDone', ...status })));
+    e.waitUntil(done.then((status) => port?.postMessage({ t: 'warmLazyDone', ...status } satisfies FromWorker)));
   }
 });
 
 // /calendar/ is dither-calendar through the hub (docs/calendar.md): its pages and files are never this app's.
 // /__device/ is the Android app's own (the phone's photos and files for the panel): it answers before the network.
-const isHubOwn = (p) =>
+const isHubOwn = (p: string) =>
   p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/emoji/') || p.startsWith('/voice/') || p.startsWith('/demo/') || p === '/sw.js' || p === '/ca.crt' || p === '/calendar' || p.startsWith('/calendar/') || p.startsWith('/__device/');
 
 /** Whether a window client is running this web app (not /calendar/ or another hub-owned path). */
-function isAppWindow(c) {
+function isAppWindow(c: WindowClient) {
   if (!c?.url) return true;
   try {
     return !isHubOwn(new URL(c.url, self.location?.origin || 'http://localhost').pathname);
@@ -318,7 +361,7 @@ function isAppWindow(c) {
 }
 
 /** Prefer an already focused or visible app window over hidden tabs, ignoring non-app same-origin windows. */
-function pickAppWindow(cs) {
+function pickAppWindow(cs: readonly WindowClient[]) {
   let best = null;
   let bestRank = -1;
   for (const c of cs) {
@@ -391,14 +434,14 @@ self.addEventListener('fetch', (e) => {
 // ------------------------------------------------------------------ pictures
 
 /** A whole image from this origin (a 'basic' response, not an opaque one), small enough to keep. */
-function keepable(res) {
+function keepable(res: Response) {
   const size = Number(res.headers.get('content-length') ?? NaN);
   return res.status === 200 && res.type === 'basic' && /^image\//i.test(res.headers.get('content-type') ?? '') && size >= 0 && size <= MEDIA_ITEM;
 }
 
 // Lightweight LRU index (Map<url, bytes> in oldest-first order), persisted as compact JSON in MEDIA_META so hits and
 // trims stay O(1) / O(excess) instead of matching thousands of entries on every trim. All mutations run single-flight.
-let mediaIndex = null;
+let mediaIndex: MediaIndex | null = null;
 let mediaBytes = 0;
 let mediaBudgetBytes = MEDIA_BYTES;
 let mediaBudgetExplicit = false;
@@ -406,7 +449,7 @@ let mediaBudgetLoaded = false;
 let mediaPersisted = false;
 let mediaNeedsSave = false;
 let mediaEpoch = 0;
-let mediaFlushTimer = null;
+let mediaFlushTimer: number | null = null;
 let mediaLock = Promise.resolve();
 let kept = '';
 
@@ -426,7 +469,7 @@ function resetMediaState() {
   kept = '';
 }
 
-function withMediaLock(fn) {
+function withMediaLock(fn: () => void | Promise<void>) {
   const run = mediaLock.then(fn, fn);
   mediaLock = run.catch(() => {});
   return run;
@@ -440,7 +483,7 @@ function mediaBudgetRequest() {
   return new Request(new URL('/__media-budget.json', location.origin).href);
 }
 
-async function saveMediaBudget(bytes) {
+async function saveMediaBudget(bytes: number) {
   try {
     const meta = await caches.open(MEDIA_META);
     await meta.put(
@@ -467,15 +510,15 @@ async function loadMediaBudget() {
 }
 
 /** Reads sizes for `urls` in bounded batches, used only on one-time rebuild or cold-start delta reconciliation. */
-async function matchMediaSizes(c, urls) {
+async function matchMediaSizes(c: Cache, urls: string[]) {
   const out = [];
   for (let i = 0; i < urls.length; i += REBUILD_BATCH) {
     const slice = urls.slice(i, i + REBUILD_BATCH);
     const batch = await Promise.all(
       slice.map((u) =>
         c.match(u).then(
-          (r) => [u, Number(r?.headers.get('content-length') ?? 0) || 0],
-          () => [u, 0],
+          (r) => [u, Number(r?.headers.get('content-length') ?? 0) || 0] as const,
+          () => [u, 0] as const,
         ),
       ),
     );
@@ -488,7 +531,7 @@ async function matchMediaSizes(c, urls) {
  * Persists `idx` to MEDIA_META. Verifies MEDIA (and MEDIA_META, if previously persisted) still exist before writing
  * so a sign-out or Clear-Site-Data deletion can never have stale previous-session URLs written back from memory.
  */
-async function saveMediaIndex(idx) {
+async function saveMediaIndex(idx: MediaIndex) {
   cancelMediaFlush();
   try {
     if (typeof caches.has === 'function') {
@@ -512,7 +555,7 @@ async function saveMediaIndex(idx) {
 }
 
 /** Debounces order-only LRU updates from read hits so scrolling cached images does not rewrite MEDIA_META repeatedly. */
-function scheduleMediaFlush(epoch) {
+function scheduleMediaFlush(epoch: number) {
   cancelMediaFlush();
   mediaFlushTimer = setTimeout(() => {
     mediaFlushTimer = null;
@@ -529,7 +572,7 @@ function scheduleMediaFlush(epoch) {
  * Verifies the backing caches still exist before trusting an in-memory index across sign-out / external clears.
  * `skipUrl` avoids redundantly matching an entry whose size the caller is about to record.
  */
-async function ensureMediaIndex(c, skipUrl) {
+async function ensureMediaIndex(c: Cache, skipUrl?: string) {
   if (mediaIndex) {
     if (typeof caches.has === 'function') {
       const hasMedia = await caches.has(MEDIA);
@@ -540,7 +583,7 @@ async function ensureMediaIndex(c, skipUrl) {
       return mediaIndex;
     }
   }
-  const idx = new Map();
+  const idx: MediaIndex = new Map();
   let total = 0;
   let parsed = null;
   await loadMediaBudget();
@@ -576,7 +619,7 @@ async function ensureMediaIndex(c, skipUrl) {
         drifted = true;
         continue;
       }
-      if (idx.has(u)) total -= idx.get(u);
+      if (idx.has(u)) total -= idx.get(u)!;
       idx.delete(u);
       idx.set(u, sz);
       total += sz;
@@ -607,7 +650,7 @@ async function ensureMediaIndex(c, skipUrl) {
 }
 
 /** Evicts least-recently-used entries until within both MEDIA_COUNT and mediaBudgetBytes: O(excess), zero cache.match(). */
-async function trimMedia(c, idx, forceSave = false) {
+async function trimMedia(c: Cache, idx: MediaIndex, forceSave = false) {
   let evicted = false;
   while (idx.size > MEDIA_COUNT || mediaBytes > mediaBudgetBytes) {
     const oldest = idx.keys().next().value;
@@ -623,7 +666,7 @@ async function trimMedia(c, idx, forceSave = false) {
   }
 }
 
-async function recordMedia(url, size, epoch) {
+async function recordMedia(url: string, size: number, epoch: number) {
   return withMediaLock(async () => {
     if (epoch !== mediaEpoch) return;
     if (typeof caches.has === 'function' && !(await caches.has(MEDIA))) {
@@ -634,7 +677,7 @@ async function recordMedia(url, size, epoch) {
     const idx = await ensureMediaIndex(c, url);
     if (epoch !== mediaEpoch) return;
     if (idx.has(url)) {
-      mediaBytes = Math.max(0, mediaBytes - idx.get(url));
+      mediaBytes = Math.max(0, mediaBytes - idx.get(url)!);
       idx.delete(url);
     }
     idx.set(url, size);
@@ -643,7 +686,7 @@ async function recordMedia(url, size, epoch) {
   });
 }
 
-async function touchMedia(url, res, epoch) {
+async function touchMedia(url: string, res: Response, epoch: number) {
   const fallbackSize = Number(res?.headers.get('content-length') ?? 0) || 0;
   return withMediaLock(async () => {
     if (epoch !== mediaEpoch) return;
@@ -655,7 +698,7 @@ async function touchMedia(url, res, epoch) {
     const idx = await ensureMediaIndex(c);
     if (epoch !== mediaEpoch) return;
     const existed = idx.has(url);
-    const sz = existed ? idx.get(url) : fallbackSize;
+    const sz = existed ? idx.get(url)! : fallbackSize;
     if (existed) idx.delete(url);
     else mediaBytes += sz;
     idx.set(url, sz);
@@ -670,10 +713,10 @@ async function touchMedia(url, res, epoch) {
   });
 }
 
-async function media(e) {
+async function media(e: FetchEvent) {
   const epoch = mediaEpoch;
   const hasMedia = typeof caches.has === 'function' ? await caches.has(MEDIA) : true;
-  let c = null;
+  let c: Cache | null = null;
   if (hasMedia) {
     c = await caches.open(MEDIA);
     const hit = await c.match(e.request);
@@ -703,7 +746,7 @@ async function media(e) {
 }
 
 /** Drops every kept picture fetched through an account (the signed path's `?a=`) that is not one of `ids`. */
-async function keepAccounts(ids) {
+async function keepAccounts(ids: string[]) {
   const key = [...ids].sort().join(',');
   if (key === kept) return;
   const live = new Set(ids);
@@ -721,7 +764,7 @@ async function keepAccounts(ids) {
       if (a !== null && !live.has(a)) {
         await c.delete(k).catch(() => {});
         if (idx?.has(k.url)) {
-          mediaBytes = Math.max(0, mediaBytes - idx.get(k.url));
+          mediaBytes = Math.max(0, mediaBytes - idx.get(k.url)!);
           idx.delete(k.url);
           removed++;
         }
@@ -738,7 +781,7 @@ async function keepAccounts(ids) {
  * What became of a notification, for the activity log (docs/activity.md). Only pushes that carry an id (`nid`) are
  * reported, and only with the id of this push registration (`device`), never anything about their content.
  */
-function outcome(data, event, seen) {
+function outcome(data: { nid?: string; device?: string }, event: NotificationEventKind, seen?: NotificationSeen) {
   if (!data?.nid) return Promise.resolve();
   const body = JSON.stringify({ events: [{ id: data.nid, device: data.device, event, at: Date.now(), ...(seen ? { seen } : {}) }] });
   // A hub that takes the request and never answers (a phone off its network) must not hold the push's work open.
@@ -753,7 +796,7 @@ function outcome(data, event, seen) {
  * another push's notification is written but not yet on screen drops that one from Chromium's list for good, and with
  * it from close-on-read (scripts/verify-clear.ts), so the hub works that out from what it sent (active_notification).
  */
-function seenHere(d, clients) {
+function seenHere(d: Push, clients: WindowClient[]): NotificationSeen {
   const alert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);
   return { surface: 'browser', sound: alert ? 'sound' : 'silent', pageOpen: clients.length > 0 };
 }
@@ -761,7 +804,7 @@ function seenHere(d, clients) {
 // ------------------------------------------------------------------ how a notification looks
 
 // Network colours (protocol NETWORK_META) and glyphs (web/src/brand.ts, Simple Icons, CC0); test/sw.test.ts keeps them equal.
-const NETWORKS = {
+const NETWORKS: Record<string, Badge> = {
   discord: { color: '#5865F2', glyph: 'M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z' },
   signal: { color: '#3A91F5', glyph: 'M12 0q-.934 0-1.83.139l.17 1.111a11 11 0 0 1 3.32 0l.172-1.111A12 12 0 0 0 12 0M9.152.34A12 12 0 0 0 5.77 1.742l.584.961a10.8 10.8 0 0 1 3.066-1.27zm5.696 0-.268 1.094a10.8 10.8 0 0 1 3.066 1.27l.584-.962A12 12 0 0 0 14.848.34M12 2.25a9.75 9.75 0 0 0-8.539 14.459c.074.134.1.292.064.441l-1.013 4.338 4.338-1.013a.62.62 0 0 1 .441.064A9.7 9.7 0 0 0 12 21.75c5.385 0 9.75-4.365 9.75-9.75S17.385 2.25 12 2.25m-7.092.068a12 12 0 0 0-2.59 2.59l.909.664a11 11 0 0 1 2.345-2.345zm14.184 0-.664.909a11 11 0 0 1 2.345 2.345l.909-.664a12 12 0 0 0-2.59-2.59M1.742 5.77A12 12 0 0 0 .34 9.152l1.094.268a10.8 10.8 0 0 1 1.269-3.066zm20.516 0-.961.584a10.8 10.8 0 0 1 1.27 3.066l1.093-.268a12 12 0 0 0-1.402-3.383M.138 10.168A12 12 0 0 0 0 12q0 .934.139 1.83l1.111-.17A11 11 0 0 1 1.125 12q0-.848.125-1.66zm23.723.002-1.111.17q.125.812.125 1.66c0 .848-.042 1.12-.125 1.66l1.111.172a12.1 12.1 0 0 0 0-3.662M1.434 14.58l-1.094.268a12 12 0 0 0 .96 2.591l-.265 1.14 1.096.255.36-1.539-.188-.365a10.8 10.8 0 0 1-.87-2.35m21.133 0a10.8 10.8 0 0 1-1.27 3.067l.962.584a12 12 0 0 0 1.402-3.383zm-1.793 3.848a11 11 0 0 1-2.345 2.345l.664.909a12 12 0 0 0 2.59-2.59zm-19.959 1.1L.357 21.48a1.8 1.8 0 0 0 2.162 2.161l1.954-.455-.256-1.095-1.953.455a.675.675 0 0 1-.81-.81l.454-1.954zm16.832 1.769a10.8 10.8 0 0 1-3.066 1.27l.268 1.093a12 12 0 0 0 3.382-1.402zm-10.94.213-1.54.36.256 1.095 1.139-.266c.814.415 1.683.74 2.591.961l.268-1.094a10.8 10.8 0 0 1-2.35-.869zm3.634 1.24-.172 1.111a12.1 12.1 0 0 0 3.662 0l-.17-1.111q-.812.125-1.66.125a11 11 0 0 1-1.66-.125' },
   matrix: { color: '#0DBD8B', glyph: 'M.632.55v22.9H2.28V24H0V0h2.28v.55zm7.043 7.26v1.157h.033c.309-.443.683-.784 1.117-1.024.433-.245.936-.365 1.5-.365.54 0 1.033.107 1.481.314.448.208.785.582 1.02 1.108.254-.374.6-.706 1.034-.992.434-.287.95-.43 1.546-.43.453 0 .872.056 1.26.167.388.11.716.286.993.53.276.245.489.559.646.951.152.392.23.863.23 1.417v5.728h-2.349V11.52c0-.286-.01-.559-.032-.812a1.755 1.755 0 0 0-.18-.66 1.106 1.106 0 0 0-.438-.448c-.194-.11-.457-.166-.785-.166-.332 0-.6.064-.803.189a1.38 1.38 0 0 0-.48.499 1.946 1.946 0 0 0-.231.696 5.56 5.56 0 0 0-.06.785v4.768h-2.35v-4.8c0-.254-.004-.503-.018-.752a2.074 2.074 0 0 0-.143-.688 1.052 1.052 0 0 0-.415-.503c-.194-.125-.476-.19-.854-.19-.111 0-.259.024-.439.074-.18.051-.36.143-.53.282-.171.138-.319.337-.439.595-.12.259-.18.6-.18 1.02v4.966H5.46V7.81zm15.693 15.64V.55H21.72V0H24v24h-2.28v-.55z' },
@@ -786,10 +829,10 @@ const NETWORKS = {
   substack: { color: '#FF6719', glyph: 'M22.539 8.242H1.46V5.406h21.08v2.836zM1.46 10.812V24L12 18.11 22.54 24V10.812H1.46zM22.54 0H1.46v2.836h21.08V0z' },
 };
 
-const pictures = new Map();
+const pictures = new Map<string, string>();
 
 /** A group's or channel's own picture (the push's conv.icon, as on Android), else the sender's. */
-function pictureOf(d) {
+function pictureOf(d: Push) {
   return (d.conv && d.conv.shape !== 'direct' && d.conv.icon) || d.icon;
 }
 
@@ -798,8 +841,9 @@ function pictureOf(d) {
  * mark as its badge (the small monochrome icon Android puts in the status bar). Without a picture, the first letter
  * of the title on a plain disc. Wherever a worker cannot draw, the app's icon as before.
  */
-async function looks(d) {
+async function looks(d: Push) {
   const out = { icon: '/icon-192.png', badge: '/icon-192.png' };
+  if (!d.network) return out;
   const net = NETWORKS[d.network];
   if (!net || typeof OffscreenCanvas === 'undefined' || typeof Path2D === 'undefined' || typeof createImageBitmap === 'undefined') return out;
   try {
@@ -814,7 +858,7 @@ async function looks(d) {
       }
       icon = await dataUrl(drawIcon(pic, net, d.title ?? ''));
       pictures.set(key, icon);
-      while (pictures.size > 50) pictures.delete(pictures.keys().next().value);
+      while (pictures.size > 50) pictures.delete(pictures.keys().next().value!);
     }
     out.icon = icon;
     out.badge = pictures.get(d.network) ?? (await dataUrl(drawBadge(net)));
@@ -825,9 +869,9 @@ async function looks(d) {
 
 const SIZE = 192;
 
-function drawIcon(pic, net, title) {
+function drawIcon(pic: ImageBitmap | null, net: Badge, title: string) {
   const c = new OffscreenCanvas(SIZE, SIZE);
-  const g = c.getContext('2d');
+  const g = c.getContext('2d')!;
   const r = SIZE / 2;
   g.save();
   g.beginPath();
@@ -864,13 +908,13 @@ function drawIcon(pic, net, title) {
 }
 
 /** White on transparent: Android shows only the shape of a badge. */
-function drawBadge(net) {
+function drawBadge(net: Badge) {
   const c = new OffscreenCanvas(96, 96);
-  glyph(c.getContext('2d'), net, 48, 48, 80);
+  glyph(c.getContext('2d')!, net, 48, 48, 80);
   return c;
 }
 
-function glyph(g, net, cx, cy, size) {
+function glyph(g: OffscreenCanvasRenderingContext2D, net: Badge, cx: number, cy: number, size: number) {
   g.save();
   g.translate(cx - size / 2, cy - size / 2);
   g.scale(size / 24, size / 24);
@@ -879,7 +923,7 @@ function glyph(g, net, cx, cy, size) {
   g.restore();
 }
 
-async function dataUrl(canvas) {
+async function dataUrl(canvas: OffscreenCanvas) {
   const bytes = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/png' })).arrayBuffer());
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -892,7 +936,7 @@ async function dataUrl(canvas) {
  * answer (POST /api/loudness/answers). Mail keeps "Less like this" (POST /api/messages/:id/feedback); `wrong` and
  * `alert` are the marks from before, kept for a notification shown then.
  */
-const MARKS = {
+const MARKS: Record<string, Mark> = {
   worth: { title: 'Worth it', answer: 'worth', said: 'More like this will sound.' },
   could_wait: { title: 'Could have waited', answer: 'could_wait', said: 'More like this will wait.' },
   louder: { title: 'Louder', answer: 'louder', said: 'More like this will come louder.' },
@@ -908,19 +952,19 @@ const TIER_MARKS = { push: ['worth', 'could_wait'], quiet: ['quieter', 'louder']
 const NOTICE_MARKS = { push: ['wrong'], quiet: ['alert'], digest: ['less', 'alert'] };
 
 /** Title and body: a group's lines each say who wrote them, and the title counts them. */
-function grouped(d) {
+function grouped(d: Push) {
   const lines = Array.isArray(d.lines) && d.lines.length ? d.lines : null;
   if (!lines) return { title: d.title ?? 'dither-chat', body: d.body ?? '' };
   const direct = d.conv?.shape === 'direct';
   const n = Math.max(d.count ?? 0, lines.length);
   return {
-    title: direct || n < 2 ? d.title : `${d.conv?.title ?? d.title} (${n})`,
+    title: direct || n < 2 ? d.title ?? 'dither-chat' : `${d.conv?.title ?? d.title} (${n})`,
     body: lines.map((l) => (direct ? l.body : `${l.author}: ${l.body}`)).join('\n'),
   };
 }
 
 /** Shows a notification from the hub's payload (webpush.ts pushPayload, or a page's notify event). Returns its tag. */
-async function show(d) {
+async function show(d: Push) {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
@@ -961,10 +1005,10 @@ async function show(d) {
 }
 
 // A clear can arrive while the worker is fetching the caller's picture or posting the notification.
-const stoppedRings = new Set();
+const stoppedRings = new Set<string>();
 
 /** A call ringing you: Answer opens the chat and joins that call; Decline stops it ringing everywhere. */
-async function showRing(d, ring) {
+async function showRing(d: Push, ring: NonNullable<Push['call']>) {
   const look = await looks(d);
   const tag = ring.tag || `call:${ring.id}`;
   const alert = d.alert !== false && !stoppedRings.has(tag);
@@ -984,7 +1028,7 @@ async function showRing(d, ring) {
 }
 
 /** The newest message a push shows: the hub's `ts`, else its last line's. */
-function newest(d) {
+function newest(d: Push) {
   if (typeof d.ts === 'number') return d.ts;
   const last = Array.isArray(d.lines) ? d.lines[d.lines.length - 1] : null;
   return typeof last?.ts === 'number' ? last.ts : undefined;
@@ -996,12 +1040,13 @@ function newest(d) {
  * after a newer alert leaves that alert. Without `upTo` (an older hub), or a notification without `ts`, it closes.
  * One with `keep` (a reminder, a held summary, "Reply not sent" with what you typed) stays whatever was read.
  */
-async function clear(d) {
-  const all = [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])].filter((c) => typeof c?.clear === 'string');
+async function clear(d: Push) {
+  const all = [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])];
   for (const c of all) {
+    if (typeof c?.clear !== 'string') continue;
     if (c.clear.startsWith('call:')) {
       stoppedRings.add(c.clear);
-      if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value);
+      if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value!);
     }
     for (const n of await self.registration.getNotifications({ tag: c.clear })) {
       if (n.data?.keep === true) continue;
@@ -1024,19 +1069,19 @@ const ARRIVED_KEEP_MS = 3 * 24 * 3600 * 1000;
  * replaces it, keeping the furthest `upTo`). A clear without `upTo` is not a read (the hub took a phone-list row back),
  * so it leaves nothing.
  */
-function arrivedRecords(d, at) {
+function arrivedRecords(d: Push, at: number): ArrivedRecord[] {
   const a = d.arrived;
-  if (a && typeof a.message?.id === 'string' && a.message.conversationId === d.conversationId) return [{ key: `m:${a.message.id}`, kind: 'message', conv: d.conversationId, arrived: a, at }];
+  if (a && typeof a.message?.id === 'string' && a.message.conversationId === d.conversationId) return [{ key: `m:${a.message.id}`, kind: 'message', conv: a.message.conversationId, arrived: a, at }];
   if (typeof d.clear !== 'string') return [];
   return [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])]
     .filter((c) => typeof c?.clear === 'string' && typeof c.upTo === 'number')
     .map((c) => ({ key: `c:${c.clear}`, kind: 'clear', conv: c.clear, upTo: c.upTo, at }));
 }
 
-function keepArrived(records) {
+function keepArrived(records: ArrivedRecord[]) {
   const idb = self.indexedDB;
   if (!idb || !records.length) return Promise.resolve();
-  return new Promise((resolve) => {
+  return new Promise<void>((resolve) => {
     const q = idb.open(ARRIVED_DB, 1);
     q.onupgradeneeded = () => q.result.createObjectStore('arrived');
     q.onerror = q.onblocked = () => resolve();
@@ -1049,7 +1094,7 @@ function keepArrived(records) {
           if (r.kind !== 'clear') st.put(r, r.key);
           else {
             const was = st.get(r.key);
-            was.onsuccess = () => st.put(was.result?.upTo > r.upTo ? { ...r, upTo: was.result.upTo } : r, r.key);
+            was.onsuccess = () => st.put(was.result?.upTo > r.upTo! ? { ...r, upTo: was.result.upTo } : r, r.key);
           }
         }
         const all = st.getAll();
@@ -1067,8 +1112,8 @@ function keepArrived(records) {
 }
 
 /** An open page that has not heard from the hub yet shows them now (src/arrived.ts). */
-async function tellPages(records) {
-  for (const c of await self.clients.matchAll({ type: 'window' })) if (isAppWindow(c)) c.postMessage({ t: 'arrived', records });
+async function tellPages(records: ArrivedRecord[]) {
+  for (const c of await self.clients.matchAll({ type: 'window' })) if (isAppWindow(c)) c.postMessage({ t: 'arrived', records } satisfies FromWorker);
 }
 
 /** A push whose newest message is at least this old when delivered (e.g. laptop waking from sleep) checks with the hub before buzzing. */
@@ -1076,14 +1121,14 @@ const STALE_CHECK_MS = 30_000;
 const EPOCH_MS_FLOOR = 1_000_000_000_000;
 
 /** For delayed pushes, ask the hub briefly whether the tag is still unread past `ts`; offline/timeout defaults to true. */
-async function stillUnread(d) {
+async function stillUnread(d: Push) {
   if (d.test || d.keep || !d.conversationId) return true;
   if (d.call) {
     // A sleeping device may receive the ring after another device already answered it.
     try {
       const res = await fetch(`/api/calls/ringing?conversation=${encodeURIComponent(d.conversationId)}`, { signal: AbortSignal.timeout(1500) });
       const body = res.ok && await res.json();
-      return !Array.isArray(body?.calls) || body.calls.some((c) => c.id === d.call.id && c.ringing);
+      return !Array.isArray(body?.calls) || body.calls.some((c: { id: string; ringing: boolean }) => c.id === d.call!.id && c.ringing);
     } catch {
       return true;
     }
@@ -1101,7 +1146,7 @@ async function stillUnread(d) {
 }
 
 self.addEventListener('push', (e) => {
-  let d = {};
+  let d: Push = {};
   try {
     d = e.data ? e.data.json() : {};
   } catch {}
@@ -1151,7 +1196,7 @@ self.addEventListener('pushsubscriptionchange', (e) => {
  * The hub's ordinary send, which decides whether this may go out at all. It takes this because a worker's fetch carries
  * this origin, like the page's: there is no token in the push and no endpoint that trusts one.
  */
-async function sendReply(n, conv, text, replyTo) {
+async function sendReply(n: Notification, conv: string, text: string, replyTo?: string) {
   let error = null;
   let held = null;
   // It names the message it answers, so the hub holds it if more came into the chat since (docs/sync.md "The send
@@ -1164,7 +1209,7 @@ async function sendReply(n, conv, text, replyTo) {
     // 202: the hub has it and it waits for you, held itself or behind an earlier send of the chat that is.
     else if (res.status === 202) held = answer?.row ?? {};
   } catch (err) {
-    error = err?.name === 'TimeoutError' ? 'The hub did not answer in time, so it may or may not have gone out' : 'Could not reach the hub';
+    error = (err as { name?: string } | null)?.name === 'TimeoutError' ? 'The hub did not answer in time, so it may or may not have gone out' : 'Could not reach the hub';
   }
   if (held) {
     const k = held.hold?.count ?? 0;
@@ -1189,16 +1234,16 @@ async function sendReply(n, conv, text, replyTo) {
  * hub took it or not, so in its place a silent "Noted" says it did, and closes itself; or "Answer not saved" says why
  * not, and stays.
  */
-async function sendMark(n, mark, mid) {
-  const req = mark.answer
-    ? { url: '/api/loudness/answers', body: { messageId: mid, answer: mark.answer, source: 'notification' } }
-    : { url: `/api/messages/${encodeURIComponent(mid)}/feedback`, body: mark.body };
+async function sendMark(n: Notification, mark: Mark, mid: string) {
+  const req = 'answer' in mark
+    ? { url: http.loudAnswer.path, body: { messageId: mid, answer: mark.answer, source: 'notification' } }
+    : { url: buildPath(http.feedback, { id: mid }, undefined), body: mark.body };
   let error = null;
   try {
     const res = await fetch(req.url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(req.body), signal: AbortSignal.timeout(30_000) });
     if (!res.ok) error = (await res.json().catch(() => null))?.error ?? `The hub answered ${res.status}`;
   } catch (err) {
-    error = err?.name === 'TimeoutError' ? 'The hub did not answer in time' : 'Could not reach the hub';
+    error = (err as { name?: string } | null)?.name === 'TimeoutError' ? 'The hub did not answer in time' : 'Could not reach the hub';
   }
   const o = { tag: n.tag, silent: true, icon: '/icon-192.png', badge: '/icon-192.png' };
   if (error) {
@@ -1263,13 +1308,13 @@ self.addEventListener('notificationclick', (e) => {
     const existing = pickAppWindow(cs);
     if (existing) {
       // Tell the open window before awaiting focus() so route switch, rendering, and timeline loads overlap window raise.
-      existing.postMessage({ t: 'open', hash: target.slice(1), ...(answer ? { call: ringing, conversationId: conv } : {}) });
+      existing.postMessage({ t: 'open', hash: target.slice(1), ...(answer ? { call: ringing, conversationId: conv } : {}) } satisfies FromWorker);
       await existing.focus().catch(() => {});
       return;
     }
     const c = await self.clients.openWindow(target);
     // A new window queues messages until its startup scripts run. Keep permission to answer out of the URL.
-    if (c && answer) c.postMessage({ t: 'open', hash: target.slice(1), call: ringing, conversationId: conv });
+    if (c && answer) c.postMessage({ t: 'open', hash: target.slice(1), call: ringing, conversationId: conv } satisfies FromWorker);
   });
   e.waitUntil(Promise.all([open, record]));
 });

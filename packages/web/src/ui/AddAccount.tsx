@@ -3,12 +3,12 @@
  * tile with the icons of what an account of it can do here. A chunk of its own (Accounts.tsx loads it when it opens).
  */
 import type * as P from '@dither-chat/protocol';
-import { CALENDAR_URL_DEFAULT, kindFeatures, NETWORK_FEATURES, NETWORK_META, NETWORKS } from '@dither-chat/protocol';
+import { http, CALENDAR_URL_DEFAULT, kindFeatures, NETWORK_FEATURES, NETWORK_META, NETWORKS } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { isNetwork, KIND_META } from '../accountrows.ts';
 import { groupAddTiles, labelPlaceholder, validateChatAdd } from '../addaccount.ts';
 import { netName } from '../model.ts';
-import { api, db, go, rev, toast } from '../state.ts';
+import { callEndpoint, db, go, rev, toast } from '../state.ts';
 import { featureLabel, KindBadge } from './AccountFeatures.tsx';
 import { Modal, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -180,7 +180,7 @@ export function AddAccount({ onClose }: { onClose: () => void }) {
   const [pick, setPick] = useState<string>('discord');
   const [kinds, setKinds] = useState<P.ManagedKindView[] | null | undefined>(undefined);
   const load = () =>
-    api<P.KindsPage>('/api/accounts/kinds').then(
+    callEndpoint(http.kinds).then(
       (r) => setKinds(r.kinds),
       () => setKinds(null),
     );
@@ -249,7 +249,7 @@ function ManagedAdd({ kind: k, onClose, onAsked }: { kind: P.ManagedKindView; on
   const submit = async () => {
     setBusy(true);
     try {
-      const r = await api<{ id: string }>('/api/accounts/managed', { body: { kind: k.kind, label: label.trim(), form } });
+      const r = await callEndpoint(http.managed, { body: { kind: k.kind, label: label.trim(), form } });
       toast({ kind: 'info', title: 'Account added', body: `${k.name}${label.trim() ? ` · ${label.trim()}` : ''}. ${k.add?.next ?? 'Finish setting it up from its page.'}` });
       onClose();
       go({ view: 'accounts', account: r.id });
@@ -262,7 +262,7 @@ function ManagedAdd({ kind: k, onClose, onAsked }: { kind: P.ManagedKindView; on
   const ask = async () => {
     setBusy(true);
     try {
-      await api(`/api/accounts/kinds/${encodeURIComponent(k.kind)}/ask`, { body: {} });
+      await callEndpoint(http.askKind, { params: { kind: k.kind }, body: {} });
       toast({ kind: 'info', title: 'Asked dither-accounts', body: `Approve it on its page, then add ${k.name} accounts here.` });
       onAsked();
     } catch (e: any) {
@@ -371,7 +371,7 @@ function AddChat({ network, onClose }: { network: P.Network; onClose: () => void
         if (help.config?.includes(f.key)) settings[f.key] = fields[f.key].trim();
         else secret[f.key] = fields[f.key];
       }
-      const account = await api<P.AccountView>('/api/accounts', {
+      const account = await callEndpoint(http.addAccount, {
         body: {
           network,
           adapter: help.adapter,

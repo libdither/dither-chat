@@ -5,11 +5,11 @@
  * (your name is SignalPeople.tsx's OwnProfileExtras, by the same list; your picture is the page's big picture).
  */
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META, SELF_LIMITS, type SelfNameMode, type SelfPictureMode } from '@dither-chat/protocol';
+import { http, NETWORK_META, SELF_LIMITS, type SelfNameMode, type SelfPictureMode } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import './self.css';
 import { SELF_NAME_OPTIONS } from '../selfdisplay.ts';
-import { api, db, toast } from '../state.ts';
+import { callEndpoint, api, db, toast } from '../state.ts';
 import { uploadFile } from '../upload.ts';
 import { selfOffers } from '../selfparts.ts';
 import type { MenuEntry } from './menuState.tsx';
@@ -92,11 +92,11 @@ export function OwnProfileFields({ identity, about, onSaved }: { identity: P.Ide
   if (!can('pronouns') && !can('banner') && !can('accent')) return null;
   const net = netName(identity.network);
   const lim = SELF_LIMITS[identity.network] ?? {};
-  const send = async (what: string, body: Record<string, unknown>) => {
+  const send = async (what: string, body: P.ProfileEdit) => {
     setBusy(what);
     setError(null);
     try {
-      onSaved(await api<P.PersonAboutView>(`/api/identities/${identity.id}/about`, { method: 'PUT', body }));
+      onSaved(await callEndpoint(http.editAbout, { params: { id: identity.id }, body }));
       toast({ kind: 'info', title: `Saved on ${net}`, body: 'It shows there as it does here.' });
     } catch (e) {
       setError((e as Error).message);
