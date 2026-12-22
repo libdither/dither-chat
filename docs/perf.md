@@ -1532,8 +1532,10 @@ it did for a channel fetched ahead.
 
 ## Every click (2026-11-20)
 
-`scripts/verify-response.ts` (CI's `response` job, in four parts) builds the app without minifying, so components
-keep their names, and seeds the perf world at a tenth of its size behind a demo hub. On each kind of page (a channel,
+`scripts/verify-response.ts` builds the app without minifying so components keep their names, and seeds the perf
+world at a tenth of its size. In CI, `response-seed` runs `--prepare <dir>` once. Each of four `response` shards
+uses `--prepared <dir>` to reuse the build and copy the closed database before starting its own demo hub.
+On each kind of page (a channel,
 a DM and a group with and without the details panel, a message hovered, For you, a server, a folder, People, a
 person, a profile, About, Search, Notices, Requests, Accounts, Settings, the directory, Mail, Feed) it finds every
 control on screen and clicks each kind once, with a real mouse, in the same order every run. The first page's

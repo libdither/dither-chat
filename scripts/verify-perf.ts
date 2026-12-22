@@ -41,7 +41,7 @@
 import { Database } from 'bun:sqlite';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import type { StallRecord } from '../packages/hub/src/stalls.ts';
 import { findBrowser, launch, type Page } from './browser.ts';
 import { keepDir, keepWorld, reuseWorld, seedWorld, stampWorld, type KeptWorld, type Scores, type World, type WorldConv } from './perf-world.ts';
@@ -160,7 +160,29 @@ let aheadRows: string[] = [];
 /** The hub's scores as the ahead run read its rows (with --age or --world). */
 let aheadScores: Scores = [];
 
+// Passes run serially. Report elapsed time for diagnosis only, outside the metrics and their gates.
+let passName = 'setup';
+let currentStage = '';
+let stageStart = 0;
+const context: string[] = [];
+function stage(next: string, pass = passName) {
+  const now = performance.now();
+  if (currentStage) console.log(`[perf ${passName}] ${currentStage} ${(now - stageStart).toFixed(1)} ms`);
+  passName = pass;
+  currentStage = next;
+  stageStart = now;
+}
+
+function browserErrors(page: Page) {
+  for (const error of page.errors.slice(0, 5)) {
+    const line = `[perf ${passName}] browser error: ${String(error).slice(0, 500)}`;
+    console.warn(line);
+    context.push(line);
+  }
+}
+
 async function main() {
+  stage('world setup');
   const t0 = performance.now();
   const secs = () => ((performance.now() - t0) / 1000).toFixed(1);
   mkdirSync(work, { recursive: true });
@@ -190,6 +212,7 @@ async function main() {
     console.log(`seeded in ${(world.ms / 1000).toFixed(1)} s:`, JSON.stringify(world.counts));
     if (KEEP_WORLD) keepWorld(KEEP_WORLD, data, world, SCALE);
   }
+  stage('hub startup and web build');
   // Which passes run before the ahead pass, and so make the hub what it finds: an aged world is for it and the slow pass after it.
   if (kept?.aged && (CPUS.length || PHONE_CPUS.length || !AHEAD_CPUS.length)) throw new Error(`${WORLD} is aged for the ahead pass (${kept.aged.before}): run it with --only ahead or --only ahead,slow`);
   if (kept?.aged && AGE) throw new Error(`${WORLD} is aged already: age a world kept as seeded (--keep-world), or seed one`);
@@ -227,6 +250,7 @@ async function main() {
   const warmsUp = WARMUP > 0 && CPUS.length > 0;
   if (!warmsUp) await journalStill();
 
+  stage('');
   const metrics: Metrics = {};
   const put = (k: string, v: number, kind: Kind) => (metrics[k] = { v: Math.round(v), kind });
   // ------------------------------------------------------------------ the hub's side, once the world has settled
@@ -260,7 +284,9 @@ async function main() {
     const go = () => (slow ? slowRun(cpu) : ahead ? aheadRun(cpu) : phone ? phoneRun(cpu, world) : run(cpu, world));
     if (AB.length) useBuild(builds[0].dir);
     for (let i = 0; i < (phone ? 0 : WARMUP); i++) {
+      stage('browser startup', `desktop ${key}x warm-up ${i + 1}`);
       const m = await run(cpu, world);
+      stage('');
       console.log(`${cpu}× warm-up run, not counted: cold ${m['cold.list'].v} ms, first open ${m['open.first'].v} ms, message renders ${m['open.first.messageRenders'].v}`);
     }
     measuredFrom ??= Date.now();
@@ -273,12 +299,15 @@ async function main() {
         // The hub's scores as the first ahead run on an aged world finds them, to explain a changed order (checkAheadRows).
         const scoresBefore = ahead && firstAhead && kept?.aged ? await scores() : null;
         const name = `${label ? `${label} ` : ''}${key}`;
+        const pass = slow ? 'slow link' : ahead ? 'ahead' : phone ? 'phone' : 'desktop';
+        stage('browser startup', `${pass} ${name}x run ${i + 1}`);
         // A run that fails (a timeout on a busy machine) is tried once more, but not in CI; its error and the hub's log are shown.
         const m = await go().catch((e) => {
           console.warn(`${name}× run ${i + 1} failed${CI ? '' : ', trying again'}: ${e.message}\n${readFileSync(join(work, 'hub.log'), 'utf8').split('\n').slice(-15).join('\n')}`);
           if (CI) throw e;
           return go();
         });
+        stage('');
         runsOf[label][key].push(m);
         if (ahead && firstAhead) {
           firstAhead = false;
@@ -317,11 +346,13 @@ async function main() {
     put('hub.stalls', stalls.length, 'count');
     for (const s of stalls) {
       const cpu = s.cpuUserMs === undefined ? '' : ` (${s.cpuUserMs} ms user CPU, ${s.cpuSystemMs} ms system CPU, ${s.majorFaults} major faults)`;
-      console.error(`hub stall: ${s.heldMs} ms${cpu} during ${s.work}`);
+      context.push(`hub stall: ${s.heldMs} ms${cpu} during ${s.work}`);
     }
   }
 
   // ------------------------------------------------------------------ against the baseline
+  stage('load baseline', 'baseline');
+  const failures: string[] = [];
   if (OUT) writeFileSync(OUT, JSON.stringify({ world, metrics, runs, ...(slowLog.length ? { slowRequests: slowLog } : {}) }, null, 1));
   if (CI && UPDATE) {
     if (RUNS < 5) throw new Error('--ci --update wants --runs 5 or more, to tell the steady counts from the rest');
@@ -332,6 +363,8 @@ async function main() {
   const rows: { k: string; b?: number; v: number; kind: Kind; change: string; verdict: string; runs: number[] }[] = [];
   console.log(`\n${'metric'.padEnd(34)} ${'baseline'.padStart(10)} ${'now'.padStart(10)}  change`);
   for (const [k, m] of Object.entries(metrics)) {
+    const group = k.split('.')[0];
+    if (passName !== group) stage('render, DOM and byte gate comparison', group);
     const b = old?.metrics[k];
     const ceiling = CEILINGS[k.replace(/^[pas]?\d+x\./, '')];
     const floor = FLOORS[k.replace(/^[pas]?\d+x\./, '')];
@@ -344,10 +377,21 @@ async function main() {
     const change = b ? `${m.v >= b.v ? '+' : ''}${b.v ? Math.round(((m.v - b.v) / b.v) * 100) : 0}%` : 'new';
     const verdict = over || capped ? 'FAIL' : judged ? '' : m.kind === 'ms' || m.kind === 'frames' ? 'not judged' : 'not steady';
     const xs = spread(k, runs) ?? [m.v];
+    if (capped || (over && !UPDATE)) {
+      const limits = [];
+      if (ceiling !== undefined && m.v > ceiling) limits.push(`ceiling ${ceiling}`);
+      if (floor !== undefined && m.v < floor) limits.push(`floor ${floor}`);
+      if (over && !UPDATE) limits.push(`baseline limit ${Math.floor(b.v + allowed(m.kind, b.v))}`);
+      // Some hard gates (including hub.stalls) have no entry in the baseline file.
+      const reference = b?.v ?? ceiling ?? floor!;
+      const delta = `${m.v >= reference ? '+' : ''}${m.v - reference}`;
+      failures.push(`${k} (${m.kind}) ${b ? 'baseline' : 'fixed limit'} ${reference}, actual ${m.v}, delta ${delta}, ${limits.join(', ')}, runs [${xs.join(', ')}]`);
+    }
     rows.push({ k, b: b?.v, v: m.v, kind: m.kind, change, verdict, runs: xs });
     const note = [m.kind === 'ms' ? '' : `(${m.kind})`, capped ? (floor !== undefined ? `under its floor of ${floor}` : `over its ceiling of ${ceiling}`) : '', CI && !judged ? `${verdict}: ${xs.join(' ')}` : ''].filter(Boolean).join(' ');
     console.log(`${(over || capped ? 'FAIL ' : '     ') + k.padEnd(29)} ${String(b?.v ?? '').padStart(10)} ${String(m.v).padStart(10)}  ${change}${note ? ' ' + note : ''}`);
   }
+  stage('');
   if (UPDATE && failed) console.log(`\n${failed} over their ceilings: the baseline is not written`);
   else if (UPDATE) {
     const chromium = Bun.spawnSync([findBrowser(), '--version']).stdout.toString().trim();
@@ -359,6 +403,11 @@ async function main() {
   } else if (!old) console.log('\nno baseline yet: run with --update');
   else console.log(failed ? `\n${failed} over the baseline` : '\nall within the baseline');
   if (process.env.GITHUB_STEP_SUMMARY) summary(rows, world, failed);
+  if (failed) {
+    console.error(`\nPerformance gate failures against ${basename(BASELINE)}`);
+    for (const failure of failures) console.error(failure);
+    for (const line of context) console.error(line);
+  }
   return failed;
 }
 
@@ -392,6 +441,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     for (const c of world.open) lastIds.set(c.id, (await getJson(`/api/conversations/${c.id}/messages?limit=1`)).messages.at(-1).id);
 
     // Cold: a device that has never seen this hub.
+    stage('page load');
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
     const cold = await loaded(page);
     put('cold.list', cold.list);
@@ -414,9 +464,11 @@ async function run(cpu: number, world: World): Promise<Metrics> {
       put(`${name}.messageRenders`, xs.reduce((s, x) => s + x.messageRenders, 0), 'tally');
       put(`${name}.layouts`, xs.reduce((s, x) => s + x.layouts, 0), 'tally');
     };
+    stage('chat switches');
     await pass('open.first');
     await pass('open.again');
 
+    stage('long timeline and arrival');
     // A long timeline: older pages in the biggest conversation, then away and back, then a message arriving.
     const big = world.open[0];
     await open(page, big, lastIds.get(big.id)!);
@@ -445,6 +497,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     put('arrival.sidebarRenders', a.renders.InboxSidebar ?? 0, 'tally');
     put('arrival.layouts', a.layouts, 'tally');
 
+    stage('relaunch and chat switches');
     // Relaunch: the app opened again later, from the snapshot it kept.
     await until(async () => ((await page.eval<number | null>(SNAPSHOT_TIMELINES)) ?? 0) >= world.open.length, 20_000, 'the snapshot did not keep the timelines').catch((e) => console.warn(e.message));
     await page.goto(`${base}/api/health`);
@@ -457,8 +510,8 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     put('relaunch.longest', warm.longest);
     put('relaunch.renders', warm.renders.App ?? 0, 'tally');
     await pass('relaunch.open');
-    if (page.errors.length) console.warn('page errors:', page.errors.slice(0, 5));
   } finally {
+    browserErrors(page);
     await b.close();
   }
   return m;
@@ -583,12 +636,14 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     const person = peer?.personId;
     if (!person) throw new Error('no person for the biggest direct conversation');
 
+    stage('page load');
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
     const cold = await loaded(page, { waitForInbox: true });
     put('cold.list', cold.list);
     put('cold.longest', cold.longest);
     put('cold.layouts', cold.layouts, 'tally');
     put('cold.nodes', cold.nodes, 'count');
+    stage('inbox scroll');
     await step('listScroll', flick('.side-scroll', -4000), ['sidebarRenders', 'layouts']);
     // On a HiDPI phone Chromium can deliver only touchstart. Also drive the compositor as verify-scroll-up
     // does. Replacing rows in the virtual window costs layouts, but must not redraw the parent sidebar.
@@ -600,6 +655,7 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     await step('listTravel', flick('.side-scroll', from.top > from.max / 2 ? 4000 : -4000, 'default'), ['sidebarRenders', 'layouts']);
     const to = await list();
     if (!from.height || Math.abs(to.top - from.top) < from.height) throw new Error(`inbox did not scroll a screen (${from.top} to ${to.top}, height ${from.height})`);
+    stage('chat switch');
     const t0 = (await metrics(page)).TaskDuration;
     const o = await open(page, big, lastId);
     put('open.ms', o.painted);
@@ -607,6 +663,7 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     put('open.busy', ((await metrics(page)).TaskDuration - t0) * 1000);
     put('open.layouts', o.layouts, 'tally');
     put('open.messageRenders', o.messageRenders, 'tally');
+    stage('timeline, typing and navigation');
     await step('tlScroll', flick('.timeline-scroll', 3000), ['messageRenders', 'longest']);
     // Past what opening it set off (marked read, the snapshot saved), so the keys are counted alone.
     await Bun.sleep(2000);
@@ -639,8 +696,8 @@ async function phoneRun(cpu: number, world: World): Promise<Metrics> {
     }, ['nodes', 'renders', 'longest', 'busy']);
     put('profile.requests', requests.check(), 'count');
     await step('mail', hash('#/inbox?mail=v%3Aupdates%3A*'), ['nodes', 'renders', 'longest', 'busy']);
-    if (page.errors.length) console.warn('page errors:', page.errors.slice(0, 5));
   } finally {
+    browserErrors(page);
     await b.close();
   }
   return m;
@@ -668,8 +725,10 @@ async function aheadRun(cpu: number): Promise<Metrics> {
       if (AHEAD_RTT) await page.send('Network.emulateNetworkConditions', { offline: false, latency: AHEAD_RTT, downloadThroughput: 2.5e6, uploadThroughput: 1.25e6 });
       await page.send('Page.addScriptToEvaluateOnNewDocument', { source: INIT });
       const url = `${base}/?perf=1${ahead ? '' : '&ahead=0'}#/inbox`;
+      stage('page load');
       await page.goto(url);
       await loaded(page);
+      stage('prefetch');
       const out: Record<string, number> = {};
       if (ahead) {
         await page.until(`window.__ditherAhead?.idle && __ditherAhead.pages.length > 0`, 60_000).catch(() => console.warn('fetching ahead did not finish'));
@@ -697,10 +756,12 @@ async function aheadRun(cpu: number): Promise<Metrics> {
       const rows = await page.eval<string[]>(`[...document.querySelectorAll('.side-scroll [data-row]')].slice(0, ${AHEAD}).map((e) => e.getAttribute('data-row')).filter((id) => id.startsWith('cnv_') || id.startsWith('person:')).slice(0, 8)`);
       if (rows.length < 8) throw new Error(`only ${rows.length} chats among the first ${AHEAD} rows of the inbox`);
       const before = ahead ? await page.eval<number>('__ditherAhead.opens.ahead') : 0;
+      stage('chat switches');
       const times: number[] = [];
       for (const id of rows.slice(0, 5)) times.push(await openRow(page, id));
       out.open = median(times);
       if (ahead) out.served = (await page.eval<number>('__ditherAhead.opens.ahead')) - before;
+      stage('relaunch and chat switches');
       // Away and back: the page saves what it keeps as it goes out of sight. With fetching ahead, until the next three
       // rows' pages are stored: a slow save cut short by the relaunch is not what this measures.
       await page.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }), document.dispatchEvent(new Event('visibilitychange'))`);
@@ -717,6 +778,7 @@ async function aheadRun(cpu: number): Promise<Metrics> {
       if (ahead) out.relaunchServed = await page.eval<number>('__ditherAhead.opens.kept + __ditherAhead.opens.ahead');
       return out;
     } finally {
+      browserErrors(page);
       await b.close();
     }
   };
@@ -806,6 +868,7 @@ async function slowRun(cpu: number): Promise<Metrics> {
     // Cold: nothing on the device, not even the app. Once the bootstrap has begun to come, the app is brought back to
     // the front, as someone who looked away while it loaded would: its heartbeat pings the socket (state.ts probe)
     // while the link is at its busiest, and a pong later than PONG_WAIT drops a socket that was fine.
+    stage('page load');
     await page.goto(url);
     const n = link.reqs.length;
     for (let i = 0; i < 1200 && !link.reqs.slice(n).some((r) => r.kind === 'bootstrap' && r.first); i++) await Bun.sleep(50);
@@ -834,11 +897,13 @@ async function slowRun(cpu: number): Promise<Metrics> {
     put('cold.competing.bytes', others.reduce((s, r) => s + bytesBy(r, boot.last) - bytesBy(r, boot.at), 0), 'bytes');
     for (const k of ['precache', 'pictures', 'pages'] as const) put(`cold.beforeBootstrap.${k}`, link.reqs.filter((r) => r.kind === k && r.at >= cold.origin && r.at < boot.last).length, 'count');
 
+    stage('chat switch');
     // The first conversation in the list, as someone who just got the app would.
     const row = await page.eval<string | undefined>(`[...document.querySelectorAll('.side-scroll [data-row]')].map((e) => e.getAttribute('data-row')).find((id) => id.startsWith('cnv_'))`);
     if (!row) throw new Error('no conversation in the inbox');
     put('open.ms', await openRow(page, row));
 
+    stage('precache and relaunch');
     // Until the service worker has the whole build (it claims the page once it has) and fetching ahead is done.
     const took = await page.until(`!!navigator.serviceWorker.controller`, 90_000).then(
       () => 1,
@@ -908,8 +973,8 @@ async function slowRun(cpu: number): Promise<Metrics> {
     put('socket.resyncs', coldFresh + (await freshes()) - 2, 'count');
     put('socket.pongMax', Math.max(s1.pongMax, s2.pongMax));
     log(link.reqs.slice(n0), warm.origin);
-    if (page.errors.length) console.warn('page errors:', page.errors.slice(0, 5));
   } finally {
+    browserErrors(page);
     await b.close();
     link.close();
   }
@@ -1437,7 +1502,10 @@ let code = 1;
 try {
   code = (await main()) ? 1 : 0;
 } catch (e) {
+  console.error(`[perf ${passName}] failed during ${currentStage || 'measurement'}`);
+  stage('');
   console.error(e);
+  for (const line of context) console.error(line);
 } finally {
   running.hub?.kill();
   await running.hub?.exited;

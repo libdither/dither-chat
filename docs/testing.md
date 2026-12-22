@@ -6,7 +6,7 @@
 
 | Job | What it runs | The same locally |
 |---|---|---|
-| `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only origin/main... \| bun scripts/ci-changes.ts` |
+| `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only --no-renames origin/main... \| bun scripts/ci-changes.ts` |
 | `typecheck` | incremental TypeScript checks for every package and scripts, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
 | `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
@@ -14,27 +14,38 @@
 | `web` | one production build, checked for structure and [size](perf.md#budgets-sizes-and-counts-in-every-test-run), then uploaded as `web-dist` for `boot`, `back`, `memory`, `perf` and `mail` | `bun test packages/web/test/bundle.test.ts` |
 | `boot` | three balanced parallel shards (`shard: [1, 2, 3]`) using the shared `web-dist` build in Chrome against demo hubs: shard 1 runs boot, icon pixel-equivalence, login, notification clears, offline start, live PWA updates, offline mode, bad-link proxy, push copies and open-app notification clicks (`check-boot.ts`, `verify-icons.ts`, `verify-login.ts`, `verify-clear.ts`, `check-offline.ts`, `verify-update.ts`, `verify-offline.ts`, `verify-link.ts`, `verify-arrived.ts`, `verify-notification-click.ts`); shard 2 runs sideways overflow, loading states, timeline scroll, presence dots, calibration, message edits, phone and laptop context menus and X post kinds (`check-overflow.ts`, `verify-loading.ts`, `verify-timeline-scroll.ts`, `verify-presence.ts`, `verify-calibration.ts`, `verify-edit.ts`, `verify-context-menus.ts`, `verify-x-kinds.ts`); shard 3 runs progressive pictures, video player, background audio bar, their time, server sidebar counts, surfaces and phone in-call camera (`verify-pictures.ts`, `verify-video.ts`, `verify-playing.ts`, `verify-their-time.ts`, `verify-sidebar-counts.ts`, `verify-surfaces.ts`, `verify-call-phone.ts`) | `bun run web:build`, then each `scripts/check-*.ts` / `scripts/verify-*.ts` (passing `--web packages/web/dist` where supported) |
 | `back` | back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo hub of its own using the shared `web-dist` build (scripts/verify-back.ts, docs/desktop.md "Escape and back") | `bun run web:build && bun scripts/verify-back.ts` |
-| `response` | every control on each kind of page clicked, in four parts side by side (built unminified inside the script in parallel with seeding so component names survive): a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
+| `response-seed` | one unminified build to preserve component names and one tenth-size demo world, uploaded as `response-prep` for one day | `bun scripts/verify-response.ts --prepare <empty-dir>` |
+| `response` | each of four shards uses the shared build and a private copy of the seed. Each clicks every control on its pages and fails if a click draws most of a list again (every message, every row) unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts --prepared <dir> --shard 1/4` or `bun scripts/verify-response.ts` for a fresh full run |
 | `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side using the shared `web-dist` build: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
 | `perf` | downloads `web-dist`, runs load, chat switching and a profile open on a tenth-size world (`verify-perf.ts --ci --keep-world`), then upward scroll smoothness and render counts on desktop and phone reusing that build and world (`verify-scroll-up.ts --ci --web --world`; docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
 | `mail` | on pull requests, only for a change to what mail is made of ([below](#the-mail-check)); always on pushes to `main` and manual runs: mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own using the shared `web-dist` build (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
 | `check` | passes only when each job above passed, or was skipped because `changes` said so | |
 
-- `check` is the one check branch protection requires, and what auto-merge waits on. A new job goes into its `needs`.
-- A pull request that only changes docs (any `*.md`, anything under `docs/`) or the Android app (`apps/android/`,
-  `.github/workflows/android.yml`, `.github/workflows/android-device.yml`) skips everything but `changes` and `check`.
-  Anything else, or a diff that can't be read, runs everything. A push to main and a manual run (Actions > CI > Run
-  workflow) always run everything, including `mail`.
-- On a pull request, `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)). Skipped
-  that way, it counts as passed in `check`. On a push to main, `mail` always runs so main validates mail before
-  auto-deploy.
+- Branch protection requires `check`. Add each new job to its `needs` and map it to the same flag as the job's
+  `if`. Every job must have the expected result. Missing outputs or jobs, unexpected skips and cancellations fail.
+- Pushes to main and manual runs always run everything. Pull requests also run everything for an empty or
+  unreadable diff, unknown paths, shared configuration, the protocol and common harnesses. Changes confined to
+  Markdown, `docs/`, `apps/android/` or the two Android workflows skip everything except `changes` and `check`.
+- For other pull requests, `code` selects typechecking and static checks. `scripts/ci-graph.ts` follows workspace
+  manifests and TypeScript imports, keeping test dependencies separate. `hub` and `packages` select the hub and
+  remaining suites. Hub source changes reach Discord's pipeline test, and web changes reach the hub's sync tests.
+  A change confined to hub unit tests skips the other packages and browser runs. `hub_mail` selects the load test
+  for changes to mail, storage, schema and the test's own dependencies.
+- `browser` selects `boot`, `back`, `response-seed`, `response`, `memory` and `perf` for changes affecting the demo
+  hub, web app, bundle test or browser checks. Changes confined to deployment, desktop, Matrix, Discord or
+  WhatsApp packages skip these jobs. `mail` selects the [mail check](#the-mail-check) separately. Either flag
+  also selects `web` to supply the production build. The `changes` log gives a reason for each decision.
+- `test-hub` caches JPEG XL packages by runner OS, architecture and Ubuntu release. It falls back to apt and
+  checks that both `cjxl` and `djxl` are available before testing.
 - `web` and `test-hub` fetch two commits so the budget checks can compare caps with `HEAD^1`. The web job runs
   `bun scripts/build-web-ci.ts --record "$RUNNER_TEMP/web-record.json"`, then sets `DITHER_WEB_BUILD_RECORD`
   to that file and `DITHER_WEB_DIST` to `packages/web/dist` for the bundle test. Only the dist directory is
   uploaded. Without those variables the bundle test builds in a temporary directory and cleans up afterwards.
   Local `bun run test` includes it.
-- `perf` follows the same `changes.outputs.code` decision as `check`. After `web` passes, both performance
-  scripts use its artifact and share one seeded world.
+- Both performance scripts use the production artifact and share one seeded world. `verify-perf.ts` logs setup,
+  load and chat switch timings by pass, then compares render, DOM and byte gates. Its failure summary lists
+  the metric, baseline, actual value, delta, limit, individual runs and any measured hub stalls or browser errors.
+  Stage timings are diagnostic only.
 - A new push to a pull request cancels its older run. Runs on main never cancel each other.
 - The Android app has workflows of its own, outside `check`: android.yml (unit tests and the APK, when apps/android
   changes) and android-device.yml (the app on an emulator; [below](#android-on-an-emulator)).
@@ -76,14 +87,13 @@ reach what it looks at:
 
 - `scripts/ci-changes.ts` holds the list (`MAIL`), each kind of path with its reason: mail's own code in the web app,
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
-  (`packages/hub/src/demo*.ts`); what a mail chat is drawn in and what the check clicks on its way (`App.tsx`, the
+  (`packages/hub/src/demo*.ts`); direct web mail imports and shared UI (`App.tsx`, the
   timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
-  shared stylesheet, client `state.ts`, `escape.ts`, `api.ts`, `model.ts`, `db.ts`, `ws.ts`); the hub server and store
-  (`packages/hub/src/server.ts`, `store.ts`); the check itself, `scripts/browser.ts`, `scripts/demo-harness.ts` and the
-  workflow; and what the app is built from (a `package.json`, `bun.lock`, vite's config). Pushes to `main` and manual
-  runs always run `mail`. `packages/hub/test/ci-changes.test.ts` holds what runs for which paths and events.
-- `git diff --name-only origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
-  made it (`mail=true: packages/web/src/ui/Timeline.tsx is what a mail chat is drawn in: running the mail check`).
+  shared stylesheet and client state including `store.ts` and `syncmodel.ts`). The check also covers the hub
+  server, routes, store and schema, the check itself and its harnesses, the workflow and build inputs such as
+  manifests, `bun.lock` and Vite config. `packages/hub/test/ci-changes.test.ts` covers path and event selection.
+- `git diff --name-only --no-renames origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
+  made it (`mail=true: packages/web/src/ui/Timeline.tsx affects shared mail UI`).
 - A new file that mail is drawn in or written from goes on the list in the pull request that makes it.
 - The list is a judgement, and something off it can still break mail. `.github/workflows/mail-nightly.yml` runs the
   check on main once a night (05:23 UTC) whatever changed, and by hand from Actions > Mail nightly > Run workflow. It
@@ -128,7 +138,8 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
   failure, log `startup: ready` and read back what the old hub stored. `schema-migration.test.ts` also asserts that all
   `hub.sqlite` DDL lives exclusively in `packages/hub/src/schema.sql` and `packages/hub/src/mail/schema*.sql` (no
   scattered `CREATE TABLE` / `ALTER TABLE` / `CREATE INDEX` in feature modules), with additive columns synced
-  automatically by `syncSchemaColumns`. When any schema or store file changes, `bun run check:schema`
+  automatically by `syncSchemaColumns`. When a schema or store file changes, including TypeScript under
+  `packages/hub/src/store/`, `bun run check:schema`
   (`scripts/check-schema-compat.ts`, in `test-hub`) checks out the base commit and runs a real 4-stage demo-hub cycle:
   base → forward upgrade to HEAD → code-only rollback to base → re-upgrade to HEAD, verifying search, writes, schema
   convergence, and SQLite integrity/foreign-key checks at every stage. `bun scripts/old-db-fixture.ts <commit> <name>`

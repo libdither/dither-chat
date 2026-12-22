@@ -1,23 +1,12 @@
 /**
- * What CI must run for a set of changed paths. Docs-only changes (any *.md, anything under docs/) and changes only to
- * the Android app skip typecheck, tests and the web build; anything else, or a list that is empty, runs everything.
- * The mail check (scripts/verify-mail.ts, CI's `mail` job: minutes of browser work) runs on pull requests only for a
- * change that can reach what it looks at: MAIL below.
- *
- *   bun scripts/ci-changes.ts README.md docs/sync.md        # paths as arguments
- *   git diff --name-only origin/main... | bun scripts/ci-changes.ts
- *   bun scripts/ci-changes.ts --github                       # in CI: writes code=true|false and mail=true|false to $GITHUB_OUTPUT
- *
- * With --github, a pull request is judged by what its merge commit changes (checkout with fetch-depth: 2). A push to
- * main and a manual run always run everything, including the mail check, so main validates mail before auto-deploy.
+ * Run with paths as arguments or on stdin, or --github for the diff against the merge commit's first parent.
+ * Only pull requests can skip jobs. Pushes to main and manual runs validate everything before deployment.
  */
 import { appendFileSync } from 'node:fs';
+import { impact } from './ci-graph.ts';
 
 /** Paths that cannot change what typecheck, tests or the web build see. */
-const SKIPPABLE: [string, RegExp][] = [
-  ['docs', /^docs\/|\.md$/],
-  ['android', /^apps\/android\/|^\.github\/workflows\/android(?:-device)?\.yml$/],
-];
+const SKIPPABLE = /^docs\/|\.md$|^apps\/android\/|^\.github\/workflows\/android(?:-device)?\.yml$/;
 
 /**
  * Paths that can change what the mail check sees, each kind with the reason it is here. Not every file the app is
@@ -33,88 +22,78 @@ const MAIL: [string, RegExp][] = [
   // A chat's pieces that mail is drawn in and written from, and what the check clicks on its way: the app shell,
   // timeline and its stylesheet/box, menus and sheets, search, the sidebar and Accounts, routes, phone layers,
   // themes, shared styles, and client state/store/model/API/socket/Escape handling.
-  ['what a mail chat is drawn in', /^packages\/web\/src\/ui\/(App|Timeline|ContextMenu|menus|Sheet|Search|SearchBox|Sidebar|Accounts|Toasts)\.tsx$|^packages\/web\/src\/ui\/Timeline\.css$/],
-  ['what a mail chat is drawn in', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|db\.ts|ws\.ts)$/],
+  ['shared mail UI', /^packages\/web\/src\/ui\/(App|Timeline|ChatTimeline|ContextMenu|menus|Sheet|Search|SearchBox|Sidebar|Accounts|Toasts)\.(tsx|css)$/],
+  ['shared mail UI', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|store\.ts|syncmodel\.ts|idb\.ts|keptpages\.ts|main\.tsx|boot\.ts|ws\.ts)$/],
   // The hub HTTP/WebSocket server and SQLite store that mail endpoints and chat state depend on.
-  ['the hub core mail runs on', /^packages\/hub\/src\/(server|store)\.ts$/],
+  ['the hub core mail runs on', /^packages\/hub\/src\/(main\.ts|server\.ts|router\.ts|routes\/|store[./]|schema|sync\.ts)/],
   ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
   // A dependency (the editor's, the sanitizer's) or the way the app is built.
-  ['what the app is built from', /(^|\/)package\.json$|^bun\.lock$|^packages\/web\/(vite\.config\.ts|index\.html)$/],
+  ['what the app is built from', /^packages\/(hub|web)\/package\.json$|^packages\/web\/(vite\.config\.ts|index\.html|build\/|public\/)/],
 ];
 
-export interface Decision {
-  /** Whether typecheck, tests and the web build must run. */
-  code: boolean;
-  /** Whether the mail check must run. */
-  mail: boolean;
-  reason: string;
-  mailReason: string;
-}
+const flags = ['code', 'hub', 'hub_mail', 'packages', 'web', 'browser', 'mail'] as const;
+type Flag = (typeof flags)[number];
+type Decision = Record<Flag, boolean> & { reasons: Record<Flag, string> };
 
-/** Whether the mail check must run for these paths, and why. */
-function decideMail(files: string[]): { mail: boolean; mailReason: string } {
-  for (const f of files) {
-    const kind = MAIL.find(([, re]) => re.test(f))?.[0];
-    if (kind) return { mail: true, mailReason: `${f} is ${kind}: running the mail check` };
-  }
-  return { mail: false, mailReason: 'nothing mail is made of changed: skipping the mail check' };
-}
+const skipped: Record<Flag, string> = {
+  code: 'only documentation or Android changed',
+  hub: 'no hub tests or their dependencies changed',
+  hub_mail: 'no mail load test, store, schema or load test dependency changed',
+  packages: 'no tests outside the hub or their dependencies changed',
+  web: 'no browser or mail job needs the production build',
+  browser: 'no demo hub, web app or browser checks changed',
+  mail: 'no mail, shared UI, server, demo or mail check inputs changed',
+};
 
-/** What must run, and why. Non-pull-request events (push to main, workflow_dispatch) always run everything including mail. */
 export function decide(paths: string[], opts?: { event?: string }): Decision {
-  if (opts?.event && opts.event !== 'pull_request') {
-    return {
-      code: true,
-      mail: true,
-      reason: `${opts.event} event: running everything`,
-      mailReason: `${opts.event} event: running the mail check`,
-    };
+  const result: Decision = { code: false, hub: false, hub_mail: false, packages: false, web: false, browser: false, mail: false, reasons: { ...skipped } };
+  function run(flag: Flag, why: string) {
+    if (!result[flag]) result.reasons[flag] = why;
+    result[flag] = true;
   }
-  const files = paths.map((p) => p.trim()).filter(Boolean);
-  if (!files.length) return { code: true, mail: true, reason: 'no changed paths known: running everything', mailReason: 'no changed paths known: running the mail check' };
-  const kinds = new Set<string>();
-  for (const f of files) {
-    const kind = SKIPPABLE.find(([, re]) => re.test(f))?.[0];
-    if (!kind) return { code: true, reason: `${f} may affect the code: running everything`, ...decideMail(files) };
-    kinds.add(kind);
+  function all(why: string) {
+    for (const flag of flags) run(flag, why);
+    return result;
   }
-  const only = `only ${[...kinds].join(' and ')} changed`;
-  return { code: false, mail: false, reason: `${only}: skipping typecheck, tests and the web build`, mailReason: `${only}: skipping the mail check` };
-}
-
-function git(...args: string[]): string | null {
-  const r = Bun.spawnSync(['git', ...args], { stderr: 'pipe' });
-  return r.exitCode === 0 ? r.stdout.toString() : null;
+  if (opts?.event && opts.event !== 'pull_request') return all(opts.event + ' runs everything');
+  const files = paths.filter((p) => p.trim());
+  if (!files.length) return all('no diff available, running everything');
+  for (const file of files) {
+    if (SKIPPABLE.test(file)) continue;
+    run('code', file + ' can affect code');
+    if (file.startsWith('packages/protocol/')) return all(file + ' is shared protocol');
+    const affected = file.startsWith('packages/') && impact(file);
+    if (affected) {
+      if (affected.mail) run('mail', file + ' is imported by web mail');
+      if (affected.hub) run('hub', file + ' affects the hub or its tests');
+      if (affected.hub_mail) run('hub_mail', file + ' affects mail load or storage');
+      if (affected.packages) run('packages', file + ' affects tests outside the hub');
+      if (affected.browser) run('browser', file + ' affects the demo hub, web app or bundle test');
+    } else if (/^scripts\/(verify-perf\.ts|perf-baseline(-ci)?\.json|verify-response\.ts|response-known\.json|verify-scroll-up\.ts|verify-memory\.ts)$/.test(file)) {
+      run('browser', file + ' is a browser check input');
+    } else if (file !== 'scripts/verify-mail.ts' && file !== '.github/workflows/mail-nightly.yml') {
+      return all(file + ' is shared or unclassified, running everything');
+    }
+    const mail = MAIL.find(([, re]) => re.test(file));
+    if (mail) run('mail', file + ' affects ' + mail[0]);
+  }
+  if (result.browser || result.mail) run('web', 'production build needed by ' + (result.browser ? 'browser checks' : 'mail'));
+  return result;
 }
 
 if (import.meta.main) {
   const args = process.argv.slice(2);
-  let result: Decision;
-  if (args[0] === '--github') {
-    const event = process.env.GITHUB_EVENT_NAME;
-    if (event !== 'pull_request') {
-      result = decide([], { event: event ?? 'unknown' });
-    } else {
-      // A pull request's checkout is its merge commit, whose first parent is the base branch it would merge into.
-      const out = git('diff', '--name-only', 'HEAD^1', 'HEAD');
-      if (out === null) {
-        result = {
-          code: true,
-          mail: true,
-          reason: 'could not diff the commit: running everything',
-          mailReason: 'could not diff the commit: running the mail check',
-        };
-      } else {
-        console.log(out.trim() || '(no changed paths)');
-        result = decide(out.split('\n'), { event });
-      }
-    }
-    const file = process.env.GITHUB_OUTPUT;
-    if (file) appendFileSync(file, `code=${result.code}\nmail=${result.mail}\n`);
-  } else {
-    const paths = args.length ? args : process.stdin.isTTY ? [] : (await Bun.stdin.text()).split('\n');
-    result = decide(paths);
+  const github = args[0] === '--github';
+  const event = github ? process.env.GITHUB_EVENT_NAME ?? 'unknown' : 'pull_request';
+  let paths: string[] = [];
+  if (!github) {
+    paths = args.length ? args : process.stdin.isTTY ? [] : (await Bun.stdin.text()).split(/\r?\n/);
+  } else if (event === 'pull_request') {
+    // Treat a rename as a deletion and an addition so neither side can lose coverage.
+    const diff = Bun.spawnSync(['git', 'diff', '--name-only', '-z', '--no-renames', 'HEAD^1', 'HEAD'], { stderr: 'pipe' });
+    if (diff.exitCode === 0) paths = diff.stdout.toString().split('\0');
   }
-  console.log(`code=${result.code}: ${result.reason}`);
-  console.log(`mail=${result.mail}: ${result.mailReason}`);
+  const result = decide(paths, { event });
+  for (const flag of flags) console.log(flag + '=' + result[flag] + ': ' + result.reasons[flag]);
+  if (github && process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, flags.map((f) => f + '=' + result[f] + '\n').join(''));
 }
