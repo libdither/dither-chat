@@ -14,7 +14,9 @@ import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
 import { deletePlaceMembers } from './members.ts';
+import type { TableRow } from './rows.generated.ts';
 import {
+  query,
   isDeletedSql,
   json,
   newestMessages,
@@ -33,16 +35,24 @@ import {
   type AccountRow,
   type Row,
   type StoredLoud,
-  type StoreHost,
 } from './shared.ts';
+import type { Store } from '../store.ts';
+
+type MessagesHost = Pick<Store,
+  | 'db' | 'dirty' | 'dropped' | 'ensureConversation' | 'ensureIdentity' | 'ensurePerson'
+  | 'identitiesByIds' | 'identityLabel' | 'ingestConversation' | 'ingested' | 'isPendingSend' | 'isSelf'
+  | 'isSending' | 'journal' | 'keeps' | 'logsPresence' | 'media' | 'nativeOf'
+  | 'notePendingSend' | 'onReactionAdded' | 'originTrackedSince' | 'placeLabel' | 'recordsMembers' | 'retention'
+  | 'selfReacted' | 'sizelessPictures' | 'taps'
+>;
 
 // ------------------------------------------------------------ message ingest
 
-export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false): string | null {
+export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false): string | null {
   const cid = host.ensureConversation(acc, f.conversation);
   const id = hubId('msg', acc.network, f.nativeId);
   const author = host.ensureIdentity(acc, f.author);
-  const old = host.db.query('SELECT * FROM message WHERE id = ?').get(id) as Row | null;
+  const old = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(id);
   const existed = !!old;
   const replyTo = f.replyTo ? hubId('msg', acc.network, f.replyTo) : null;
   const thread = f.threadRoot ? hubId('cnv', acc.network, f.threadRoot) : null;
@@ -109,7 +119,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
   if (f.attachments && !(old?.deleted && !f.attachments.length)) {
     const incoming = f.attachments.map((a, i) => ({
       id: hubId('att', acc.network, `${f.nativeId}#${a.nativeId ?? i}`),
-      kind: a.kind,
+      kind: a.kind as P.AttachmentKind,
       mime: a.mime ?? null,
       name: a.name ?? null,
       size: a.size ?? null,
@@ -121,7 +131,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
       extra: attachmentExtra(a),
     }));
     const prevAtts = existed
-      ? (host.db.query('SELECT id, kind, mime, name, size, width, height, url, position, alt, extra FROM attachment WHERE message_id = ? ORDER BY position').all(id) as Row[])
+      ? (query<TableRow<'attachment', 'id' | 'kind' | 'mime' | 'name' | 'size' | 'width' | 'height' | 'url' | 'position' | 'alt' | 'extra'>>(host.db, 'SELECT id, kind, mime, name, size, width, height, url, position, alt, extra FROM attachment WHERE message_id = ? ORDER BY position').all(id))
       : [];
     const sameAtts =
       existed &&
@@ -170,7 +180,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
   }
   const newForAccount = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id).changes > 0;
 
-  const conv = host.db.query('SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid) as Row;
+  const conv = query<TableRow<'conversation', 'last_message_at' | 'last_message_id' | 'variant'>>(host.db, 'SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid)!;
   const isDeleted = !!old?.deleted && old.gone_how !== 'disappeared';
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
@@ -209,7 +219,7 @@ export function ingestMessage(host: StoreHost, acc: AccountRow, f: P.MessageFact
 
 // ------------------------------------------------------------ history imports
 
-function fillReactionTimes(host: StoreHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], dryRun: boolean): number {
+function fillReactionTimes(host: MessagesHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], dryRun: boolean): number {
   let n = 0;
   for (const r of facts) {
     for (const a of r.authors) {
@@ -224,7 +234,7 @@ function fillReactionTimes(host: StoreHost, acc: AccountRow, mid: string, facts:
   return n;
 }
 
-function insertAttachments(host: StoreHost, acc: AccountRow, mid: string, nativeId: string, atts: P.AttachmentFact[]): void {
+function insertAttachments(host: MessagesHost, acc: AccountRow, mid: string, nativeId: string, atts: P.AttachmentFact[]): void {
   if (sizeless(atts)) host.sizelessPictures = true;
   atts.forEach((a, i) => {
     host.db
@@ -234,7 +244,7 @@ function insertAttachments(host: StoreHost, acc: AccountRow, mid: string, native
 }
 
 export function importBatch(
-  host: StoreHost,
+  host: MessagesHost,
   acc: AccountRow,
   b: { conversation: P.ConversationFact; identities: P.IdentityFact[]; messages: (P.MessageFact & { gone?: { how: 'deleted' | 'disappeared'; at?: number } })[] },
   o: { sourceSha: string; runId: string; dryRun: boolean; archiveNew: boolean; first: boolean },
@@ -246,7 +256,7 @@ export function importBatch(
   host.db
     .transaction(() => {
       if (!convExisted && !o.dryRun) host.ingestConversation(acc, { ...b.conversation, ...(o.archiveNew ? { archived: true } : {}) });
-      const v0 = host.db.query(`SELECT unread, mentions, wildcards FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).get(acc.id, cid) as Row | null;
+      const v0 = query<TableRow<'vantage', 'unread' | 'mentions' | 'wildcards'>>(host.db, `SELECT unread, mentions, wildcards FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).get(acc.id, cid);
       if (!o.dryRun) {
         for (const f of b.identities) {
           const iid = hubId('idn', acc.network, f.nativeId);
@@ -371,7 +381,7 @@ export function importBatch(
           .run(newest, acc.id, cid);
       }
       if (needRefreshLast) {
-        const conv = host.db.query('SELECT last_message_id FROM conversation WHERE id = ?').get(cid) as Row | null;
+        const conv = query<TableRow<'conversation', 'last_message_id'>>(host.db, 'SELECT last_message_id FROM conversation WHERE id = ?').get(cid);
         if (conv?.last_message_id && host.db.query(`SELECT 1 FROM message WHERE id = ? AND ${isDeletedSql()}`).get(conv.last_message_id)) {
           refreshConversationLastMessage(host.db, cid);
         }
@@ -382,7 +392,7 @@ export function importBatch(
   return counts;
 }
 
-export function importConflicts(host: StoreHost, sourceSha: string, limit = 100, offset = 0): P.ImportConflictView[] {
+export function importConflicts(host: MessagesHost, sourceSha: string, limit = 100, offset = 0): P.ImportConflictView[] {
   const rows = host.db
     .query(
       `SELECT c.*, m.conversation_id, m.body, m.deleted, m.edited_ts, m.ts FROM import_conflict c JOIN message m ON m.id = c.message_id
@@ -400,20 +410,20 @@ export function importConflicts(host: StoreHost, sourceSha: string, limit = 100,
   }));
 }
 
-export function importConflictCounts(host: StoreHost, sourceSha: string): Record<string, number> {
+export function importConflictCounts(host: MessagesHost, sourceSha: string): Record<string, number> {
   const out: Record<string, number> = {};
   for (const r of host.db.query('SELECT kind, COUNT(*) AS n FROM import_conflict WHERE source_sha = ? GROUP BY kind').all(sourceSha) as Row[]) out[r.kind as string] = r.n;
   return out;
 }
 
-export function decideImportConflict(host: StoreHost, messageId: string, kind: string, sourceSha: string, decision: 'take-source' | 'ignore' | null): void {
-  const c = host.db.query('SELECT * FROM import_conflict WHERE message_id = ? AND kind = ? AND source_sha = ?').get(messageId, kind, sourceSha) as Row | null;
+export function decideImportConflict(host: MessagesHost, messageId: string, kind: string, sourceSha: string, decision: 'take-source' | 'ignore' | null): void {
+  const c = query<TableRow<'import_conflict'>>(host.db, 'SELECT * FROM import_conflict WHERE message_id = ? AND kind = ? AND source_sha = ?').get(messageId, kind, sourceSha);
   if (!c) throw new Error('no such conflict');
   let dirtied = false;
   host.db
     .transaction(() => {
       if (decision === 'take-source' && c.decision !== 'take-source') {
-        const m = host.db.query('SELECT body, author_id FROM message WHERE id = ?').get(messageId) as Row;
+        const m = query<TableRow<'message', 'body' | 'author_id'>>(host.db, 'SELECT body, author_id FROM message WHERE id = ?').get(messageId)!;
         const v = JSON.parse(c.source_value) as { body: string };
         if (m.body) messageEvent(host, messageId, 'edit', { body: m.body }, m.author_id, null, Date.now());
         host.db.query('UPDATE message SET body = ? WHERE id = ?').run(v.body, messageId);
@@ -425,7 +435,7 @@ export function decideImportConflict(host: StoreHost, messageId: string, kind: s
   if (dirtied) host.dirty.messages.set(messageId, false);
 }
 
-export function undoImport(host: StoreHost, sourceSha: string): { removed: number } {
+export function undoImport(host: MessagesHost, sourceSha: string): { removed: number } {
   const touchedConvs: string[] = [];
   let removed = 0;
   host.db
@@ -443,7 +453,7 @@ export function undoImport(host: StoreHost, sourceSha: string): { removed: numbe
         removed++;
       }
       for (const cid of new Set(touchedConvs)) {
-        const conv = host.db.query('SELECT last_message_id FROM conversation WHERE id = ?').get(cid) as Row | null;
+        const conv = query<TableRow<'conversation', 'last_message_id'>>(host.db, 'SELECT last_message_id FROM conversation WHERE id = ?').get(cid);
         if (conv?.last_message_id && !host.db.query('SELECT 1 FROM message WHERE id = ?').get(conv.last_message_id)) {
           refreshConversationLastMessage(host.db, cid);
         }
@@ -459,7 +469,7 @@ export function undoImport(host: StoreHost, sourceSha: string): { removed: numbe
 // ------------------------------------------------------------ history, receipts, status, presence, members
 
 export function logChange(
-  host: StoreHost,
+  host: MessagesHost,
   kind: P.ChangeView['target']['kind'],
   id: string,
   field: string,
@@ -475,18 +485,18 @@ export function logChange(
   if (o === n) return;
   writeTx(host.db, () => {
     const recent = (oo: string | null, nn: string | null, within: number) =>
-      host.db.query('SELECT id FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within) as Row | null;
+      query<TableRow<'change_log', 'id'>>(host.db, 'SELECT id FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within);
     if (recent(o, n, 10 * 60_000)) return;
     const back = field === 'status' || field === 'member' || field === 'role' ? null : recent(n, o, 86_400_000);
     if (back) return void host.db.query('DELETE FROM change_log WHERE id = ?').run(back.id);
     host.db.query('INSERT INTO change_log (target_kind, target_id, field, old, new, actor_id, at, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(kind, id, field, o, n, actorId ?? null, at, accountId);
     let cap: number | null = null;
-    if (kind === 'identity') cap = field === 'status' ? 100 : (host.db.query('SELECT person_id FROM identity WHERE id = ?').get(id) as Row | null)?.person_id ? null : 20;
+    if (kind === 'identity') cap = field === 'status' ? 100 : query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(id)?.person_id ? null : 20;
     if (cap) host.db.query(`DELETE FROM change_log WHERE id IN (SELECT id FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? ORDER BY at DESC LIMIT -1 OFFSET ?)`).run(kind, id, field, cap);
   });
 }
 
-export function logChanges(host: StoreHost, kind: P.ChangeView['target']['kind'], id: string, accountId: string, fields: [string, string | null | undefined, string | null | undefined][]): void {
+export function logChanges(host: MessagesHost, kind: P.ChangeView['target']['kind'], id: string, accountId: string, fields: [string, string | null | undefined, string | null | undefined][]): void {
   for (const [field, was, now] of fields) {
     if (now == null || (was ?? '') === now) continue;
     if (!SETTABLE.has(field) && (was == null || now === '')) continue;
@@ -494,36 +504,32 @@ export function logChanges(host: StoreHost, kind: P.ChangeView['target']['kind']
   }
 }
 
-export function ingestReceipt(host: StoreHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'receipt' }>): void {
+export function ingestReceipt(host: MessagesHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'receipt' }>): void {
   if (!host.keeps('receipts', acc)) return;
   const who = host.ensureIdentity(acc, ev.who);
   if (host.isSelf(who)) return;
   const put = host.db.query('INSERT OR IGNORE INTO receipt (message_id, identity_id, state, at) VALUES (?, ?, ?, ?)');
   for (const native of ev.messages) {
     const id = hubId('msg', acc.network, native);
-    const m = host.db.query('SELECT conversation_id, author_id, ts FROM message WHERE id = ?').get(id) as Row | null;
+    const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, ts FROM message WHERE id = ?').get(id);
     if (!m) continue;
     const mine = host.isSelf(m.author_id);
     if (mine && put.run(id, who, ev.state, ev.ts).changes) host.dirty.messages.set(id, true);
     if (acc.network === 'matrix' && ev.state === 'read') {
-      const earlier = host.db
-        .query(
-          `SELECT id FROM message WHERE conversation_id = ? AND ts <= ? AND id != ? AND author_id IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL)
-           AND NOT EXISTS (SELECT 1 FROM receipt r WHERE r.message_id = message.id AND r.identity_id = ? AND r.state = 'read') ORDER BY ts DESC LIMIT 50`,
-        )
-        .all(m.conversation_id, m.ts, id, who) as Row[];
+      const earlier = query<TableRow<'message', 'id'>>(host.db, `SELECT id FROM message WHERE conversation_id = ? AND ts <= ? AND id != ? AND author_id IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL)
+           AND NOT EXISTS (SELECT 1 FROM receipt r WHERE r.message_id = message.id AND r.identity_id = ? AND r.state = 'read') ORDER BY ts DESC LIMIT 50`).all(m.conversation_id, m.ts, id, who);
       for (const e of earlier) if (put.run(e.id, who, 'read', ev.ts).changes) host.dirty.messages.set(e.id as string, true);
     }
   }
 }
 
-export function setStatus(host: StoreHost, iid: string, status: { text?: string; emoji?: string } | null, accountId: string | null, ts?: number): void {
+export function setStatus(host: MessagesHost, iid: string, status: { text?: string; emoji?: string } | null, accountId: string | null, ts?: number): void {
   const clean = (x: { text?: string; emoji?: string } | null | undefined) =>
     x && (x.text || x.emoji) ? { ...(x.text ? { text: x.text } : {}), ...(x.emoji ? { emoji: x.emoji } : {}) } : null;
   const now = clean(status);
   let dirtied = false;
   writeTx(host.db, () => {
-    const row = host.db.query('SELECT status FROM identity WHERE id = ?').get(iid) as Row | null;
+    const row = query<TableRow<'identity', 'status'>>(host.db, 'SELECT status FROM identity WHERE id = ?').get(iid);
     if (!row) return;
     const heard = row.status != null;
     const was = clean(json<{ text?: string; emoji?: string } | null>(row.status, null));
@@ -537,13 +543,13 @@ export function setStatus(host: StoreHost, iid: string, status: { text?: string;
   if (dirtied) host.dirty.identities.add(iid);
 }
 
-export function setPresence(host: StoreHost, iid: string, state: P.PresenceView['state'], devices: P.PresenceView['devices'], accountId: string | null, ts?: number): void {
+export function setPresence(host: MessagesHost, iid: string, state: P.PresenceView['state'], devices: P.PresenceView['devices'], accountId: string | null, ts?: number): void {
   if (!host.logsPresence() || !PRESENCE_STATES.has(state)) return;
   const on = [...new Set((devices ?? []).filter((d) => PRESENCE_DEVICES.has(d)))].sort();
   const now = JSON.stringify({ state, ...(on.length && state !== 'offline' ? { devices: on } : {}) });
   const at = ts ?? Date.now();
   writeTx(host.db, () => {
-    const last = host.db.query(`SELECT new, at FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' ORDER BY at DESC, id DESC LIMIT 1`).get(iid) as Row | null;
+    const last = query<TableRow<'change_log', 'new' | 'at'>>(host.db, `SELECT new, at FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND field = 'presence' ORDER BY at DESC, id DESC LIMIT 1`).get(iid);
     // If an observation gap occurred after the last logged state, write a fresh confirmation so presence history
     // knows monitoring resumed even when the identity came back in the same state.
     if (last?.new === now && !hasGapBetween(host.db, accountId, last.at as number, at)) return;
@@ -554,10 +560,10 @@ export function setPresence(host: StoreHost, iid: string, state: P.PresenceView[
   });
 }
 
-export function memberCoverage(host: StoreHost, spaceId: string): P.MemberCoverageView | undefined {
+export function memberCoverage(host: MessagesHost, spaceId: string): P.MemberCoverageView | undefined {
   if (!host.recordsMembers()) return undefined;
   const seen = host.db.query('SELECT COUNT(*) AS n, MAX(last_seen) AS last FROM membership WHERE space_id = ?').get(spaceId) as Row;
-  const cov = host.db.query('SELECT total, online, reported_at FROM member_coverage WHERE space_id = ?').get(spaceId) as Row | null;
+  const cov = query<TableRow<'member_coverage', 'total' | 'online' | 'reported_at'>>(host.db, 'SELECT total, online, reported_at FROM member_coverage WHERE space_id = ?').get(spaceId);
   const total = cov?.total ?? undefined;
   return {
     seen: seen.n,
@@ -569,11 +575,9 @@ export function memberCoverage(host: StoreHost, spaceId: string): P.MemberCovera
   };
 }
 
-export function memberOf(host: StoreHost, identityIds: string[]): NonNullable<P.ProfileView['memberOf']> {
+export function memberOf(host: MessagesHost, identityIds: string[]): NonNullable<P.ProfileView['memberOf']> {
   if (!host.recordsMembers() || !identityIds.length) return [];
-  const rows = host.db
-    .query(`SELECT space_id, nick, roles, joined_at, last_seen FROM membership WHERE identity_id IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC LIMIT 200`)
-    .all(JSON.stringify(identityIds)) as Row[];
+  const rows = query<TableRow<'membership', 'space_id' | 'nick' | 'roles' | 'joined_at' | 'last_seen'>>(host.db, `SELECT space_id, nick, roles, joined_at, last_seen FROM membership WHERE identity_id IN (SELECT value FROM json_each(?)) ORDER BY last_seen DESC LIMIT 200`).all(JSON.stringify(identityIds));
   const out = new Map<string, NonNullable<P.ProfileView['memberOf']>[number]>();
   for (const r of rows) {
     if (out.has(r.space_id as string)) continue;
@@ -589,13 +593,13 @@ export function memberOf(host: StoreHost, identityIds: string[]): NonNullable<P.
   return [...out.values()];
 }
 
-export function forgetMembers(host: StoreHost, spaceId: string): void {
+export function forgetMembers(host: MessagesHost, spaceId: string): void {
   host.db.query('DELETE FROM membership WHERE space_id = ?').run(spaceId);
   host.db.query('DELETE FROM member_coverage WHERE space_id = ?').run(spaceId);
   deletePlaceMembers(host.db, 'space', spaceId);
 }
 
-export function messageEvent(host: StoreHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
+export function messageEvent(host: MessagesHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
   const d = data === undefined ? null : JSON.stringify(data);
   const dup = host.db
     .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')
@@ -610,13 +614,13 @@ export function messageEvent(host: StoreHost, messageId: string, kind: P.Message
  * immediate replay in the same transaction as the deletion, even if the hub stops before the next flush.
  * A message beyond the cursor will already be gone when the fold reaches it.
  */
-function invalidateRemovedMessage(host: StoreHost, cid: string, id: string) {
+function invalidateRemovedMessage(host: MessagesHost, cid: string, id: string) {
   host.db.query(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id = ? AND stale_at IS NOT 0
     AND (cursor_ts, cursor_rid) >= (SELECT ts, rowid FROM message WHERE id = ? AND kind != 'system')`).run(cid, id);
 }
 
-export function goneMessage(host: StoreHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
-  const m = host.db.query('SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id) as Row | null;
+export function goneMessage(host: MessagesHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
+  const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id);
   if (!m || m.deleted) return;
   invalidateRemovedMessage(host, m.conversation_id, id);
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
@@ -626,7 +630,7 @@ export function goneMessage(host: StoreHost, acc: AccountRow, id: string, how: '
     host.db.query('DELETE FROM attachment WHERE message_id = ?').run(id);
   }
   if (how === 'deleted') {
-    const conv = host.db.query('SELECT last_message_id, last_message_at FROM conversation WHERE id = ?').get(m.conversation_id) as Row | null;
+    const conv = query<TableRow<'conversation', 'last_message_id' | 'last_message_at'>>(host.db, 'SELECT last_message_id, last_message_at FROM conversation WHERE id = ?').get(m.conversation_id);
     if (conv && (conv.last_message_id === id || (conv.last_message_id == null && conv.last_message_at === m.ts))) {
       refreshConversationLastMessage(host.db, m.conversation_id as string);
     }
@@ -636,7 +640,7 @@ export function goneMessage(host: StoreHost, acc: AccountRow, id: string, how: '
 }
 
 export function changes(
-  host: StoreHost,
+  host: MessagesHost,
   targets: { kind: P.ChangeView['target']['kind']; id: string }[],
   limit = 100,
   pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; from?: number; to?: number } = {},
@@ -689,8 +693,8 @@ export function changes(
   });
 }
 
-export function messageChanges(host: StoreHost, id: string): P.ChangeView[] | null {
-  const m = host.db.query('SELECT conversation_id, ts, kind FROM message WHERE id = ?').get(id) as Row | null;
+export function messageChanges(host: MessagesHost, id: string): P.ChangeView[] | null {
+  const m = query<TableRow<'message', 'conversation_id' | 'ts' | 'kind'>>(host.db, 'SELECT conversation_id, ts, kind FROM message WHERE id = ?').get(id);
   if (!m) return null;
   if (m.kind !== 'system') return [];
   const near = (op: '<' | '>') =>
@@ -702,7 +706,7 @@ export function messageChanges(host: StoreHost, id: string): P.ChangeView[] | nu
   return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { from, to, except: ['status', 'presence', 'voice'] });
 }
 
-function isTrackableSelf(host: StoreHost, r: Row, extra: Record<string, unknown>): boolean {
+function isTrackableSelf(host: MessagesHost, r: Row, extra: Record<string, unknown>): boolean {
   return (
     !!r.author_id &&
     host.isSelf(r.author_id as string) &&
@@ -715,25 +719,25 @@ function isTrackableSelf(host: StoreHost, r: Row, extra: Record<string, unknown>
   );
 }
 
-export function messageHistory(host: StoreHost, id: string): P.MessageHistoryView | null {
-  const m = host.db.query('SELECT body, ts, edited_ts, author_id, kind, imported, extra FROM message WHERE id = ?').get(id) as Row | null;
+export function messageHistory(host: MessagesHost, id: string): P.MessageHistoryView | null {
+  const m = query<TableRow<'message', 'body' | 'ts' | 'edited_ts' | 'author_id' | 'kind' | 'imported' | 'extra'>>(host.db, 'SELECT body, ts, edited_ts, author_id, kind, imported, extra FROM message WHERE id = ?').get(id);
   if (!m) return null;
-  const evs = host.db.query('SELECT * FROM message_event WHERE message_id = ? ORDER BY at, id').all(id) as Row[];
+  const evs = query<TableRow<'message_event'>>(host.db, 'SELECT * FROM message_event WHERE message_id = ? ORDER BY at, id').all(id);
   const edits = evs.filter((e) => e.kind === 'edit');
   const versions = edits.map((e, i) => ({ body: json<{ body?: string }>(e.data, {}).body ?? '', at: i === 0 ? (m.ts as number) : (edits[i - 1]!.at as number) }));
   versions.push({ body: m.body, at: edits.at(-1)?.at ?? m.edited_ts ?? m.ts });
   const events = evs.filter((e) => e.kind !== 'edit').map((e): P.MessageEventView => {
-    const base = { kind: e.kind, at: e.at, ...(e.actor_id ? { actorId: e.actor_id } : {}) };
+    const base = { kind: e.kind as P.MessageEventView['kind'], at: e.at, ...(e.actor_id ? { actorId: e.actor_id } : {}) };
     return e.kind === 'unreact' ? { ...base, ...unreactView(e.data) } : { ...base, data: json(e.data, null) };
   });
-  const reactions = (host.db.query('SELECT identity_id, key, style, at, at_exact FROM reaction WHERE message_id = ? AND at IS NOT NULL ORDER BY at').all(id) as Row[]).map((r) => ({
+  const reactions = query<TableRow<'reaction', 'identity_id' | 'key' | 'style' | 'at' | 'at_exact'>>(host.db, 'SELECT identity_id, key, style, at, at_exact FROM reaction WHERE message_id = ? AND at IS NOT NULL ORDER BY at').all(id).map((r) => ({
     identityId: r.identity_id,
     key: r.key,
-    style: r.style,
-    at: r.at,
+    style: r.style as P.ReactionStyle,
+    at: r.at!,
     ...(r.at_exact ? {} : { seen: true as const }),
   }));
-  const receipts = (host.db.query('SELECT identity_id, state, at FROM receipt WHERE message_id = ? ORDER BY at').all(id) as Row[]).map((r) => ({ identityId: r.identity_id, state: r.state, at: r.at }));
+  const receipts = query<TableRow<'receipt', 'identity_id' | 'state' | 'at'>>(host.db, 'SELECT identity_id, state, at FROM receipt WHERE message_id = ? ORDER BY at').all(id).map((r) => ({ identityId: r.identity_id, state: r.state as P.ReceiptState, at: r.at }));
   const extra = json<Record<string, unknown>>(m.extra, {});
   let sentFrom: 'dither' | 'platform' | undefined;
   if (isTrackableSelf(host, m, extra)) {
@@ -744,9 +748,9 @@ export function messageHistory(host: StoreHost, id: string): P.MessageHistoryVie
   return { versions, events, reactions, receipts, ...(sentFrom ? { sentFrom } : {}), identities: host.identitiesByIds(ids) };
 }
 
-export function reactorsView(host: StoreHost, messageId: string, key: string, style: P.ReactionStyle): P.MessageReactorsView {
+export function reactorsView(host: MessagesHost, messageId: string, key: string, style: P.ReactionStyle): P.MessageReactorsView {
   const r = messageView(host, messageId)?.reactions.find((x) => x.key === key && x.style === style);
-  const takenBack = (host.db.query(`SELECT actor_id, data, at FROM message_event WHERE message_id = ? AND kind = 'unreact' AND actor_id IS NOT NULL ORDER BY at, id`).all(messageId) as Row[])
+  const takenBack = (query<TableRow<'message_event', 'actor_id' | 'data' | 'at'>>(host.db, `SELECT actor_id, data, at FROM message_event WHERE message_id = ? AND kind = 'unreact' AND actor_id IS NOT NULL ORDER BY at, id`).all(messageId))
     .map((e) => ({ actorId: e.actor_id as string, at: e.at as number, ...unreactView(e.data) }))
     .filter((e) => e.data.key === key && e.data.style === style)
     .map(({ actorId, at, seen, data: d }): P.ReactionTakenBack => ({
@@ -767,7 +771,7 @@ export function reactorsView(host: StoreHost, messageId: string, key: string, st
   };
 }
 
-export function keptKinds(host: StoreHost): Record<P.KeptKind, boolean> {
+export function keptKinds(host: MessagesHost): Record<P.KeptKind, boolean> {
   const any = (sql: string, ...args: string[]) => (host.db.query(`SELECT EXISTS (${sql}) AS hit`).get(...args) as Row).hit === 1;
   const gone = `SELECT 1 FROM message WHERE gone_how = ? AND deleted = 1 AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`;
   const logged = `SELECT 1 FROM change_log WHERE target_kind = 'identity' AND field = ?`;
@@ -786,7 +790,7 @@ export function keptKinds(host: StoreHost): Record<P.KeptKind, boolean> {
   };
 }
 
-export function eraseKept(host: StoreHost, what: P.KeptKind): number {
+export function eraseKept(host: MessagesHost, what: P.KeptKind): number {
   const dirtyMsgs: string[] = [];
   const count = host.db
     .transaction(() => {
@@ -818,7 +822,7 @@ export function eraseKept(host: StoreHost, what: P.KeptKind): number {
         host.db.query('UPDATE identity SET status = NULL WHERE status IS NOT NULL').run();
         return pins + host.db.query('DELETE FROM change_log').run().changes;
       }
-      const ids = (host.db.query(`SELECT id FROM message WHERE deleted = 1 AND gone_how = ? AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`).all(what) as Row[]).map((r) => r.id as string);
+      const ids = query<TableRow<'message', 'id'>>(host.db, `SELECT id FROM message WHERE deleted = 1 AND gone_how = ? AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`).all(what).map((r) => r.id);
       if (ids.length) {
         const idsJson = JSON.stringify(ids);
         host.db.query(`UPDATE message SET body = '' WHERE id IN (SELECT value FROM json_each(?))`).run(idsJson);
@@ -835,7 +839,7 @@ export function eraseKept(host: StoreHost, what: P.KeptKind): number {
 // ------------------------------------------------------------ triage writes
 
 export function setTriage(
-  host: StoreHost,
+  host: MessagesHost,
   messageId: string,
   t: Pick<P.TriageView, 'decision' | 'score' | 'reasons' | 'decidedBy' | 'probs'> & { shadow?: P.TriageProbs; loud?: StoredLoud },
   facts?: unknown,
@@ -863,8 +867,8 @@ export function setTriage(
     );
 }
 
-export function triageMark(host: StoreHost, messageId: string, marks: P.TriageMarks, now = Date.now()): void {
-  const t = host.db.query('SELECT alert_mark, less_mark FROM triage WHERE message_id = ?').get(messageId) as Row | null;
+export function triageMark(host: MessagesHost, messageId: string, marks: P.TriageMarks, now = Date.now()): void {
+  const t = query<TableRow<'triage', 'alert_mark' | 'less_mark'>>(host.db, 'SELECT alert_mark, less_mark FROM triage WHERE message_id = ?').get(messageId);
   if (!t) return;
   const flag = (v: boolean | null | undefined, was: number | null) => (v === undefined ? was : v === null ? null : v ? 1 : 0);
   const alert = flag(marks.alert, t.alert_mark);
@@ -873,17 +877,17 @@ export function triageMark(host: StoreHost, messageId: string, marks: P.TriageMa
   host.dirty.messages.set(messageId, true);
 }
 
-export function setTriageFacts(host: StoreHost, messageId: string, facts: unknown): void {
+export function setTriageFacts(host: MessagesHost, messageId: string, facts: unknown): void {
   host.db.query('UPDATE triage SET facts = ? WHERE message_id = ?').run(JSON.stringify(facts), messageId);
 }
 
 // ------------------------------------------------------------ reactions
 
-export function markReacted(host: StoreHost, mid: string): void {
+export function markReacted(host: MessagesHost, mid: string): void {
   host.dirty.messages.set(mid, host.dirty.messages.get(mid) ?? false);
 }
 
-function putEmoji(host: StoreHost, network: P.Network, e: P.CustomEmojiFact): void {
+function putEmoji(host: MessagesHost, network: P.Network, e: P.CustomEmojiFact): void {
   host.db
     .query(
       `INSERT INTO custom_emoji (network, key, name, url, animated) VALUES (?, ?, ?, ?, ?)
@@ -892,20 +896,20 @@ function putEmoji(host: StoreHost, network: P.Network, e: P.CustomEmojiFact): vo
     .run(network, e.key, e.name, e.url, e.animated ? 1 : 0);
 }
 
-function selfReactions(host: StoreHost, mid: string): string {
-  return (host.db.query('SELECT identity_id, key, style FROM reaction WHERE message_id = ? ORDER BY identity_id, key, style').all(mid) as Row[])
+function selfReactions(host: MessagesHost, mid: string): string {
+  return (query<TableRow<'reaction', 'identity_id' | 'key' | 'style'>>(host.db, 'SELECT identity_id, key, style FROM reaction WHERE message_id = ? ORDER BY identity_id, key, style').all(mid))
     .filter((r) => host.isSelf(r.identity_id))
     .map((r) => `${r.key}|${r.style}`)
     .join('\n');
 }
 
-function noteSelfReactions(host: StoreHost, mid: string, before: string): void {
+function noteSelfReactions(host: MessagesHost, mid: string, before: string): void {
   if (selfReactions(host, mid) === before) return;
-  const m = host.db.query('SELECT conversation_id FROM message WHERE id = ?').get(mid) as Row | null;
+  const m = query<TableRow<'message', 'conversation_id'>>(host.db, 'SELECT conversation_id FROM message WHERE id = ?').get(mid);
   if (m) host.selfReacted.add(m.conversation_id as string);
 }
 
-export function takenBack(host: StoreHost, acc: AccountRow, mid: string, iid: string, key: string, style: string, was: Row, when: { at: number; exact: boolean }, cleared = false): void {
+export function takenBack(host: MessagesHost, acc: AccountRow, mid: string, iid: string, key: string, style: string, was: Row, when: { at: number; exact: boolean }, cleared = false): void {
   if ((!cleared && host.isSelf(iid)) || !host.keeps('reactions', acc)) return;
   const data = {
     key,
@@ -917,7 +921,7 @@ export function takenBack(host: StoreHost, acc: AccountRow, mid: string, iid: st
   messageEvent(host, mid, 'unreact', data, iid, acc.id, when.at);
 }
 
-function dropEmptyTallies(host: StoreHost, mid: string): void {
+function dropEmptyTallies(host: MessagesHost, mid: string): void {
   host.db
     .query(
       `DELETE FROM reaction_tally WHERE message_id = ? AND COALESCE(count, 0) <= 0 AND NOT EXISTS (
@@ -926,7 +930,7 @@ function dropEmptyTallies(host: StoreHost, mid: string): void {
     .run(mid);
 }
 
-function putReactor(host: StoreHost, mid: string, iid: string, key: string, style: string, ts: number | null, heard: number | null): boolean {
+function putReactor(host: MessagesHost, mid: string, iid: string, key: string, style: string, ts: number | null, heard: number | null): boolean {
   const added = host.db.query('INSERT OR IGNORE INTO reaction (message_id, identity_id, key, style, at, at_exact) VALUES (?, ?, ?, ?, ?, ?)').run(mid, iid, key, style, ts ?? heard, ts !== null ? 1 : 0).changes > 0;
   if (!added && ts !== null) {
     host.db.query('UPDATE reaction SET at = ?, at_exact = 1 WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ? AND (at IS NULL OR at_exact = 0)').run(ts, mid, iid, key, style);
@@ -934,14 +938,14 @@ function putReactor(host: StoreHost, mid: string, iid: string, key: string, styl
   return added;
 }
 
-function applyReactionAs(host: StoreHost, acc: AccountRow, mid: string, ev: Extract<P.AdapterEvent, { t: 'reaction' }>, iid: string): void {
+function applyReactionAs(host: MessagesHost, acc: AccountRow, mid: string, ev: Extract<P.AdapterEvent, { t: 'reaction' }>, iid: string): void {
   const key = canonicalReactionKey(ev.key);
   const style = ev.style ?? 'normal';
   const ts = reactionTs(ev.ts);
   const when = { at: ts ?? Date.now(), exact: ts !== null };
   if (ev.emoji) putEmoji(host, acc.network, ev.emoji);
   if (ev.remove) {
-    const was = host.db.query('SELECT at, at_exact FROM reaction WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ?').get(mid, iid, key, style) as Row | null;
+    const was = query<TableRow<'reaction', 'at' | 'at_exact'>>(host.db, 'SELECT at, at_exact FROM reaction WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ?').get(mid, iid, key, style);
     if (was) {
       host.db.query('DELETE FROM reaction WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ?').run(mid, iid, key, style);
       takenBack(host, acc, mid, iid, key, style, was, when);
@@ -951,7 +955,7 @@ function applyReactionAs(host: StoreHost, acc: AccountRow, mid: string, ev: Extr
     return;
   }
   if (REACTION_RULES[acc.network].exclusive) {
-    const others = host.db.query('SELECT key, style, at, at_exact FROM reaction WHERE message_id = ? AND identity_id = ? AND NOT (key = ? AND style = ?)').all(mid, iid, key, style) as Row[];
+    const others = query<TableRow<'reaction', 'key' | 'style' | 'at' | 'at_exact'>>(host.db, 'SELECT key, style, at, at_exact FROM reaction WHERE message_id = ? AND identity_id = ? AND NOT (key = ? AND style = ?)').all(mid, iid, key, style);
     for (const o of others) {
       host.db.query('DELETE FROM reaction WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ?').run(mid, iid, o.key, o.style);
       host.db.query('UPDATE reaction_tally SET count = count - 1 WHERE message_id = ? AND key = ? AND style = ? AND count IS NOT NULL').run(mid, o.key, o.style);
@@ -964,14 +968,14 @@ function applyReactionAs(host: StoreHost, acc: AccountRow, mid: string, ev: Extr
   if (added) {
     host.db.query('UPDATE reaction_tally SET count = count + 1 WHERE message_id = ? AND key = ? AND style = ? AND count IS NOT NULL').run(mid, key, style);
     if (host.onReactionAdded) {
-      const msg = host.db.query('SELECT conversation_id FROM message WHERE id = ?').get(mid) as { conversation_id: string } | null;
+      const msg = query<TableRow<'message', 'conversation_id'>>(host.db, 'SELECT conversation_id FROM message WHERE id = ?').get(mid);
       if (msg) host.onReactionAdded({ conversationId: msg.conversation_id, messageId: mid, authorId: iid, key, ts: when.at });
     }
   }
   if (ev.colors?.length) host.db.query('UPDATE reaction_tally SET colors = ? WHERE message_id = ? AND key = ? AND style = ?').run(JSON.stringify(ev.colors), mid, key, style);
 }
 
-export function applyReaction(host: StoreHost, acc: AccountRow, mid: string, ev: Extract<P.AdapterEvent, { t: 'reaction' }>): void {
+export function applyReaction(host: MessagesHost, acc: AccountRow, mid: string, ev: Extract<P.AdapterEvent, { t: 'reaction' }>): void {
   const iid = host.ensureIdentity(acc, ev.author);
   if (host.isSelf(iid)) {
     const before = selfReactions(host, mid);
@@ -980,10 +984,10 @@ export function applyReaction(host: StoreHost, acc: AccountRow, mid: string, ev:
   } else applyReactionAs(host, acc, mid, ev, iid);
 }
 
-function applySnapshot(host: StoreHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], existed: boolean): void {
+function applySnapshot(host: MessagesHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], existed: boolean): void {
   const now = Date.now();
   const present = new Set(facts.map((r) => `${r.style ?? 'normal'}|${canonicalReactionKey(r.key)}`));
-  for (const t of host.db.query('SELECT key, style FROM reaction_tally WHERE message_id = ?').all(mid) as Row[]) {
+  for (const t of query<TableRow<'reaction_tally', 'key' | 'style'>>(host.db, 'SELECT key, style FROM reaction_tally WHERE message_id = ?').all(mid)) {
     if (present.has(`${t.style}|${t.key}`)) continue;
     host.db.query('DELETE FROM reaction WHERE message_id = ? AND key = ? AND style = ?').run(mid, t.key, t.style);
     host.db.query('DELETE FROM reaction_tally WHERE message_id = ? AND key = ? AND style = ?').run(mid, t.key, t.style);
@@ -994,7 +998,7 @@ function applySnapshot(host: StoreHost, acc: AccountRow, mid: string, facts: P.R
     if (r.emoji) putEmoji(host, acc.network, r.emoji);
     const authors = r.authors.map((a) => host.ensureIdentity(acc, a));
     if (r.count === undefined) {
-      for (const x of host.db.query('SELECT identity_id FROM reaction WHERE message_id = ? AND key = ? AND style = ?').all(mid, key, style) as Row[]) {
+      for (const x of query<TableRow<'reaction', 'identity_id'>>(host.db, 'SELECT identity_id FROM reaction WHERE message_id = ? AND key = ? AND style = ?').all(mid, key, style)) {
         if (!authors.includes(x.identity_id as string)) host.db.query('DELETE FROM reaction WHERE message_id = ? AND identity_id = ? AND key = ? AND style = ?').run(mid, x.identity_id, key, style);
       }
     } else if (acc.self_identity && !authors.includes(acc.self_identity)) {
@@ -1011,23 +1015,23 @@ function applySnapshot(host: StoreHost, acc: AccountRow, mid: string, facts: P.R
   dropEmptyTallies(host, mid);
 }
 
-function reactionSnapshot(host: StoreHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], existed = true): void {
+function reactionSnapshot(host: MessagesHost, acc: AccountRow, mid: string, facts: P.ReactionFact[], existed = true): void {
   if (!existed) return applySnapshot(host, acc, mid, facts, false);
   const before = selfReactions(host, mid);
   applySnapshot(host, acc, mid, facts, true);
   noteSelfReactions(host, mid, before);
 }
 
-function emojiView(host: StoreHost, row: Row | undefined, accountId: string | null | undefined): P.CustomEmojiView | undefined {
+function emojiView(host: MessagesHost, row: Row | undefined, accountId: string | null | undefined): P.CustomEmojiView | undefined {
   return row && { key: row.key, name: row.name, url: host.media(row.url, accountId) ?? '', animated: !!row.animated };
 }
 
-export function customEmoji(host: StoreHost, network: P.Network, key: string): P.CustomEmojiFact | undefined {
-  const r = host.db.query('SELECT * FROM custom_emoji WHERE network = ? AND key = ?').get(network, key) as Row | null;
+export function customEmoji(host: MessagesHost, network: P.Network, key: string): P.CustomEmojiFact | undefined {
+  const r = query<TableRow<'custom_emoji'>>(host.db, 'SELECT * FROM custom_emoji WHERE network = ? AND key = ?').get(network, key);
   return r ? { key: r.key, name: r.name, url: r.url, animated: !!r.animated } : undefined;
 }
 
-export function reactionContextView(host: StoreHost, accountId: string, network: P.Network, ctx: P.ReactionContext): P.ReactionContextView {
+export function reactionContextView(host: MessagesHost, accountId: string, network: P.Network, ctx: P.ReactionContext): P.ReactionContextView {
   host.db
     .transaction(() => {
       for (const g of ctx.custom) for (const e of g.emoji) putEmoji(host, network, e);
@@ -1045,7 +1049,7 @@ export function reactionContextView(host: StoreHost, accountId: string, network:
   };
 }
 
-export function reactionAccount(host: StoreHost, messageId: string, key: string, style: P.ReactionStyle): string | null {
+export function reactionAccount(host: MessagesHost, messageId: string, key: string, style: P.ReactionStyle): string | null {
   const r = host.db
     .query(
       `SELECT a.id FROM reaction r JOIN account a ON a.self_identity = r.identity_id
@@ -1055,7 +1059,7 @@ export function reactionAccount(host: StoreHost, messageId: string, key: string,
   return (r?.id as string | undefined) ?? null;
 }
 
-export function addKnownReactors(host: StoreHost, acc: AccountRow, messageId: string, key: string, style: P.ReactionStyle, authors: string[], at?: Record<string, number>): void {
+export function addKnownReactors(host: MessagesHost, acc: AccountRow, messageId: string, key: string, style: P.ReactionStyle, authors: string[], at?: Record<string, number>): void {
   const k = canonicalReactionKey(key);
   host.db
     .transaction(() => {
@@ -1065,10 +1069,10 @@ export function addKnownReactors(host: StoreHost, acc: AccountRow, messageId: st
   markReacted(host, messageId);
 }
 
-export function reactionUsage(host: StoreHost): P.ReactionUsage[] {
+export function reactionUsage(host: MessagesHost): P.ReactionUsage[] {
   // Preload one non-demo account per network instead of issuing an N+1 query per custom-emoji row.
   const accountByNet = new Map<P.Network, string>();
-  for (const a of host.db.query('SELECT id, network FROM account WHERE demo = 0').all() as Row[]) {
+  for (const a of query<TableRow<'account', 'id' | 'network'>>(host.db, 'SELECT id, network FROM account WHERE demo = 0').all()) {
     if (!accountByNet.has(a.network as P.Network)) accountByNet.set(a.network as P.Network, a.id as string);
   }
   const rows = host.db
@@ -1092,13 +1096,13 @@ export function reactionUsage(host: StoreHost): P.ReactionUsage[] {
 
 // ------------------------------------------------------------ message views, timelines, forwards, inbox
 
-function forwardView(host: StoreHost, network: P.Network, f: P.ForwardFact): P.ForwardView {
+function forwardView(host: MessagesHost, network: P.Network, f: P.ForwardFact): P.ForwardView {
   const known = (table: string, id: string) => !!host.db.query(`SELECT 1 FROM ${table} WHERE id = ?`).get(id);
   const messageId = f.message && known('message', hubId('msg', network, f.message)) ? hubId('msg', network, f.message) : null;
-  const original = messageId ? (host.db.query('SELECT conversation_id, author_id, ts FROM message WHERE id = ?').get(messageId) as Row) : null;
+  const original = messageId ? query<TableRow<'message', 'conversation_id' | 'author_id' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, ts FROM message WHERE id = ?').get(messageId)! : null;
   const conversationId = original?.conversation_id ?? (f.conversation && known('conversation', hubId('cnv', network, f.conversation)) ? hubId('cnv', network, f.conversation) : null);
   const authorId = original?.author_id ?? (f.author && known('identity', hubId('idn', network, f.author)) ? hubId('idn', network, f.author) : null);
-  const space = !conversationId && f.space ? (host.db.query('SELECT name FROM space WHERE id = ?').get(hubId('spc', network, f.space)) as Row | null)?.name : null;
+  const space = !conversationId && f.space ? query<TableRow<'space', 'name'>>(host.db, 'SELECT name FROM space WHERE id = ?').get(hubId('spc', network, f.space))?.name : null;
   return {
     messageId,
     conversationId,
@@ -1110,7 +1114,7 @@ function forwardView(host: StoreHost, network: P.Network, f: P.ForwardFact): P.F
   };
 }
 
-function messageExtraView(host: StoreHost, r: Row, extra: Record<string, unknown>, via: string | undefined) {
+function messageExtraView(host: MessagesHost, r: Row, extra: Record<string, unknown>, via: string | undefined) {
   return extraView(extra, r.reply_to_id, {
     identity: (native) => {
       const row = (/^\+\d+$/.test(native)
@@ -1124,14 +1128,14 @@ function messageExtraView(host: StoreHost, r: Row, extra: Record<string, unknown
   });
 }
 
-export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
+export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
   const idsJson = JSON.stringify(ids);
-  const atts = host.db.query(`SELECT * FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(idsJson) as Row[];
+  const atts = query<TableRow<'attachment'>>(host.db, `SELECT * FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY position`).all(idsJson);
   const infos = atts.length ? infoFor(host.db, atts.map((a) => a.url as string)) : null;
-  const reacts = host.db.query(`SELECT * FROM reaction WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
-  const tallies = host.db.query(`SELECT * FROM reaction_tally WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY seq`).all(idsJson) as Row[];
+  const reacts = query<TableRow<'reaction'>>(host.db, `SELECT * FROM reaction WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson);
+  const tallies = query<TableRow<'reaction_tally'>>(host.db, `SELECT * FROM reaction_tally WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY seq`).all(idsJson);
   const emoji = new Map(
     (
       host.db
@@ -1139,7 +1143,7 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
         .all(idsJson) as Row[]
     ).map((e) => [`${e.network}|${e.key}`, e]),
   );
-  const seen = host.db.query(`SELECT * FROM message_seen WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[];
+  const seen = query<TableRow<'message_seen'>>(host.db, `SELECT * FROM message_seen WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson);
   const tri = host.db
     .query(
       `SELECT t.*,
@@ -1149,15 +1153,15 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
     )
     .all(idsJson) as Row[];
   const marks = new Map(
-    (host.db.query(`SELECT message_id, mark FROM reply_mark WHERE message_id IN (SELECT value FROM json_each(?)) AND undone_at IS NULL`).all(idsJson) as Row[]).map((r) => [r.message_id as string, r.mark as P.ReplyMark]),
+    query<TableRow<'reply_mark', 'message_id' | 'mark'>>(host.db, `SELECT message_id, mark FROM reply_mark WHERE message_id IN (SELECT value FROM json_each(?)) AND undone_at IS NULL`).all(idsJson).map((r) => [r.message_id, r.mark as P.ReplyMark]),
   );
   const sentForwards = new Map(
-    (host.db.query(`SELECT * FROM forward_sent WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((f) => [f.message_id as string, json<P.ForwardView | null>(f.data, null)]),
+    query<TableRow<'forward_sent'>>(host.db, `SELECT * FROM forward_sent WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson).map((f) => [f.message_id, json<P.ForwardView | null>(f.data, null)]),
   );
   const originSince = host.originTrackedSince;
   const needOriginCheck = rows.some((r) => !!r.author_id && host.isSelf(r.author_id as string) && (r.ts as number) >= originSince && !r.imported);
   const sentHere = needOriginCheck
-    ? new Set((host.db.query(`SELECT message_id FROM message_sent_here WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson) as Row[]).map((s) => s.message_id as string))
+    ? new Set(query<TableRow<'message_sent_here', 'message_id'>>(host.db, `SELECT message_id FROM message_sent_here WHERE message_id IN (SELECT value FROM json_each(?))`).all(idsJson).map((s) => s.message_id))
     : null;
   const by = <T extends Row>(xs: T[]) => {
     const m = new Map<string, T[]>();
@@ -1200,10 +1204,10 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
     }
   }
   const RC = new Map<string, NonNullable<P.MessageView['receipts']>>();
-  for (const r of host.db.query(`SELECT message_id, identity_id, state, at FROM receipt WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY at`).all(idsJson) as Row[]) {
-    const cur = RC.get(r.message_id) ?? { delivered: 0, read: 0, played: 0, latest: { identityId: r.identity_id, state: r.state, at: r.at } };
+  for (const r of query<TableRow<'receipt', 'message_id' | 'identity_id' | 'state' | 'at'>>(host.db, `SELECT message_id, identity_id, state, at FROM receipt WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY at`).all(idsJson)) {
+    const cur = RC.get(r.message_id) ?? { delivered: 0, read: 0, played: 0, latest: { identityId: r.identity_id, state: r.state as P.ReceiptState, at: r.at } };
     cur[r.state as P.ReceiptState]++;
-    cur.latest = { identityId: r.identity_id, state: r.state, at: r.at };
+    cur.latest = { identityId: r.identity_id, state: r.state as P.ReceiptState, at: r.at };
     RC.set(r.message_id, cur);
   }
   const T = new Map(tri.map((t) => [t.message_id as string, t]));
@@ -1272,7 +1276,7 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
         withNote(
           {
             id: a.id,
-            kind: a.kind,
+            kind: a.kind as P.AttachmentKind,
             mime: a.mime,
             name: a.name,
             size: a.size,
@@ -1296,7 +1300,7 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
           const colors = json<string[] | null>(tally.colors, null);
           return {
             key: tally.key,
-            style: tally.style,
+            style: tally.style as P.ReactionStyle,
             count: Math.max(tally.count ?? 0, identityIds.length),
             identityIds,
             ...(who?.at ? { at: who.at } : {}),
@@ -1313,43 +1317,43 @@ export function messageViews(host: StoreHost, rows: Row[]): P.MessageView[] {
   });
 }
 
-export function recordForward(host: StoreHost, messageId: string, view: P.ForwardView, now = Date.now()): void {
+export function recordForward(host: MessagesHost, messageId: string, view: P.ForwardView, now = Date.now()): void {
   host.db.query('INSERT OR REPLACE INTO forward_sent (message_id, data, created_at) VALUES (?, ?, ?)').run(messageId, JSON.stringify(view), now);
   if (host.db.query('SELECT 1 FROM message WHERE id = ?').get(messageId)) host.dirty.messages.set(messageId, false);
 }
 
-export function recordSentHere(host: StoreHost, messageId: string, now = Date.now(), skipDirty = false): void {
+export function recordSentHere(host: MessagesHost, messageId: string, now = Date.now(), skipDirty = false): void {
   host.db.query('INSERT OR IGNORE INTO message_sent_here (message_id, sent_at) VALUES (?, ?)').run(messageId, now);
   if (!skipDirty && host.db.query('SELECT 1 FROM message WHERE id = ?').get(messageId)) host.dirty.messages.set(messageId, false);
 }
 
-export function forwardSource(host: StoreHost, messageId: string): {
+export function forwardSource(host: MessagesHost, messageId: string): {
   view: P.MessageView;
   conversationNative: string;
   authorName: string | null;
   files: { url: string; name: string | null; mime: string | null; kind: P.AttachmentKind; size: number | null }[];
 } | null {
-  const r = host.db.query('SELECT * FROM message WHERE id = ?').get(messageId) as Row | null;
+  const r = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(messageId);
   if (!r || r.deleted) return null;
   const view = messageViews(host, [r])[0]!;
   const conv = host.nativeOf('conversation', r.conversation_id);
   if (!conv) return null;
-  const files = (host.db.query('SELECT url, name, mime, kind, size FROM attachment WHERE message_id = ? ORDER BY position').all(messageId) as Row[]).map((a) => ({
+  const files = query<TableRow<'attachment', 'url' | 'name' | 'mime' | 'kind' | 'size'>>(host.db, 'SELECT url, name, mime, kind, size FROM attachment WHERE message_id = ? ORDER BY position').all(messageId).map((a) => ({
     url: a.url,
     name: a.name,
     mime: a.mime,
-    kind: a.kind,
+    kind: a.kind as P.AttachmentKind,
     size: a.size,
   }));
   return { view, conversationNative: conv.nativeId, authorName: host.identityLabel(r.author_id), files };
 }
 
-export function messageView(host: StoreHost, id: string): P.MessageView | null {
-  const r = host.db.query('SELECT * FROM message WHERE id = ?').get(id) as Row | null;
+export function messageView(host: MessagesHost, id: string): P.MessageView | null {
+  const r = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(id);
   return r ? messageViews(host, [r])[0]! : null;
 }
 
-export function identitiesOf(host: StoreHost, msgs: P.MessageView[]): P.IdentityView[] {
+export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.IdentityView[] {
   const ids = new Set<string>();
   for (const m of msgs) {
     if (m.authorId) ids.add(m.authorId);
@@ -1364,18 +1368,18 @@ export function identitiesOf(host: StoreHost, msgs: P.MessageView[]): P.Identity
   return host.identitiesByIds(ids);
 }
 
-export function messages(host: StoreHost, conversationId: string, beforeTs: number | null, limit: number): P.MessagePage {
-  const rows = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?`).all(conversationId, beforeTs ?? Number.MAX_SAFE_INTEGER, limit + 1) as Row[];
+export function messages(host: MessagesHost, conversationId: string, beforeTs: number | null, limit: number): P.MessagePage {
+  const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?`).all(conversationId, beforeTs ?? Number.MAX_SAFE_INTEGER, limit + 1);
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
   const inPage = new Set(page.map((p) => p.id as string));
   const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !inPage.has(x)))];
-  const quoted = replyIds.length ? messageViews(host, host.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds)) as Row[]) : [];
+  const quoted = replyIds.length ? messageViews(host, query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds))) : [];
   return { messages: msgs, identities: identitiesOf(host, [...msgs, ...quoted]), hasMore, ...(quoted.length ? { quoted } : {}) } as P.MessagePage;
 }
 
-export function postActivity(host: StoreHost, network: P.Network, postId: string, limit = 1000): P.MessagePage {
+export function postActivity(host: MessagesHost, network: P.Network, postId: string, limit = 1000): P.MessagePage {
   const rows = host.db
     .query(
       `SELECT m.* FROM message m JOIN conversation c ON c.id = m.conversation_id
@@ -1388,7 +1392,7 @@ export function postActivity(host: StoreHost, network: P.Network, postId: string
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit } as P.MessagePage;
 }
 
-export function mergedTimeline(host: StoreHost, convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
+export function mergedTimeline(host: MessagesHost, convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
   if (!convs.length) return { messages: [], identities: [], hasMore: false, conversationIds: [] };
   const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
   const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
@@ -1398,7 +1402,7 @@ export function mergedTimeline(host: StoreHost, convs: string[], before: { ts: n
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
   const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !page.some((p) => p.id === x)))];
-  const quoted = replyIds.length ? messageViews(host, host.db.query(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds)) as Row[]) : [];
+  const quoted = replyIds.length ? messageViews(host, query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds))) : [];
   return { messages: msgs, identities: identitiesOf(host, [...msgs, ...quoted]), hasMore, conversationIds: convs, ...(quoted.length ? { quoted } : {}) } as P.MessagePage & { conversationIds: string[] };
 }
 
@@ -1424,7 +1428,7 @@ export function inboxQueries(sinceTs: number, now = Date.now()) {
   ];
 }
 
-export function inbox(host: StoreHost, sinceTs: number, now = Date.now()): P.InboxPage {
+export function inbox(host: MessagesHost, sinceTs: number, now = Date.now()): P.InboxPage {
   const rows: Row[] = [];
   const got = new Map<string, number>();
   for (const q of inboxQueries(sinceTs, now)) {
@@ -1446,18 +1450,18 @@ export function inbox(host: StoreHost, sinceTs: number, now = Date.now()): P.Inb
   return { items: msgs.map((m) => ({ message: m, conversationId: m.conversationId })), identities: identitiesOf(host, msgs) };
 }
 
-export function messageContext(host: StoreHost, messageId: string, around: number): P.MessageContext | null {
+export function messageContext(host: MessagesHost, messageId: string, around: number): P.MessageContext | null {
   const t = host.db.query('SELECT rowid AS rid, * FROM message WHERE id = ?').get(messageId) as Row | null;
   if (!t) return null;
-  const older = host.db.query('SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?').all(t.conversation_id, t.ts, around + 1) as Row[];
-  const newer = host.db.query('SELECT * FROM message WHERE conversation_id = ? AND ts >= ? AND id != ? ORDER BY ts ASC LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1) as Row[];
+  const older = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?').all(t.conversation_id, t.ts, around + 1);
+  const newer = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts >= ? AND id != ? ORDER BY ts ASC LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: older.length > around, hasNewer: newer.length > around };
 }
 
-export function messagesAfter(host: StoreHost, conversationId: string, afterTs: number, limit: number): P.MessagePage {
-  const rows = host.db.query('SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts ASC LIMIT ?').all(conversationId, afterTs, limit + 1) as Row[];
+export function messagesAfter(host: MessagesHost, conversationId: string, afterTs: number, limit: number): P.MessagePage {
+  const rows = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts ASC LIMIT ?').all(conversationId, afterTs, limit + 1);
   const msgs = messageViews(host, rows.slice(0, limit));
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit };
 }

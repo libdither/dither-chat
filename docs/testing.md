@@ -73,11 +73,17 @@ Use `bun scripts/typecheck.ts --clean --diagnostics` for a cold run, then omit `
 compiler timings and elapsed time. CI restores this directory from a matching OS, architecture, lockfile,
 TypeScript configuration and runner script, then saves it under the current commit.
 
-`bun run check:static` first checks both [Android bridge outputs](android.md#changing-the-bridge) and the
-[network tables](adapters.md#network-descriptors). Run `bun scripts/generate-android-bridge.ts --check` or
+`bun run check:static` first checks the [Android bridge outputs](android.md#changing-the-bridge),
+[network tables](adapters.md#network-descriptors) and SQLite row types. Run `bun scripts/generate-android-bridge.ts --check` or
 `bun scripts/generate-networks.ts --check` separately to verify one set. Use `--write` to regenerate it.
 
-The same command runs `check:tests`, `check:css`, `check:ui`, `check:cycles`, `check:escape` and
+After editing the hub or mail schemas run `bun scripts/generate-db-types.ts --write` and commit
+`packages/hub/src/store/rows.generated.ts`. The generator runs the schemas in memory and reads SQLite's
+table and column metadata, excluding virtual and shadow tables. Use `TableRow<'message'>` for a complete row
+or `TableRow<'message', 'id' | 'ts'>` for a projection with the store's `query` helper.
+`bun scripts/generate-db-types.ts --check` verifies the committed file without writing.
+
+`bun run check:static` also runs `check:tests`, `check:css`, `check:ui`, `check:cycles`, `check:escape` and
 `check:redraws` in one process. The checks share the web TypeScript program, syntax trees and file reads.
 Each reports its own result and duration. Run a check individually for its options, such as
 `bun run check:redraws --why` or `bun run check:tests --update`.
@@ -125,6 +131,13 @@ for tests of components that import it directly.
 
 ## Startup
 
+For HTTP integration tests use `await using hub = await startTestHub()` from
+`packages/hub/test/fixtures/hub.ts`. It creates a demo hub on loopback port 0 with a fresh directory.
+Fetch from `hub.url` and inspect `hub.store` in the same process. Disposal awaits `hub.stop()` and removes
+the directory. For a custom configuration, `createHub(config)` in `packages/hub/src/runtime/create-hub.ts`
+returns the bound port, URL, server, store and an idempotent stop function. The caller owns its data directory.
+Use the CLI for tests that exercise process signals or upgrades between releases.
+
 - `boot` downloads `web-dist`, starts a demo hub on a fresh data dir, and loads it in headless Chrome at a desktop's and
   then a phone's size: the inbox list, a conversation, Settings. Any uncaught page error, `console.error`, failed
   request (unless `EXPECTED` in the script lists it with its reason) or a service worker that does not register fails
@@ -151,8 +164,8 @@ for tests of components that import it directly.
   failure, log `startup: ready` and read back what the old hub stored. `schema-migration.test.ts` also asserts that all
   `hub.sqlite` DDL lives exclusively in `packages/hub/src/schema.sql` and `packages/hub/src/mail/schema*.sql` (no
   scattered `CREATE TABLE` / `ALTER TABLE` / `CREATE INDEX` in feature modules), with additive columns synced
-  automatically by `syncSchemaColumns`. When a schema or store file changes, including TypeScript under
-  `packages/hub/src/store/`, `bun run check:schema`
+  automatically by `syncSchemaColumns`. When a schema, store or migration file changes, including TypeScript under
+  `packages/hub/src/store/` or `packages/hub/src/migrations/`, `bun run check:schema`
   (`scripts/check-schema-compat.ts`, in `test-hub`) checks out the base commit and runs a real 4-stage demo-hub cycle:
   base → forward upgrade to HEAD → code-only rollback to base → re-upgrade to HEAD, verifying search, writes, schema
   convergence, and SQLite integrity/foreign-key checks at every stage. `bun scripts/old-db-fixture.ts <commit> <name>`

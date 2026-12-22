@@ -14,9 +14,31 @@ import { SAFE_HEADERS } from '../mediaheaders.ts';
 import type { Router } from '../router.ts';
 import { ACCOUNT_COLORS } from '../store.ts';
 import { syncResponse } from '../sync.ts';
-import type { HubRouteContext } from './context.ts';
+import type { Auth, Who } from '../auth.ts';
+import type { BootstrapThread } from '../bootstrap-thread.ts';
+import type { Calls } from '../calls.ts';
+import type { RouteHelpers, ServerOpts } from './core.ts';
 
-export function registerAccountRoutes(router: Router<HubRouteContext>): void {
+export interface AccountsRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'matches' | 'queue' | 'flush' | 'broadcast'> {
+  readonly opts: Pick<ServerOpts, 'attention' | 'calendar' | 'devices' | 'mail' | 'manager' | 'notices' | 'onDemoReset' | 'open' | 'push' | 'readTs' | 'secret'>;
+  readonly me: Who | null;
+  readonly ip: string;
+  readonly auth: Auth;
+  readonly boot: string;
+  readonly build: string | undefined;
+  readonly calls: Calls;
+  readonly bootstrapThread: BootstrapThread;
+  syncContext(): Parameters<typeof syncResponse>[0];
+  sameOriginOpen(req: Request): boolean;
+  sameOrigin(req: Request): boolean;
+  validAdapterName(a: unknown): a is string;
+  swapWeb(req: Request, me: Who | null): Promise<Response>;
+  clientError(req: Request, ip: string): Promise<Response>;
+  daveCurrent(): Response;
+  callSounds(): Response;
+}
+
+export function registerAccountRoutes<C extends AccountsRouteContext>(router: Router<C>): void {
   // Health, bootstrap, sync, plans, demo reset, sessions, web swap, ticket, errors, calls/voice metadata.
   router.on(['GET', 'HEAD'], '/api/health', ({ ctx, ok }) =>
     ok({

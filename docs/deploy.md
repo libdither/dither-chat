@@ -61,6 +61,12 @@ Restart=always
 WantedBy=default.target
 ```
 
+The CLI (`packages/hub/src/main.ts`) sets the private umask, installs process error handlers and starts
+`createHub(parseHubConfig())` from `packages/hub/src/runtime/`. It owns SIGINT, SIGTERM and process exit.
+The hub tells clients it is stopping, drains triage for up to five seconds, stops services and adapters,
+settles queued events, saves catch-up state, flushes the journal and checkpoints the WAL before closing logs.
+[In-process tests](testing.md#startup) use the same startup and shutdown paths.
+
 Without `loginctl enable-linger $USER` a user service stops when you log out and does not start at boot.
 
 **Set a password before the first start** (or the hub stays shut and says so): on the machine, from this repo,
@@ -222,7 +228,18 @@ at start). It copies the database every night at 04:00 (`DITHER_BACKUP_HOUR`) to
 the first chance. Copies you made yourself are never removed. Before opening a database with a schema it has not
 seen, the hub also copies it to `backups/pre-migrate-<time>.sqlite` (newest two kept, `DITHER_PRE_MIGRATE_KEEP`),
 unless the deployer copied it to `backups/pre-deploy.sqlite` in the 15 minutes before this start: that is the same
-database, and each copy is gigabytes. Every migration runs in one transaction. Mail's schema files (`packages/hub/src/mail/schema*.sql`) count as the schema too.
+database, and each copy is gigabytes.
+
+The deployer reads the literal `export const MIGRATIONS = …;` from `packages/hub/src/store.ts`. Both sides hash
+that number, `schema.sql` and the sorted `mail/schema*.sql` contents. For a data migration without a schema
+change (including mail), bump that literal and `MIGRATION_VERSION` in `migrations/registry.ts` together.
+This number controls backups. It is independent of the checks that decide which backfills run.
+
+After the backup decision, `migrations/runner.ts` opens one immediate transaction. The registry inspects legacy
+tables before synchronizing columns and applying the hub schema. Its ordered steps use the original table,
+column and `meta` checks, then the runner writes `schema_sig` last. Keep marker names and values stable across
+rollbacks. Journal initialization, resolved-topic repair, search backfill and the mail store's migrations
+retain their separate startup phases.
 
 A copy of the live database by hand: `sqlite3 hub.sqlite "VACUUM INTO 'backups/<name>.sqlite'"`, or let the hub's own
 nightly copy be the one. Never `cp` it: in WAL mode the file alone is not the database. Any other connection to it can
@@ -334,7 +351,7 @@ in `packages/hub/src/schema.sql` or `packages/hub/src/mail/schema*.sql` (checked
 `syncSchemaColumns` (`packages/hub/src/schemasync.ts`) automatically adds any new additive column to existing tables
 before the schema SQL runs, so indexes and triggers can reference it immediately (#95's index on `mail_text.cut` broke
 the live hub before columns were added first) and the deployer's `hubSchemaSig` covers every table in `hub.sqlite`.
-When a change touches any schema or store file, `bun run check:schema` (`scripts/check-schema-compat.ts`) also runs a
+When a change touches a schema, store or migration file, `bun run check:schema` (`scripts/check-schema-compat.ts`) also runs a
 real base → HEAD → code-only rollback → HEAD cycle in CI.
 
 Check a deployment with a private browser that trusts nothing extra:

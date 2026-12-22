@@ -143,4 +143,5 @@ export function seedDemoNotices(f: FakeNoticeSource, now = Date.now()) {
     f.emit(G, gh({ id: 'th-1006', title: 'Delivery: one notification per group', body: 'Assigned to you', reason: 'assign', urgency: 'normal', at: Date.now(), url: 'https://github.com/libdither/dither-chat/issues/161', actors: [person('octo-sam')] }));
   }, 4_000);
   live.unref?.();
+  return live;
 }

@@ -304,6 +304,7 @@ const WALK_AGAIN_MS = 60 * 60_000;
  */
 export class MediaPacker {
   private timer?: Timer;
+  private first?: Timer;
   private busy = false;
   private stopped = false;
   private nextWalk = 0;
@@ -320,12 +321,13 @@ export class MediaPacker {
 
   start(everyMs = 60_000, firstAfterMs = 5 * 60_000) {
     this.timer = setInterval(() => void this.tick(), everyMs);
-    setTimeout(() => void this.tick(), firstAfterMs);
+    this.first = setTimeout(() => void this.tick(), firstAfterMs);
   }
 
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    clearTimeout(this.first);
   }
 
   private meta(k: string): string | null {

@@ -9,7 +9,14 @@ import { SAFE_HEADERS } from '../mediaheaders.ts';
 import { HttpError, type Router } from '../router.ts';
 import { selfIds } from '../scorecard.ts';
 import { loudViewOf } from '../store.ts';
-import type { HubRouteContext } from './context.ts';
+import type { Hindsight } from '../hindsight.ts';
+import type { RouteHelpers, ServerOpts } from './core.ts';
+
+export interface TriageRouteContext extends Pick<RouteHelpers, 'store' | 'flush' | 'broadcast'> {
+  readonly opts: Pick<ServerOpts, 'activity' | 'attention' | 'foryou' | 'loud' | 'scorecard' | 'votes'>;
+  readonly rescoringRules: boolean;
+  readonly hindsight: Hindsight;
+}
 
 function streamLines(lines: Generator<string, void, unknown>, name: string): Response {
   const enc = new TextEncoder();
@@ -53,7 +60,7 @@ function loudError<T>(e: unknown, bad: (msg: string, status?: number) => T): T {
   return bad((e as Error).message, 409);
 }
 
-export function registerTriageRoutes(router: Router<HubRouteContext>): void {
+export function registerTriageRoutes<C extends TriageRouteContext>(router: Router<C>): void {
   router.get('/api/inbox', ({ num, ctx, ok }) => ok(ctx.store.inbox(num('since') ?? Date.now() - 7 * 86_400_000)));
 
   // Attention & hindsight routes (static paths registered before /api/attention/:id)
@@ -103,7 +110,7 @@ export function registerTriageRoutes(router: Router<HubRouteContext>): void {
     return res ? ok(res) : bad('question not found', 404);
   });
 
-  const resolveWorthPerson = (store: HubRouteContext['store'], id: string, explicit: string | null): string | null => {
+  const resolveWorthPerson = (store: TriageRouteContext['store'], id: string, explicit: string | null): string | null => {
     if (explicit) return explicit;
     if (!id.startsWith('mth_')) return null;
     try {

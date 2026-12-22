@@ -12,12 +12,19 @@ import { pinnedSeen } from './about.ts';
 import { ignoredOf } from './accountself.ts';
 import { clampDays, parseZone, type Zone } from './activitychart.ts';
 import { profileLinksOf } from './add.ts';
-import { closeTo, type ClosenessRun } from './closeness.ts';
+import { closeTo, type Closeness, type ClosenessRun } from './closeness.ts';
 import { eventsOf } from './eventseen.ts';
 import { graphTuning } from './graph.ts';
 import { mailPeople } from './mail/people.ts';
-import type { HubRouteContext } from './routes/context.ts';
+import type { People } from './people.ts';
+import type { RouteHelpers, ServerOpts } from './routes/core.ts';
 import { personVoice, type VoiceStretch } from './voicetime.ts';
+
+export interface ProfileContext extends Pick<RouteHelpers, 'store' | 'kinds' | 'matches' | 'abouts'> {
+  readonly opts: Pick<ServerOpts, 'mail'>;
+  readonly people: People;
+  readonly closeness: Closeness;
+}
 
 type Row = Record<string, any>;
 
@@ -84,7 +91,7 @@ function zoneKey(zone: Zone | null): string {
 
 /** Cheap fingerprint for a person or identity bundle from indexed SQLite metadata. */
 function personEtag(
-  ctx: HubRouteContext,
+  ctx: ProfileContext,
   parsed: Extract<ParsedProfileKey, { kind: 'person' | 'identity' }>,
   ids: string[],
   personRow: Row | null,
@@ -228,7 +235,7 @@ function personEtag(
 
 /** Cheap fingerprint for a conversation or space place profile bundle. */
 function placeEtag(
-  ctx: HubRouteContext,
+  ctx: ProfileContext,
   parsed: Extract<ParsedProfileKey, { kind: 'conversation' | 'space' }>,
   row: Row,
   coreOnly: boolean,
@@ -292,7 +299,7 @@ function placeEtag(
 }
 
 /** Build a single hub-local profile bundle, short-circuiting on matching ETag. */
-export async function buildProfileBundle(ctx: HubRouteContext, parsed: ParsedProfileKey, opts: BundleOptions = {}): Promise<BundleResult> {
+export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProfileKey, opts: BundleOptions = {}): Promise<BundleResult> {
   const s = ctx.store;
   const coreOnly = opts.coreOnly === true;
 

@@ -70,7 +70,7 @@ export function impact(file: string) {
   return {
     mail: mailInputs.has(file),
     hub: affected.has('hub/test'),
-    hub_mail: load.has(file) || /^packages\/hub\/(package\.json|src\/(mail\/|store[./]|schema))/.test(file),
+    hub_mail: load.has(file) || /^packages\/hub\/(package\.json|src\/(mail\/|migrations\/|store[./]|schema))/.test(file),
     packages: [...affected].some((item) => item.endsWith('/test') && item !== 'hub/test'),
     browser: affected.has('hub') || affected.has('web') || file === 'packages/web/test/bundle.test.ts',
   };

@@ -29,6 +29,10 @@ test('static checks match the standalone commands and report all failures', () =
   for (const name of [...checks, 'source', 'static']) fixture(`scripts/check-${name}.ts`);
   fixture('scripts/generate-android-bridge.ts');
   fixture('scripts/generate-networks.ts');
+  fixture('scripts/generate-db-types.ts');
+  fixture('packages/hub/src/schema.sql', 'CREATE TABLE sample (id INTEGER PRIMARY KEY);');
+  fixture('packages/hub/src/mail/schema.sql', 'CREATE TABLE mailbox (id TEXT PRIMARY KEY);');
+  expect(run('scripts/generate-db-types.ts', '--write').code).toBe(0);
   fixture('packages/protocol/src/android-bridge/schema.ts');
   for (const file of ['types', 'index', 'posts']) fixture(`packages/protocol/src/networks/${file}.ts`);
   expect(run('scripts/generate-android-bridge.ts', '--write').code).toBe(0);
@@ -54,6 +58,10 @@ test('static checks match the standalone commands and report all failures', () =
     expect(stale.output).toContain(file);
     expect(run('scripts/generate-android-bridge.ts', '--write').code).toBe(0);
   }
+  fixture('packages/hub/src/mail/schema-extra.sql', 'CREATE TABLE extra (value BLOB);');
+  expect(run('scripts/generate-db-types.ts', '--check').code).toBe(1);
+  expect(run('scripts/check-static.ts').output).toContain('Stale SQLite row types');
+  expect(run('scripts/generate-db-types.ts', '--write').code).toBe(0);
   fixture('packages/protocol/src/networks/core.generated.ts', '// stale');
   expect(run('scripts/generate-networks.ts', '--check').code).toBe(1);
   expect(run('scripts/generate-networks.ts', '--write').code).toBe(0);

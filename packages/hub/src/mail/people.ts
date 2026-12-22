@@ -328,6 +328,8 @@ export function mailPeople(hub: MailHub | null | undefined): MailPeople | null {
 
 /** Slice 6: no routes of its own (the profile and the merge search are the chat server's); it listens and fills in. */
 export const peopleRoutes: MailRouter = (hub) => {
-  PEOPLE.set(hub, new MailPeople(hub));
+  const people = new MailPeople(hub);
+  PEOPLE.set(hub, people);
+  hub.stopping.push(() => people.stop());
   return [];
 };

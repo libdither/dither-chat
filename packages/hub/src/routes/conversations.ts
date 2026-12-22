@@ -25,7 +25,29 @@ import { mailPlaces } from '../mail/places.ts';
 import { setNativeMute } from '../nativemute.ts';
 import { HttpError, safeDecode, type Router } from '../router.ts';
 import { isRung, setPlaceRung } from '../rungs.ts';
-import type { HubRouteContext, SendBody } from './context.ts';
+import type { CatchUp } from '../catchup.ts';
+import type { ClickCounts } from '../clicks.ts';
+import type { Groups } from '../groups.ts';
+import type { ImportRunner } from '../imports/engine.ts';
+import type { GapFill } from '../imports/gapfill.ts';
+import type { ImportSources } from '../imports/sources.ts';
+import type { Jobs } from '../jobs.ts';
+import type { UsageStore } from '../usage.ts';
+import type { RouteHelpers, ServerOpts, SendBody } from './core.ts';
+
+export interface ConversationsRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'jxlTools' | 'abouts' | 'flush' | 'broadcast' | 'readConversation' | 'queueSend'> {
+  readonly opts: Pick<ServerOpts, 'mail' | 'onCategoriesChanged' | 'probeCategory'>;
+  readonly imports: ImportSources;
+  readonly importer: ImportRunner;
+  readonly gapfill: GapFill;
+  readonly jobs: Jobs;
+  readonly catchup: CatchUp;
+  readonly usage: UsageStore;
+  readonly clicks: ClickCounts;
+  readonly groups: Groups;
+  resync(): void;
+  chatRoute(chatId: string, b: { route?: { conversationId?: string; accountId?: string }; replyTo?: string }): { conversationId: string; accountId: string } | string;
+}
 
 const NICKNAME_MOVED = 'A nickname is { nickname }: PATCH /api/persons/:id for the person, /api/identities/:id for one account of theirs';
 const threshold = (t: unknown): number | null => (typeof t === 'number' && t > 0 && t <= 1 ? t : null);
@@ -39,7 +61,7 @@ function importFail(e: unknown): Response {
   );
 }
 
-export function registerConversationRoutes(router: Router<HubRouteContext>): void {
+export function registerConversationRoutes<C extends ConversationsRouteContext>(router: Router<C>): void {
   // Chats (unified person/conversation views & routes)
   router.get(/^\/api\/chats\/([\w:%-]+)$/, ({ match, ctx, ok, bad }) => {
     const ref = chatRef(ctx.store, safeDecode(match[1]!));

@@ -5,6 +5,8 @@
 import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { MIGRATION_VERSION } from '../../hub/src/migrations/registry.ts';
+import { MIGRATIONS, Store } from '../../hub/src/store.ts';
 import { askAgain, BACKUP_EVERY, type Candidate, codeRestartsOffline, codeRestartsProblem, codeRestartsSettled, codeRestartsUnfinished, deadlines, deployedNotice, failedNotice, hubSchemaSig, interrupted, lockHeld, MAIL_SCHEMA_FILE, MIN_CHECK_MS, pick, pullsOf, recheckAfter, reexecFrom, releasesInUse, ROLLBACK_MS, RUN_BUDGET_MS, shouldBackup, timeToShip, unmarkedRelease, webAlone, worthAsking } from '../src/plan.ts';
 
 const c = (sha: string, check: Candidate['check']): Candidate => ({ sha, check });
@@ -226,6 +228,13 @@ test('hubSchemaSig tracks MIGRATIONS, schema.sql and sorted mail/schema*.sql, an
   const realMail = readdirSync(realMailDir)
     .filter((f) => MAIL_SCHEMA_FILE.test(f))
     .map((name) => ({ name, text: readFileSync(join(realMailDir, name), 'utf8') }));
-  expect(hubSchemaSig(realStore, realSchema, realMail)).toMatch(/^[0-9a-f]{16}$/);
-  expect(realStore).toContain('`${MIGRATIONS}\\n${schema}\\n${mailSchemaText()}`');
+  expect(MIGRATIONS).toBe(MIGRATION_VERSION);
+  const sig = hubSchemaSig(realStore, realSchema, realMail);
+  expect(sig).toMatch(/^[0-9a-f]{16}$/);
+  const store = new Store(':memory:', () => null);
+  try {
+    expect(store.one("SELECT value FROM meta WHERE key = 'schema_sig'")).toEqual({ value: sig });
+  } finally {
+    store.db.close();
+  }
 });
