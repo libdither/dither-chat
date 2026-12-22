@@ -1,62 +1,60 @@
-/**
- * Budgets for the web build (docs/perf.md "Budgets"): the startup set (what index.html loads before the app runs),
- * the total build (all non-map output files, raw and gzip), index.html, and every meaningful lazy/shared chunk
- * (>= 8 KB raw, or already tracked in budgets.json) so tiny re-export stubs do not cause churn while real regressions
- * are caught. It builds the app with vite.config.ts into a temp dir (packages/web/dist is never touched), about two
- * seconds. Over a budget fails; `bun scripts/budgets.ts --update` writes new ones (scripts/budgets.ts).
- */
+/** Test the production files shared by CI, or a fresh temporary build locally (docs/perf.md "Budgets"). */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, join, relative } from 'node:path';
-import { gzipSync } from 'node:zlib';
-import { build, type Rollup } from 'vite';
-import { budgetKeys, checkBudgets, WEB_BYTE_FLOOR, type Measure } from '../../../scripts/budgets.ts';
+import { isAbsolute, join } from 'node:path';
+import { checkBudgets } from '../../../scripts/budgets.ts';
+import { buildWeb, manifests, measureWeb, type BuildRecord } from '../build/measure.ts';
 
-const web = join(import.meta.dir, '..');
-const out = mkdtempSync(join(tmpdir(), 'dither-bundle-'));
-let output: (Rollup.OutputChunk | Rollup.OutputAsset)[] = [];
+function prepared({ DITHER_WEB_BUILD_RECORD: record, DITHER_WEB_DIST: dist }: NodeJS.ProcessEnv) {
+  if (!record && !dist) return;
+  if (!record || !dist) throw new Error('Set DITHER_WEB_BUILD_RECORD and DITHER_WEB_DIST together');
+  return { out: dist, output: JSON.parse(readFileSync(record, 'utf8')) as BuildRecord };
+}
+
+let temp: string | undefined;
+let out: string;
+let output: BuildRecord;
 
 beforeAll(async () => {
-  // bun test sets NODE_ENV=test, and vite builds under it as for development: the entry half again as big.
-  const env = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    const res = (await build({ root: web, configFile: join(web, 'vite.config.ts'), logLevel: 'silent', build: { outDir: out, emptyOutDir: true } })) as Rollup.RollupOutput | Rollup.RollupOutput[];
-    output = (Array.isArray(res) ? res : [res]).flatMap((r) => r.output);
-  } finally {
-    process.env.NODE_ENV = env;
+  const existing = prepared(process.env);
+  if (existing) {
+    ({ out, output } = existing);
+  } else {
+    temp = mkdtempSync(join(tmpdir(), 'dither-bundle-'));
+    out = join(temp, 'dist');
+    output = await buildWeb(out);
   }
 }, 120_000);
 
-afterAll(() => rmSync(out, { recursive: true, force: true }));
+afterAll(() => {
+  if (temp) rmSync(temp, { recursive: true, force: true });
+});
 
-/** A file as it was written: bytes, and gzip at the default level (what vite prints). */
-const sizes = (file: string) => {
-  const buf = readFileSync(join(out, file));
-  return { bytes: buf.byteLength, gzip: gzipSync(buf, { level: 6 }).byteLength };
-};
-
-/**
- * A name for a chunk that survives its content changing (the file name has a hash in it): the module it stands for
- * (a lazy screen's path, a package's file), "entry", or, for a shared chunk, "shared/" and the name rolldown gave it.
- */
-function keyOf(o: Rollup.OutputChunk | Rollup.OutputAsset): string | null {
-  if (o.fileName.endsWith('.map') || o.fileName === 'index.html') return null;
-  if (o.type === 'asset') {
-    if (o.fileName.endsWith('.css')) return `css/${o.names[0] ?? o.fileName}`;
-    if (/\.m?js$/.test(o.fileName)) return `worker/${o.names[0] ?? basename(o.fileName).replace(/-[\w-]{8}(\.m?js)$/, '$1')}`;
-    return null;
-  }
-  if (o.isEntry) return 'js/entry';
-  const facade = o.facadeModuleId;
-  if (!facade) return `js/shared/${o.name}`;
-  const nm = facade.lastIndexOf('/node_modules/');
-  return `js/${nm >= 0 ? facade.slice(nm + '/node_modules/'.length) : relative(web, facade)}`;
-}
-
-test('the build', () => {
+test('the build record is portable and stays outside dist', () => {
   expect(output.some((o) => o.type === 'chunk' && o.isEntry)).toBe(true);
+  for (const o of output) {
+    if (o.type === 'chunk' && o.facadeModuleId) {
+      expect(isAbsolute(o.facadeModuleId)).toBe(false);
+      expect(o.facadeModuleId.split('/')).not.toContain('..');
+    }
+  }
+  const record = JSON.stringify(output);
+  for (const file of readdirSync(out, { recursive: true, encoding: 'utf8' })) {
+    if (file.endsWith('.json')) expect(readFileSync(join(out, file), 'utf8').trim()).not.toBe(record);
+  }
+});
+
+test('measurements survive loading the same build as a prepared build', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dither-record-'));
+  try {
+    const path = join(dir, 'record.json');
+    writeFileSync(path, JSON.stringify(output));
+    const loaded = prepared({ DITHER_WEB_BUILD_RECORD: path, DITHER_WEB_DIST: out })!;
+    expect(measureWeb(loaded.out, loaded.output)).toEqual(measureWeb(out, output));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('build metadata lives in build.json (precached) instead of inlined into startup JS', () => {
@@ -66,21 +64,20 @@ test('build metadata lives in build.json (precached) instead of inlined into sta
   expect(typeof meta.subject).toBe('string');
   expect(typeof meta.committed).toBe('number');
 
-  const sw = readFileSync(join(out, 'sw.js'), 'utf8');
-  const precache: string[] = JSON.parse(sw.match(/const PRECACHE = '(.*)';/)![1].replace(/\\'/g, "'"));
-  expect(precache).toContain('/build.json');
+  expect(manifests(out).precache).toContain('/build.json');
 
-  const startupChunk = output.find((o): o is Rollup.OutputChunk => o.type === 'chunk' && o.name === 'startup');
+  const startupChunk = output.find((o) => o.type === 'chunk' && o.name === 'startup');
   expect(startupChunk).toBeDefined();
-  if (meta.subject.length >= 12) expect(startupChunk!.code).not.toContain(meta.subject);
-  expect(startupChunk!.code).not.toContain('__BUILD_SUBJECT__');
-  expect(startupChunk!.code).not.toContain('__BUILD_SHA__');
+  const code = readFileSync(join(out, startupChunk!.fileName), 'utf8');
+  if (meta.subject.length >= 12) expect(code).not.toContain(meta.subject);
+  expect(code).not.toContain('__BUILD_SUBJECT__');
+  expect(code).not.toContain('__BUILD_SHA__');
 });
 
 test('built startup.css establishes cascade layer order tokens -> base -> layout -> components -> overlays -> utilities', () => {
-  const startupCss = output.find((o): o is Rollup.OutputAsset => o.type === 'asset' && o.fileName.endsWith('.css') && (o.names[0] === 'startup.css' || /^assets\/startup-/.test(o.fileName)));
+  const startupCss = output.find((o) => o.type === 'asset' && o.fileName.endsWith('.css') && (o.name === 'startup.css' || /^assets\/startup-/.test(o.fileName)));
   expect(startupCss).toBeDefined();
-  const text = typeof startupCss!.source === 'string' ? startupCss!.source : Buffer.from(startupCss!.source).toString('utf8');
+  const text = readFileSync(join(out, startupCss!.fileName), 'utf8');
   const seen: string[] = [];
   for (const m of text.matchAll(/@layer\s+([^{;]+)[{;]/g)) {
     for (const name of m[1].split(',').map((s) => s.trim()).filter(Boolean)) {
@@ -92,12 +89,7 @@ test('built startup.css establishes cascade layer order tokens -> base -> layout
 
 test('the service worker precaches only the critical app shell, leaving heavy lazy chunks in LAZY', () => {
   const sw = readFileSync(join(out, 'sw.js'), 'utf8');
-  const stamped = sw.match(/const PRECACHE = '(.*)';/)?.[1];
-  const lazyStamped = sw.match(/const LAZY = '(.*)';/)?.[1];
-  expect(stamped).toBeDefined();
-  expect(lazyStamped).toBeDefined();
-  const precache: string[] = JSON.parse(stamped!.replace(/\\'/g, "'"));
-  const lazy: string[] = JSON.parse(lazyStamped!.replace(/\\'/g, "'"));
+  const { precache, lazy } = manifests(out);
   const written = readdirSync(join(out, 'assets'))
     .filter((f) => !f.endsWith('.map'))
     .map((f) => `/assets/${f}`);
@@ -144,72 +136,9 @@ test('the service worker precaches only the critical app shell, leaving heavy la
   expect(sw).toMatch(/const BUILD = '[0-9a-f]{12}';/);
 });
 
-/** Non-startup chunks below this raw size (tiny re-export stubs and small helper splits) are covered by `total.*`. */
-const TRACK_MIN_BYTES = 8 * 1024;
-
 test('within budget', () => {
-  const existing = budgetKeys('web');
-  const measures: Measure[] = [];
-  const requiredKeys = new Set<string>();
-  const add = (key: string, s: { bytes: number; gzip: number }, required = false) => {
-    measures.push({ key: `${key}.bytes`, value: s.bytes, kind: 'bytes' });
-    measures.push({ key: `${key}.gzip`, value: s.gzip, kind: 'bytes' });
-    if (required) {
-      requiredKeys.add(`${key}.bytes`);
-      requiredKeys.add(`${key}.gzip`);
-    }
-  };
-  const cache = new Map<string, { bytes: number; gzip: number }>();
-  const sizeOf = (file: string) => {
-    let s = cache.get(file);
-    if (!s) cache.set(file, (s = sizes(file)));
-    return s;
-  };
-
-  // The startup set: what index.html has the browser fetch before the app's script runs.
-  const html = readFileSync(join(out, 'index.html'), 'utf8');
-  const startup = [
-    ...html.matchAll(/<script type="module"[^>]* src="\/([^"]+)"/g),
-    ...html.matchAll(/<link rel="modulepreload"[^>]* href="\/([^"]+)"/g),
-    ...html.matchAll(/<link rel="stylesheet"[^>]* href="\/([^"]+)"/g),
-  ].map((m) => m[1]);
-  const byFile = new Map(output.map((o) => [o.fileName, o]));
-  const set = startup.map((f) => ({ file: f, key: keyOf(byFile.get(f)!) ?? f, ...sizeOf(f) }));
-  const startupKeys = new Set(set.map((s) => s.key));
-  console.log(['startup set:', ...set.map((s) => `  ${s.key.padEnd(30)} ${s.bytes.toLocaleString('en-US').padStart(10)} ${s.gzip.toLocaleString('en-US').padStart(9)} gzip`)].join('\n'));
-  add('startup', { bytes: set.reduce((n, s) => n + s.bytes, 0), gzip: set.reduce((n, s) => n + s.gzip, 0) }, true);
-  measures.push({ key: 'startup.files', value: set.length, kind: 'count' });
-  requiredKeys.add('startup.files');
-
-  // Total across every non-map output file (HTML, JS chunks, CSS, workers, WASM), so untracked small chunks cannot grow unseen.
-  const allFiles = output.filter((o) => !o.fileName.endsWith('.map'));
-  add(
-    'total',
-    {
-      bytes: allFiles.reduce((n, o) => n + sizeOf(o.fileName).bytes, 0),
-      gzip: allFiles.reduce((n, o) => n + sizeOf(o.fileName).gzip, 0),
-    },
-    true,
-  );
-  add('html/index.html', sizeOf('index.html'), true);
-
-  const keyed = output.map((o) => ({ o, key: keyOf(o) })).filter((x): x is { o: Rollup.OutputChunk | Rollup.OutputAsset; key: string } => !!x.key);
-  keyed.sort((a, b) => a.key.localeCompare(b.key));
-  for (const { o, key } of keyed) {
-    const s = sizeOf(o.fileName);
-    const isStartup = startupKeys.has(key);
-    // Keep tracking chunks already present in budgets.json (hysteresis) so chunks near 8 KB do not flap in and out.
-    if (isStartup || s.bytes >= TRACK_MIN_BYTES || existing.has(`${key}.bytes`) || existing.has(`${key}.gzip`)) {
-      add(key, s, isStartup);
-    }
-  }
-
-  // Missing startup, total.*, or html/index.html budgets are fatal; a brand-new lazy chunk that just crossed 8 KB is
-  // already guarded by total.* and reported as a non-fatal hint until added with --update.
-  const r = checkBudgets('web', measures, {
-    title: 'Budgets: the web build',
-    byteFloor: WEB_BYTE_FLOOR,
-    missingAsHint: (key) => !requiredKeys.has(key),
-  });
+  const { measures, breakdown } = measureWeb(out, output);
+  console.log(measures.map((m) => `${m.key.padEnd(26)} ${m.value.toLocaleString('en-US').padStart(10)}`).join('\n'));
+  const r = checkBudgets('web', measures, { title: 'Budgets: the web build', breakdown });
   expect([...r.over, ...r.raisedWithoutReason, ...r.missing]).toEqual([]);
 });

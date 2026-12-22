@@ -10,13 +10,13 @@
 | `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
 | `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
-| `test-packages` | every other package's tests, all at once, with web test files isolated from one another | `bun scripts/test-all.ts --except hub` |
-| `web` | the web app's vite build, uploaded as `web-dist` and shared by `boot`, `back`, `memory` and `mail` | `bun run web:build` |
+| `test-packages` | other packages in parallel, with isolated web tests except the bundle test run by `web` | `bun scripts/test-all.ts --except hub -- --path-ignore-patterns=test/bundle.test.ts` |
+| `web` | one production build, checked for structure and [size](perf.md#budgets-sizes-and-counts-in-every-test-run), then uploaded as `web-dist` for `boot`, `back`, `memory`, `perf` and `mail` | `bun test packages/web/test/bundle.test.ts` |
 | `boot` | three balanced parallel shards (`shard: [1, 2, 3]`) using the shared `web-dist` build in Chrome against demo hubs: shard 1 runs boot, icon pixel-equivalence, login, notification clears, offline start, live PWA updates, offline mode, bad-link proxy, push copies and open-app notification clicks (`check-boot.ts`, `verify-icons.ts`, `verify-login.ts`, `verify-clear.ts`, `check-offline.ts`, `verify-update.ts`, `verify-offline.ts`, `verify-link.ts`, `verify-arrived.ts`, `verify-notification-click.ts`); shard 2 runs sideways overflow, loading states, timeline scroll, presence dots, calibration, message edits, phone and laptop context menus and X post kinds (`check-overflow.ts`, `verify-loading.ts`, `verify-timeline-scroll.ts`, `verify-presence.ts`, `verify-calibration.ts`, `verify-edit.ts`, `verify-context-menus.ts`, `verify-x-kinds.ts`); shard 3 runs progressive pictures, video player, background audio bar, their time, server sidebar counts, surfaces and phone in-call camera (`verify-pictures.ts`, `verify-video.ts`, `verify-playing.ts`, `verify-their-time.ts`, `verify-sidebar-counts.ts`, `verify-surfaces.ts`, `verify-call-phone.ts`) | `bun run web:build`, then each `scripts/check-*.ts` / `scripts/verify-*.ts` (passing `--web packages/web/dist` where supported) |
 | `back` | back from every kind of page and layer, by Escape and the browser's back, on a computer and a phone, against a demo hub of its own using the shared `web-dist` build (scripts/verify-back.ts, docs/desktop.md "Escape and back") | `bun run web:build && bun scripts/verify-back.ts` |
 | `response` | every control on each kind of page clicked, in four parts side by side (built unminified inside the script in parallel with seeding so component names survive): a click that draws most of a list again (every message, every row) fails unless scripts/response-known.json has it (scripts/verify-response.ts, docs/perf.md "Every click") | `bun scripts/verify-response.ts` (`--shard 1/4` for a part) |
 | `memory` | the same round of pages again and again on a tenth-size world, a computer's and a phone's side by side using the shared `web-dist` build: DOM nodes, listeners, intervals, object URLs, sockets, observers, marks and the app's caches may not keep growing; the heap and the hub's memory printed (scripts/verify-memory.ts, docs/perf.md "Memory") | `bun scripts/verify-memory.ts` |
-| `perf` | builds `packages/web/dist` once, runs load, chat switching and a profile open on a tenth-size world (`verify-perf.ts --ci --keep-world`), then upward scroll smoothness and render counts on desktop and phone reusing that build and world (`verify-scroll-up.ts --ci --web --world`; docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
+| `perf` | downloads `web-dist`, runs load, chat switching and a profile open on a tenth-size world (`verify-perf.ts --ci --keep-world`), then upward scroll smoothness and render counts on desktop and phone reusing that build and world (`verify-scroll-up.ts --ci --web --world`; docs/perf.md) | `bun scripts/verify-perf.ts --ci`, `bun scripts/verify-scroll-up.ts --ci` |
 | `mail` | on pull requests, only for a change to what mail is made of ([below](#the-mail-check)); always on pushes to `main` and manual runs: mail as chats clicked and typed through on a phone and a computer in both themes, against a demo hub of its own using the shared `web-dist` build (scripts/verify-mail.ts, docs/mail.md "Running it locally") | `bun run web:build && bun scripts/verify-mail.ts --html` |
 | `check` | passes only when each job above passed, or was skipped because `changes` said so | |
 
@@ -28,8 +28,13 @@
 - On a pull request, `mail` runs only when `changes` says the change can reach mail ([below](#the-mail-check)). Skipped
   that way, it counts as passed in `check`. On a push to main, `mail` always runs so main validates mail before
   auto-deploy.
-- `perf` does not wait for `changes` or `web`: it starts at once, runs `ci-changes.ts` itself, skips its steps when
-  `changes` would skip it, and shares one web build and seeded world between `verify-perf.ts` and `verify-scroll-up.ts`.
+- `web` and `test-hub` fetch two commits so the budget checks can compare caps with `HEAD^1`. The web job runs
+  `bun scripts/build-web-ci.ts --record "$RUNNER_TEMP/web-record.json"`, then sets `DITHER_WEB_BUILD_RECORD`
+  to that file and `DITHER_WEB_DIST` to `packages/web/dist` for the bundle test. Only the dist directory is
+  uploaded. Without those variables the bundle test builds in a temporary directory and cleans up afterwards.
+  Local `bun run test` includes it.
+- `perf` follows the same `changes.outputs.code` decision as `check`. After `web` passes, both performance
+  scripts use its artifact and share one seeded world.
 - A new push to a pull request cancels its older run. Runs on main never cancel each other.
 - The Android app has workflows of its own, outside `check`: android.yml (unit tests and the APK, when apps/android
   changes) and android-device.yml (the app on an emulator; [below](#android-on-an-emulator)).
@@ -78,7 +83,7 @@ but those, as CI splits the hub. The hub in one process, as before: `cd packages
 
 ## Startup
 
-- `boot` builds the web app, starts a demo hub on a fresh data dir, and loads it in headless Chrome at a desktop's and
+- `boot` downloads `web-dist`, starts a demo hub on a fresh data dir, and loads it in headless Chrome at a desktop's and
   then a phone's size: the inbox list, a conversation, Settings. Any uncaught page error, `console.error`, failed
   request (unless `EXPECTED` in the script lists it with its reason) or a service worker that does not register fails
   it. The browser is the first of `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable` on PATH, or

@@ -264,10 +264,10 @@ Last comes the slow link's pass (`s1x.`), once at 1×, about 21 s more (the job 
 against its 10-minute limit); most of it is the precache, 1.35 MB over 1.6 Mbit/s. Five runs on GitHub's runners
 (dispatched on its branch, 2026-11-24) set what is judged: 28 of its 55 numbers (with `socket.resyncs`, added by hand at 0). Judged: requests of each kind before
 the list showed, the bootstrap's bytes, how many requests came down beside it, the socket's opens, drops, closes,
-pings and extra catch-ups, and the relaunch's requests, answers and bytes before the list and requests before fresh data. Printed only:
-every time; bytes that are the build's own sizes (scripts, stylesheet, index.html, the whole precache and its file
-count), which budgets.json holds with reasons; and what moved with timing, such as the requests before the list (26 to
-29) and the precache's requests before the bootstrap's end (7 to 9).
+pings and extra catch-ups, and the relaunch's requests, answers and bytes before the list and requests before fresh data.
+The report also prints times, build sizes and counts that moved with timing, such as the requests before the list
+(26 to 29) and the precache's requests before the bootstrap's end (7 to 9). The separate budget checks cover
+aggregate build sizes and the startup file count.
 
 It seeds the same world at a tenth of the size (`--scale 0.1`: 574 conversations, 150 with messages, 22k messages,
 the biggest 8,000), then does a warm-up run that is not counted and one run at 1×, with five older pages. Only
@@ -593,31 +593,40 @@ and time zone. Through the same HTTP and socket paths the web app uses on a cold
 `fields` counts every field of every object in a payload. A field added to each conversation is about 1.5% of the
 bootstrap's bytes, inside their headroom, but hundreds of fields, and fields have none.
 
-**What the web build weighs** (`packages/web/test/bundle.test.ts`). It runs `vite build` with vite.config.ts into a temp
-dir, then measures bytes and gzip bytes (level 6, as vite prints them) of the startup set (what index.html loads before
-the app runs: its script, its modulepreloads and the stylesheet, added up, and how many files that is), the total build
-(`total.bytes`, `total.gzip`, across every non-map output file), `html/index.html`, every startup-set file, and every
-meaningful lazy/shared chunk (`>= 8 KB` raw, or already present in `budgets.json` so chunks near 8 KB do not flap in and
-out). Tiny `< 8 KB` re-export stubs and small helper splits are guarded by
-`total.*` rather than tracked as individual keys so they do not cause churn. Chunks are named by what they stand for,
-not their hashed file names: `js/entry`, a lazy chunk by its module (`js/src/ui/files/PdfView.tsx`,
-`js/jsqr/dist/jsQR.js`), a shared chunk by the name rolldown gave it (`js/shared/startup`).
+**What the web build weighs** (`packages/web/test/bundle.test.ts`). Locally the test builds into a temporary
+directory. In CI it reads the production build shared by the browser jobs. Both paths measure files on disk,
+summing raw bytes and gzip bytes (level 6 per file). The web caps cover these sets.
 
-**Passing.** A value over its budget fails. Bytes have 2% of headroom — plus a minimum floor on web bundle budgets
-(512 B raw, 256 B gzip) so tiny shifts (such as minifier import renames) do not
-trip CI while hub wire-size budgets stay tight at 2% and real regressions fail; counts and fields have no headroom. A
-value well under its budget, a brand-new lazy/shared web chunk that crossed 8 KB (already guarded by `total.*`), or a
-budget nothing measures any more prints a hint; a missing hub, startup, `html/index.html`, or `total.*` budget fails
-until it is added.
+- `startup` covers the module scripts, module preloads and stylesheets linked by `index.html`. `startup.files`
+  also caps their count.
+- `total` covers every non-map Vite output, including small shared chunks. `html/index.html` covers the page itself.
+- `shell` covers everything the service worker precaches at install, including public files such as icons and
+  the manifest, and `build.json`. The list comes from the stamped `PRECACHE` in `sw.js`.
+- `lazy.maxJs` and `lazy.maxCss` take the largest application JS chunk and stylesheet in the worker's `LAZY`
+  list. Raw and gzip maxima are independent, since different files can lead each.
+- `workers` sums worker scripts emitted as assets and WASM, whether precached or lazy.
+
+The web job summary lists individual files and their modules by descending raw size. Splitting or renaming a chunk
+needs no budget edit while these caps hold. Vite also warns about any large chunk using the lazy JS raw cap
+rounded up to a decimal kB. The budget test checks the exact byte counts.
+
+**Passing.** Each entry in `budgets.json` stores a `budget` and an optional `reason`. Measurements stay in the
+test output and job summary. Every measured key needs a cap. A missing cap, duplicate measurement or value over
+the cap fails. New web byte caps and deliberate raises allow 5% or a minimum of 4,096 bytes raw and 1,536 bytes
+gzip, whichever is larger, rounded up to a KiB. Hub bytes get 2%. Counts and fields get no headroom.
+Existing caps stay in place until changed explicitly. A hint flags retired keys and caps with more than twice
+the normal headroom (any slack for counts).
 
 ```sh
-bun scripts/budgets.ts                                   # both tests
-bun scripts/budgets.ts --update                          # write measured values, lower budgets, add new ones, drop old ones
-bun scripts/budgets.ts --update --reason "why it grew"   # also raise the ones that went over
+bun scripts/budgets.ts                                   # check both sections, read-only
+bun scripts/budgets.ts --update                          # add missing caps and drop retired keys
+bun scripts/budgets.ts --update --reason "why it grew"   # also raise only exceeded caps
+bun scripts/budgets.ts --tighten                         # lower only caps flagged as well under
 ```
 
-One test alone: `BUDGETS_UPDATE=1` (and `BUDGETS_REASON=…`) with `bun test test/budgets.test.ts` in packages/hub or
-`bun test test/bundle.test.ts` in packages/web. Commit `budgets.json` with the change.
+For just one section, run `bun test test/budgets.test.ts` in packages/hub or `bun test test/bundle.test.ts`
+in packages/web. Set `BUDGETS_UPDATE=1` (with `BUDGETS_REASON=…` for raises) or `BUDGETS_TIGHTEN=1` to edit
+that section. Commit `budgets.json` with the change.
 
 **Raising a budget** needs a reason beside it in `budgets.json`; `--update` will not raise one without `--reason`, and
 the tests fail when a budget went up since the base commit without a new reason (on GitHub Actions the base is `HEAD^1`,
