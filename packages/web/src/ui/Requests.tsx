@@ -10,11 +10,11 @@ import { RELATIONSHIP_LABEL, REMOVE_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { ACTION_LABEL } from '../add.ts';
 import { identityPeer } from '../direct.ts';
-import { directsOf, identityName, netName } from '../model.ts';
+import { identityLabel, directsOf, identityName, netName } from '../model.ts';
 import { CONNECTION_KINDS, CONNECTION_TITLE, connectionLine, linkKind, linksLine, type Connection } from '../connections.ts';
 import { accountLine, ANSWER_LABEL, canRemove, FOLLOW_NETWORKS, linkRows, linkSinceLine, messageRequestNote, nameMatches, relation, removeNote, removeQuestion, requestLine, sentence, sortLinkRows, talkedLine, type LinkSort } from '../requests.ts';
 import { noteRequestResolved } from '../requestfeed.ts';
-import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, rev, toast } from '../state.ts';
+import { absorbIdentities, api, applyEvents, db, editing, go, metaRev, openDirect, openProfile, requestsRev, rev, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
 import { Avatar, Menu, Modal, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -433,9 +433,10 @@ function RemoveDialog({ identityId, accountId, relationship, onClose, onDone }: 
 export function LinkBanner({ c }: { c: P.ConversationView }) {
   const p = c.pending;
   if (!p?.incoming) return null;
-  const name = identityName(p.identityId);
+  requestsRev.value;
   const account = db.accounts.get(p.accountId);
   const who = db.identities.get(p.identityId);
+  const name = identityLabel(who);
   const several = c.vantages.length > 1 || [...db.accounts.values()].filter((a) => a.network === c.network).length > 1;
   const r = p.requestId ? db.requests.find((x) => x.id === p.requestId) : undefined;
   if (!r) return null;
@@ -727,7 +728,7 @@ function rowTitle(row: LinkRow): string {
   for (const rel of [...new Set(listed.map((l) => l.relationship))]) {
     const of = listed.filter((l) => l.relationship === rel);
     const since = Math.min(...of.map((l) => l.since ?? Infinity));
-    const accounts = [...db.accounts.values()].filter((a) => of.some((l) => l.accountId === a.id));
+    const accounts = [...db.accounts.peekValues()].filter((a) => of.some((l) => l.accountId === a.id));
     lines.push(of.some((l) => l.followsYou) ? `You follow each other on ${accounts.map(accountName).join(' and ')}` : linkSinceLine(rel, Number.isFinite(since) ? since : null, accounts.map(accountName)));
   }
   for (const l of row.links.filter((l) => l.from === 'profile')) {
@@ -745,12 +746,13 @@ function rowTitle(row: LinkRow): string {
  * long press) ends it, per account; the tooltip says since when.
  */
 function LinkRowView({ row, relationship, active, dots, onEnd }: { row: LinkRow; relationship: P.LinkRelationship; active: boolean; dots: boolean; onEnd: (l: P.PersonLinkView) => void }) {
+  rev.value;
   const person = rowPerson(row);
   const i = db.identities.get(row.identityId);
   const name = rowName(row);
   // In the order the page lists accounts, as the account menu does.
   const on = new Set(row.links.map((l) => l.accountId));
-  const accounts = [...db.accounts.values()].filter((a) => on.has(a.id));
+  const accounts = [...db.accounts.peekValues()].filter((a) => on.has(a.id));
   const nets = [...new Set(accounts.map((a) => a.network))];
   const ctx = useMenu(() => linkMenu(row, onEnd));
   const talked = talkedLine(lastTalked(row));

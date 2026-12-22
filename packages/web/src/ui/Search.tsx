@@ -4,7 +4,7 @@ import type { ComponentType } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { absorbIdentities, accountsRev, api, back, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
+import { absorbIdentities, accountsRev, api, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -325,6 +325,7 @@ function markWords(label: string, text: string): string {
 
 /** People as the hub ranked them (by any name, handle, old name, note, status or bio), less those Jump to shows. */
 function Places({ found, max }: { found: P.PersonHit[]; max: number }) {
+  metaRev.value;
   const persons = found.slice(0, max);
   if (!persons.length) return null;
   return (
@@ -360,10 +361,10 @@ function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
 
 /** A hit, or a line of what was said around it. */
 const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+  convNamesRev.value;
   identitiesRev.value;
   accountsRev.value;
-  const c = db.conversations.get(m.conversationId)!;
-  const open = () => openMessage(c.id, m.id);
+  const open = () => openMessage(m.conversationId, m.id);
   if (!hit)
     return (
       <button class="search-ctx" tabIndex={-1} onClick={open}>

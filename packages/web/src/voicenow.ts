@@ -10,7 +10,8 @@ import { computed } from '@preact/signals';
 import { activeCall } from './callState.ts';
 import { liveCalls, voice } from './ringing.ts';
 import { db, isSelfIdentity, metaRev } from './state.ts';
-import { communitiesOf, convTitle } from './model.ts';
+import { convTitle } from './model/conversation.ts';
+import { communitiesOf } from './model/places.ts';
 import { buildVoiceNow, voiceNowFrom, voiceNowText, type VoiceLook, type VoiceNow } from './voiceplaces.ts';
 
 const look: VoiceLook = {

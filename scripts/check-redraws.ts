@@ -2,7 +2,8 @@
  * Every component that draws from the client's copy of the hub's data, and that Preact may skip, reads what says that
  * data changed (docs/perf.md "What redraws"). Cheap enough for every CI run: bun run check:redraws.
  *
- * `db`, `timelines` and `quoted` (store.ts) are plain objects: reading them subscribes nothing. @preact/signals skips
+ * ObservableTable reads subscribe directly. Plain fields, timelines and peek reads still need a change signal.
+ * @preact/signals skips
  * drawing a component again when its parent does and its props are all the same, if the component read a signal while
  * it rendered or keeps state of its own (useState, useReducer, useComputed, useSignal). Components wrapped in `memo()`
  * or `memoOn()` also skip redraws when their props or `look` string stay the same. Such a component that reads `db`
@@ -65,11 +66,36 @@ const VERSION_FNS: Record<string, Set<string>> = {
  * while rendering must subscribe to at least one matching signal, not an unrelated scoped signal.
  */
 const DOMAIN_SIGNALS: Record<string, ReadonlySet<string>> = {
+  folders: new Set(['spacesRev', 'placesRev', 'metaRev', 'rev']),
+  placePrefs: new Set(['spacesRev', 'convRev', 'placesRev', 'metaRev', 'rev']),
+  mail: new Set(['mailRev']),
+  persons: new Set(['identitiesRev', 'identityRev', 'personRev', 'metaRev', 'rev', 'placesRev']),
+  conversations: new Set(['convRev', 'convNamesRev', 'placesRev', 'metaRev', 'rev']),
+  timelines: new Set(['timelineRev']),
+  quoted: new Set(['timelineRev']),
   spaces: new Set(['spacesRev', 'placesRev', 'metaRev', 'rev']),
   rules: new Set(['rulesRev', 'globalRulesRev', 'placesRev', 'metaRev', 'rev']),
   accounts: new Set(['accountsRev', 'placesRev', 'metaRev', 'rev']),
   identities: new Set(['identitiesRev', 'identityRev', 'personRev', 'metaRev', 'rev']),
 };
+
+const TABLES = new Set(['accounts', 'identities', 'persons', 'spaces', 'conversations']);
+const TRACKED_METHODS = new Set(['get', 'has', 'keys', 'values', 'entries', 'forEach']);
+
+function member(n: ts.Node): string | undefined {
+  const p = n.parent;
+  if (ts.isPropertyAccessExpression(p) && p.expression === n) return p.name.text;
+  if (ts.isElementAccessExpression(p) && p.expression === n && ts.isStringLiteral(p.argumentExpression)) return p.argumentExpression.text;
+}
+
+/** Only the read itself is covered. A get(a) cannot cover a peek(b), even on the same table. */
+function subscribes(table: ts.Node): boolean {
+  const prop = member(table);
+  if (prop === 'size') return true;
+  if (prop && TRACKED_METHODS.has(prop)) return ts.isCallExpression(table.parent.parent) && table.parent.parent.expression === table.parent;
+  const p = table.parent;
+  return ts.isSpreadElement(p) || (ts.isForOfStatement(p) && p.expression === table);
+}
 
 type Fn = ts.FunctionLikeDeclaration;
 const isFn = (n: ts.Node): n is Fn =>
@@ -295,6 +321,9 @@ export function analyzeRedraws(
         const f = fnOf(n.expression);
         if (f && f !== fn) take(readsOf(f), label(f), true);
       }
+      // Binding a store field or returning it from the factory does not read the collection.
+      if (ts.isIdentifier(n) && (ts.isBindingElement(n.parent) || ts.isShorthandPropertyAssignment(n.parent) ||
+        (ts.isVariableDeclaration(n.parent) && n.parent.name === n))) return;
       // Both the compatibility exports and properties of an injected ClientStore carry these reads.
       const field = ts.isPropertyAccessExpression(n) && STORE_FIELDS.has(n.name.text) ? n.name
         : ts.isElementAccessExpression(n) && ts.isStringLiteral(n.argumentExpression) && STORE_FIELDS.has(n.argumentExpression.text) ? n.argumentExpression
@@ -303,19 +332,15 @@ export function analyzeRedraws(
       if (field) {
         const data = named(declOf(field), DATA);
         if (data) {
-          if (!out.data) out.data = [data];
-          if (data === 'db') {
-            if (ts.isPropertyAccessExpression(n.parent) && n.parent.expression === n) {
-              const prop = n.parent.name.text;
-              if (prop in DOMAIN_SIGNALS && !out.domains.has(prop)) out.domains.set(prop, [`db.${prop}`]);
+          const prop = data === 'db' ? member(n) : data;
+          if ((data === 'quoted' && subscribes(n)) || (data === 'db' && prop && TABLES.has(prop) && subscribes(n.parent))) {
+            out.skippable = true;
+          } else {
+            if (!out.data) out.data = [data];
+            if (prop && prop in DOMAIN_SIGNALS && !out.domains.has(prop)) {
+              out.domains.set(prop, [data === 'db' ? `db.${prop}` : data]);
             } else if (
-              ts.isElementAccessExpression(n.parent) &&
-              n.parent.expression === n &&
-              ts.isStringLiteral(n.parent.argumentExpression)
-            ) {
-              const prop = n.parent.argumentExpression.text;
-              if (prop in DOMAIN_SIGNALS && !out.domains.has(prop)) out.domains.set(prop, [`db.${prop}`]);
-            } else if (
+              data === 'db' &&
               ts.isVariableDeclaration(n.parent) &&
               n.parent.initializer === n &&
               ts.isObjectBindingPattern(n.parent.name)
@@ -421,7 +446,7 @@ export function analyzeRedraws(
           const allowed = [...DOMAIN_SIGNALS[dom]].join('/');
           const subscribed = [...r.signals].sort().join(', ');
           problems.push(
-            `  ${label(c)} reads db.${dom} while it renders, without ${allowed} (subscribes only to ${subscribed})${known.has(key) ? ' (known)' : ''}${why && chain.length > 1 ? `\n      via ${chain.slice(0, -1).join(' → ')}` : ''}`,
+            `  ${label(c)} reads ${chain.at(-1)} while it renders, without ${allowed} (subscribes only to ${subscribed})${known.has(key) ? ' (known)' : ''}${why && chain.length > 1 ? `\n      via ${chain.slice(0, -1).join(' → ')}` : ''}`,
           );
         }
       }

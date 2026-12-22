@@ -61,7 +61,7 @@ const MUTATING_METHODS = new Set([
   'copyWithin',
 ]);
 
-const LIVE_ACCESSORS = new Set(['get', 'peek', 'find', 'at', 'values', 'entries']);
+const LIVE_ACCESSORS = new Set(['get', 'peek', 'lookup', 'peekValues', 'peekEntries', 'find', 'at', 'values', 'entries']);
 
 function walkSourceFiles(dir: string): string[] {
   const out: string[] = [];
@@ -220,7 +220,10 @@ function findDirectDbWritesInSource(labelPath: string, text: string): string[] {
       report(node, 'direct db delete');
     } else if (ts.isCallExpression(node)) {
       const expr = unwrap(node.expression);
-      if (ts.isPropertyAccessExpression(expr) && MUTATING_METHODS.has(expr.name.text) && isDbRef(expr.expression, aliases)) {
+      // Table replacement takes one iterable. A string field's replace(pattern, text) makes a copy.
+      if (ts.isPropertyAccessExpression(expr) &&
+        (MUTATING_METHODS.has(expr.name.text) || (expr.name.text === 'replace' && node.arguments.length === 1)) &&
+        isDbRef(expr.expression, aliases)) {
         report(node, `direct db.${expr.name.text}() mutation`);
       } else if (
         ts.isPropertyAccessExpression(expr) &&
@@ -309,14 +312,18 @@ describe('UI store encapsulation guard', () => {
         let late;
         late = db.mail;
         late.lists.clear();
+        db.accounts.replace([]);
+        db.identities.lookup('i')!.nickname = 'oops';
+        for (const person of db.persons.peekValues()) person.name = 'oops';
       `,
     );
-    expect(bad).toHaveLength(6);
+    expect(bad).toHaveLength(9);
 
     const safe = findDirectDbWritesInSource(
       'Safe.tsx',
       `
         const s = db.mail;
+        db.identities.get('i')?.handle?.replace('@', '');
         const copy = [...db.rules];
         copy.sort();
         const filtered = db.rules.filter(() => true);

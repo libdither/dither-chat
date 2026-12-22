@@ -89,7 +89,7 @@ reach what it looks at:
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
   (`packages/hub/src/demo*.ts`); direct web mail imports and shared UI (`App.tsx`, the
   timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
-  shared stylesheet and its `styles/` partials, and client state including `client/`, `store.ts` and `syncmodel.ts`). The check
+  shared stylesheet and its `styles/` partials, and client state including `client/`, `model/`, `store.ts` and `syncmodel.ts`). The check
   also covers the hub server, routes, store and schema, the check itself and its harnesses, the workflow and build inputs such as
   manifests, `bun.lock` and Vite config. `packages/hub/test/ci-changes.test.ts` covers path and event selection.
 - `git diff --name-only --no-renames origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
@@ -417,9 +417,19 @@ cannot be is written down.
 `bun run check:redraws` (scripts/check-redraws.ts, a few seconds) finds a component that may show stale data: one
 Preact may skip drawing again (including components wrapped in `memo()` or `memoOn()`), that reads the hub's data
 while it renders (in its body or in `memoOn`'s `look` callback) and none of the signals that move when it changes
-(docs/perf.md "What redraws"). It follows calls through the web app with TypeScript's checker, so a helper in model.ts
+(docs/perf.md "What redraws"). It follows calls through the web app with TypeScript's checker, so a helper in `model/`
 that reads `db` counts for the component that calls it. `--why` prints how each reaches the data.
 scripts/redraws-known.json lists the ones found when it began; it should only shrink.
+
+Reads of `quoted` and the five normalized entity tables (`accounts`, `identities`, `persons`, `spaces`,
+`conversations`) use `ObservableTable`. The checker counts a tracked read as a subscription for that read alone.
+Mixing it with `peek`, a timeline or a plain field still requires the matching signal. See
+`packages/web/test/redraws.test.ts` for examples and `observable-table.test.ts` for key isolation and cleanup.
+
+The public `model.ts` re-exports the modules in `packages/web/src/model/`. These cover identity display,
+conversation names and routes, network links, places and rail order, notification rules, unread counts and inbox
+rows. The shared memos live in `cache.ts`. Run `model-memo.test.ts` and `model-incremental.test.ts` when changing
+how they update. Changes anywhere under `model/` also select the mail check.
 
 ### Unused code
 

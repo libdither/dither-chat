@@ -1,10 +1,12 @@
 /**
- * The client's copy of the hub's state (`db` in state.ts), and how a bootstrap or a live event changes it. Pure: no
- * signals, no DOM, no network, so the hub's tests can check that a client applying deltas ends up where a fresh
+ * The client's copy of the hub's state (`db` in state.ts), and how a bootstrap or a live event changes it. No DOM
+ * or network, so the hub's tests can check that a client applying deltas ends up where a fresh
  * bootstrap would put it (packages/hub/test/sync.test.ts, docs/sync.md).
  *
  * Timelines, the inbox, notifications and pending sends are state.ts's: they react to events but are not this.
  */
+import { batch } from '@preact/signals';
+import { ObservableTable } from './client/observable-table.ts';
 import type * as P from '@dither-chat/protocol';
 import { applyMailBootstrap, applyMailEvent, emptyMail } from './mail/model.ts';
 import { applyPresence } from './presence.ts';
@@ -14,28 +16,30 @@ import { applyPresence } from './presence.ts';
  * id, "Unknown", initials), so only their arriving has something already on screen to draw again: store.ts
  * `absorbIdentities` / syncmodel.ts `putIdentity`, docs/perf.md "People nobody asked about".
  */
-class Identities extends Map<string, P.IdentityView> {
+class Identities extends ObservableTable<string, P.IdentityView> {
   /** Asked for by id and not held, since they last arrived. */
   readonly missed = new Set<string>();
   override get(id: string): P.IdentityView | undefined {
-    const i = super.get(id);
+    return this.noteMiss(id, super.get(id));
+  }
+  /** A versioned model read still counts as asking, even though it needs no subscription. */
+  lookup(id: string) {
+    return this.noteMiss(id, this.peek(id));
+  }
+  private noteMiss(id: string, i: P.IdentityView | undefined) {
     if (!i && id) this.missed.add(id);
     return i;
-  }
-  /** The one held, without it counting as asked for: for the code that stores them. */
-  peek(id: string): P.IdentityView | undefined {
-    return super.get(id);
   }
 }
 
 export function emptyDb() {
   return {
     selfPersonId: null as string | null,
-    accounts: new Map<string, P.AccountView>(),
-    persons: new Map<string, P.PersonView>(),
+    accounts: new ObservableTable<string, P.AccountView>(),
+    persons: new ObservableTable<string, P.PersonView>(),
     identities: new Identities(),
-    spaces: new Map<string, P.SpaceView>(),
-    conversations: new Map<string, P.ConversationView>(),
+    spaces: new ObservableTable<string, P.SpaceView>(),
+    conversations: new ObservableTable<string, P.ConversationView>(),
     folders: [] as P.FolderView[],
     placePrefs: new Map<string, P.PlacePrefView>(),
     categories: [] as P.CategoryView[],
@@ -148,7 +152,7 @@ function dropEdgesOf(db: Db, id: string) {
 export function indexThreads(db: Db) {
   db.threads.clear();
   // A list grown in place, not copied for each thread: a busy Zulip channel has a thousand topics.
-  for (const c of db.conversations.values()) {
+  for (const c of db.conversations.peekValues()) {
     if (!c.parentId) continue;
     const l = db.threads.get(c.parentId);
     if (l) l.push(c.id);
@@ -233,7 +237,7 @@ export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t'
  */
 export function identityShown(db: Db, i: P.IdentityView): boolean {
   const asked = db.identities.missed.delete(i.id);
-  return asked || !!i.personId || db.identities.has(i.id);
+  return asked || !!i.personId || db.identities.peekHas(i.id);
 }
 
 /**
@@ -293,30 +297,29 @@ function setCategories(db: Db, cats: P.CategoryView[], place: P.PlaceCategoryVie
   }
 }
 
+function* byId<T extends { id: string }>(rows: T[]) {
+  for (const row of rows) yield [row.id, row] as const;
+}
+
 export function applyBootstrapTo(db: Db, b: P.Bootstrap) {
+  batch(() => loadBootstrap(db, b));
+}
+
+function loadBootstrap(db: Db, b: P.Bootstrap) {
   db.selfPersonId = b.selfPersonId;
   db.reactionUsage = b.reactionUsage ?? [];
-  const accounts = new Map<string, P.AccountView>();
-  for (let i = 0; i < b.accounts.length; i++) accounts.set(b.accounts[i]!.id, b.accounts[i]!);
-  db.accounts = accounts;
-  const persons = new Map<string, P.PersonView>();
-  for (let i = 0; i < b.persons.length; i++) persons.set(b.persons[i]!.id, b.persons[i]!);
-  db.persons = persons;
-  db.identities.clear();
+  db.accounts.replace(byId(b.accounts));
+  db.persons.replace(byId(b.persons));
+  db.identities.replace(byId(b.identities));
   db.identities.missed.clear();
   db.identityByNative.clear();
   for (let i = 0; i < b.identities.length; i++) {
     const idn = b.identities[i]!;
-    db.identities.set(idn.id, idn);
     db.identityByNative.set(`${idn.network}:${idn.nativeId}`, idn.id);
   }
   if (b.identities.length) identityEdits++;
-  const spaces = new Map<string, P.SpaceView>();
-  for (let i = 0; i < b.spaces.length; i++) spaces.set(b.spaces[i]!.id, b.spaces[i]!);
-  db.spaces = spaces;
-  const conversations = new Map<string, P.ConversationView>();
-  for (let i = 0; i < b.conversations.length; i++) conversations.set(b.conversations[i]!.id, b.conversations[i]!);
-  db.conversations = conversations;
+  db.spaces.replace(byId(b.spaces));
+  db.conversations.replace(byId(b.conversations));
   db.folders = b.folders;
   setPlacePrefs(db, b.placePrefs ?? []);
   setCategories(db, b.categories ?? [], b.placeCategories ?? []);
@@ -380,7 +383,7 @@ export function applyEventTo(db: Db, ev: P.ClientEvent): boolean {
       return false;
     case 'conversation': {
       const c = ev.conversation;
-      const prev = db.conversations.get(c.id);
+      const prev = db.conversations.peek(c.id);
       // The hub sends every conversation again when a rule changes, most of them as they were: those keep the object
       // the client has, so the rows memoised on it (memo.ts) are not drawn again.
       if (prev && sameJson(prev, c)) return false;

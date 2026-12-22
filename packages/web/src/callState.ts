@@ -6,7 +6,7 @@ import { computed, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { barShows } from './callbar.ts';
 import type { CallProgress } from './callmarks.ts';
-import { inboxKeyOf } from './model.ts';
+import { inboxKeyOf } from './model/inbox.ts';
 import { convById } from './mail/chats.ts';
 import { PANE_DEFAULT, paneWidths } from './panes.ts';
 import { phone } from './phone.ts';

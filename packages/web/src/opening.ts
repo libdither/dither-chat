@@ -3,7 +3,7 @@
  * conversation without importing the sidebar back (docs/testing.md "Import cycles").
  */
 import type * as P from '@dither-chat/protocol';
-import { convsUnder, placeConv, rootCommunity } from './model.ts';
+import { convsUnder, placeConv, rootCommunity } from './model/places.ts';
 import { go, route, type Route } from './state.ts';
 
 /** Open a conversation, keeping the current sidebar context when it contains it. */

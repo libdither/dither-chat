@@ -4,6 +4,7 @@
  * The places, their counts and order are not worked out again for identities, the inbox or the devices list.
  */
 import { beforeEach, expect, mock, test } from 'bun:test';
+import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { changed } from '../src/versions.ts';
 import { db, resetDb, stateMock } from './fixtures/state.ts';
@@ -162,4 +163,29 @@ test("a space's channels are its channels only, not the threads or topics under 
   changed('meta');
   expect(convsUnder('zc')).toHaveLength(5);
   expect(channelsUnder('zc').map((c) => c.id)).toEqual(['q-new', 'q-old']);
+});
+
+test('building and updating cached views never subscribes the caller to individual table rows', () => {
+  let runs = 0;
+  const render = signal(0);
+  const stop = effect(() => {
+    render.value;
+    runs++;
+    railEntries();
+    spaceUnread('s1');
+    totalUnread();
+  });
+  try {
+    expect(db.conversations.signalCount()).toBe(0);
+    db.conversations.set('a', conv('a', 400, 1, { spaceIds: ['s1'] }));
+    changed('list', new Set(['a']));
+    expect(runs).toBe(1);
+    render.value++;
+    expect(spaceUnread('s1').unread).toBe(1);
+    db.conversations.set('a', conv('a', 500, 2, { spaceIds: ['s1'] }));
+    expect(runs).toBe(2);
+    expect(db.conversations.signalCount()).toBe(0);
+  } finally {
+    stop();
+  }
 });

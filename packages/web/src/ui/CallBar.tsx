@@ -21,6 +21,7 @@ import './CallBar.css';
 
 /** The call's own picture, as its row in the list shows it: the person, the group, or the server. */
 function ConvFace({ c, size }: { c: P.ConversationView; size: number }) {
+  metaRev.value;
   const com = c.shape === 'direct' ? null : communitiesOf(c)[0];
   if (com) return <Avatar id={com.id} name={com.name} url={com.icon} size={size} square />;
   const url = c.shape === 'direct' && c.peerPersonId ? (db.persons.get(c.peerPersonId)?.avatar ?? c.avatar) : c.avatar;

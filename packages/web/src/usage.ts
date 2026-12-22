@@ -6,7 +6,7 @@
 import { batch, computed, effect, signal } from '@preact/signals';
 import { addDecayed, type UsageDelta, type UsageKind, type UsageState, type UsageView } from '@dither-chat/protocol';
 import { IDLE_AFTER, NEW_VISIT_AFTER, Tracker, type Acc } from './tracker.ts';
-import { placeConv, rootCommunity } from './model.ts';
+import { placeConv, rootCommunity } from './model/places.ts';
 import { afterSync, api, db, eventHooks, route, type Route } from './state.ts';
 import { applyUsageEvent, pruneLocalVisitedSpaces } from './syncmodel.ts';
 

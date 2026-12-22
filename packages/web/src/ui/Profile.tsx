@@ -16,7 +16,7 @@ import { openers } from '../direct.ts';
 import { composeTo } from '../mail/people.ts';
 import { senderLine } from '../mail/model.ts';
 import { countText, countTitle } from '../msgcount.ts';
-import { communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
+import { identityLabel, communitiesOf, convLabel, convTitle, directsOf, externalProfile, identityName, kindLabel, netName, bioText, plainBody, rootCommunity } from '../model.ts';
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
 import { retention } from '../history.ts';
@@ -115,12 +115,13 @@ function FactPeople({ ids }: { ids: string[] }) {
   return (
     <>
       {ids.map((id, i) => {
-        const p = db.identities.get(id)?.personId ? db.persons.get(db.identities.get(id)!.personId!) : null;
+        const ident = db.identities.get(id);
+        const p = ident?.personId ? db.persons.get(ident.personId) : null;
         return (
           <>
             {i > 0 && ', '}
             <button class="pf-fact-who" onClick={() => openProfile(id)}>
-              {p?.name ?? identityName(id)}
+              {p?.name ?? identityLabel(ident)}
             </button>
           </>
         );
@@ -133,7 +134,7 @@ function FactPeople({ ids }: { ids: string[] }) {
 function placePicture(c: P.ConversationView) {
   const com = c.spaceIds.length ? rootCommunity(c.spaceIds[0]) : null;
   if (com) return { id: com.id, name: com.name, url: com.icon, square: true, network: c.network };
-  const person = c.peerPersonId ? db.persons.get(c.peerPersonId) : null;
+  const person = c.peerPersonId ? db.persons.peek(c.peerPersonId) : null;
   return { id: person?.id ?? c.id, name: convTitle(c), url: person?.avatar ?? c.avatar, square: c.shape !== 'direct', network: c.network };
 }
 

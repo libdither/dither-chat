@@ -9,8 +9,8 @@ import type { AttentionReport, Pair } from '@dither-chat/protocol/scorecard';
 import { formatScore } from '@dither-chat/protocol/scorecard';
 import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
-import { convTitle, identityName } from '../model.ts';
-import { api, db, go, rev } from '../state.ts';
+import { identityLabel, convTitle } from '../model.ts';
+import { api, db, go, metaRev, rev } from '../state.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
@@ -131,6 +131,7 @@ function SoundBars({ r }: { r: AttentionReport }) {
 
 /** Someone waiting on a reply from you: their chat's picture and name, and since when. */
 function Waiting({ w }: { w: AttentionReport['waiting'][number] }) {
+  metaRev.value;
   const c = db.conversations.get(w.conversationId);
   if (!c) return null;
   const person = c.peerPersonId ? db.persons.get(c.peerPersonId) : undefined;
@@ -149,7 +150,7 @@ function Waiting({ w }: { w: AttentionReport['waiting'][number] }) {
 function Drifting({ d }: { d: NonNullable<AttentionReport['drifting']> }) {
   const person = d.personId ? db.persons.get(d.personId) : undefined;
   const ident = db.identities.get(d.identityId);
-  const name = person?.name ?? identityName(d.identityId);
+  const name = person?.name ?? identityLabel(ident);
   const weeks = Math.floor((Date.now() - d.lastAt) / WEEK);
   return (
     <div class="at-drift" data-drifting>

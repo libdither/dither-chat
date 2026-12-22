@@ -4,7 +4,7 @@ import { useLayoutEffect } from 'preact/hooks';
 import { isMailPlace, isMailThread } from '../../mail/chats.ts';
 import { phone } from '../../phone.ts';
 import { heldRequest } from '../../requestsSummary.ts';
-import { db, timelines, toast } from '../../state.ts';
+import { db, mailRev, timelines, toast } from '../../state.ts';
 import { editMailFromChat, InPlaceComposerLazy, mailCompose, mailSlot, sendMailFromChat } from '../mail/lazy.tsx';
 import { answerEveryone, onlyOf, pickSubject, subjectOf } from '../MailChat.tsx';
 import { Composer } from './Composer.tsx';
@@ -21,6 +21,7 @@ export function composerBlocker(c: P.ConversationView, accountId?: string): stri
 
 /** Why a mail account cannot send from a chat now, or null. */
 function mailBlocker(accountId: string | undefined): string | null {
+  mailRev.value;
   const a = accountId ? db.mail.accounts.get(accountId) : undefined;
   if (!a) return 'This mail account is gone';
   if (a.level !== 'write') return `${a.address ?? a.label} is read-only here: dither-accounts did not grant sending`;

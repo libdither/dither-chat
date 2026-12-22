@@ -9,7 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { postRulesFor } from '@dither-chat/protocol/compose';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
-import { api, db, metaRev } from '../../state.ts';
+import { api, db } from '../../state.ts';
 import { Linked } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { Video } from '../Video.tsx';
@@ -17,7 +17,6 @@ import { fileKind, fileMeta, lockHref, lockPrice } from './postfiles.ts';
 
 /** Whether an account on the network can do this: `account` when the page names one, else any connected one. */
 export function accountCan(network: P.Network, cap: P.Capability, account?: string): boolean {
-  metaRev.value; // an account connecting, or learning to
   const ok = (a: P.AccountView | undefined) => !!a && a.network === network && a.status === 'online' && a.capabilities.includes(cap);
   return account ? ok(db.accounts.get(account)) : [...db.accounts.values()].some(ok);
 }

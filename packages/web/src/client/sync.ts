@@ -1,3 +1,4 @@
+import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, NOT_DB, sameJson, streamChannelOf, prefKey, upsertInto } from '../syncmodel.ts';
@@ -49,6 +50,10 @@ function rebuildSelfAccounts() {
 }
 
 export function applyBootstrap(b: P.Bootstrap) {
+  batch(() => applyBootstrapBatch(b));
+}
+
+function applyBootstrapBatch(b: P.Bootstrap) {
   applyBootstrapTo(db, b);
   rebuildSelfAccounts();
   noteRulesFromHub();
@@ -96,6 +101,10 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
 }
 
 export function applyEvents(events: P.ClientEvent[]) {
+  batch(() => applyEventsBatch(events));
+}
+
+function applyEventsBatch(events: P.ClientEvent[]) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -135,7 +144,7 @@ export function applyEvents(events: P.ClientEvent[]) {
       switch (ev.t) {
         case 'conversation': {
           const c = ev.conversation;
-          const prev = db.conversations.get(c.id);
+          const prev = db.conversations.peek(c.id);
           if (!prev || !sameJson(prev, c)) {
             list = true;
             if (conversationMetaChanged(prev, c)) meta = true;
@@ -156,7 +165,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           break;
         }
         case 'conversation.removed': {
-          const prev = db.conversations.get(ev.id);
+          const prev = db.conversations.peek(ev.id);
           list = true;
           meta = true;
           scoped = null;
@@ -168,7 +177,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           break;
         }
         case 'account': {
-          const prev = db.accounts.get(ev.account.id);
+          const prev = db.accounts.peek(ev.account.id);
           if (!prev || !sameJson(prev, ev.account)) {
             accountsDirty = true;
             list = true;
@@ -232,7 +241,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           touchedConvs.add(ev.conversationId);
           break;
         case 'space': {
-          const prev = db.spaces.get(ev.space.id);
+          const prev = db.spaces.peek(ev.space.id);
           list = true;
           meta = true;
           scoped = null;
@@ -401,7 +410,7 @@ export function applyEvents(events: P.ClientEvent[]) {
           if (kt.conversationIds && !kt.conversationIds.includes(m.conversationId)) kt.conversationIds = [...kt.conversationIds, m.conversationId];
           timelineChanged(kt.key);
         }
-        const conv = db.conversations.get(m.conversationId);
+        const conv = db.conversations.peek(m.conversationId);
         if (conv?.shape === 'direct' && conv.peerPersonId) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) {
@@ -409,7 +418,7 @@ export function applyEvents(events: P.ClientEvent[]) {
             timelineChanged(pt.key);
           }
         }
-        if (quoted.has(m.id)) {
+        if (quoted.peekHas(m.id)) {
           quoted.set(m.id, m);
           timelineChanged();
         }
@@ -503,7 +512,7 @@ function mergeInbox(ms: P.MessageView[]) {
 export function isSelfIdentity(id: string | null | undefined): boolean {
   if (!id) return false;
   if (selfAccountByIdentity.has(id)) return true;
-  const i = db.identities.get(id);
+  const i = db.identities.lookup(id);
   return !!i?.personId && i.personId === db.selfPersonId;
 }
 

@@ -1,7 +1,11 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
-import { chatPersonOf, convsUnder, directsOf, firstChannel, liveRules, personRouteOf, rootCommunity, totalUnread } from '../model.ts';
+import { chatPersonOf, directsOf } from '../model/conversation.ts';
+import { personRouteOf } from '../model/inbox.ts';
+import { convsUnder, firstChannel, rootCommunity } from '../model/places.ts';
+import { liveRules } from '../model/rules.ts';
+import { totalUnread } from '../model/unread.ts';
 import {
   adoptOpened,
   api,
@@ -189,7 +193,8 @@ function ReactionLayer() {
 
 /** A conversation's details panel: the person's, for a DM of someone reached by several routes (their chat's page). */
 function convDetail(id: string): { kind: 'conv' | 'person'; id: string } | undefined {
-  const c = convById(id);
+  // The route chooses the pane. Its contents follow message changes independently.
+  const c = untracked(() => convById(id));
   const p = chatPersonOf(c);
   if (p) return { kind: 'person', id: p.id };
   // A mail thread as a chat of its own has no details pane yet: its people are in its header.
@@ -381,7 +386,7 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
 function placeHome(r: Extract<Route, { view: 'profile' }>): Route | null {
   if (r.space) return { view: 'space', space: rootCommunity(r.space)?.id ?? r.space };
   if (!r.conv) return null;
-  const c = db.conversations.get(r.conv);
+  const c = db.conversations.peek(r.conv);
   const root = c?.spaceIds.length ? rootCommunity(c.spaceIds[0]) : null;
   return root ? { view: 'space', space: root.id } : { view: 'inbox' };
 }
@@ -389,11 +394,11 @@ function placeHome(r: Extract<Route, { view: 'profile' }>): Route | null {
 /** Where things live, for pages.ts. */
 const places: Places = {
   home: (id) => {
-    const c = db.conversations.get(id);
+    const c = db.conversations.peek(id);
     return c ? homeRoute(c) : { view: 'inbox', conv: id };
   },
   placeHome,
-  parent: (id) => db.conversations.get(id)?.parentId ?? null,
+  parent: (id) => db.conversations.peek(id)?.parentId ?? null,
 };
 // A list's page keeps its list under it in history, so the phone's back button shows the list as the swipe does.
 setListUnder((to, from) => (phone.value ? listToWrite(to, from, places) : null));

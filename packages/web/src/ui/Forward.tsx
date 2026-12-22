@@ -237,7 +237,7 @@ export function ForwardLayer() {
 export function ForwardCard({ m, children }: { m: P.MessageView; children: any }) {
   const f = m.forward!;
   const author = f.authorId ? (isSelfIdentity(f.authorId) ? 'You' : authorName(f.authorId)) : f.authorName;
-  const origin = f.conversationId ? db.conversations.get(f.conversationId) : null;
+  const origin = f.conversationId ? db.conversations.peek(f.conversationId) : null;
   const fromNet = f.network && f.network !== m.network ? f.network : null;
   const note = f.note ? renderMarkdown(f.note, { network: m.network, user: () => null, room: () => null }) : null;
   return (

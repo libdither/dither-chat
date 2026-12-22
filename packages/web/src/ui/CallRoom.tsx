@@ -88,6 +88,7 @@ function Person({ can, p, size, role }: { can: Can; p: P.CallParticipant<P.HubId
 
 /** Invite one person to speak: a real button, big enough to tap. */
 function InviteButton({ p }: { p: P.CallParticipant<P.HubId> }) {
+  metaRev.value;
   return (
     <button class="croom-invite" onClick={() => void stageAction('invite', p.id)} aria-label={`Invite ${callName(p.id)} to speak`} data-track="stage invite">
       Invite

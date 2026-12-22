@@ -514,9 +514,9 @@ What changed:
   mutators in `client/store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
   `setMailListLocal`, `putMailOutbox`, `removeMailOutbox`, `replaceMailOutbox`, `recordReactionUsage`,
   `setConversationLocal`, `setFoldersLocal`, `patchPlacePrefsLocal`, `advanceSyncSeq`), so unchanged identities
-  (`syncmodel.ts` `putIdentity`) and narrow local edits only move the exact signals affected. `model.ts` memoizes on
-  `placesDataVersion()`, `metaDataVersion()`, `mailDataVersion()`, and `accountsDataVersion()` so reading a model
-  function subscribes nothing.
+  (`syncmodel.ts` `putIdentity`) and narrow local edits only move the exact signals affected. `model/cache.ts` and `model/inbox.ts` memoize on
+  `placesDataVersion()`, `metaDataVersion()`, `mailDataVersion()`, and `accountsDataVersion()` so a memo hit and a miss
+  have the same subscriptions.
 - **`App` reads no `rev`** (only on a place's profile page, which asks `db` where it lives). Every pane, list and
   layer under it reads its own scoped signals; the app badge is a small `AppBadge`.
 - **Memoised rows and messages** (`ui/memo.ts`). `MessageItem`, `ConvRow`, `ChannelInboxRow`, `ThreadRow`,
@@ -1484,11 +1484,22 @@ Each `createClientStore()` gets separate revision counters and signals. The brow
 exported by `versions.ts`. The redraw check follows both the names re-exported by `state.ts` and fields of an
 injected store, including destructured fields and helpers returned by a factory.
 
-The client's copy of the hub's data (`db`, `timelines`, `quoted` in store.ts) is plain objects, and reading it
-subscribes nothing: a component shows a change when a signal it read moves (`rev`, `metaRev`, `placesRev`, `mailRev`,
+The client stores `quoted` and the `accounts`, `identities`, `persons`, `spaces` and `conversations` fields of `db` in
+`ObservableTable` (`client/observable-table.ts`). A component can read `db.accounts.get(id)` directly. Both `get` and
+`has` subscribe to that key, including a missing key. The key list and `size` track membership and order. Iterating
+entries or values tracks value changes too. Writes update the Map immediately, skip identical values under
+`Object.is` and batch notifications. Bootstrap replaces the contents of each table in place.
+
+The `peek` family of reads bypasses subscriptions. On identities, `lookup` also avoids subscribing but records a miss
+for a name the screen tried to show. The versioned calculations under `model/` use these reads and untracked memo
+callbacks so computing a whole sidebar never subscribes the caller to every conversation. The compatibility exports
+in `model.ts` include network links, which only secondary screens need. Startup code imports its domains directly.
+
+For plain data such as `timelines`, rules, folders, place settings and mail, and for untracked reads, a component
+can follow a matching change signal (`rev`, `metaRev`, `placesRev`, `mailRev`,
 `presenceRev`, scoped domain signals `identitiesRev`, `accountsRev`, `spacesRev`, `rulesRev`, `globalRulesRev`,
 `requestsRev`, `convNamesRev`, `reactionUsageRev`, or per-entity `convRev(id)`, `reactionScopeRev(id)`,
-`timelineRev(key)` in versions.ts), or when its parent draws it again with different props. All client `db.*` writes
+`timelineRev(key)` in versions.ts). Changes to props also cause a redraw. All client `db.*` writes
 go through typed store mutators in `client/store.ts` (enforced across `packages/web/src/ui/**` by an AST check in
 `packages/web/test/store-encapsulation.test.ts` that also catches local aliases and `.get()` mutations), so every
 mutation moves only the narrow signals that depend on it. @preact/signals
@@ -1496,7 +1507,7 @@ skips a component whose props are all the same if it read any signal while it re
 (`useState`, `useReducer`, `useComputed`, `useSignal`), and `memo()` / `memoOn()` skip one too. A component Preact
 never skips draws whenever its parent does.
 
-So a component that reads one signal (a setting, the route) and the hub's data, but no change signal — or only an
+So a component that reads one signal (a setting, the route) and plain data, but no change signal — or only an
 unrelated scoped signal — shows the data
 as it was the last time something else drew it. The server sidebar's channel tree read unread counts from `db` and a
 setting (`pref('collapsed')`): a topic read on another device stayed bold until something else redrew the tree
@@ -1507,7 +1518,7 @@ through every call into packages/web/src (including a `memoOn` look callback), a
 when that child is never skipped; event handlers, lazy menu/click builders (`useMenu`, `onMenu`, `opener`), effects,
 timers and `useState`'s first value do not. A component that is right without a change signal, because its props change
 whenever what it reads does, says why in a comment starting `redraws:` just before it. Beyond checking that some change
-signal is read, `check-redraws.ts` also checks key `db.*` domains against their required signals (`db.spaces` →
+signal is read, `check-redraws.ts` also checks untracked `db.*` reads against their required signals (`db.spaces` →
 `spacesRev`/`placesRev`/`metaRev`/`rev`, `db.rules` → `rulesRev`/`globalRulesRev`/`metaRev`/`rev`, `db.accounts` →
 `accountsRev`/`metaRev`/`rev`, `db.identities` → `identitiesRev`/`metaRev`/`rev`) so subscribing only to an unrelated
 scoped signal like `reactionScopeRev` is caught mechanically.
@@ -1516,6 +1527,12 @@ A component in a long list that shows a little of what a domain signal covers wo
 domain. It reads a `computed` instead that follows the change signal and gives, as a string, only what it shows:
 a computed tells what reads it only when its value changes. AccountDots reads `dotsSource` (ui/bits.tsx), and a mail
 row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a computed as carrying the signals it follows.
+When drawing the dots, use `peek` reads for the accounts. A direct subscription would bypass the computed and
+redraw the dots on status changes.
+
+For a presence dot, the `memoOn` wrapper tracks the person, identities and `presenceRev` while computing the state
+and tooltip. The child reads the same data untracked. A child that subscribed to the person and identities could
+be skipped by Preact when only presence changed and the wrapper passed the same props.
 
 ### People nobody asked about (2026-11-30)
 
@@ -1765,11 +1782,18 @@ collected twice (`HeapProfiler.collectGarbage`), and it counts:
 | `elements` | the page's own elements |
 | `intervals`, `timeouts`, `objectUrls`, `sockets`, `observers` | counted from the start by a script before the app's (its `INIT`): intervals set and not cleared, timeouts pending (printed only), `URL.createObjectURL` not revoked, sockets open, Resize-, Intersection- and MutationObservers still observing and not collected |
 | `marks` | performance marks and measures kept |
-| `held.*` | the app's own caches, from `window.__ditherPerf.held()` (`sized` in perf.ts, under `?perf=1`): timelines, messages held in them, quoted messages, kept pages, identities, mail bodies, the maps the client keeps for the page's life |
+| `held.*` | the app's own caches, from `window.__ditherPerf.held()` (`sized` in perf.ts, under `?perf=1`): timelines, messages held in them, quoted messages, kept pages, identities, mail bodies, per-key table signals, the maps the client keeps for the page's life |
 
 What is judged is growth from round 2 to the last (6 on the computer, 5 on the phone), never a size. The page's own
 counts (elements, nodes, listeners) may move by 2% in all, once; what the app keeps running or holds not at all; and
 nothing may grow in each of the last three rounds, however little: a leak grows every round, a clock's step once.
+
+`held.tableSignals` counts per-key signals across all six tables. A key loses its signal on removal or when the
+last subscriber leaves. A reader that still needs a deleted key subscribes again to its absence. Signals exposes
+subscriber callbacks but no public flag for tracking during a read. Each table therefore keeps at most 64 idle
+keys until the next microtask, invalidating them before eviction so even a dormant computed sees fresh data.
+The memory check allows no growth in the count after warm-up.
+
 `scripts/memory-known.json` (none yet) is where growth known to be needed would go, with why. A count that grew past
 what it may says where its new intervals, object URLs or observers were made.
 

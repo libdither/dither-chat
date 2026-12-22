@@ -9,7 +9,7 @@ import { ABOUT_KEYS, ABOUT_LABEL } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { ago, fullTime } from '../format.ts';
 import { loadChanges, presenceText, retention } from '../history.ts';
-import { convTitle, identityName, netName } from '../model.ts';
+import { identityLabel, convTitle, netName } from '../model.ts';
 import { db, go, metaRev, openProfile, rev } from '../state.ts';
 import { valueText } from './About.tsx';
 import { Avatar, NetGlyph } from './bits.tsx';
@@ -52,16 +52,18 @@ const asText = (v: unknown): string | null => (v === null || v === undefined ? n
 function Who({ id }: { id: string }) {
   const i = db.identities.get(id);
   const p = i?.personId ? db.persons.get(i.personId) : null;
+  const name = p?.name ?? identityLabel(i);
   return (
     <button class="hist-who" onClick={() => openProfile(id)}>
-      <Avatar id={p?.id ?? id} name={p?.name ?? identityName(id)} url={p?.avatar ?? i?.avatar} size={18} />
-      {p?.name ?? identityName(id)}
+      <Avatar id={p?.id ?? id} name={name} url={p?.avatar ?? i?.avatar} size={18} />
+      {name}
     </button>
   );
 }
 
 /** Where a role was given or lost, as a link to its page: on a person's History, whose rows come from many places. */
 function Place({ target }: { target: P.ChangeView['target'] }) {
+  metaRev.value;
   const space = target.kind === 'space' ? db.spaces.get(target.id) : null;
   const conv = target.kind === 'conversation' ? db.conversations.get(target.id) : null;
   if (!space && !conv) return null;

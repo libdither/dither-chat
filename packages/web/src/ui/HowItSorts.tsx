@@ -11,7 +11,7 @@ import { BELOW_DAYS, isMailItem, lineKey, linesOf, reasonsOf, topImportance, typ
 import { authorName, board, boardUnread, communitiesOf, convLabel, convTitle, plainBody } from '../model.ts';
 import type { FunctionComponent } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { accountsRev, db, go, identitiesRev, loadMailTriage, mailRev, rev, spacesRev } from '../state.ts';
+import { accountsRev, convNamesRev, db, go, identitiesRev, loadMailTriage, mailRev, rev, spacesRev } from '../state.ts';
 import { forgetFactor, loadNeedsCalibration, loadPolicy, needsCalibration, relearn, triagePolicy } from '../triage.ts';
 import { MarkToggles, percent, TIER_ICON } from './Marks.tsx';
 import { Avatar } from './bits.tsx';
@@ -51,6 +51,7 @@ function Importance({ score, title }: { score: number | null | undefined; title:
 
 /** One conversation in one tier: how many of its messages landed there, its importance, its marks, and why. */
 function Line({ l, below }: { l: BoardLine; below: boolean }) {
+  convNamesRev.value;
   // The rest comes new with `l`, made again each time HowItSorts draws for `rev`.
   mailRev.value; // a mail's unread is its thread's (mailUnread), which moves only `mailRev`
   identitiesRev.value;
@@ -142,6 +143,7 @@ function Why({ l }: { l: BoardLine }) {
 }
 
 function WhyMessage({ m }: { m: P.MessageView }) {
+  rev.value;
   const ctx = useMenu(() => messageMenu(m));
   return (
     <div class={`model-msg ${boardUnread(m) ? 'unread' : ''}`} data-mid={m.id} {...ctx}>
@@ -159,6 +161,8 @@ function WhyMessage({ m }: { m: P.MessageView }) {
 }
 
 function WhyMail({ m }: { m: P.MailTriageItem }) {
+  mailRev.value;
+  rev.value;
   return (
     <div class={`model-msg ${boardUnread(m) ? 'unread' : ''}`} data-mid={m.id} data-mail="1">
       <button class="model-msg-main" data-track="message (mail)" onClick={() => go({ view: 'inbox', conv: m.threadId })}>

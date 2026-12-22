@@ -20,7 +20,7 @@ import { ago, hueOf, initials } from '../format.ts';
 import { convLabel, identityName, netColor, netName, selfNameParts, visibleAccount } from '../model.ts';
 import { phone } from '../phone.ts';
 import { selfDisplayState } from '../selfdisplay.ts';
-import { api, db, go, isSelfIdentity, metaRev, pref, setPrefs, timelineKey, timelines } from '../state.ts';
+import { api, db, go, isSelfIdentity, mailRev, metaRev, pref, setPrefs, timelineKey, timelines } from '../state.ts';
 import { Avatar, Count, FromChips, NetBadge, NetGlyph } from './bits.tsx';
 import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
@@ -46,6 +46,7 @@ function pairOf(conv: P.ConversationView): Pair {
   const mine = acc?.selfIdentityId ? (db.identities.get(acc.selfIdentityId) ?? null) : null;
   const peer = conv.participantIds.find((p) => !isSelfIdentity(p));
   const theirs = peer ? (db.identities.get(peer) ?? null) : null;
+  if (!acc) mailRev.value;
   const mail = acc ? null : (conv.vantages.map((v) => db.mail.accounts.get(v.accountId)).find((a) => !!a) ?? null);
   return { conv, acc, mine, theirs, mail };
 }
@@ -89,6 +90,7 @@ function routeTitle(c: P.ConversationView): string {
  * where networks mix. Nothing left to say, no tag. A click sends through it.
  */
 export function RouteTag({ c, directs, side, onPick }: { c: P.ConversationView; directs: P.ConversationView[]; side: Side; onPick: () => void }) {
+  metaRev.value;
   const t = tagTells(routeKey(c), directs.map(routeKey), side);
   const p = pairOf(c);
   const text = tagText(t, { network: netName(c.network), theirs: theirName(p), mine: myName(p) }, side);
@@ -339,6 +341,7 @@ export function PairLead({ person, directs, focus, onFocus }: { person: P.Person
  * click or tap sends through that route.
  */
 function LastRoute({ directs, focus, onFocus }: { directs: P.ConversationView[]; focus: P.ConversationView; onFocus: (convId: string) => void }) {
+  metaRev.value;
   const last = directs.reduce<P.ConversationView | null>((a, d) => (!a || (d.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? d : a), null);
   if (!last?.lastMessageAt) return null;
   const tells = lastRouteTells(routeKey(focus), routeKey(last));

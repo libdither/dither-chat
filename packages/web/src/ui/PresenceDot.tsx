@@ -2,9 +2,11 @@
  * A status dot on an avatar (presence.ts, docs/profile.md "Status dots"). It reads `presenceRev` itself, so a presence
  * frame draws only the dots again, never the row or list around them.
  */
+import { untracked } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { db, isSelfIdentity } from '../state.ts';
-import { authorName, peerIdentity } from '../model.ts';
+import { peerIdentity } from '../model/conversation.ts';
+import { authorName } from '../model/identity.ts';
 import { groupDot, identityDot, personDot, type Dot } from '../presence.ts';
 import { presenceRev } from '../versions.ts';
 import { memoOn } from './memo.ts';
@@ -46,7 +48,9 @@ type DotProps = { of: PresenceOf; size: number; corner?: 'top' };
 export const PresenceDot = memoOn(
   'PresenceDot',
   function PresenceDot({ of, size, corner }: DotProps) {
-    const dot = dotFor(of);
+    // Only memoOn's look subscribes. If this child tracks people or identities, Preact skips it
+    // when presence alone changes and memoOn passes the same props.
+    const dot = untracked(() => dotFor(of));
     if (!dot) return null;
     const d = Math.min(20, Math.max(8, Math.round(size * 0.28)));
     return (

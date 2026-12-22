@@ -4,7 +4,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { applyDrop, type DropTarget, type Layout } from '../layout.ts';
-import { convTitle, placePref, railEntries } from '../model.ts';
+import { convTitle } from '../model/conversation.ts';
+import { placePref, railEntries } from '../model/places.ts';
 import { db, patchPlaces, saveFolders } from '../state.ts';
 
 export const randomFolderId = () => 'fld_' + Math.random().toString(36).slice(2, 12);

@@ -12,7 +12,7 @@ import { bareSubject } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { api } from '../api.ts';
 import { db } from '../store.ts';
-import { mailChanged, mailDataVersion } from '../versions.ts';
+import { mailChanged, mailDataVersion, mailRev } from '../versions.ts';
 import { details } from './held.ts';
 import { threadName } from './model.ts';
 
@@ -90,6 +90,7 @@ export function convById(id: string | null | undefined): P.ConversationView | un
   if (!id) return undefined;
   const c = db.conversations.get(id);
   if (c) return c;
+  if (isMailPlace(id)) mailRev.value;
   if (isEmailRoute(id)) {
     const ch = db.mail.chats.get(id);
     return ch ? routeConv(ch) : undefined;

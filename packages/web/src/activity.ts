@@ -10,7 +10,8 @@
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { WATCH_EVERY } from '@dither-chat/protocol';
-import { inboxKeyOf, inboxRows, placeConv, rootCommunity, rowConvs, rowMuted, type InboxRow } from './model.ts';
+import { inboxKeyOf, inboxRows, rowConvs, rowMuted, type InboxRow } from './model/inbox.ts';
+import { placeConv, rootCommunity } from './model/places.ts';
 import { api, apiHooks, db, eventHooks, href, listUnderHooks, notificationMessage, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
 import { shownInbox } from './inbox.ts';
 import { NEW_VISIT_AFTER } from './tracker.ts';
