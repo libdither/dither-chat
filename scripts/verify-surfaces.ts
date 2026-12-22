@@ -95,22 +95,33 @@ try {
   }
   type Box = { x: number; y: number; width: number; height: number };
   const box = (sel: string) => p.eval<Box | null>(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
-  /** Waits until the element is there and has stopped moving, then clicks its middle. */
-  async function clickOn(sel: string, button: 'left' | 'right' = 'left') {
-    await p.until(`!!document.querySelector(${JSON.stringify(sel)})`, 20_000);
-    await p.eval(`(async () => { const f = () => new Promise((r) => requestAnimationFrame(r)); let last = ''; for (let i = 0, same = 0; i < 300 && same < 3; i++) { await f(); const e = document.querySelector(${JSON.stringify(sel)}); const r = e?.getBoundingClientRect(); const now = r ? r.x + ',' + r.y : ''; same = now === last ? same + 1 : 0; last = now; } })()`);
-    const b = (await box(sel))!;
-    await click(b.x + b.width / 2, b.y + b.height / 2, button);
-  }
-  const items = () => p.eval<string[]>(`[...document.querySelectorAll('.cm .cm-item, .cm-sheet .sheet-action')].map((e) => e.textContent.trim())`);
-  async function menuItem(label: string) {
-    const at = await until(`the menu entry ${label}`, () =>
-      p.eval<{ x: number; y: number } | null>(
-        `(() => { const e = [...document.querySelectorAll('.cm .cm-item, .cm-sheet .sheet-action')].find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)})); if (!e) return null; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`,
-      ),
+  // More grows the palette before its ResizeObserver moves it back into the viewport. Wait for a
+  // steady centre that actually hits the target, including after scrolling a menu entry into view.
+  async function clickTarget(find: string, what: string, button: 'left' | 'right') {
+    const at = await until(`a steady, clickable ${what}`, () =>
+      p.eval<{ x: number; y: number } | null>(`(async () => {
+        const e = ${find};
+        if (!e) return null;
+        if (e.closest('.cm, .cm-sheet')) e.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+        const centre = () => {
+          const r = e.getBoundingClientRect();
+          return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+        };
+        const at = centre();
+        for (let i = 0; i < 3; i++) {
+          await new Promise(requestAnimationFrame);
+          const { x, y } = centre();
+          if (x !== at.x || y !== at.y || !e.contains(document.elementFromPoint(x, y))) return null;
+        }
+        return at;
+      })()`),
     );
-    await click(at.x, at.y);
+    await click(at.x, at.y, button);
   }
+  const clickOn = (sel: string, button: 'left' | 'right' = 'left') => clickTarget(`document.querySelector(${JSON.stringify(sel)})`, sel, button);
+  const menuItems = `[...document.querySelectorAll('.cm .cm-item, .cm-sheet .sheet-action')]`;
+  const items = () => p.eval<string[]>(`${menuItems}.map((e) => e.textContent.trim())`);
+  const menuItem = (label: string) => clickTarget(`${menuItems}.find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))`, label, 'left');
   async function open(path: string, convId: string) {
     await holds(`!document.querySelector('.cm, .cm-sheet') && !history.state?.layer`);
     const t0 = Date.now() - 1;
