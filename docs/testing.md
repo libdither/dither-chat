@@ -7,7 +7,7 @@
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only --no-renames origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | incremental TypeScript checks for every package and scripts, generated file checks, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
+| `typecheck` | incremental TypeScript checks for every package and scripts, the scenario catalog, generated file checks, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
 | `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | other packages in parallel, with isolated web tests except the bundle test run by `web` | `bun scripts/test-all.ts --except hub -- --path-ignore-patterns=test/bundle.test.ts` |
@@ -25,8 +25,8 @@
   `if`. Every job must have the expected result. Missing outputs or jobs, unexpected skips and cancellations fail.
 - Pushes to main and manual runs always run everything. Pull requests also run everything for an empty or
   unreadable diff, unknown paths, shared configuration, the protocol and common harnesses. Changes confined to
-  Markdown, `docs/`, `apps/android/` or the two Android workflows skip everything except `changes` and `check`,
-  with one exception. A change to `BridgeContract.generated.kt` also runs `typecheck` to catch drift.
+  Markdown, `docs/` or `apps/android/` skip everything except `changes` and `check`. Changes to
+  `BridgeContract.generated.kt` or either Android workflow also run `typecheck` for the bridge and scenario checks.
 - For other pull requests, `code` selects typechecking and static checks. `scripts/ci-graph.ts` follows workspace
   manifests and TypeScript imports, keeping test dependencies separate. `hub` and `packages` select the hub and
   remaining suites. Hub source changes reach Discord's pipeline test, and web changes reach the hub's sync tests.
@@ -73,7 +73,13 @@ Use `bun scripts/typecheck.ts --clean --diagnostics` for a cold run, then omit `
 compiler timings and elapsed time. CI restores this directory from a matching OS, architecture, lockfile,
 TypeScript configuration and runner script, then saves it under the current commit.
 
-`bun run check:static` first checks the [Android bridge outputs](android.md#changing-the-bridge),
+Run `bun scripts/scenario-catalog.ts` to list each automated verification script with its workflows, jobs and
+shards, and each manual script with its area. When adding or moving a check, update the inventory in that file.
+`bun scripts/scenario-catalog.ts --check` compares both script directories with the inventory, reads workflow
+commands (including nightly jobs), and follows the Android emulator driver to its three checks. A missing file,
+an uncatalogued script, or a change to the set of jobs or shards running a script fails `bun run check:static`.
+
+The static checks also verify the [Android bridge outputs](android.md#changing-the-bridge),
 [network tables](adapters.md#network-descriptors) and SQLite row types. Run `bun scripts/generate-android-bridge.ts --check` or
 `bun scripts/generate-networks.ts --check` separately to verify one set. Use `--write` to regenerate it.
 
@@ -490,6 +496,15 @@ strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_EN
 present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
 directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
+### Shared demo scenarios
+
+Use `loadScenarios(hub)` from `scripts/scenarios.ts` after `startDemoHub()`. It loads the typed bootstrap and
+refuses empty or non-demo account lists. Pass `'presence'` or `'online'` as the second argument when a check
+depends on those startup events. `packages/hub/src/demo-scenarios.ts` locates the shared Discord channel,
+presence examples, single and cross-network edit routes, attachment chats, client surfaces and unread Zulip
+topic. A missing role fails with its description. The scroll check also measures available message history
+because the bootstrap has no page sizes.
+
 ## JSON endpoint contracts
 
 Define shared JSON calls under `packages/protocol/src/http/` and re-export them from `endpoints.ts`.
@@ -641,6 +656,11 @@ bun scripts/pr-demo.ts refresh-wrapper /tmp/demo                # updates an exi
   inline scripts. The shim isolates storage in memory, stubs IndexedDB and service workers, serves `demo-data/` over
   `fetch`/`WebSocket`/`XMLHttpRequest`, and supports local in-memory sending, reading, reactions, edits/deletes, mail
   actions and search. Production `packages/web/src/` code and byte budgets stay untouched.
+- **Shim layout.** In `scripts/static-demo/`, `isolation.ts` installs storage and worker stubs. `transport.ts`
+  handles sockets and upload requests. `store.ts` caches harvested pages per frame and tracks uploads, sends,
+  search and live event sequences. `fetch.ts` handles media and dispatches API requests to `timeline.ts` for
+  chats and messages, `content.ts` for mail, feeds, graphs and profiles, and `settings.ts` for preferences,
+  scheduled sends and other services. `shim.ts` installs these pieces and the wrapper bridges.
 - **Comparison wrapper.** The bundle's root `index.html` (`scripts/static-demo/wrapper.html`) hosts `./before/` and
   `./after/` in iframes with Side-by-Side, Flip (`Space` / `1` / `2`), Before-only and After-only layouts, scaled
   desktop monitor presets (**Full** `1440×900`, `1920×1080`, `2560×1440`; **Half** `960×1020`, `1280×1380`, `1280×800`;

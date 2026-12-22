@@ -6,7 +6,7 @@ import { appendFileSync } from 'node:fs';
 import { impact } from './ci-graph.ts';
 
 /** Paths that cannot change what typecheck, tests or the web build see. */
-const SKIPPABLE = /^docs\/|\.md$|^apps\/android\/|^\.github\/workflows\/android(?:-device)?\.yml$/;
+const SKIPPABLE = /^docs\/|\.md$|^apps\/android\//;
 
 /**
  * Paths that can change what the mail check sees, each kind with the reason it is here. Not every file the app is
@@ -63,6 +63,10 @@ export function decide(paths: string[], opts?: { event?: string }): Decision {
   for (const file of files) {
     if (file.endsWith('/BridgeContract.generated.kt')) {
       run('code', 'generated Android bridge needs a drift check');
+      continue;
+    }
+    if (/^\.github\/workflows\/android(-device)?\.yml$/.test(file)) {
+      run('code', 'Android workflow needs a scenario catalog check');
       continue;
     }
     if (SKIPPABLE.test(file)) continue;

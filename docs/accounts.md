@@ -230,12 +230,22 @@ Either way the hub runs the same code the manager did: an account the hub runs i
 
 ## Keeping the two in step
 
-The protocol is written here and copied there; the adapters are written there.
+Run `bun scripts/accounts-sync.ts [--check] [--json] [path]`. The default path is `../dither-accounts`.
+Use `bun run accounts:check` for a read-only comparison or add `--json` for the complete report.
 
-```sh
-bun scripts/accounts-sync.ts           # copy packages/protocol over dither-accounts' packages/chat-protocol
-bun scripts/accounts-sync.ts --check   # exit 1 if they differ; also lists adapter files that differ
-```
+- `checkAccounts` compares `packages/protocol` here with `packages/chat-protocol` there. The JSON report includes
+  `protocol.manifest`, a sorted list of paths and SHA-256 digests for `package.json` and the files under `src/`.
+  Both manifests are built in memory. Hidden files and dependency directories are excluded. Missing or changed files
+  appear in `protocol.different`, and files only in the destination appear in `protocol.extra`.
+- When the sibling provides `packages/interfaces/src/mail.ts`, its exported interfaces and type aliases supply
+  `src/mail-iface.ts` here. The TypeScript parser excludes runtime builders. A missing `MailAddress` or a removed
+  declaration still used by the local copy stops the sync for review.
+- Without `--check`, `syncAccounts` refreshes the mail types first, copies changed protocol files to the sibling,
+  then checks the result. It leaves extra files alone. The JSON report also lists `copied` and `mailUpdated`.
+- Both modes report differences between each upstream extractor and the corresponding `packages/adapter-*` fallback.
+  Adapter differences are advisory. Neither mode changes adapters.
+- Check mode exits 1 on protocol or mail drift, including extra files, and 0 on compatibility. A missing sibling
+  package or invalid input exits 2.
 
 Every hello carries `PROTOCOL_VERSION` (protocol adapter.ts; the shared client adds it). An adapter that names
 another version gets an attention on its account saying which side to update; one from before versions is taken as

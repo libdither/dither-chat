@@ -10,6 +10,7 @@
  */
 import { launch } from './browser.ts';
 import { startDemoHub, until as waitUntil } from './demo-harness.ts';
+import { loadScenarios } from './scenarios.ts';
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -116,16 +117,9 @@ async function edit(name: string, o: { sendFrom: string; open: string; conv: str
 }
 
 try {
-  await until('the hub to answer', () => fetch(`${url}/api/health`).then((r) => r.ok));
-  const boot = (await (await fetch(`${url}/api/bootstrap`)).json()) as any;
-  if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub');
-  self = new Set(boot.accounts.map((a: any) => a.selfIdentityId));
-  const direct = (person: string, net: string) => {
-    const per = boot.persons.find((x: any) => x.name === person);
-    const c = boot.conversations.find((c: any) => c.shape === 'direct' && c.peerPersonId === per?.id && c.network === net);
-    if (!c) throw new Error(`no ${net} direct with ${person} in the demo`);
-    return { conv: c.id as string, person: per.id as string };
-  };
+  const demo = await loadScenarios(hub);
+  self = new Set(demo.boot.accounts.flatMap((a) => a.selfIdentityId ?? []));
+  const { single, shared, other } = demo.editRoutes();
   await p.size(1280, 900);
   await p.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__posts = []; const f = window.fetch; window.fetch = function (u, init) {
@@ -135,23 +129,18 @@ try {
     };`,
   });
 
-  // One route: Mom on Signal.
-  const mom = direct('Mom', 'signal');
-  await edit('own chat', { sendFrom: `#/inbox/c/${mom.conv}`, open: `#/inbox/c/${mom.conv}`, conv: mom.conv, draft: true });
-  await edit('person page', { sendFrom: `#/people/${mom.person}`, open: `#/people/${mom.person}`, conv: mom.conv, draft: true });
-  // Several routes: Alice's chat opened at her Discord DM, editing a message sent on Signal. The box goes to Signal,
-  // whose draft is empty, so no draft is kept for this one.
-  const alice = direct('Alice Chen', 'signal');
-  const aliceDiscord = direct('Alice Chen', 'discord');
-  await edit('other route', { sendFrom: `#/inbox/c/${alice.conv}`, open: `#/inbox/c/${aliceDiscord.conv}`, conv: alice.conv, draft: false });
+  await edit('own chat', { sendFrom: `#/inbox/c/${single.id}`, open: `#/inbox/c/${single.id}`, conv: single.id, draft: true });
+  await edit('person page', { sendFrom: `#/people/${single.peerPersonId}`, open: `#/people/${single.peerPersonId}`, conv: single.id, draft: true });
+  // Open the Discord route while editing a Signal message to the same person.
+  await edit('other route', { sendFrom: `#/inbox/c/${shared.id}`, open: `#/inbox/c/${other.id}`, conv: shared.id, draft: false });
 
   // Esc ends an edit: the draft is back, and nothing went to the hub.
   {
     const tag = '[esc]';
-    await p.goto(`${url}/#/people/${mom.person}`);
+    await p.goto(`${url}/#/people/${single.peerPersonId}`);
     await p.until(`!!document.querySelector('.composer textarea')`, 20_000);
-    const m = await sendNow(mom.conv, `${tag} sent as is`, tag);
-    await p.goto(`${url}/#/people/${mom.person}`);
+    const m = await sendNow(single.id, `${tag} sent as is`, tag);
+    await p.goto(`${url}/#/people/${single.peerPersonId}`);
     await p.until(`!!document.querySelector('#m-${m.id}')`, 20_000);
     await typeIn(`${tag} kept`);
     const start = (await posts()).length;
@@ -160,10 +149,10 @@ try {
     await typeIn(' changed');
     await key('Escape');
     check((await boxIs(`${tag} kept`, 'the draft back (esc)')) === `${tag} kept`, 'esc: the draft comes back');
-    await sendNow(mom.conv, `${tag} kept`, tag);
+    await sendNow(single.id, `${tag} kept`, tag);
     const made = (await posts()).slice(start);
-    check(made.length === 1 && made[0] === `send ${mom.conv}`, 'esc: nothing sent but the draft, sent after', made);
-    check((await tagged(mom.conv, tag)).find((x) => x.id === m.id)?.body === m.body, 'esc: the message is unchanged');
+    check(made.length === 1 && made[0] === `send ${single.id}`, 'esc: nothing sent but the draft, sent after', made);
+    check((await tagged(single.id, tag)).find((x) => x.id === m.id)?.body === m.body, 'esc: the message is unchanged');
   }
   check(p.errors.length === 0, 'no page errors', p.errors.slice(0, 3));
 } catch (e) {

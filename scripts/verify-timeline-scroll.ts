@@ -14,6 +14,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { launch } from './browser.ts';
 import { startDemoHub } from './demo-harness.ts';
+import { scrollableChannel } from './scenarios.ts';
 
 const args = process.argv.slice(2);
 const si = args.indexOf('--shots');
@@ -23,9 +24,7 @@ const hubArg = args.find((a, i) => !a.startsWith('--') && args[i - 1] !== '--sho
 
 const own = hubArg ? null : await startDemoHub({ prefix: 'dither-scroll-hub-' });
 const hub = hubArg ?? own!.url;
-const api = (p: string, init?: RequestInit) => fetch(hub + p, init).then((r) => r.json() as Promise<any>);
-const boot = await api('/api/bootstrap');
-if (!boot.accounts.every((a: any) => a.demo)) throw new Error('not a demo hub: refusing');
+const chat = await scrollableChannel(hub);
 
 let failures = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -33,13 +32,6 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
   if (!ok) failures++;
 };
 
-// The chat with the most messages, so it scrolls.
-const sizes = await Promise.all(
-  boot.conversations
-    .filter((c: any) => c.shape === 'channel' && c.network === 'discord')
-    .map(async (c: any) => ({ c, msgs: (await api(`/api/conversations/${c.id}/messages?limit=200`)).messages as any[] })),
-);
-const { c: chat } = sizes.sort((a, b) => b.msgs.length - a.msgs.length)[0];
 const send = (body: string, replyTo?: string) =>
   fetch(`${hub}/api/conversations/${chat.id}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body, replyTo }) }).then((r) => r.ok);
 

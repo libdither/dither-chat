@@ -129,3 +129,11 @@ export interface ExtrasBundle {
   scheduled?: unknown;
   saved?: unknown;
 }
+
+export interface ApiRequest {
+  u: URL;
+  path: string;
+  method: string;
+  readBody(): Promise<any>;
+  num(key: string): number | null;
+}

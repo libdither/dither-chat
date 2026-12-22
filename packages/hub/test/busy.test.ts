@@ -37,14 +37,16 @@ afterAll(() => {
 const msg = (n: string): P.AdapterEvent => ({ t: 'message', message: { nativeId: n, conversation: 'room', author: 'ann', ts: 1_700_000_000_000 + n.length, body: n } });
 const have = (n: string) => !!store.one('SELECT 1 AS x FROM message WHERE native_id = ?', n);
 
-/** Another process takes the write lock, says so, and lets go after `holdMs`. */
-async function lockFromAnotherProcess(file: string, holdMs: number) {
+/** Another process takes the write lock, says so, and releases on a timer or when the parent closes stdin. */
+async function lockFromAnotherProcess(file: string, holdMs: number | 'until-release') {
   const script = `import { Database } from 'bun:sqlite';
     const db = new Database(process.argv[1]);
     db.exec('BEGIN IMMEDIATE');
     console.log('locked');
-    setTimeout(() => { db.exec('COMMIT'); db.close(); console.log('released'); }, Number(process.argv[2]));`;
-  const proc = Bun.spawn(['bun', '-e', script, file, String(holdMs)], { stdout: 'pipe', stderr: 'inherit' });
+    const release = () => { db.exec('COMMIT'); db.close(); console.log('released'); };
+    if (process.argv[2] === 'until-release') await Bun.stdin.text().then(release);
+    else setTimeout(release, Number(process.argv[2]));`;
+  const proc = Bun.spawn(['bun', '-e', script, file, String(holdMs)], { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' });
   const reader = proc.stdout.getReader();
   let out = '';
   while (!out.includes('locked')) {
@@ -68,15 +70,18 @@ describe('a lock held by another process', () => {
   test('without the wait the same lock fails a write: what the live hub saw during a backup', async () => {
     store.db.exec('PRAGMA busy_timeout = 0');
     try {
-      const lock = await lockFromAnotherProcess(join(dir, 'hub.sqlite'), 300);
+      // Even a descheduled test must still own the lock when the write is attempted.
+      const lock = await lockFromAnotherProcess(join(dir, 'hub.sqlite'), 'until-release');
       let code: string | undefined;
       try {
         store.ingest(acc, msg('no-wait'));
       } catch (e) {
         code = (e as { code?: string }).code;
+      } finally {
+        lock.proc.stdin.end();
+        await lock.done;
       }
       expect(code).toBe('SQLITE_BUSY');
-      await lock.done;
       expect(have('no-wait')).toBe(false);
     } finally {
       store.db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);

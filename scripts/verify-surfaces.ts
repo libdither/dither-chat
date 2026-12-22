@@ -21,6 +21,7 @@ import type * as P from '@dither-chat/protocol';
 import { DEMO_ALLOW, DEMO_SCREEN, type DemoSurfaceLog } from '../packages/hub/src/demosurface.ts';
 import { launch } from './browser.ts';
 import { startDemoHub, until as waitUntil } from './demo-harness.ts';
+import { loadScenarios } from './scenarios.ts';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
@@ -48,20 +49,9 @@ const log = (accountId: string) => action<Log>(accountId, 'surfaceLog');
 
 const { page: p, close } = await launch();
 try {
-  const boot = await until('the demo world', async () => {
-    const b = (await (await fetch(`${url}/api/bootstrap`)).json()) as P.Bootstrap;
-    return b.conversations.length > 10 && b.accounts.every((a) => a.status === 'online') ? b : null;
-  });
-  if (!boot.accounts.every((a) => a.demo)) throw new Error('not a demo hub');
-  const conv = (net: string, name: string) => boot.conversations.find((c) => c.network === net && c.name === name);
-  const general = boot.conversations.find((c) => c.network === 'discord' && c.name === 'general' && c.vantages.length === 2)!;
-  const hangout = conv('discord', 'hangout')!;
-  const matrixRoom = conv('matrix', 'Nix Development')!;
-  const signalChat = boot.conversations.find((c) => c.network === 'signal' && c.shape === 'group' && c.lastMessageAt)!;
-  const space = boot.spaces.find((s) => s.name === 'libdither')!;
-  if (!general || !hangout || !matrixRoom || !signalChat || !space) throw new Error('the demo world lacks a place this checks');
-  const discord = boot.accounts.filter((a) => a.network === 'discord').map((a) => a.id);
-  const signal = boot.accounts.find((a) => a.network === 'signal')!.id;
+  const demo = await loadScenarios(hub, 'online');
+  const { boot } = demo;
+  const { general, hangout, matrixRoom, signalChat, space, discord, signal } = demo.surfaces();
   const generalPath = `/s/${space.id}/c/${general.id}`;
 
   // ---------------------------------------------------------------- what the hub says
@@ -147,7 +137,7 @@ try {
   await open(generalPath, general.id);
   // A right-click in the middle of a link opens the link menu. Use the same plain message on both screens.
   const history = await hub.json<{ messages: P.MessageView[] }>(`/api/conversations/${general.id}/messages?limit=100`);
-  const picked = history.messages.find((m) => m.body === 'oh neat, reading now');
+  const picked = history.messages.slice().reverse().find((m) => m.kind === 'text' && !m.deleted && /^[a-z ,.!?]+$/i.test(m.body));
   if (!picked) throw new Error('missing the plain demo message in general');
   const msgSel = `#m-${picked.id} .msg-body`;
   async function showMessage() {
