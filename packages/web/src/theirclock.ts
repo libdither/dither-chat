@@ -3,9 +3,10 @@
  * profile states, or an offset guessed from when they are around), asked for a chat's authors in one request as their
  * messages are drawn, and kept a few hours; and their time at a moment, to show beside yours.
  */
+import { callEndpoint } from './api.ts';
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { batch, signal, type Signal } from '@preact/signals';
-import { api } from './api.ts';
 import { zoneOffset } from './format.ts';
 
 const KEEP_MS = 3 * 3_600_000;
@@ -60,7 +61,7 @@ async function flush() {
   }
   if (wanted.size) timer = setTimeout(flush, 40);
   try {
-    const v = await api<P.TheirClocksView>(`/api/people/clocks?ids=${ids.join(',')}&tz=${encodeURIComponent(myZone())}`);
+    const v = await callEndpoint(http.clocks, { query: { ids: ids.join(','), tz: myZone() } });
     const now = Date.now();
     const moved: string[] = [];
     for (const id of ids) {

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
+import { compileWorker } from './build/worker.ts';
 import preact from '@preact/preset-vite';
 import { defineConfig, normalizePath, type Plugin, type Rollup } from 'vite';
 import { CHAT_COMMON_ENTRIES, CRITICAL_DYNAMIC_ENTRIES, CRITICAL_STATIC_ENTRIES, HEAVY_OPTIONAL_ENTRIES, STARTUP_ENTRIES } from './build/entries.ts';
@@ -82,8 +83,19 @@ function assetClosure(
 function serviceWorkerBuild(): Plugin {
   return {
     name: 'dither-sw-build',
-    apply: 'build',
-    writeBundle(opts, bundle) {
+    configureServer(server) {
+      server.middlewares.use('/sw.js', async (_req, res, next) => {
+        try {
+          const script = await compileWorker();
+          res.setHeader('content-type', 'text/javascript; charset=utf-8');
+          res.setHeader('cache-control', 'no-cache');
+          res.end(script);
+        } catch (error) {
+          next(error);
+        }
+      });
+    },
+    async writeBundle(opts, bundle) {
       const dir = opts.dir!;
       writeFileSync(join(dir, 'build.json'), JSON.stringify({ sha: commit.sha, subject: commit.subject, committed: commit.time }) + '\n');
       const html = readFileSync(join(dir, 'index.html'), 'utf8');
@@ -127,7 +139,7 @@ function serviceWorkerBuild(): Plugin {
       const lazyJson = JSON.stringify(lazy.map((f) => '/' + f)).replace(/'/g, "\\'");
       writeFileSync(
         sw,
-        readFileSync(sw, 'utf8')
+        (await compileWorker())
           .replace('__BUILD__', hash.digest('hex').slice(0, 12))
           .replace('__PRECACHE__', precache)
           .replace('__LAZY__', lazyJson),

@@ -4,13 +4,13 @@
  */
 import { useEffect, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { STORIES_ACTION } from '@dither-chat/protocol';
-import { api, toast } from '../state.ts';
+import { http, STORIES_ACTION } from '@dither-chat/protocol';
+import { callEndpoint, toast } from '../state.ts';
 
 export function StoriesSetting({ a }: { a: P.AccountView }) {
   const [st, setSt] = useState<P.StoriesSetting | null>(null);
   const [busy, setBusy] = useState(false);
-  const call = (args?: { on: boolean }) => api<{ result: P.StoriesSetting }>(`/api/accounts/${a.id}/action`, { body: { action: STORIES_ACTION, ...(args ? { args } : {}) } }).then((r) => r.result);
+  const call = (args?: { on: boolean }) => callEndpoint(http.accountAction, { params: { id: a.id }, body: { action: STORIES_ACTION, ...(args ? { args } : {}) } }).then((r) => r.result as P.StoriesSetting);
   useEffect(() => {
     if (a.status === 'online') call().then(setSt, () => setSt(null));
   }, [a.id, a.status]);

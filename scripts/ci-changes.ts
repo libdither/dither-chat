@@ -30,7 +30,7 @@ const MAIL: [string, RegExp][] = [
   ['the hub core mail runs on', /^packages\/hub\/src\/(main\.ts|server\.ts|router\.ts|routes\/|store[./]|schema|sync\.ts)/],
   ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
   // A dependency (the editor's, the sanitizer's) or the way the app is built.
-  ['what the app is built from', /^packages\/(hub|web)\/package\.json$|^packages\/web\/(vite\.config\.ts|index\.html|build\/|public\/)/],
+  ['what the app is built from', /^packages\/(hub|web)\/package\.json$|^packages\/web\/(vite\.config\.ts|index\.html|build\/|public\/|src\/worker\/)/],
 ];
 
 const flags = ['code', 'hub', 'hub_mail', 'packages', 'web', 'browser', 'mail'] as const;

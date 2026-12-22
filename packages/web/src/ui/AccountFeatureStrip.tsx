@@ -1,10 +1,10 @@
 import type * as P from '@dither-chat/protocol';
-import { FEATURE_INTERFACE } from '@dither-chat/protocol';
+import { http, FEATURE_INTERFACE } from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
 import type { AccountRow } from '../accountrows.ts';
 import { android } from '../android.ts';
 import { webLinks } from '../linkSites.ts';
-import { api, db, toast } from '../state.ts';
+import { callEndpoint, db, toast } from '../state.ts';
 import { FEATURE_ICON, featureLabel } from './AccountFeatures.tsx';
 import { Icon } from './icons.tsx';
 
@@ -20,7 +20,7 @@ function AskButton({ row, f, again }: { row: AccountRow; f: P.FeatureView; again
       onClick={async () => {
         setBusy(true);
         try {
-          await api(`/api/accounts/${encodeURIComponent(row.id)}/ask`, { body: { interface: iface } });
+          await callEndpoint(http.askAccount, { params: { id: row.id }, body: { interface: iface } });
           toast({ kind: 'info', title: 'Asked dither-accounts', body: `Approve it on its page to see this account's ${featureLabel(f.feature, row.network).toLowerCase()} here.` });
         } catch (e: any) {
           toast({ kind: 'error', title: 'Could not ask', body: e.message });

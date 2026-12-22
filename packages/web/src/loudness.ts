@@ -2,9 +2,10 @@
  * The loudness scale's side of the page (docs/notifications.md): your answers about a message (Louder / Quieter on
  * the message, Sound / Show / Inbox on the calibration feed, a notification's action), message votes, the settings, and what it learned. The hub keeps it all (loudlearn.ts); this holds what is shown.
  */
-import { computed, signal } from '@preact/signals';
+import { http } from '@dither-chat/protocol';
+import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { api, inbox, toast } from './state.ts';
+import { callEndpoint, toast } from './state.ts';
 import { noticesPage } from './notices.ts';
 import { loadPolicy, setMarks, type Markable } from './triage.ts';
 
@@ -14,14 +15,14 @@ export const attnState = signal<P.AttentionStateView | null>(null);
 export const calFeed = signal<P.CalFeedView | null>(null);
 export async function loadAttention() {
   try {
-    attnState.value = await api<P.AttentionStateView>('/api/loudness/state');
+    attnState.value = await callEndpoint(http.loudness);
   } catch {}
 }
 
 /** The feed's cards and past answers, and how far the model is fitted. */
 export async function loadFeed() {
   try {
-    const v = await api<P.CalFeedView>('/api/loudness/feed');
+    const v = await callEndpoint(http.calibration);
     calFeed.value = v;
   } catch (e) {
     if (!calFeed.value) calFeed.value = { items: [], fitted: { signals: 0, need: 0 } };
@@ -32,7 +33,7 @@ export async function loadFeed() {
 /** Sound / Show / Inbox on a feed item: the chances before and after it was learned. */
 export async function answerFeed(it: P.CalItem, a: P.CalAnswer): Promise<P.CalAnswerResult | null> {
   try {
-    const r = await api<P.CalAnswerResult>(`/api/loudness/feed/${it.id}`, { body: { answer: a } });
+    const r = await callEndpoint(http.feedAnswer, { params: { id: it.id }, body: { answer: a } });
     return r;
   } catch (e) {
     failed('Could not send that')(e as Error);
@@ -43,7 +44,7 @@ export async function answerFeed(it: P.CalItem, a: P.CalAnswer): Promise<P.CalAn
 /** "What was it wrong about?": the parts the answer moves; the chances after. */
 export async function feedParts(it: P.CalItem, parts: P.CalPart[]): Promise<P.Trio | null> {
   try {
-    return (await api<P.CalPartsResult>(`/api/loudness/feed/${it.id}/parts`, { body: { parts } })).after;
+    return (await callEndpoint(http.feedParts, { params: { id: it.id }, body: { parts } })).after;
   } catch (e) {
     failed('Could not send that')(e as Error);
     return null;
@@ -53,7 +54,7 @@ export async function feedParts(it: P.CalItem, parts: P.CalPart[]): Promise<P.Tr
 /** A past answer: Keep, Only that once, Undo. */
 export async function settleFeed(it: P.CalItem, how: P.CalSettle) {
   try {
-    await api(`/api/loudness/feed/${it.id}/settle`, { body: { settle: how } });
+    await callEndpoint(http.feedSettle, { params: { id: it.id }, body: { settle: how } });
   } catch (e) {
     failed('Could not send that')(e as Error);
   }
@@ -62,7 +63,7 @@ export async function settleFeed(it: P.CalItem, how: P.CalSettle) {
 /** Skip one, or take the skip back. */
 export async function skipFeed(it: P.CalItem, skip: boolean) {
   try {
-    await api(`/api/loudness/feed/${it.id}/skip`, { body: { skip } });
+    await callEndpoint(http.feedSkip, { params: { id: it.id }, body: { skip } });
   } catch (e) {
     failed('Could not send that')(e as Error);
   }
@@ -132,7 +133,7 @@ export function rateDecision({ id, triage }: Markable, vote: 'up' | 'down' | nul
   setMarks(id, vote ? {} : before, vote, vote ? null : undefined);
   return inOrder(id, async () => {
     try {
-      const r = await api<{ conflict: string | null }>('/api/loudness/vote', { body: { messageId: id, vote } });
+      const r = await callEndpoint(http.loudVote, { body: { messageId: id, vote } });
       if (r.conflict) toast({ kind: 'info', title: 'Vote saved', body: `Your “${r.conflict}” rule still takes priority.` });
     } catch (e) {
       setMarks(id, before, triage?.rating ?? null, beforeAnswer);
@@ -161,8 +162,8 @@ export function answer(m: { id: string; triage?: P.TriageView | null }, a: P.Bel
   if (t && t.decision !== 'silent') showMarks(m.id, next, correction ? null : undefined, nextAnswer);
   return inOrder(m.id, async () => {
     try {
-      if (undo) await api(`/api/messages/${m.id}/feedback`, { body: { alert: null, less: false } });
-      else await api('/api/loudness/answers', { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
+      if (undo) await callEndpoint(http.feedback, { params: { id: m.id }, body: { alert: null, less: false } });
+      else await callEndpoint(http.loudAnswer, { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
       void loadPolicy();
     } catch (e) {
       if (t) showMarks(m.id, before, t.rating ?? null, beforeAnswer);
@@ -175,7 +176,7 @@ export async function setAttentionPrefs(patch: Partial<P.AttentionPrefs>) {
   const s = attnState.value;
   if (s) attnState.value = { ...s, prefs: { ...s.prefs, ...patch } };
   try {
-    attnState.value = await api<P.AttentionStateView>('/api/loudness/prefs', { method: 'PUT', body: patch });
+    attnState.value = await callEndpoint(http.loudPrefs, { body: patch });
   } catch (e) {
     failed('Could not save that')(e as Error);
     void loadAttention();
@@ -185,7 +186,7 @@ export async function setAttentionPrefs(patch: Partial<P.AttentionPrefs>) {
 /** Forget something it learned, for good; or let it be learned again. */
 export async function forgetLearned(key: string, rejected: boolean) {
   try {
-    attnState.value = await api<P.AttentionStateView>('/api/loudness/forget', { body: { key, rejected } });
+    attnState.value = await callEndpoint(http.loudForget, { body: { key, rejected } });
   } catch (e) {
     failed('Could not forget that')(e as Error);
   }
@@ -194,39 +195,8 @@ export async function forgetLearned(key: string, rejected: boolean) {
 /** A message's loudness, whole, for its Why sheet; null where it has none (a message from before the scale). */
 export async function fetchLoudness(messageId: string): Promise<P.LoudView | null> {
   try {
-    return await api<P.LoudView | null>(`/api/messages/${messageId}/loudness`);
+    return await callEndpoint(http.messageLoudness, { params: { id: messageId } });
   } catch {
     return null;
   }
-}
-
-/**
- * How loud each conversation's latest message on the inbox was (TriageView.loudness), for the inbox's loudness edge
- * (docs/inbox.md). Only messages the page holds with their triage: the rest draw no edge.
- */
-export const loudByConv = computed(() => {
-  const out = new Map<string, { ts: number; loud: number }>();
-  for (const m of inbox.value) {
-    const l = m.triage?.loudness;
-    if (typeof l !== 'number') continue;
-    const had = out.get(m.conversationId);
-    if (!had || had.ts < m.ts) out.set(m.conversationId, { ts: m.ts, loud: l });
-  }
-  return out;
-});
-
-/** A row's loudness: the loudest of its conversations' latest. */
-export function loudOf(louds: Map<string, { loud: number }>, ids: string[]): number | undefined {
-  let best: number | undefined;
-  for (const id of ids) {
-    const l = louds.get(id)?.loud;
-    if (l !== undefined && (best === undefined || l > best)) best = l;
-  }
-  return best;
-}
-
-/** The edge's attributes on a row: none below the inbox band (it would say nothing). */
-export function loudEdge(loud: number | undefined): Record<string, unknown> {
-  if (loud === undefined || loud < 30) return {};
-  return { 'data-loud': Math.round(loud), style: `--loud-mix: ${Math.round(20 + loud * 0.8)}%` };
 }

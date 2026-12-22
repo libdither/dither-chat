@@ -10,6 +10,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { http } from '@dither-chat/protocol';
 import { COOKIE, fileTicket, setPassword, TOKEN_FILE } from '../src/auth.ts';
 import { GATED, HubServer, mediaSigner, PUBLIC_API, sameOrigin } from '../src/server.ts';
 import { Store } from '../src/store.ts';
@@ -60,6 +61,8 @@ function routePaths(): string[] {
     const clean = p.replace(/[?#].*$/, '').replace(/\/+$/, '') || '/';
     if (GATED.test(clean) && /^[\w/.~-]+$/.test(clean)) out.add(clean);
   };
+  // Shared templates live outside the hub source tree. Include constrained segments too.
+  for (const { path } of Object.values(http)) add(path.replace(/:\w+(?:\([^)]+\))?/g, 'x1'));
   for (const f of files) {
     const text = readFileSync(f, 'utf8');
     // '/api/…' and "/api/…"
@@ -114,7 +117,7 @@ async function upgradeStatus(path: string, headers: Record<string, string> = {})
 describe('without a session', () => {
   test('the sources name the routes (the scan works)', () => {
     expect(PATHS.length).toBeGreaterThan(200);
-    for (const p of ['/api/bootstrap', '/api/mail', '/api/attention', '/api/devices', '/api/sync', '/api/live', '/api/errors', '/api/uploads', '/api/imports', '/api/push/subscribe', '/api/sessions'])
+    for (const p of ['/api/bootstrap', '/api/mail', '/api/attention', '/api/devices', '/api/accounts/kinds/x1/ask', '/api/sync', '/api/live', '/api/errors', '/api/uploads', '/api/imports', '/api/push/subscribe', '/api/sessions'])
       expect(PATHS).toContain(p);
     expect(PATHS.some((p) => p.startsWith('/api/liveview/'))).toBe(true);
     expect(PATHS.some((p) => p.startsWith('/api/conversations/') && p.endsWith('/send'))).toBe(true);

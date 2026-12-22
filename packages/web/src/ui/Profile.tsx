@@ -5,7 +5,7 @@
  */
 import './Pairs.css';
 import type * as P from '@dither-chat/protocol';
-import { MATCH_STRONG, RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
+import { http, MATCH_STRONG, RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
 import { connections, connectionTags, withChanges } from '../connections.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { memoOn } from './memo.ts';
@@ -20,7 +20,7 @@ import { identityLabel, communitiesOf, convLabel, convTitle, directsOf, external
 import { setSelfNameMode, setSelfPictureMode } from '../arrange.ts';
 import { selfNameMode, selfPictureMode } from '../selfdisplay.ts';
 import { retention } from '../history.ts';
-import { absorbIdentities, absorbMailThreads, api, db, eventHooks, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
+import { callEndpoint, absorbIdentities, absorbMailThreads, api, db, eventHooks, go, isSelfIdentity, metaRev, openMessage, openProfile, rev, route, setRule, toast } from '../state.ts';
 import { getProfileSync, patchProfileCached, subscribeProfile } from '../profilecache.ts';
 import { loadProfileBundle } from '../profileloader.ts';
 import { hasMyCode } from '../qrApps.ts';
@@ -432,7 +432,7 @@ function useProfile(personId?: string, identityId?: string) {
     setAsking((n) => n + ids.length);
     for (const id of ids) {
       liveAboutRef.current.add(id);
-      api<P.PersonAboutView>(`/api/identities/${id}/about${fresh ? '?fresh=1' : ''}`)
+      callEndpoint(http.about, { params: { id }, query: { fresh: fresh ? '1' : undefined } })
         .then((a) => learn(a, reqKey), () => {})
         .finally(() => {
           liveAboutRef.current.delete(id);
@@ -564,7 +564,7 @@ function OwnBio({ identity, about, account, label, onSaved }: { identity: P.Iden
     setBusy(true);
     setError(null);
     try {
-      onSaved(await api<P.PersonAboutView>(`/api/identities/${identity.id}/about`, { method: 'PUT', body: { bio: draft } }));
+      onSaved(await callEndpoint(http.editAbout, { params: { id: identity.id }, body: { bio: draft } }));
       setDraft(null);
     } catch (e) {
       setError((e as Error).message);
@@ -750,7 +750,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     if (!q || sideIsSelf) return;
     const t = setTimeout(
       () =>
-        api<{ persons: P.PersonView[]; identities: P.IdentityView[] }>(`/api/persons/candidates?q=${encodeURIComponent(q)}${exceptId ? `&except=${encodeURIComponent(exceptId)}` : ''}`)
+        callEndpoint(http.candidates, { query: { q, except: exceptId || undefined } })
           .then((r) => setFound({ q, ...r }))
           .catch(() => {}),
       150,
@@ -803,7 +803,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   /** Person actions need a Person; someone seen only in a channel gets one the first time you act. */
   const ensure = async () => {
     if (person) return person.id;
-    const { personId: pid } = await api<{ personId: string }>(`/api/identities/${first.id}/person`, { body: {} });
+    const { personId: pid } = await callEndpoint(http.ensurePerson, { params: { id: first.id }, body: {} });
     go({ view: 'profile', person: pid }, true);
     return pid;
   };
@@ -877,7 +877,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const emojiPic = heard?.emoji?.startsWith(':') ? said.find((a) => a.status?.emoji === heard.emoji && a.status?.emojiUrl)?.status?.emojiUrl : undefined;
   const status = heard && emojiPic ? { ...heard, emojiUrl: emojiPic } : heard;
   const changesPath = person ? `/api/persons/${person.id}/changes` : `/api/identities/${first.id}/changes`;
-  const chartPath = `/api/people/${person?.id ?? first.id}/activity`;
+  const chartId = person?.id ?? first.id;
   // One number written two ways is one link.
   const seen = new Set<string>();
   const links = said
@@ -936,12 +936,12 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     mergeInput.current?.focus();
   };
   const mergeIdentity = async (identity: string) => {
-    const { personId: from } = await api<{ personId: string }>(`/api/identities/${identity}/person`, { body: {} });
+    const { personId: from } = await callEndpoint(http.ensurePerson, { params: { id: identity }, body: {} });
     await merge(from);
   };
   const merge = async (from: string) => {
     const into = await ensure();
-    await api('/api/persons/merge', { body: { into, from } });
+    await callEndpoint(http.merge, { body: { into, from } });
     setFilter('');
     toast({ kind: 'info', title: 'Merged', body: 'They now count as one person, on this hub only.' });
   };
@@ -1002,7 +1002,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   /** Saved, or false where it could not be (said in a toast). */
   const sources = async (patch: { face?: string | null; picture?: string | null; nameFrom?: P.NameFrom | null; nickname?: string | null }) =>
     !!person &&
-    api(`/api/persons/${person.id}`, { method: 'PATCH', body: patch }).then(
+    callEndpoint(http.editPerson, { params: { id: person.id }, body: patch }).then(
       () => true,
       (e) => (toast({ kind: 'error', title: 'Could not save that', body: e.message }), false),
     );
@@ -1018,7 +1018,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
     if (openers(accounts, i.network).length) return { run: () => messageSomeone(i.id), label: `Start a chat with ${who}` };
     return null;
   };
-  const split = (i: P.IdentityView) => api(`/api/identities/${i.id}/split`, { body: {} }).then(() => toast({ kind: 'info', title: 'Split', body: `${i.displayName ?? i.handle ?? 'That identity'} is its own person again.` }));
+  const split = (i: P.IdentityView) => callEndpoint(http.splitIdentity, { params: { id: i.id }, body: {} }).then(() => toast({ kind: 'info', title: 'Split', body: `${i.displayName ?? i.handle ?? 'That identity'} is its own person again.` }));
   const accountMenu = (i: P.IdentityView, editNickname?: () => void): MenuSpec => {
     const r = reach(i);
     const link = externalProfile(i);
@@ -1399,7 +1399,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
       {fullBundle && (
         <ActivityCard
           path={changesPath}
-          chartPath={chartPath}
+          chartId={chartId}
           self={isSelf}
           chart={profile.totalMessages > 0 || profile.conversations.length > 0}
           status={status}

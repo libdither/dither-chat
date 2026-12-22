@@ -5,6 +5,7 @@
  * (`profilecache.ts`), and the service worker's picture cache (`sw.js`) — under one user-configurable cap in
  * `localStorage` (survives 401s like theme/layout, never synced to the hub), clamped safely against browser quota.
  */
+import type { ToWorker, FromWorker } from './worker/messages.ts';
 import { signal } from '@preact/signals';
 
 const MB = 1024 * 1024;
@@ -128,7 +129,7 @@ export function setCacheBudgetMb(mb: number): PoolBudgets {
 /** Tell the active service worker the current picture cache byte budget. */
 export function syncMediaBudget(bytes = currentPoolBudgets().mediaBytes): void {
   try {
-    navigator.serviceWorker?.controller?.postMessage({ t: 'setMediaBudget', bytes });
+    navigator.serviceWorker?.controller?.postMessage({ t: 'setMediaBudget', bytes } satisfies ToWorker);
   } catch {}
 }
 
@@ -148,7 +149,7 @@ export function readMediaStats(timeoutMs = 1500): Promise<MediaCacheStats | null
       resolve(val);
     };
     const timer = setTimeout(() => done(null), timeoutMs);
-    ch.port1.onmessage = (e) => {
+    ch.port1.onmessage = (e: MessageEvent<Extract<FromWorker, { t: 'mediaStats' }>>) => {
       const d = e.data;
       if (d && typeof d.bytes === 'number' && typeof d.count === 'number') {
         done({ bytes: d.bytes, count: d.count, budget: typeof d.budget === 'number' ? d.budget : currentPoolBudgets().mediaBytes });
@@ -157,7 +158,7 @@ export function readMediaStats(timeoutMs = 1500): Promise<MediaCacheStats | null
       }
     };
     try {
-      navigator.serviceWorker.controller!.postMessage({ t: 'mediaStats' }, [ch.port2]);
+      navigator.serviceWorker.controller!.postMessage({ t: 'mediaStats' } satisfies ToWorker, [ch.port2]);
     } catch {
       done(null);
     }
@@ -179,9 +180,9 @@ export async function clearMediaCache(): Promise<boolean> {
         resolve(ok);
       };
       const timer = setTimeout(() => done(false), 1500);
-      ch.port1.onmessage = (e) => done(e.data?.ok === true);
+      ch.port1.onmessage = (e: MessageEvent<Extract<FromWorker, { t: 'clearMedia' }>>) => done(e.data?.ok === true);
       try {
-        navigator.serviceWorker.controller!.postMessage({ t: 'clearMedia' }, [ch.port2]);
+        navigator.serviceWorker.controller!.postMessage({ t: 'clearMedia' } satisfies ToWorker, [ch.port2]);
       } catch {
         done(false);
       }

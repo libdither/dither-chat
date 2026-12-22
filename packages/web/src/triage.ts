@@ -3,10 +3,11 @@
  * like this", on a chat message or a mail message. The hub's models learn from the marks; this keeps what it says it
  * learned, the bars alerts start at, and the level of the phone's list.
  */
+import { http } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { isMailId, type Markable } from './marks.ts';
-import { api, inbox, mailTriage, patchMessage } from './state.ts';
+import { callEndpoint, inbox, mailTriage, patchMessage } from './state.ts';
 import { eventHooks } from './store.ts';
 import { details } from './mail/held.ts';
 import { changed, mailChanged } from './versions.ts';
@@ -46,13 +47,13 @@ export function setMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView
 
 export async function loadPolicy() {
   try {
-    triagePolicy.value = await api<P.TriagePolicyView>('/api/triage/policy');
+    triagePolicy.value = await callEndpoint(http.policy);
   } catch {}
 }
 
 /** Forget something it learned, for good; or let it be learned again. */
 export async function forgetFactor(key: string, rejected: boolean) {
-  triagePolicy.value = await api<P.TriagePolicyView>(`/api/triage/factors/${encodeURIComponent(key)}`, { body: { rejected } });
+  triagePolicy.value = await callEndpoint(http.factor, { params: { key }, body: { rejected } });
 }
 
 /** How well "needs a reply" chances matched what you did (docs/inbox.md, "Needs a reply"): How it sorts shows it. */
@@ -60,10 +61,10 @@ export const needsCalibration = signal<P.NeedsReplyCalibration | null>(null);
 
 export async function loadNeedsCalibration() {
   try {
-    needsCalibration.value = await api<P.NeedsReplyCalibration>('/api/attention/needs-reply');
+    needsCalibration.value = await callEndpoint(http.needsReply);
   } catch {}
 }
 
 export async function relearn() {
-  triagePolicy.value = await api<P.TriagePolicyView>('/api/triage/policy/relearn', { body: {} });
+  triagePolicy.value = await callEndpoint(http.relearn, { body: {} });
 }

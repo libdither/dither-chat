@@ -1,8 +1,9 @@
-/** public/sw.js against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
+/** src/worker/sw.ts against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
 import { expect, test } from 'bun:test';
-import { resolve } from 'node:path';
+import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
+import { compileWorker } from '../build/worker.ts';
 
-const src = await Bun.file(resolve(import.meta.dir, '../public/sw.js')).text();
+const src = await compileWorker();
 
 /** `showing`: the notifications already up, by tag and data; without it every tag has one, with no data. */
 function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => Promise<Response>; showing?: { tag: string; data?: any }[]; indexedDB?: unknown; windows?: unknown[] } = {}) {
@@ -188,7 +189,7 @@ test('what became of a push goes to the activity log, by its id and the device, 
 test('the network badges in sw.js are the app’s own glyphs and colours', async () => {
   const { GLYPH } = await import('../src/brand.ts');
   const { NETWORK_META } = await import('@dither-chat/protocol');
-  const nets = new Function(`${src.match(/const NETWORKS = \{[\s\S]*?\n\};/)![0]}; return NETWORKS;`)();
+  const nets = new Function(`${src.match(/(?:var|const) NETWORKS = \{[\s\S]*?\n\s*\};/)![0]}; return NETWORKS;`)();
   for (const [n, glyph] of Object.entries(GLYPH)) expect(nets[n]).toEqual({ color: (NETWORK_META as any)[n].color, glyph });
 });
 
@@ -198,7 +199,7 @@ test('a page without push hands its notification to the worker; without a canvas
   const self: any = { registration: { showNotification: async (title: string, o: any) => void shown.push({ title, o }) }, addEventListener: (t: string, fn: any) => (listeners[t] = fn), clients: { matchAll: async () => [] } };
   new Function('self', 'fetch', 'NotificationEvent', 'caches', src)(self, async () => Response.json({}), function () {}, {});
   let done: Promise<unknown> = Promise.resolve();
-  listeners.message({ data: { t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1', tapMessageId: 'msg_1' } }, waitUntil: (p: Promise<unknown>) => (done = p) });
+  listeners.message({ data: { t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1', tapMessageId: 'msg_1' } } satisfies ToWorker, waitUntil: (p: Promise<unknown>) => (done = p) });
   await done;
   expect(shown[0].title).toBe('Ana · Signal');
   expect(shown[0].o).toMatchObject({ tag: 'cnv_1', icon: '/icon-192.png', badge: '/icon-192.png', data: { nid: 'n1', messageId: 'msg_1' } });
@@ -502,7 +503,11 @@ test('a page out of sight lets a new build in only while no window of the app is
   const visible = { visibilityState: 'visible' };
   expect(await run({ t: 'skipWaiting', unlessSeen: true }, [hidden, hidden])).toBe(1);
   expect(await run({ t: 'skipWaiting', unlessSeen: true }, [hidden, visible])).toBe(0);
-  expect(await run('skipWaiting', [visible])).toBe(1);
+  expect(await run('skipWaiting' satisfies ToWorker, [visible])).toBe(1);
+  expect(await run({ t: 'skipWaiting', unlessSeen: true, extra: 1 }, [hidden])).toBe(1);
+  expect(await run({ t: 'skipWaiting' }, [hidden])).toBe(0);
+  expect(await run({ t: 'future' }, [hidden])).toBe(0);
+  expect(await run(null, [hidden])).toBe(0);
 });
 
 /** A cache as the Cache API keeps one: entries in the order they went in, a put of the same URL going last. */
@@ -620,7 +625,7 @@ function pictures(
       await Promise.all(later);
       return out;
     },
-    async message(data: unknown) {
+    async message(data: ToWorker) {
       let done: Promise<unknown> = Promise.resolve();
       on.message({ data, waitUntil: (p: Promise<unknown>) => (done = p) });
       await done;
@@ -800,12 +805,12 @@ function lifecycle(
     await Promise.all(later);
     return out;
   };
-  const message = async (data: unknown): Promise<any[]> => {
-    const replies: any[] = [];
+  const message = async (data: ToWorker): Promise<FromWorker[]> => {
+    const replies: FromWorker[] = [];
     let done: Promise<unknown> = Promise.resolve();
     on.message({
       data,
-      source: { postMessage: (m: unknown) => void replies.push(m) },
+      source: { postMessage: (m: FromWorker) => void replies.push(m) },
       ports: [],
       waitUntil: (p: Promise<unknown>) => (done = p),
     });

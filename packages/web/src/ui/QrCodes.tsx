@@ -7,9 +7,9 @@ import { externalProfile, netName } from '../model.ts';
 import { NUMBER_WARNING, ownCode, qrSvg, readScan, scanPicture, SCAN_CAMERA_TEXT, type ScanResult } from '../qr.ts';
 import { type CameraState, type Decoder, startCamera } from '../qrscan.ts';
 import { COPY_PROFILES, hasMyCode, QR_SCANS } from '../qrApps.ts';
-import { NETWORKS } from '@dither-chat/protocol';
+import { http, NETWORKS } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import { api, db, metaRev } from '../state.ts';
+import { callEndpoint, db, metaRev } from '../state.ts';
 import { NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Picker } from './kit/index.ts';
@@ -64,7 +64,7 @@ function useOwnUsername(a: P.AccountView | undefined): P.PersonAbout['username']
   useEffect(() => {
     if (!id) return;
     let live = true;
-    api<P.PersonAboutView>(`/api/identities/${id}/about`)
+    callEndpoint(http.about, { params: { id } })
       .then((v) => live && setU({ id, u: v.username }))
       .catch(() => {});
     return () => void (live = false);

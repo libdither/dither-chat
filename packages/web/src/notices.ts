@@ -3,10 +3,11 @@
  * page and the inbox's row read `noticesPage`; it is fetched when a hub with notices boots, when one is notified, and
  * when Notices opens.
  */
+import { http } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { closeCleared, closeNotifications, noticeReadIn, shownTags } from './shade.ts';
-import { api, eventHooks, freshHooks, noticesBoot, openRouteHooks } from './state.ts';
+import { callEndpoint, api, eventHooks, freshHooks, noticesBoot, openRouteHooks } from './state.ts';
 
 export const noticesPage = signal<P.NoticesPage | null>(null);
 
@@ -76,7 +77,7 @@ freshHooks.add(() => {
 
 /** A mark (POST /api/messages/:id/feedback, as a message's): it teaches chat's model too. */
 export async function markNotice(id: string, marks: P.TriageMarks): Promise<void> {
-  const r = await api<{ marks: P.TriageMarks }>(`/api/messages/${encodeURIComponent(id)}/feedback`, { method: 'POST', body: marks });
+  const r = await callEndpoint(http.feedback, { params: { id }, body: marks });
   patch(id, (n) => (n.triage ? { ...n, triage: { ...n.triage, marks: r.marks } } : n));
 }
 

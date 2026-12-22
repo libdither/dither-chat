@@ -175,7 +175,7 @@ describe('ProfileNote', () => {
 
     // Note was persisted to hub (creating person then patching note), but onPromoted / onSaved were NEVER called!
     expect(apiCalls).toEqual([
-      { path: '/api/identities/idn_1/person', method: undefined, body: {} },
+      { path: '/api/identities/idn_1/person', method: 'POST', body: {} },
       { path: '/api/persons/per_new', method: 'PATCH', body: { note: 'Remember this' } },
     ]);
     expect(promoted).toBe(0);

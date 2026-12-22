@@ -26,6 +26,7 @@ const all: Project[] = [
       const out: Project[] = [];
       if (existsSync(join(dir, 'tsconfig.json'))) out.push({ label: `packages/${p}`, key: `packages/${p}`, config: `packages/${p}` });
       if (existsSync(join(dir, 'tsconfig.test.json'))) out.push({ label: `packages/${p} (test)`, key: `packages/${p}`, config: `packages/${p}/tsconfig.test.json` });
+      if (existsSync(join(dir, 'tsconfig.sw.json'))) out.push({ label: `packages/${p} (sw)`, key: `packages/${p}`, config: `packages/${p}/tsconfig.sw.json` });
       return out;
     }),
   { label: 'scripts', key: 'scripts', config: 'scripts' },

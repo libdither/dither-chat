@@ -5,6 +5,7 @@
  * back comes here where you were. Seeing an item marks nothing read; what was on screen, for how long, and what you
  * did with it goes to the hub (ids and numbers only). Not the X notifications feed (ui/feed/, docs/feed.md).
  */
+import { http } from '@dither-chat/protocol';
 import './ForYou.css';
 import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
@@ -16,7 +17,7 @@ import { ago, fullTime } from '../format.ts';
 import { withMarks } from '../marks.ts';
 import { authorName, convLabel, crumbs, plainBody } from '../model.ts';
 import { phone } from '../phone.ts';
-import { absorbIdentities, api, db, go, metaRev, rev, route, toast } from '../state.ts';
+import { callEndpoint, absorbIdentities, api, db, go, metaRev, rev, route, toast } from '../state.ts';
 import { setMarks } from '../triage.ts';
 import { inUse } from '../usage.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
@@ -198,7 +199,7 @@ function mark(it: P.ForYouItem, kind: 'more' | 'less') {
   const body = triageMarkFor(it.message.triage?.decision, next);
   if (body && it.message.triage) {
     setMarks(it.message.id, withMarks(it.message.triage.marks, body));
-    void api(`/api/messages/${encodeURIComponent(it.message.id)}/feedback`, { body }).catch(() => {});
+    void callEndpoint(http.feedback, { params: { id: it.message.id }, body }).catch(() => {});
   }
 }
 

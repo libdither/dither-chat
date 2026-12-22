@@ -7,7 +7,7 @@
  *    conversation's kept page are written (src/snapshot.ts).
  * 2. A deploy (a new build id in sw.js) while every hashed file is gone from the hub and the HTTP cache is empty: the new
  *    worker can only install from the old build's cache, and once it takes over, its cache holds every file of the
- *    build (public/sw.js, vite.config.ts).
+ *    build (src/worker/sw.ts, vite.config.ts).
  * 3. The hub gone and the HTTP cache emptied again: a reload shows the conversation from the snapshot, every file
  *    from the worker's cache.
  * 4. A file the cache lost, the hub still gone: the start fails (dither:boot-failed in index.html). The hub back: the
@@ -18,6 +18,7 @@
  * Without --web it builds the web app first. It works on a copy of the build and a data dir in a temp dir, removed
  * afterwards (--keep keeps it).
  */
+import type { ToWorker } from '../packages/web/src/worker/messages.ts';
 import { cpSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -271,7 +272,7 @@ async function main() {
     const w = r.waiting ?? r.active;
     if (!w || (!r.waiting && w.state === 'activated')) return res();
     w.addEventListener('statechange', () => w.state === 'activated' && res());
-    if (r.waiting) w.postMessage('skipWaiting');
+    if (r.waiting) w.postMessage(${JSON.stringify('skipWaiting' satisfies ToWorker)});
   }))`);
   await until("only the new build's caches left", async () => {
     const ks = Object.keys(await shellCaches(p));

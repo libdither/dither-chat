@@ -809,7 +809,7 @@ Signal too, and the reverse. Quiet hours hold mail as they hold chat.
 **Delivery.** `deliverMail` in `main.ts` reuses `push.notify`, `server.notify` and `activity.notification` with
 `conversationId = <thread>`. The title is the sender, the body is subject — preview, the picture is the person's avatar
 with the email mark. `devices.ts` gets a mail chain (`network:email`, `account:<mail account>`), so "Email off on the
-phone" works. `delivery.ts` groups a thread's lines as a chat's. `public/sw.js` and Android open `#/mail/t/<thread>` when
+phone" works. `delivery.ts` groups a thread's lines as a chat's. `src/worker/sw.ts` and Android open `#/mail/t/<thread>` when
 `mailThreadId` is set, and reading the thread calls `push.clear`. How it sorts (once the Triage board) lists mail with an ✉ mark.
 
 ## 11. Search
@@ -845,7 +845,7 @@ Each slice adds files under `hub/src/mail/` and `web/src/ui/mail/`. Shared files
 | 6 | **People**: email identities and persons, merge search and hint, profile Mail card, `with:` | 1 | `mail/people.ts`, small edits to `store.ts` (merge search), protocol `ProfileView.mail`; web `Profile.tsx` | `mail-people.test.ts` (who gets a person; no merge by name; a merge carries mail), `scripts/manual/verify-profile.ts` addition |
 | 7 | **Search**: FTS, operators, server merge, Mail group in search | 1 (2 for body text) | `mail/search.ts`, protocol `search.ts` operators; web `ui/mail/MailSearch.tsx`, `Search.tsx` | `mail-search.test.ts` (operators, local then server, deduplication, Proton's no-body note) |
 | 8 | **Classification and the one-list inbox**: §4 rules, Updates fold, People/Updates views, overrides, thread attention, inbox union | 1, 6 | `mail/{classify,attention}.ts`, `attention.ts` (author tallies summed), protocol `AttentionView.kind`; web `model.ts`, `inbox.ts`, `ordering.ts`, `Sidebar.tsx` (`MailRow`) | `mail-classify.test.ts` (each rule, order, overrides); `mail-attention.test.ts` (owed, unread, the listing window, archive removes); `web/test` inbox with mixed rows; `scripts/verify-mail.ts` |
-| 9 | **Triage and notifications** | 8 | `mail/triage.ts`, `votes.ts`, `main.ts` (`deliverMail`), `devices.ts`, `delivery.ts`, `push.ts` payload, `public/sw.js`, Android `Notifications.kt`; web board, `DeviceRules.tsx` | `mail-triage.test.ts`: bulk never notifies; a known sender in To pushes; quiet hours hold; device rule "Email off"; one vote on Sam's mail moves Sam's chat chance |
+| 9 | **Triage and notifications** | 8 | `mail/triage.ts`, `votes.ts`, `main.ts` (`deliverMail`), `devices.ts`, `delivery.ts`, `push.ts` payload, `src/worker/sw.ts`, Android `Notifications.kt`; web board, `DeviceRules.tsx` | `mail-triage.test.ts`: bulk never notifies; a known sender in To pushes; quiet hours hold; device rule "Email off"; one vote on Sam's mail moves Sam's chat chance |
 | 10 | The learned order trained with mail opens (`rankhistory.ts`, `ranker.ts`, rank.ts `MAIL_FEATURES`), in shadow since 2026-11-20 (`DITHER_INBOX_MAIL`); later: a From picker (after §13); contacts-based linking | 8, §13 | – | the replay (`inbox-replay.ts --mail`) and the scorecard's "Mail in the inbox" chart |
 
 Slices 1–4 add up to read, file and keep up in sync for any number of accounts. Slice 5 adds sending, and 8–9 make mail

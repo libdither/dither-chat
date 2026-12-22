@@ -20,6 +20,7 @@
  *
  *   bun scripts/verify-update.ts [--web <built dist>]
  */
+import type { ToWorker } from '../packages/web/src/worker/messages.ts';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,14 +42,13 @@ function makeWebRelease(opts: { activateDelayMs?: number; blockSkipWaiting?: boo
   mkdirSync(dir, { recursive: true });
   cpSync(srcDist, dir, { recursive: true });
   let sw = originalSw.replace(/const BUILD = '[^']*'/, `const BUILD = '${id}'`);
+  if (sw === originalSw) throw new Error('Missing worker build stamp');
+  // Simulate platform delays at the event boundary, independently of how Vite emits the handlers.
   if (opts.activateDelayMs) {
-    sw = sw.replace(
-      'carryLazy()\n      .then(() => caches.keys())',
-      `new Promise((r) => setTimeout(r, ${opts.activateDelayMs})).then(() => carryLazy())\n      .then(() => caches.keys())`,
-    );
+    sw = `self.addEventListener('activate', e => e.waitUntil(new Promise(r => setTimeout(r, ${opts.activateDelayMs}))));\n` + sw;
   }
   if (opts.blockSkipWaiting) {
-    sw = sw.replace("if (e.data === 'skipWaiting') void self.skipWaiting();", "if (e.data === 'skipWaiting') return;");
+    sw = `self.addEventListener('message', e => { if (e.data === ${JSON.stringify('skipWaiting' satisfies ToWorker)}) e.stopImmediatePropagation(); });\n` + sw;
   }
   writeFileSync(join(dir, 'sw.js'), sw);
   return { id, dir };

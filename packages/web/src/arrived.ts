@@ -1,6 +1,6 @@
 /**
  * What pushes brought while the app was closed, shown before the hub answers (docs/notifications.md, "A copy in the
- * push"). The service worker (public/sw.js), or the Android app (Arrived.kt), keeps each push's copy of its message
+ * push"). The service worker (src/worker/sw.ts), or the Android app (Arrived.kt), keeps each push's copy of its message
  * and each read elsewhere; a start from the snapshot lays them over it, so tapping a notification opens a chat that
  * already has the message, offline too.
  *
@@ -15,13 +15,13 @@
  * (`isArrivedCopy`), with a line above the first that says earlier messages may be missing: only messages that notify
  * are pushed, so the ones between may not be here yet.
  */
+import type { ArrivedRecord, FromWorker } from './worker/messages.ts';
 import type * as P from '@dither-chat/protocol';
 import { db, inbox, setConversationLocal, timelines, type Timeline } from './store.ts';
 import { conversationMetaChanged, mergeInbox, upsertInto } from './syncmodel.ts';
 import { changed, timelineChanged } from './versions.ts';
 
-/** As public/sw.js and Arrived.kt keep them. */
-export type ArrivedRecord = { key: string; at: number; conv: string } & ({ kind: 'message'; arrived: P.PushArrived } | { kind: 'clear'; upTo?: number });
+export type { ArrivedRecord };
 
 interface ConvState {
   lastMessage: P.MessagePreview | null;
@@ -245,10 +245,10 @@ export function heldEnds(messages: P.MessageView[]): { newest: number; oldest: n
 
 const DB = 'dither-arrived';
 
-/** What the worker kept (public/sw.js), and what it keeps from now on while this page is open (main.tsx). */
+/** What the worker kept (src/worker/sw.ts), and what it keeps from now on while this page is open (main.tsx). */
 export function listenArrived() {
   void readKept().then(addArrived);
-  navigator.serviceWorker?.addEventListener('message', (e) => {
+  navigator.serviceWorker?.addEventListener('message', (e: MessageEvent<FromWorker>) => {
     if (e.data?.t === 'arrived' && Array.isArray(e.data.records)) addArrived(e.data.records);
   });
 }

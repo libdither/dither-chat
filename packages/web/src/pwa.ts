@@ -9,6 +9,7 @@
  * nothing would be interrupted or lost, the hub is reachable, and the page is hidden or untouched for a few seconds.
  * Otherwise it waits quietly in the same slots as the offline indicator until the user asks to switch.
  */
+import type { ToWorker, FromWorker } from './worker/messages.ts';
 import { signal } from '@preact/signals';
 import { noteOpen } from './activity.ts';
 import { activeCall } from './callState.ts';
@@ -148,7 +149,7 @@ function armStallTimer(usualMs: number | null) {
     if (reloading || updateUi.peek().phase !== 'activating') return;
     isStalled = true;
     // Retry skipWaiting once in case the worker was busy, while surfacing the manual reload fallback.
-    registration?.waiting?.postMessage('skipWaiting');
+    registration?.waiting?.postMessage('skipWaiting' satisfies ToWorker);
     updateUi.value = { ...updateUi.peek(), stalled: true };
   }, stallAfterMs(usualMs));
 }
@@ -343,7 +344,7 @@ function step() {
         doneAt: null,
       };
       // From the popover or in sight, at once: the other windows take it by the same rule once they are idle.
-      registration?.waiting?.postMessage('skipWaiting');
+      registration?.waiting?.postMessage('skipWaiting' satisfies ToWorker);
     } else {
       // Out of sight, only if no other window of the app is in sight either (sw.js), so none is left on the old build
       // while it is in use; that window lets it in once it is idle itself.
@@ -358,7 +359,7 @@ function step() {
         lastDurationMs: null,
         doneAt: null,
       };
-      registration?.waiting?.postMessage({ t: 'skipWaiting', unlessSeen: true });
+      registration?.waiting?.postMessage({ t: 'skipWaiting', unlessSeen: true } satisfies ToWorker);
     }
   } else if (s === 'reload' && !reloading) {
     reloading = true;
@@ -409,11 +410,12 @@ let openListening = false;
 export function listenServiceWorkerOpen() {
   if (openListening || !import.meta.env.PROD || !serviceWorkerSupported()) return;
   openListening = true;
-  navigator.serviceWorker.addEventListener('message', (e) => {
-    if (e.data?.t === 'open') {
-      noteOpen(e.data.hash);
-      openFromNotification(e.data.hash);
-      if (e.data.call) void import('./call.ts').then((m) => m.answerNotification(e.data));
+  navigator.serviceWorker.addEventListener('message', (e: MessageEvent<FromWorker>) => {
+    const data = e.data;
+    if (data?.t === 'open' && typeof data.hash === 'string') {
+      noteOpen(data.hash);
+      openFromNotification(data.hash);
+      if (data.call) void import('./call.ts').then((m) => m.answerNotification(data));
     }
   });
 }
@@ -445,7 +447,7 @@ export function registerServiceWorker() {
   // Each time the hub's data is in, the worker hears which accounts there are: pictures kept for one that left go.
   new PerformanceObserver((list) => {
     if (list.getEntriesByName('dither:fresh').length) {
-      navigator.serviceWorker.controller?.postMessage({ t: 'keepAccounts', ids: [...db.accounts.keys()] });
+      navigator.serviceWorker.controller?.postMessage({ t: 'keepAccounts', ids: [...db.accounts.keys()] } satisfies ToWorker);
       void import('./storage.ts').then((m) => m.syncMediaBudget());
     }
   }).observe({ type: 'mark', buffered: true });

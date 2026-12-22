@@ -3,6 +3,7 @@
  * to compare and mark verified, blocking someone or a group, and your own name, emoji, picture and username. Each
  * shows only where an account's capabilities or its profile's `editable` say so.
  */
+import { http } from '@dither-chat/protocol';
 import './Profile.css';
 import type * as P from '@dither-chat/protocol';
 import { useState } from 'preact/hooks';
@@ -10,7 +11,7 @@ import { renderSVG } from 'uqr';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
-import { api, db, metaRev, toast } from '../state.ts';
+import { callEndpoint, api, db, metaRev, toast } from '../state.ts';
 import type { MenuEntry } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Card, Tag } from './ProfileShell.tsx';
@@ -49,10 +50,10 @@ function SafetyNumber({ a, name, label, onChanged }: { a: P.PersonAboutView; nam
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const net = netName(a.network);
-  const act = async (body: Record<string, unknown>, done: string) => {
+  const act = async (body: { safetyNumber: string } | { clear: true }, done: string) => {
     setBusy(true);
     try {
-      onChanged(await api<P.PersonAboutView>(`/api/identities/${a.identityId}/verify`, { body }));
+      onChanged(await callEndpoint(http.verifyIdentity, { params: { id: a.identityId }, body }));
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
       toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });
@@ -207,10 +208,10 @@ export function OwnProfileExtras({ identity, about, onSaved }: { identity: P.Ide
   // Your picture is the page's big picture (PictureEditor.tsx).
   if (!editable.some((f) => f !== 'bio' && f !== 'avatar')) return null;
   const net = netName(identity.network);
-  const put = async (what: string, body: Record<string, unknown>) => {
+  const put = async (what: string, body: P.ProfileEdit) => {
     setBusy(what);
     try {
-      onSaved(await api<P.PersonAboutView>(`/api/identities/${identity.id}/about`, { method: 'PUT', body }));
+      onSaved(await callEndpoint(http.editAbout, { params: { id: identity.id }, body }));
       return true;
     } catch (e) {
       toast({ kind: 'error', title: `${net} did not take it`, body: (e as Error).message });

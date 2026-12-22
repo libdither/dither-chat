@@ -1,6 +1,8 @@
 /**
  * People, identities, profiles, clocks, closeness/graph, same-person matches, and change history routes.
  */
+import { http } from '@dither-chat/protocol';
+import { route } from './contract.ts';
 import type * as P from '@dither-chat/protocol';
 import { ignoredOf } from '../accountself.ts';
 import { clampDays, offsetAt, parseZone } from '../activitychart.ts';
@@ -108,8 +110,8 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
   router.get('/api/profiles/collect', ({ ctx, ok }) => ok(ctx.collector.status()));
 
   // Unified hub-local profile bundles with ETag validation and batch prefetch (profilebundle.ts, docs/profile.md).
-  router.post('/api/profiles/batch', async ({ ctx, json, ok, bad }) => {
-    const b = await json<Partial<P.ProfileBatchRequest>>();
+  route(router, http.profileBatch, async ({ ctx, json, ok, bad }) => {
+    const b = await json();
     if (!Array.isArray(b?.items)) return bad('items: [{ key, etag? }]');
     if (b.items.length > MAX_PROFILE_BATCH) return bad(`at most ${MAX_PROFILE_BATCH} items per batch`, 400);
     const coreOnly = b.coreOnly === true;
@@ -186,40 +188,39 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
   });
 
   // Clocks, usual day, answer latency, time zone pin
-  router.get('/api/people/clocks', ({ url, ctx, ok, bad }) => {
-    const zone = parseZone(url.searchParams.get('tz'), url.searchParams.get('offset'));
+  route(router, http.clocks, ({ query, ctx, ok, bad }) => {
+    const zone = parseZone(query.tz ?? null, query.offset ?? null);
     if (!zone) return bad('unknown time zone');
-    const ids = (url.searchParams.get('ids') ?? '')
+    const ids = (query.ids ?? '')
       .split(',')
       .filter((x) => /^[\w-]{1,80}$/.test(x))
       .slice(0, 100);
     return ok(ctx.clocks.clocks(ids, offsetAt(zone, Date.now()) / 60_000));
   });
 
-  router.get(/^\/api\/people\/([\w-]+)\/activity$/, ({ match, url, ctx, ok, bad }) => {
-    const zone = parseZone(url.searchParams.get('tz'), url.searchParams.get('offset'));
+  route(router, http.activityChart, ({ params, query, ctx, ok, bad }) => {
+    const zone = parseZone(query.tz ?? null, query.offset ?? null);
     if (!zone) return bad('unknown time zone');
-    const days = clampDays(url.searchParams.get('days'));
-    const v = ctx.store.activityChart(match[1]!.startsWith('idn_') ? { identityId: match[1]! } : { personId: match[1]! }, days, zone);
+    const days = clampDays(query.days ?? null);
+    const v = ctx.store.activityChart(params.id.startsWith('idn_') ? { identityId: params.id } : { personId: params.id }, days, zone);
     return v ? ok(v) : bad('nobody by that id', 404);
   });
 
-  router.get(/^\/api\/people\/([\w-]+)\/day$/, ({ match, url, ctx, ok, bad }) => {
-    const zone = parseZone(url.searchParams.get('tz'), url.searchParams.get('offset'));
+  route(router, http.day, ({ params, query, ctx, ok, bad }) => {
+    const zone = parseZone(query.tz ?? null, query.offset ?? null);
     if (!zone) return bad('unknown time zone');
-    const v = ctx.clocks.day(match[1]!, zone);
+    const v = ctx.clocks.day(params.id, zone);
     return v ? ok(v) : bad('nobody by that id', 404);
   });
 
-  router.get(/^\/api\/people\/([\w-]+)\/answer$/, ({ match, ctx, ok, bad }) => {
-    const v = ctx.theirAnswers.answer(match[1]!);
+  route(router, http.answer, ({ params, ctx, ok, bad }) => {
+    const v = ctx.theirAnswers.answer(params.id);
     return v ? ok(v) : bad('nobody by that id, or you', 404);
   });
 
-  router.put(/^\/api\/people\/([\w-]+)\/zone$/, async ({ match, ctx, json, ok, bad }) => {
-    const b = await json<Partial<P.ZonePinBody>>();
-    if (b.zone !== null && typeof b.zone !== 'string') return bad('zone: an IANA name, or null');
-    return ctx.clocks.pin(match[1]!, b.zone) ? ok() : bad('nobody by that id, or no such zone', 404);
+  route(router, http.pinZone, async ({ params, ctx, json, ok, bad }) => {
+    const b = await json();
+    return ctx.clocks.pin(params.id, b.zone) ? ok({ ok: true }) : bad('nobody by that id, or no such zone', 404);
   });
 
   // Person & identity views, activity, voice, closeness, change history
@@ -283,17 +284,17 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
   );
 
   // Identity network profile (about), verify, block, personify, split, nickname
-  router.get(/^\/api\/identities\/([\w-]+)\/about$/, async ({ match, url, ctx, ok, bad }) => {
-    if (!ctx.store.nativeOf('identity', match[1]!)) return bad('no such identity', 404);
-    const fresh = url.searchParams.get('fresh') === '1';
-    const v = await ctx.people.get(match[1]!, fresh ? { force: true } : { swr: true });
+  route(router, http.about, async ({ params, query, ctx, ok, bad }) => {
+    if (!ctx.store.nativeOf('identity', params.id)) return bad('no such identity', 404);
+    const fresh = query.fresh === '1';
+    const v = await ctx.people.get(params.id, fresh ? { force: true } : { swr: true });
     ctx.flush();
     return ok(v);
   });
 
-  router.put(/^\/api\/identities\/([\w-]+)\/about$/, async ({ match, ctx, json, ok, bad }) => {
-    if (!ctx.store.nativeOf('identity', match[1]!)) return bad('no such identity', 404);
-    const b = await json<{ bio?: unknown; name?: unknown; emoji?: unknown; avatar?: unknown; username?: unknown; pronouns?: unknown; banner?: unknown; accent?: unknown }>();
+  route(router, http.editAbout, async ({ params, ctx, json, ok, bad }) => {
+    if (!ctx.store.nativeOf('identity', params.id)) return bad('no such identity', 404);
+    const b = await json();
     const change: P.ProfileChange = {};
     if (b.bio !== undefined) {
       if (typeof b.bio !== 'string') return bad('bio: a string');
@@ -337,7 +338,7 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
     }
     if (!Object.keys(change).length) return bad('bio, name, emoji, avatar, username, pronouns, banner or accent');
     try {
-      const v = await ctx.people.setOwn(match[1]!, change);
+      const v = await ctx.people.setOwn(params.id, change);
       if (change.avatar) ctx.uploads.remove([b.avatar as string]);
       if (change.banner) ctx.uploads.remove([b.banner as string]);
       ctx.flush();
@@ -347,9 +348,9 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
     }
   });
 
-  router.post(/^\/api\/identities\/([\w-]+)\/verify$/, async ({ match, ctx, json, ok, bad }) => {
+  route(router, http.verifyIdentity, async ({ params, ctx, json, ok, bad }) => {
     try {
-      const v = await ctx.people.verify(match[1]!, await json<{ safetyNumber?: unknown; clear?: unknown }>());
+      const v = await ctx.people.verify(params.id, await json());
       ctx.flush();
       return ok(v);
     } catch (e) {
@@ -368,38 +369,37 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
     }
   });
 
-  router.post(/^\/api\/identities\/([\w-]+)\/person$/, ({ match, ctx, ok, bad }) => {
-    if (!ctx.store.nativeOf('identity', match[1]!)) return bad('no such identity', 404);
-    const personId = ctx.store.ensurePerson(match[1]!);
+  route(router, http.ensurePerson, ({ params, ctx, ok, bad }) => {
+    if (!ctx.store.nativeOf('identity', params.id)) return bad('no such identity', 404);
+    const personId = ctx.store.ensurePerson(params.id);
     ctx.flush();
     return ok({ personId });
   });
 
-  router.post(/^\/api\/identities\/([\w-]+)\/split$/, ({ match, ctx, ok }) => {
-    const personId = ctx.store.splitIdentity(match[1]!);
+  route(router, http.splitIdentity, ({ params, ctx, ok }) => {
+    const personId = ctx.store.splitIdentity(params.id);
     ctx.flush();
     ctx.matches.changed();
     return ok({ personId });
   });
 
-  router.patch(/^\/api\/identities\/([\w-]+)$/, async ({ match, ctx, json, ok, bad }) => {
+  route(router, http.nickname, async ({ params, ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const b = await json<{ nickname?: unknown }>();
+    const b = await json();
     if (b.nickname !== null && typeof b.nickname !== 'string') return bad('Say nickname: a name, or null to take it away');
-    if (s.isSelf(match[1]!)) return bad('your own accounts go by the names you gave them on their networks');
-    if (!s.setIdentityNickname(match[1]!, b.nickname ? b.nickname.trim().slice(0, 200) : null)) return bad('no such identity', 404);
-    ctx.people.pushContactNotes(match[1]!, { nickname: b.nickname ? b.nickname.trim().slice(0, 200) : '' });
+    if (s.isSelf(params.id)) return bad('your own accounts go by the names you gave them on their networks');
+    if (!s.setIdentityNickname(params.id, b.nickname ? b.nickname.trim().slice(0, 200) : null)) return bad('no such identity', 404);
+    ctx.people.pushContactNotes(params.id, { nickname: b.nickname ? b.nickname.trim().slice(0, 200) : '' });
     ctx.flush();
-    return ok({ identity: s.identitiesByIds([match[1]!])[0] });
+    return ok({ identity: s.identitiesByIds([params.id])[0] });
   });
 
   // Person candidates, merge, patch (static paths before /api/persons/:id)
-  router.get('/api/persons/candidates', ({ url, ctx, ok }) => ok(ctx.store.mergeCandidates(url.searchParams.get('q') ?? '', url.searchParams.get('except'))));
+  route(router, http.candidates, ({ query, ctx, ok }) => ok(ctx.store.mergeCandidates(query.q ?? '', query.except ?? null)));
 
-  router.post('/api/persons/merge', async ({ ctx, json, ok, bad }) => {
+  route(router, http.merge, async ({ ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const b = await json<{ into?: unknown; from?: unknown }>();
-    if (typeof b.into !== 'string' || !b.into || typeof b.from !== 'string' || !b.from) return bad('into and from must be person ids', 400);
+    const b = await json();
     if (b.into === b.from) return bad('cannot merge a person into themselves', 400);
     const into = s.one<{ id: string }>('SELECT id FROM person WHERE id = ?', b.into);
     const from = s.one<{ id: string; is_self: number }>('SELECT id, is_self FROM person WHERE id = ?', b.from);
@@ -408,37 +408,37 @@ export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
     s.mergePersons(b.into, b.from);
     ctx.flush();
     ctx.matches.changed();
-    return ok();
+    return ok({ ok: true });
   });
 
-  router.patch(/^\/api\/persons\/([\w-]+)$/, async ({ match, ctx, json, ok, bad }) => {
+  route(router, http.editPerson, async ({ params, ctx, json, ok, bad }) => {
     const s = ctx.store;
-    const b = await json<{ name?: unknown; note?: unknown; face?: unknown; picture?: unknown; nameFrom?: unknown; nickname?: unknown }>();
-    if (b.name !== undefined) return bad(NICKNAME_MOVED);
+    const b = await json();
+    if ('name' in b && b.name !== undefined) return bad(NICKNAME_MOVED);
     if (b.nickname !== undefined && b.nickname !== null && typeof b.nickname !== 'string') return bad('Say nickname: a name, or null to take it away');
     const idOrNull = (v: unknown) => v === undefined || v === null || typeof v === 'string';
     if (!idOrNull(b.face) || !idOrNull(b.picture)) return bad('face and picture are an identity id or null');
-    const nf = b.nameFrom as P.NameFrom | null | undefined;
+    const nf = b.nameFrom;
     if (nf !== undefined && nf !== null && !(typeof nf === 'object' && typeof nf.identityId === 'string' && ['nickname', 'display', 'handle'].includes(nf.field as string))) {
       return bad('nameFrom is { identityId, field: nickname | display | handle } or null');
     }
     if (b.face !== undefined || b.picture !== undefined || nf !== undefined || b.nickname !== undefined) {
-      if (!s.one('SELECT 1 FROM person WHERE id = ?', match[1]!)) return bad('no such person', 404);
+      if (!s.one('SELECT 1 FROM person WHERE id = ?', params.id)) return bad('no such person', 404);
       for (const id of [b.face, b.picture, nf?.identityId]) {
-        if (typeof id === 'string' && !s.one('SELECT 1 FROM identity WHERE id = ? AND person_id = ?', id, match[1]!)) return bad('that account is not theirs');
+        if (typeof id === 'string' && !s.one('SELECT 1 FROM identity WHERE id = ? AND person_id = ?', id, params.id)) return bad('that account is not theirs');
       }
       if (nf) {
         const col = { nickname: 'nickname', display: 'display_name', handle: 'handle' }[nf.field];
         if (!s.one(`SELECT 1 FROM identity WHERE id = ? AND COALESCE(${col}, '') != ''`, nf.identityId)) return bad('that account has no such name');
       }
-      if (b.face !== undefined) s.setPersonFace(match[1]!, b.face as string | null);
-      if (b.picture !== undefined) s.setPersonPicture(match[1]!, b.picture as string | null);
-      if (nf !== undefined) s.setPersonName(match[1]!, nf);
-      if (b.nickname !== undefined) s.setPersonNickname(match[1]!, b.nickname as string | null);
+      if (b.face !== undefined) s.setPersonFace(params.id, b.face as string | null);
+      if (b.picture !== undefined) s.setPersonPicture(params.id, b.picture as string | null);
+      if (nf !== undefined) s.setPersonName(params.id, nf);
+      if (b.nickname !== undefined) s.setPersonNickname(params.id, b.nickname as string | null);
     }
-    s.updatePerson(match[1]!, { ...(typeof b.note === 'string' ? { note: b.note } : {}) });
-    if (typeof b.note === 'string') ctx.people.pushPersonNote(match[1]!, b.note);
+    s.updatePerson(params.id, { ...(typeof b.note === 'string' ? { note: b.note } : {}) });
+    if (typeof b.note === 'string') ctx.people.pushPersonNote(params.id, b.note);
     ctx.flush();
-    return ok();
+    return ok({ ok: true });
   });
 }

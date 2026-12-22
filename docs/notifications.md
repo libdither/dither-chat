@@ -385,7 +385,7 @@ Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the lo
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
 `delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
 `attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/loudness-replay.ts`
-and `scripts/unified-value-replay.ts` (offline replays); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `public/sw.js`;
+and `scripts/unified-value-replay.ts` (offline replays); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `src/worker/sw.ts`;
 `apps/android/.../Notifications.kt` ([android.md](android.md)).
 
 ## The decision
@@ -941,7 +941,7 @@ which can be hours old, and the message showed only once the catch-up came back.
   whole (`cut`, shown with "…"). With less than 40 characters left, or a message of attachments alone that do not fit,
   no copy goes. The list's preview of the same message carries no text of its own when it would repeat the body: the
   device fills it in. A held push (a reminder, a summary) carries none. The plain-text ntfy topic never carries it.
-- **Kept on the device**: the service worker (`public/sw.js`) keeps each copy, and each read elsewhere a clear push
+- **Kept on the device**: the service worker (`src/worker/sw.ts`) keeps each copy, and each read elsewhere a clear push
   carries (one per conversation, the furthest; a clear without `upTo` is the hub taking a phone-list row back, not a
   read, and is not kept), in IndexedDB `dither-arrived`. It keeps the copy before anything else the push does, so a hub
   that never answers the push's own requests (a phone off its network) cannot cut it short; those requests give up

@@ -61,7 +61,7 @@ Discord link's too, under the old link), so the same path never means other byte
 get a day (`UNTYPED_CACHE`), since the path is served as what it is once the hub has looked. A refusal (a bad
 signature, a fetch that failed) says nothing about caching and is not kept.
 
-The service worker (`public/sw.js`) keeps the pictures among them in a cache of its own, `dither-media-v1`, and
+The service worker (`src/worker/sw.ts`) keeps the pictures among them in a cache of its own, `dither-media-v1`, and
 answers from it first: whole images (no range requests, no video or audio) of up to 512 KB, at most 4,000 of them and
 64 MB, least-recently-used going first. A compact JSON index in `dither-media-meta-v1` tracks entry order and sizes
 under a single-flight lock (reconciling lazily on cold start or corrupt/missing metadata), so hits and trimming excess

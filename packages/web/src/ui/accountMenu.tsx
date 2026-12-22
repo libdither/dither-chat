@@ -3,9 +3,10 @@
  * ui/menus.tsx), so the account chip (bits.tsx) has its menu without importing every other menu, which import bits.tsx
  * back (docs/testing.md "Import cycles").
  */
+import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { netName } from '../model.ts';
-import { api, go, toast } from '../state.ts';
+import { callEndpoint, go, toast } from '../state.ts';
 import { copy, groups, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 export function accountEntries(a: P.AccountView): MenuEntry[] {
@@ -14,8 +15,8 @@ export function accountEntries(a: P.AccountView): MenuEntry[] {
   return groups(
     [
       { label: 'Open Account Page', icon: 'settings', run: () => go({ view: 'accounts', account: a.id }) },
-      !disabled && { label: 'Reconnect', icon: 'refresh', run: () => api(`/api/accounts/${a.id}/action`, { body: { action: 'restart' } }).catch(fail) },
-      { label: disabled ? 'Enable' : 'Disable', icon: 'power', run: () => api(`/api/accounts/${a.id}`, { method: 'PATCH', body: { enabled: disabled } }).catch(fail) },
+      !disabled && { label: 'Reconnect', icon: 'refresh', run: () => callEndpoint(http.accountAction, { params: { id: a.id }, body: { action: 'restart' } }).catch(fail) },
+      { label: disabled ? 'Enable' : 'Disable', icon: 'power', run: () => callEndpoint(http.editAccount, { params: { id: a.id }, body: { enabled: disabled } }).catch(fail) },
     ],
     [{ label: 'Copy Account ID', icon: 'idBadge', run: () => copy(a.id, 'ID copied') }],
   );

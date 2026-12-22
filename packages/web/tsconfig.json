@@ -14,5 +14,6 @@
     "tsBuildInfoFile": "../../.cache/typecheck/web.tsbuildinfo"
   },
   "include": ["src"],
+  "exclude": ["src/worker/sw.ts"],
   "references": [{ "path": "../protocol/tsconfig.build.json" }]
 }

@@ -8,6 +8,7 @@
  *   bun scripts/manual/verify-devices.ts http://127.0.0.1:8481 [/tmp/shots]
  * The hub must be a fresh demo hub (--demo) with its own data dir: this sends messages and sets rules.
  */
+import type { ToWorker } from '../../packages/web/src/worker/messages.ts';
 import { mkdirSync } from 'node:fs';
 import { launch } from '../browser.ts';
 
@@ -96,8 +97,8 @@ try {
   // The worker's drawing: a picture, round, with the network's badge; and the network's mark as the badge.
   const shown = await p.eval<{ icon: string; badge: string }[]>(`(async () => {
     const reg = await navigator.serviceWorker.ready;
-    reg.active.postMessage({ t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_look', network: 'signal', icon: '/icon-512.png' } });
-    reg.active.postMessage({ t: 'notify', d: { title: 'Bo', body: 'hi', conversationId: 'cnv_letter', network: 'discord' } });
+    reg.active.postMessage(${JSON.stringify({ t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_look', network: 'signal', icon: '/icon-512.png' } } satisfies ToWorker)});
+    reg.active.postMessage(${JSON.stringify({ t: 'notify', d: { title: 'Bo', body: 'hi', conversationId: 'cnv_letter', network: 'discord' } } satisfies ToWorker)});
     for (let i = 0; i < 40; i++) {
       const ns = await reg.getNotifications();
       if (ns.length >= 2) return ns.map((n) => ({ tag: n.tag, icon: n.icon, badge: n.badge }));

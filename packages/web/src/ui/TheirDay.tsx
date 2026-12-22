@@ -6,11 +6,11 @@
  * by weekday. Set time zone opens a world map (ZoneMap.tsx, its own chunk) to keep a zone for them when the guess is
  * wrong. A chunk of its own (TheirTime.tsx).
  */
+import { callEndpoint } from '../api.ts';
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META } from '@dither-chat/protocol';
+import { http, NETWORK_META } from '@dither-chat/protocol';
 import { createPortal } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { api } from '../api.ts';
 import { useLayer } from '../phone.ts';
 import { answerLine, ENOUGH_TURNS } from '../theiranswer.ts';
 import { clockOffset, forgetClock, myOffset, myZone, wallClock } from '../theirclock.ts';
@@ -71,7 +71,7 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
   const fetchAnswer = () => {
     const k = answers.get(card.identityId);
     if (k && Date.now() - k.at < 60_000) return setAnswer(k.v);
-    api<P.TheirAnswerView>(`/api/people/${card.identityId}/answer`).then(
+    callEndpoint(http.answer, { params: { id: card.identityId } }).then(
       (a) => {
         answers.set(card.identityId, { at: Date.now(), v: a });
         setAnswer(a);
@@ -82,7 +82,7 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
   const fetchDay = (force = false) => {
     const k = days.get(card.identityId);
     if (!force && k && Date.now() - k.at < KEEP_MS) return setV(k.v);
-    api<P.TheirDayView>(`/api/people/${card.identityId}/day?tz=${encodeURIComponent(myZone())}`).then(
+    callEndpoint(http.day, { params: { id: card.identityId }, query: { tz: myZone() } }).then(
       (d) => {
         days.set(card.identityId, { at: Date.now(), v: d });
         setV(d);
@@ -139,7 +139,7 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
   const who = shown === 'theirs' ? `for ${card.name}` : 'for you';
 
   const setZone = (zone: string | null) => {
-    api(`/api/people/${card.identityId}/zone`, { method: 'PUT', body: { zone } }).then(() => {
+    callEndpoint(http.pinZone, { params: { id: card.identityId }, body: { zone } }).then(() => {
       forgetClock(card.identityId);
       days.delete(card.identityId);
       setZoneOpen(false);

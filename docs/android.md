@@ -477,7 +477,7 @@ redrawn through the same 4×4 Bayer matrix at about 12 frames a second.
 
 These live in the web app, so the PWA gets them too.
 
-1. **The shell comes from the service worker's cache** (`public/sw.js`): navigations are answered with this build's
+1. **The shell comes from the service worker's cache** (`src/worker/sw.ts`): navigations are answered with this build's
    cached `index.html`, so opening the app never waits on the network. The update flow is unchanged: `pwa.ts` also
    asks for a new worker 3 s after every start, the new build waits for the reload bar or for the app to be out of
    sight, and after the reload the new worker serves its own cache. A new deploy shows up one start later (or at
