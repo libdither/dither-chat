@@ -643,7 +643,7 @@ pieces, so none works these out again:
   level, tone, badge): the picture in a fixed square box with the ring 4 px around it, so it's round at every size.
   `callMarks(call, person)` works those out for someone in the call you're in, or (with no call) for someone a voice
   channel lists, as the list's voice channels do. Its words ("Lev, speaking, muted") are what a screen reader hears.
-- **One ring** (`.speak-ring`, styles.css): a layer around its element, or inside its edge (`--ring-inset: inset`, as
+- **One ring** (`.speak-ring`, `ui/Call.css`): a layer around its element, or inside its edge (`--ring-inset: inset`, as
   video tiles have it), with its distance, width, colour, corner and strength as CSS variables.
 - **Its strength**: in direct mode each person has a receive slot of their own, so while someone speaks their ring's
   strength follows their level (read on the microphone meter's own tick, only while someone speaks; yours is your

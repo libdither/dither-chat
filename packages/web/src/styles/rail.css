@@ -1,0 +1,212 @@
+@layer components {
+  /* ---------------------------------------------------------------- layout */
+  /* ---------------------------------------------------------------- rail */
+  /* Where a long list draws its next rows (ui/more.tsx). */
+  .more-rows {
+    flex: none;
+    width: 100%;
+    height: 1px;
+  }
+  .rail-scroll {
+    flex: 1;
+    min-height: 0;
+    width: 100%;
+    overflow-y: auto;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 4px;
+    scrollbar-width: none;
+  }
+  .rail-scroll[data-fade-start],
+  .rail-scroll[data-fade-end] {
+    --fade-top: 0px;
+    --fade-bottom: 0px;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+    mask-image: linear-gradient(to bottom, transparent, #000 var(--fade-top), #000 calc(100% - var(--fade-bottom)), transparent);
+  }
+  .rail-scroll[data-fade-start] {
+    --fade-top: 24px;
+  }
+  .rail-scroll[data-fade-end] {
+    --fade-bottom: 24px;
+  }
+  .rail-scroll > * {
+    flex-shrink: 0;
+  }
+  .rail-scroll::-webkit-scrollbar {
+    display: none;
+  }
+  .rail-item {
+    flex: none;
+    position: relative;
+    width: 100%;
+    display: flex;
+    justify-content: center;
+  }
+  .rail-pill {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 4px;
+    height: 0;
+    background: var(--accent);
+    border-radius: 0 4px 4px 0;
+    transition: height 0.18s;
+  }
+  .rail-pill.unread {
+    height: 10px;
+  }
+  .rail-pill.active {
+    height: 34px;
+  }
+  .rail-btn {
+    width: 48px;
+    height: 48px;
+    padding: 0;
+    /* ui-check: 48x48 circular server rail icon */
+    border-radius: 26px;
+    background: var(--rail-btn);
+    color: var(--rail-ink);
+    display: grid;
+    place-items: center;
+    transition: border-radius 0.18s, background 0.18s, color 0.18s;
+    overflow: hidden;
+  }
+  .rail-item.active .rail-btn,
+  .rail-btn:hover {
+    border-radius: 16px;
+    background: var(--rail-active);
+    color: var(--rail-active-ink);
+  }
+  .rail-logo {
+    color: var(--rail-logo, var(--accent));
+  }
+  .rail-item.active .rail-logo,
+  .rail-btn:hover .rail-logo {
+    color: var(--rail-active-ink);
+  }
+  .rail-count {
+    position: absolute;
+    bottom: -2px;
+    right: 10px;
+    pointer-events: none;
+  }
+  /* A ring of the rail's colour, as Discord cuts its badges out of the icon. */
+  .rail-count .count {
+    box-shadow: 0 0 0 3px var(--bg-rail);
+  }
+  /* The count sits where the network badge is; while there is one, the badge would only peek out from behind it. */
+  .rail-item:has(.rail-count) .space-net {
+    visibility: hidden;
+  }
+  .rail-sep {
+    width: 32px;
+    height: 2px;
+    background: color-mix(in oklab, var(--rail-ink) 30%, transparent);
+    border-radius: 2px;
+    margin: 4px 0;
+    flex: none;
+  }
+  .rail-sep.small {
+    width: 20px;
+    opacity: 0.6;
+  }
+  .space-icon,
+  .folder-icon {
+    position: relative;
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+  }
+  .space-net {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    box-shadow: 0 0 0 2.5px var(--bg-rail);
+  }
+  .space-accs {
+    position: absolute;
+    left: -2px;
+    bottom: -2px;
+  }
+  .space-frozen-badge {
+    position: absolute;
+    left: -2px;
+    top: -2px;
+    width: 17px;
+    height: 17px;
+    border-radius: 50%;
+    background: color-mix(in oklab, #38bdf8 22%, var(--bg-rail));
+    border: 1.5px solid var(--bg-rail);
+    color: #38bdf8;
+    display: grid;
+    place-items: center;
+  }
+  .rail-folder {
+    width: 100%;
+  }
+  .folder-grid {
+    width: 44px;
+    height: 44px;
+    border-radius: 15px;
+    background: var(--rail-btn);
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+    gap: 2px;
+    padding: 4px;
+    overflow: hidden;
+    border: 1px solid color-mix(in oklab, var(--folder) 50%, transparent);
+  }
+  .rail-item.active .folder-icon .folder-grid,
+  .rail-btn:hover .folder-icon .folder-grid {
+    border-radius: 13px;
+  }
+  .folder-icon.small {
+    width: 36px;
+    height: 36px;
+  }
+  /* Initials don't fit a quarter of a row's icon: a place without a picture is its colour alone. */
+  .folder-icon.small .avatar-fallback {
+    font-size: 0 !important;
+  }
+  .folder-icon.small .avatar,
+  .folder-icon.small .avatar > * {
+    display: block;
+    width: 100% !important;
+    height: 100% !important;
+  }
+  .folder-icon.small .folder-grid {
+    width: 36px;
+    height: 36px;
+    border-radius: 10px;
+    padding: 3px;
+    background: color-mix(in oklab, var(--folder) 16%, var(--bg-raised));
+  }
+  .folder-mini {
+    border-radius: 5px;
+    overflow: hidden;
+    background: color-mix(in oklab, var(--rail-ink) 10%, transparent);
+  }
+  .folder-open-emoji {
+    font-size: 20px;
+    line-height: 1;
+  }
+  .rail-acc {
+    position: relative;
+  }
+  .rail-alert {
+    position: absolute;
+    top: -2px;
+    right: -2px;
+    width: 10px;
+    height: 10px;
+    background: var(--warn);
+    border-radius: 50%;
+    border: 2px solid var(--rail-btn);
+  }
+}

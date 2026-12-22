@@ -23,7 +23,7 @@ const MAIL: [string, RegExp][] = [
   // timeline and its stylesheet/box, menus and sheets, search, the sidebar and Accounts, routes, phone layers,
   // themes, shared styles, and client state/store/model/API/socket/Escape handling.
   ['shared mail UI', /^packages\/web\/src\/ui\/(App|Timeline|ChatTimeline|ContextMenu|menus|Sheet|Search|SearchBox|Sidebar|Accounts|Toasts)\.(tsx|css)$/],
-  ['shared mail UI', /^packages\/web\/src\/(styles\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|store\.ts|syncmodel\.ts|idb\.ts|keptpages\.ts|main\.tsx|boot\.ts|ws\.ts)$/],
+  ['shared mail UI', /^packages\/web\/src\/(styles\.css|styles\/.+\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|store\.ts|syncmodel\.ts|idb\.ts|keptpages\.ts|main\.tsx|boot\.ts|ws\.ts)$/],
   // The hub HTTP/WebSocket server and SQLite store that mail endpoints and chat state depend on.
   ['the hub core mail runs on', /^packages\/hub\/src\/(main\.ts|server\.ts|router\.ts|routes\/|store[./]|schema|sync\.ts)/],
   ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],

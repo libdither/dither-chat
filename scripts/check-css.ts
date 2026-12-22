@@ -3,7 +3,7 @@
  * bun run check:css.
  *
  * 1. Component stylesheet scope:
- * A component's own stylesheet (any .css under packages/web/src but styles.css, imported by the component) is global
+ * Vite scopes local classes in *.module.css. A component's plain .css (outside styles.css and its imports) is global
  * once it loads: a rule in it applies to every element on the page, not only the component's. So a rule there that
  * names only classes the rest of the app uses too reaches into the rest of the app, but only after that component has
  * been shown once. On 2026-11-14 the X feed's `.composer { … }` (its post box) gave the chat's message box a second
@@ -425,11 +425,19 @@ export function checkSelectorScope(
 
 // ------------------------------------------------------------------ the check
 
+/** The entry imports each global partial directly, in cascade order. */
+export function globalStyleImports(css: string): string[] {
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+  return [...clean.matchAll(/@import\s+['"](\.\/styles\/[^'"]+\.css)['"]\s*;/g)].map((m) => m[1]);
+}
+
 export function runCss(index = new SourceIndex()): CheckResult {
   const files = index.files(SRC);
   const fileSet = new Set(files);
   const code = files.filter((f) => /\.(tsx?|jsx?)$/.test(f) && !f.endsWith('.d.ts'));
-  const sheets = files.filter((f) => f.endsWith('.css') && f !== GLOBAL);
+  const allSheets = files.filter((f) => f.endsWith('.css'));
+  const globals = new Set([GLOBAL, ...globalStyleImports(index.text(GLOBAL)).map((path) => join(SRC, path))]);
+  const sheets = allSheets.filter((f) => !globals.has(f) && !f.endsWith('.module.css'));
 
   // A literal is read as a class list only when every word in it could be a class here (lower case, digits, - and _):
   // "No app opens ${mime}" is a sentence, not a use of `.opens`.
@@ -504,17 +512,24 @@ export function runCss(index = new SourceIndex()): CheckResult {
   }
 
   const topClasses = new Map<string, Set<string>>(); // class -> sheets that style it as a whole selector
-  const allSheets = [GLOBAL, ...sheets];
   const sheetTexts = new Map(allSheets.map((s) => [s, index.text(s)]));
   const parsed = new Map(allSheets.map((s) => [s, rules(sheetTexts.get(s)!)]));
   for (const css of sheetTexts.values()) for (const v of declaredVarsInCss(css)) declaredVars.add(v);
   const scopeProblems: string[] = [];
   const rel = (f: string) => relative(ROOT, f);
-  for (const [s, rs] of parsed)
+  for (const [s, rs] of parsed) {
+    if (s.endsWith('.module.css')) {
+      for (const r of rs) {
+        if (!r.allowed && r.selectors.some((sel) => /:global\b/.test(sel))) {
+          scopeProblems.push(`${rel(s)}:${r.line}: :global escapes CSS Modules scoping without a css-scope comment`);
+        }
+      }
+      continue;
+    }
     for (const r of rs)
       for (const sel of r.selectors) {
         const { branches, overflow } = expandSelectorBranches(sel);
-        if (overflow && s === GLOBAL && !r.allowed) {
+        if (overflow && globals.has(s) && !r.allowed) {
           scopeProblems.push(
             `${rel(s)}:${r.line}: \`${sel}\` exceeds the ${MAX_EXPANDED}-branch :is()/:where() expansion cap; split the rule so every branch can be checked`,
           );
@@ -524,6 +539,7 @@ export function runCss(index = new SourceIndex()): CheckResult {
           if (c) (topClasses.get(c) ?? topClasses.set(c, new Set()).get(c)!).add(s);
         }
       }
+  }
 
   for (const sheet of sheets) {
     const own = owners(sheet);
@@ -577,7 +593,7 @@ export function runCss(index = new SourceIndex()): CheckResult {
   if (varProblems.length) {
     messages.push(`check-css: ${varProblems.length} undefined CSS custom propert${varProblems.length > 1 ? 'ies' : 'y'}:`);
     for (const p of varProblems) messages.push(`  ${p}`);
-    messages.push('\nUse a declared token (see packages/web/src/themes.ts or styles.css :root) or provide a concrete fallback.');
+    messages.push('\nUse a declared token (see packages/web/src/themes.ts or styles/tokens.css :root) or provide a concrete fallback.');
   }
   const problems = scopeProblems.length + varProblems.length;
   return {

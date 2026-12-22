@@ -1,0 +1,53 @@
+@layer components {
+  /* ---- history sources (Imports.tsx, docs/import.md) ---- */
+  .pf-bio-count {
+    margin-right: auto;
+    align-self: center;
+    font-size: 12px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .pf-bio-count.near {
+    color: var(--warn);
+  }
+  .pf-bio-count.over {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .pf-bio-error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--danger);
+  }
+  /* The people graph (graph/GraphView.tsx): a canvas under the filters, with a card for what is picked. */
+  .side-graph {
+    margin-left: auto;
+    color: var(--text-faint);
+  }
+  .side-graph.on {
+    color: var(--accent);
+  }
+  .side-same {
+    color: var(--text-faint);
+  }
+  .side-same.on {
+    color: var(--accent);
+  }
+  .side-new + .side-graph,
+  .side-graph + .side-same,
+  .side-graph + .side-sort,
+  .side-same + .side-sort {
+    margin-left: 0;
+  }
+  .pg-pane {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--bg-center);
+  }
+  @media (max-width: 820px) {
+    .pg-close {
+        display: none;
+      }
+  }
+}

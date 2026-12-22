@@ -1,0 +1,235 @@
+@layer components {
+  /* The orb (Loader.tsx DitherOrb): its frames side by side, slid one frame at a time. A transform with steps is the
+     compositor's to run, so a turning orb costs the page no layout, paint or script per frame. */
+  .dither-orb {
+    position: relative;
+    display: inline-block;
+    flex: none;
+    overflow: hidden;
+    vertical-align: middle;
+  }
+  .dither-orb > span {
+    position: absolute;
+    top: 0;
+    left: 0;
+    will-change: transform;
+  }
+  .dither-orb svg {
+    display: block;
+  }
+  .orb-turn {
+    animation: orb-slide 3.06s steps(36) infinite;
+  }
+  /* Under the dither-in for its 600 ms, then the turning strip, already at the frame the time has reached. */
+  .dither-orb.appear .orb-turn {
+    animation: orb-slide 3.06s steps(36) infinite, orb-wait 0.6s step-end;
+  }
+  .orb-in {
+    animation: orb-slide 0.6s steps(16) forwards;
+  }
+  @keyframes orb-slide {
+    to {
+      transform: translateX(-100%);
+    }
+  }
+  @keyframes orb-wait {
+    from,
+    to {
+      opacity: 0;
+    }
+  }
+  /* ---- the hub connecting / out of reach (ui/Offline.tsx): the same orb, slower (140 ms a frame), warming from accent to amber ---- */
+  .link-orb {
+    color: var(--accent);
+    transition: color 600ms ease;
+    animation: inbox-status-in 280ms ease-out;
+  }
+  .link-orb.slow {
+    color: color-mix(in oklab, var(--warn) 75%, var(--accent));
+  }
+  .link-orb.offline,
+  .offline-orb {
+    color: var(--warn);
+  }
+  .link-orb .orb-turn,
+  .offline-orb .orb-turn {
+    animation-duration: 5.04s;
+  }
+  /* Under a phone's page, or a page moved off the screen, it stays still. */
+  .app.phone.rest-open > .rail .link-orb .orb-turn,
+  .app.phone.rest-details > .rail .link-orb .orb-turn,
+  .app.phone.rest-away > .center .link-orb .orb-turn,
+  .app.phone.rest-peek > .center .link-orb .orb-turn,
+  .app.phone.rest-open > .rail .offline-orb .orb-turn,
+  .app.phone.rest-details > .rail .offline-orb .orb-turn,
+  .app.phone.rest-away > .center .offline-orb .orb-turn,
+  .app.phone.rest-peek > .center .offline-orb .orb-turn {
+    animation-play-state: paused;
+  }
+  /* A phone page's own, where the rail is covered: the first of its header's buttons. */
+  .head-orb {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 42px;
+    height: 44px;
+    margin-left: auto;
+    border-radius: 10px;
+  }
+  .head-orb.link-head {
+    animation: inbox-status-in 260ms ease-out;
+  }
+  .head-orb:hover,
+  .head-orb[aria-expanded='true'] {
+    background: var(--bg-hover);
+  }
+  .board-head .head-orb {
+    margin-top: -8px;
+  }
+  /* The rail stays dark in a light theme, where --warn is a dark amber for light backgrounds. */
+  .rail .link-orb {
+    color: #c4a8ff;
+  }
+  .rail .link-orb.slow {
+    color: color-mix(in oklab, #f2b84e 75%, #c4a8ff);
+  }
+  .rail .link-orb.offline,
+  .rail .offline-orb {
+    color: #f2b84e;
+  }
+  .update-orb,
+  .head-orb.update {
+    color: var(--accent);
+  }
+  .rail .update-orb {
+    color: #c4a8ff;
+  }
+  .update-progress {
+    height: 4px;
+    margin: 8px 0 6px;
+    border-radius: 2px;
+    background: color-mix(in oklab, var(--accent) 20%, transparent);
+    overflow: hidden;
+  }
+  .update-progress-fill {
+    width: 100%;
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transition: transform 0.14s linear;
+  }
+  .update-pop-meta {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .update-pop-warn {
+    margin-top: 6px !important;
+    color: var(--warn) !important;
+  }
+  /* The row over the message box (ui/Typing.tsx): what happens to a send, at its end. The route keeps its room (its name
+     says where the send goes); short of room, the rest of the note goes whole, onto a second line that is never shown,
+     and the orb and "Offline" always stay. */
+  .typing-off {
+    flex: 0 1 auto;
+    min-width: 70px;
+    height: 1lh;
+    margin-left: auto;
+    padding-left: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    align-content: flex-start;
+    overflow: hidden;
+    font-size: 12px;
+    color: var(--warn);
+    transition: color 600ms ease;
+    animation: inbox-status-in 260ms ease-out;
+  }
+  .typing-off.connecting {
+    color: var(--text-dim);
+  }
+  .typing-off.slow {
+    color: color-mix(in oklab, var(--warn) 80%, var(--text-dim));
+  }
+  .typing-off .link-orb,
+  .typing-off .offline-orb {
+    margin-right: 5px;
+  }
+  .typing-off-more {
+    white-space: pre;
+  }
+  .typing-bar.offline .typing-lead {
+    flex: none;
+    max-width: calc(100% - 70px);
+  }
+  .typing-bar.offline .pair-last {
+    display: none;
+  }
+  /* Instead of the spinner at the top of a timeline: what waits for the hub. */
+  .older-wait {
+    padding: 14px 16px;
+    text-align: center;
+    color: var(--text-dim);
+    font-size: 13px;
+  }
+  /* ---- loading (Loader.tsx Loading): the dithered orb, small, where content is about to land ---- */
+  .loading {
+    display: grid;
+    justify-items: center;
+    align-content: center;
+    gap: 10px;
+    padding: 28px 16px;
+    color: var(--accent);
+    /* A quick load shows nothing: the orb comes in only after a moment. */
+    animation: fade-in 0.3s 0.18s both;
+  }
+  .loading-label {
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+  .loading.inline {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 8px;
+    padding: 12px 16px;
+  }
+  .loading.fill {
+    flex: 1;
+    min-height: 100%;
+  }
+  .settings-side .settings-nav-item:hover {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .settings-side .settings-nav-item.active {
+    background: var(--bg-active);
+    color: var(--text);
+    font-weight: 500;
+  }
+  .acc-link .status-pill {
+    background: none;
+    padding: 0;
+  }
+  .acc-link .feat-icons + .status-pill {
+    margin-left: 4px;
+  }
+  .link-row-go {
+    color: var(--text-faint);
+  }
+  .read-progress {
+    position: fixed;
+    bottom: max(72px, calc(env(safe-area-inset-bottom) + 72px));
+    right: 16px;
+    z-index: calc(var(--z-overlay) + 20);
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border-radius: var(--radius);
+    background: var(--bg-raised);
+    border: 1px solid var(--border-soft);
+    font-size: 12px;
+    box-shadow: var(--shadow);
+  }
+}

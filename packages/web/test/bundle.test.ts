@@ -1,9 +1,10 @@
 /** Test the production files shared by CI, or a fresh temporary build locally (docs/perf.md "Budgets"). */
 import { afterAll, beforeAll, expect, test } from 'bun:test';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { checkBudgets } from '../../../scripts/budgets.ts';
+import { CHAT_COMMON_ENTRIES, CRITICAL_DYNAMIC_ENTRIES, CRITICAL_STATIC_ENTRIES, HEAVY_OPTIONAL_ENTRIES, LAZY_KNIP_ENTRIES, STARTUP_ENTRIES } from '../build/entries.ts';
 import { buildWeb, manifests, measureWeb, type BuildRecord } from '../build/measure.ts';
 
 function prepared({ DITHER_WEB_BUILD_RECORD: record, DITHER_WEB_DIST: dist }: NodeJS.ProcessEnv) {
@@ -29,6 +30,18 @@ beforeAll(async () => {
 
 afterAll(() => {
   if (temp) rmSync(temp, { recursive: true, force: true });
+});
+
+test('every source in the web build and Knip manifest exists', () => {
+  const entries = [
+    ...STARTUP_ENTRIES,
+    ...CRITICAL_STATIC_ENTRIES,
+    ...CRITICAL_DYNAMIC_ENTRIES,
+    ...CHAT_COMMON_ENTRIES,
+    ...HEAVY_OPTIONAL_ENTRIES.sources,
+    ...LAZY_KNIP_ENTRIES,
+  ];
+  expect(entries.filter((path) => !existsSync(join(import.meta.dir, '..', path)))).toEqual([]);
 });
 
 test('the build record is portable and stays outside dist', () => {
@@ -85,6 +98,18 @@ test('built startup.css establishes cascade layer order tokens -> base -> layout
     }
   }
   expect(seen).toEqual(['tokens', 'base', 'layout', 'components', 'overlays', 'utilities']);
+});
+
+test('CSS Modules ship scoped selectors with their owning chunks in the right cache tier', () => {
+  const { precache, lazy } = manifests(out);
+  for (const [chunk, local, tier] of [['Timeline', 'popover', precache], ['Settings', 'subject', lazy]] as const) {
+    const files = tier.filter((path) => path.startsWith('/assets/' + chunk + '-'));
+    const read = (ext: string) => files.filter((path) => path.endsWith(ext)).map((path) => readFileSync(join(out, path), 'utf8')).join('\n');
+    const css = read('.css');
+    const scoped = css.match(new RegExp('\\.(_' + local + '_[\\w-]+)\\b'))?.[1];
+    expect(scoped).toBeTruthy();
+    expect(read('.js')).toContain(scoped!);
+  }
 });
 
 test('the service worker precaches only the critical app shell, leaving heavy lazy chunks in LAZY', () => {

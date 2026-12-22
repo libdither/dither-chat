@@ -102,6 +102,7 @@ test('what mail is drawn in, client/hub core, the demo world, the check and the 
     'packages/web/src/ui/menuState.tsx',
     'packages/web/src/ordering.ts',
     'packages/web/src/styles.css',
+    'packages/web/src/styles/phone.css',
     'packages/web/src/routes.ts',
     'packages/web/src/state.ts',
     'packages/web/src/escape.ts',

@@ -11,7 +11,7 @@ import type * as P from '@dither-chat/protocol';
 import { formatEstTime } from '@dither-chat/protocol';
 import { api } from '../state.ts';
 import { Menu } from './bits.tsx';
-import './ChatWorth.css';
+import styles from './ChatWorth.module.css';
 
 const CHOICES: readonly { id: 'more' | 'worth' | 'less' | 'waste'; label: string }[] = [
   { id: 'more', label: 'Way more' },
@@ -70,7 +70,7 @@ function WorthPopover({
     };
   }, [convId, personId]);
 
-  if (!view) return <div class="cw-pop cw-loading">Calculating chat worth…</div>;
+  if (!view) return <div class={`${styles.popover} ${styles.loading}`}>Calculating chat worth…</div>;
 
   const rate = async (rating: 'more' | 'worth' | 'less' | 'waste') => {
     if (busy) return;
@@ -95,30 +95,30 @@ function WorthPopover({
   const spent = view.recentMin ? formatEstTime(view.recentMin).replace(/^~/, '') : null;
 
   return (
-    <div class="cw-pop" data-worth-pop>
-      <div class="cw-head">
+    <div class={styles.popover} data-worth-pop>
+      <div class={styles.header}>
         <div>
-          <div class="cw-title">Estimated chat worth</div>
-          <div class="cw-range">
+          <div class={styles.title}>Estimated chat worth</div>
+          <div class={styles.range}>
             Range {view.range[0].toFixed(1)}×–{view.range[1].toFixed(1)}× ·{' '}
-            <span class={view.highUncertainty ? 'cw-unc-hi' : ''}>
+            <span class={view.highUncertainty ? styles.highUncertainty : ''}>
               {view.highUncertainty ? `high uncertainty (${view.uncertaintyPct}%)` : `uncertainty ${view.uncertaintyPct}%`}
             </span>
           </div>
         </div>
-        <span class="cw-mult" data-worth-mult>
+        <span class={styles.multiplier} data-worth-mult>
           {view.multiplier.toFixed(1)}×
         </span>
       </div>
 
-      <div class="cw-sec">How it’s calculated</div>
-      <ul class="cw-factors">
+      <div class={styles.section}>How it’s calculated</div>
+      <ul class={styles.factors}>
         {view.factors.map((f, i) => (
-          <li key={i} class={`cw-f cw-f-${f.effect}`}>
-            <span class="cw-f-mark" aria-hidden="true">
+          <li key={i} class={`${styles.factor} ${f.effect === 'neutral' ? '' : styles[f.effect]}`}>
+            <span class={styles.mark} aria-hidden="true">
               {f.effect === 'up' ? '↑' : f.effect === 'down' ? '↓' : '·'}
             </span>
-            <span class="cw-f-body">
+            <span class={styles.body}>
               <b>{f.label}</b>
               <small>{f.detail}</small>
             </span>
@@ -126,24 +126,24 @@ function WorthPopover({
         ))}
       </ul>
 
-      <div class={`cw-cal ${view.highUncertainty ? 'cw-cal-hi' : ''}`}>
-        <div class="cw-cal-q">
+      <div class={`${styles.calibration} ${view.highUncertainty ? styles.highlighted : ''}`}>
+        <div class={styles.prompt}>
           {view.highUncertainty
             ? spent
               ? `You spent ~${spent} here recently — worth it?`
               : 'High uncertainty here — worth your time?'
             : 'Calibrate this chat'}
         </div>
-        <div class="cw-cal-sub">
+        <div class={styles.hint}>
           {delta ? (
-            <span class="cw-saved" data-worth-saved>
+            <span class={styles.saved} data-worth-saved>
               Updated <b>{delta.before.toFixed(1)}×</b> → <b>{delta.after.toFixed(1)}×</b> · uncertainty now {view.uncertaintyPct}%
             </span>
           ) : (
             <span>Answering once cuts uncertainty by ~{view.dropPct}%</span>
           )}
         </div>
-        <div class="cw-chips">
+        <div class={styles.choices}>
           {CHOICES.map((c) => (
             <button
               key={c.id}
@@ -193,15 +193,15 @@ export function WorthMenu({ c, personId }: { c: P.ConversationView; personId?: s
       trigger={(toggle) => (
         <button
           type="button"
-          class={`hdr-btn cw-btn phone-hide ${view?.highUncertainty ? 'cw-uncertain' : ''}`}
+          class={`hdr-btn ${styles.button} phone-hide ${view?.highUncertainty ? styles.uncertain : ''}`}
           data-track="chat worth"
           data-worth-btn
           title={title}
           aria-label={title}
           onClick={toggle}
         >
-          <span class="cw-btn-val">{label}</span>
-          {view?.highUncertainty && <span class="cw-q-dot" aria-hidden="true">?</span>}
+          <span class={styles.value}>{label}</span>
+          {view?.highUncertainty && <span class={styles.question} aria-hidden="true">?</span>}
         </button>
       )}
     >

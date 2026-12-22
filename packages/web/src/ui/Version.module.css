@@ -1,8 +1,8 @@
 /* Settings' version line and the versions this device ran (Version.tsx, buildhistory.ts). */
-.ver {
+.version {
   margin-top: 10px;
 }
-.ver-now {
+.current {
   display: flex;
   align-items: baseline;
   gap: 6px;
@@ -16,25 +16,25 @@
   text-align: left;
   cursor: pointer;
 }
-.ver-label,
-.ver-now code {
+.label,
+.current code {
   flex: none;
   white-space: nowrap;
 }
-.ver-now code {
+.current code {
   color: var(--text);
 }
-.ver-subject {
+.subject {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
   color: var(--text-faint);
 }
-.ver-now:hover .ver-subject {
+.current:hover .subject {
   color: var(--text-dim);
 }
-.ver-list {
+.list {
   list-style: none;
   margin: 6px 0 0;
   padding: 0;
@@ -42,23 +42,23 @@
   flex-direction: column;
   gap: 8px;
 }
-.ver-row {
+.row {
   display: flex;
   align-items: baseline;
   gap: 8px;
   font-size: 13px;
 }
-.ver-sha {
+.sha {
   flex: none;
   font-family: var(--mono);
   font-size: 12px;
 }
-.ver-title {
+.title {
   min-width: 0;
   overflow-wrap: anywhere;
   color: var(--text);
 }
-.ver-when {
+.when {
   margin-top: 1px;
   color: var(--text-faint);
   font-size: 12px;

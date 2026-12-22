@@ -1,0 +1,111 @@
+@layer overlays {
+  .modal-backdrop {
+    position: fixed;
+    inset: 0;
+    background: var(--overlay);
+    backdrop-filter: blur(3px);
+    display: grid;
+    place-items: center;
+    z-index: var(--z-modal);
+    padding: 20px;
+  }
+  .modal {
+    background: var(--bg-center);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    width: min(480px, 100%);
+    max-height: 90vh;
+    display: flex;
+    flex-direction: column;
+    box-shadow: var(--shadow);
+    animation: pop 0.15s;
+  }
+  .modal.wide {
+    width: min(960px, 100%);
+  }
+  .modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .modal-head h2 {
+    font-size: 16px;
+  }
+  .modal-body {
+    padding: 18px;
+    overflow-y: auto;
+  }
+  /* The live view takes the whole window: a captcha needs every pixel it can get. */
+  .lv-full {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-overlay) + 50);
+    display: flex;
+    flex-direction: column;
+    background: #000;
+  }
+  .lv-bar {
+    flex: none;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    padding-top: calc(6px + env(safe-area-inset-top));
+    background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border);
+  }
+  .lv-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .lv-name {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .lv-paste {
+    flex: 1 1 220px;
+    min-width: 180px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: auto;
+    max-width: 460px;
+  }
+  .lv-paste input {
+    flex: 1;
+    min-width: 0;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-input);
+    color: var(--text);
+    font-size: 13px;
+  }
+  .lv-paste .btn {
+    height: 32px;
+  }
+  .lv-state {
+    font-size: 11px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .lv-state.connected {
+    color: var(--good);
+  }
+  .lv-screen {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    background: #000;
+  }
+}

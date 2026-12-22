@@ -1,0 +1,371 @@
+@layer components {
+  /* The inbox (docs/inbox.md): the search box with the filter beside it, and an unanswered message. */
+  .inbox-search {
+    display: flex;
+    align-items: stretch;
+    gap: 6px;
+    margin: 10px 12px 4px;
+  }
+  .inbox-search .search {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+  }
+  /* A narrow box ends its placeholder in "…" rather than cutting it. */
+  .inbox-search .search input {
+    min-width: 0;
+    text-overflow: ellipsis;
+  }
+  /* Three classes: over .icon-btn.small, which comes later. */
+  .inbox-search .icon-btn.inbox-filter-btn {
+    position: relative;
+    flex: none;
+    width: auto;
+    min-width: 36px;
+    height: auto;
+    padding: 0 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border: 1px solid var(--border);
+    background: var(--bg-input);
+  }
+  .inbox-search .icon-btn.inbox-filter-btn:hover {
+    background: var(--bg-hover);
+  }
+  .inbox-search .icon-btn.inbox-filter-btn.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .inbox-filter-name {
+    font-size: 12px;
+    font-weight: 600;
+  }
+  @media (pointer: coarse) {
+    .inbox-filter-btn::after {
+        content: '';
+        position: absolute;
+        inset: -5px -4px;
+      }
+  }
+  /* Filter chips elsewhere (People, Mail). They wrap rather than scroll: beside a peeking card on a phone the list is narrow. */
+  .inbox-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 12px 2px;
+  }
+  .inbox-chips .chip-btn {
+    position: relative;
+    flex: none;
+    border-radius: var(--radius-sm);
+  }
+  @media (pointer: coarse) {
+    /* A finger-sized target without a taller row of chips. */
+    .inbox-chips .chip-btn::after {
+        content: '';
+        position: absolute;
+        inset: -9px -3px;
+      }
+  }
+  .inbox-budget {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 5px 12px 3px;
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  .inbox-budget-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .inbox-budget-text strong {
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .inbox-quick-btn {
+    flex: none;
+    padding: 2px 7px;
+    font-size: 11px;
+    line-height: 1.25;
+    border-radius: var(--radius-sm);
+  }
+  .row-est {
+    flex: none;
+    font-size: 11px;
+    color: var(--text-faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .row-owed {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+  }
+  /* Reply marks on a row (ui/ReplyMark.tsx, docs/inbox.md "Marks"): the ↩ is a button beside the row's own, laid
+     exactly over the ↩ the row draws at the end of its bottom line. Hovered, it shows ✕ ("No reply needed"); on a row
+     without one, a faint ↩ shows there while the pointer is on the row ("Reply needed"). On a phone or touch screen,
+     an owed row's ↩ is a separate finger-sized button beside the row. */
+  .inbox-row {
+    position: relative;
+    border-radius: var(--radius);
+    /* icons.tsx's reply, x and check, as masks: the ↩ button and the swipe's strip draw them without elements. */
+    --icon-reply: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='9 14 4 9 9 4'/%3E%3Cpath d='M20 20v-7a4 4 0 0 0-4-4H4'/%3E%3C/svg%3E");
+    --icon-x: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M18 6 6 18'/%3E%3Cpath d='m6 6 12 12'/%3E%3C/svg%3E");
+    --icon-check: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6 9 17l-5-5'/%3E%3C/svg%3E");
+  }
+  .inbox-row > .row {
+    z-index: var(--z-base);
+  }
+  .row-mark {
+    position: absolute;
+    z-index: calc(var(--z-base) + 1);
+    right: 6px;
+    bottom: 8px;
+    height: 18px;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 4px;
+    border-radius: 9px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--accent);
+    opacity: 0;
+  }
+  .row-mark::before,
+  .row-mark::after {
+    content: '';
+    flex: none;
+    width: 11px;
+    height: 11px;
+    background: currentColor;
+    -webkit-mask: var(--icon) center / contain no-repeat;
+    mask: var(--icon) center / contain no-repeat;
+  }
+  /* ✕ first, then ↩, then the age (the button's text). */
+  .row-mark::before {
+    --icon: var(--icon-x);
+    display: none;
+    order: -2;
+  }
+  .row-mark::after {
+    --icon: var(--icon-reply);
+    order: -1;
+  }
+  .inbox-row.can-need > .row-mark::after {
+    width: 12px;
+    height: 12px;
+  }
+  .inbox-row.owes > .row-mark:is(:hover, :focus-visible) {
+    opacity: 1;
+    background: var(--bg-raised);
+    box-shadow: 0 0 0 1px var(--border);
+  }
+  .inbox-row.owes > .row-mark:is(:hover, :focus-visible)::before {
+    display: block;
+  }
+  .inbox-row.owes:has(> .row-mark:is(:hover, :focus-visible)) .row-owed {
+    visibility: hidden;
+  }
+  .inbox-row.can-need:is(:hover, :focus-within) > .row .row-bottom {
+    padding-right: 18px;
+  }
+  .inbox-row.can-need:hover > .row-mark {
+    opacity: 0.45;
+    color: var(--text-faint);
+  }
+  .inbox-row.can-need > .row-mark:is(:hover, :focus-visible) {
+    opacity: 1;
+    color: var(--accent);
+    background: var(--bg-raised);
+  }
+  @media (hover: none) and (pointer: coarse) {
+    /* Touch-only: keep unset Reply needed buttons visually hidden and untappable while preserving screen-reader and
+       keyboard (:focus-visible) access; narrow desktop viewports (<= 820px) keep normal hover/focus behavior. */
+    .inbox-row.can-need > .row-mark:not(:focus-visible) {
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        pointer-events: none;
+      }
+  }
+  @media (max-width: 820px), (hover: none) and (pointer: coarse) {
+    /* Phone / touch: owed rows get a separated, finger-sized button beside the row so tapping the conversation never
+       mis-taps "No reply needed". */
+    .inbox-row.owes {
+        display: flex;
+        align-items: center;
+        gap: 4px;
+      }
+    .inbox-row.owes > .row {
+        width: auto;
+        flex: 1;
+        min-width: 0;
+        padding-right: 4px;
+      }
+    .inbox-row.owes > .row .row-owed {
+        display: none;
+      }
+    .inbox-row.owes > .row-mark {
+        position: static;
+        flex: none;
+        min-width: 44px;
+        min-height: 40px;
+        height: auto;
+        padding: 0 8px;
+        justify-content: center;
+        border-radius: var(--radius);
+        opacity: 1;
+        white-space: nowrap;
+        background: color-mix(in oklab, var(--accent) 12%, transparent);
+        border: 1px solid color-mix(in oklab, var(--accent) 24%, transparent);
+      }
+    .inbox-row.owes > .row-mark:is(:hover, :focus-visible) {
+        background: color-mix(in oklab, var(--accent) 18%, transparent);
+        box-shadow: none;
+      }
+    .inbox-row.owes > .row-mark:is(:hover, :focus-visible)::before {
+        display: none;
+      }
+    .inbox-row.owes > .row-mark:active {
+        background: color-mix(in oklab, var(--accent) 24%, transparent);
+      }
+    .inbox-row.owes:has(> .row-fold) > .row .row-top {
+        padding-right: 0;
+      }
+    .inbox-row.owes:has(> .row-fold) > .row-fold {
+        position: relative;
+        top: auto;
+        right: auto;
+        flex: none;
+        width: 34px;
+        height: 40px;
+      }
+    .inbox-row.owes:has(> .row-fold) > .row-fold::after {
+        content: none;
+      }
+  }
+  /* A channel's threads as one row (docs/inbox.md "One row per channel"): a chevron beside the row's own button, at the
+     end of its top line, opens it on its unread threads, indented under the row's name. */
+  .row-fold {
+    position: absolute;
+    z-index: calc(var(--z-base) + 1);
+    top: 6px;
+    right: 4px;
+    width: 22px;
+    height: 22px;
+    display: grid;
+    place-items: center;
+    border-radius: 6px;
+    color: var(--text-faint);
+  }
+  .row-fold:hover {
+    background: var(--bg-active);
+    color: var(--text);
+  }
+  .inbox-row:has(> .row-fold) > .row .row-top {
+    padding-right: 22px;
+  }
+  .channel-row .row-subject {
+    color: var(--text-dim);
+    font-weight: 600;
+  }
+  .channel-row.unread .row-subject {
+    color: var(--text);
+  }
+  .inbox-subrows {
+    display: flex;
+    flex-direction: column;
+    padding: 0 0 4px 46px;
+  }
+  .inbox-subrows[hidden] {
+    display: none;
+  }
+  .inbox-subrow {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 3px 10px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    text-align: left;
+    color: var(--text-dim);
+  }
+  .inbox-subrow:hover {
+    background: var(--bg-hover);
+  }
+  .inbox-subrow.active {
+    background: var(--bg-active);
+    color: var(--text);
+  }
+  .inbox-subrow.muted {
+    opacity: 0.7;
+  }
+  .inbox-subrow-name {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 600;
+    color: var(--text);
+  }
+  @media (pointer: coarse) {
+    /* A finger-sized target without a taller row. */
+    .row-fold::after {
+        content: '';
+        position: absolute;
+        inset: -8px -4px;
+      }
+    .inbox-subrow {
+        min-height: 40px;
+      }
+  }
+  .inbox-empty {
+    padding: 16px 10px;
+    color: var(--text-faint);
+    font-size: 13px;
+  }
+  /* The inbox narrowed by its box (docs/search.md "In the inbox"); what it finds beyond its rows is in ui/search.css. */
+  .inbox-found-none {
+    padding-bottom: 4px;
+  }
+  /* Also drawn before search's chunk (and ui/search.css) is here: SearchLazy.tsx's InboxFoundLazy. */
+  .inbox-found-note {
+    margin: 2px 12px 6px;
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+  .inbox-found-outside {
+    display: block;
+    margin: 4px 10px 2px;
+    font-size: 12.5px;
+  }
+  .search-box .search-clear {
+    flex: none;
+    margin-right: -4px;
+    color: var(--text-faint);
+  }
+  .row-nets {
+    display: flex;
+    gap: 2px;
+    align-items: center;
+  }
+  .row-net {
+    position: relative;
+    display: flex;
+  }
+}

@@ -8,7 +8,7 @@ their own clients tell it.
 - A line just above the composer: three animated dots and "**Alice** is typing…", "**Alice** and **Bob** are
   typing…", "**Alice**, **Bob** and **Carol** are typing…", or "Several people are typing…" for four or more. Names
   are bold. The line is always there, empty or not, so someone starting to type never moves the timeline
-  (`ui/Typing.tsx`, the "typing" section at the end of `styles.css`). A person's merged timeline shows typing from
+  (`ui/Typing.tsx`, `styles/typing.css`). A person's merged timeline shows typing from
   any of their conversations. There the row also holds where your message goes ("To Kit on Signal",
   [chats.md](chats.md)), at its start, and who is typing moves to its end.
 - Small dots on the avatar of a DM or group row in the inbox and the people list, where Discord puts them.

@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { hubCommit } from '../state.ts';
 import { buildMeta, noteVersion, versionsRun } from '../buildhistory.ts';
-import './version.css';
+import styles from './Version.module.css';
 
 const REPO = 'https://github.com/libdither/dither-chat';
 let whenFmt: Intl.DateTimeFormat | undefined;
@@ -19,11 +19,11 @@ function when(ts: number): string {
 const real = (sha: string) => sha !== 'dev';
 const Sha = ({ sha }: { sha: string }) =>
   real(sha) ? (
-    <a class="ver-sha" href={`${REPO}/commit/${sha}`} target="_blank" rel="noreferrer">
+    <a class={styles.sha} href={`${REPO}/commit/${sha}`} target="_blank" rel="noreferrer">
       {sha}
     </a>
   ) : (
-    <code class="ver-sha">{sha}</code>
+    <code class={styles.sha}>{sha}</code>
   );
 
 export function VersionInfo() {
@@ -35,10 +35,10 @@ export function VersionInfo() {
   const list = open ? versionsRun() : [];
   const hub = hubCommit();
   return (
-    <div class="ver">
-      <button type="button" class="ver-now" aria-expanded={open} onClick={() => setOpen(!open)} data-track="settings: versions">
-        <span class="ver-label">Version</span> <code>{build.sha}</code>
-        {build.subject && <span class="ver-subject">{build.subject}</span>}
+    <div class={styles.version}>
+      <button type="button" class={styles.current} aria-expanded={open} onClick={() => setOpen(!open)} data-track="settings: versions">
+        <span class={styles.label}>Version</span> <code>{build.sha}</code>
+        {build.subject && <span class={styles.subject}>{build.subject}</span>}
       </button>
       {open && (
         <>
@@ -47,16 +47,16 @@ export function VersionInfo() {
               The hub runs <Sha sha={hub.slice(0, 8)} />: the app here is from another commit.
             </p>
           )}
-          <ol class="ver-list" aria-label="Versions this device has run, newest first">
+          <ol class={styles.list} aria-label="Versions this device has run, newest first">
             {list.map((v, i) => {
               const before = list[i + 1];
               return (
                 <li key={v.sha + v.at}>
-                  <div class="ver-row">
+                  <div class={styles.row}>
                     <Sha sha={v.sha} />
-                    <span class="ver-title">{v.subject || 'A build git could not name'}</span>
+                    <span class={styles.title}>{v.subject || 'A build git could not name'}</span>
                   </div>
-                  <div class="ver-when">
+                  <div class={styles.when}>
                     {i === 0 ? 'Running since' : 'Ran from'} {when(v.at)}
                     {i > 0 && ` to ${when(list[i - 1].at)}`}
                     {v.committed > 0 && ` · committed ${when(v.committed)}`}

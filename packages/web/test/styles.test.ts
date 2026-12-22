@@ -6,7 +6,9 @@ import { expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
-import { checkSelectorScope, declaredVarsInCss, declaredVarsInHtml, declaredVarsInTs, expandSelectors, undefinedCssVars } from '../../../scripts/check-css.ts';
+import { SourceIndex } from '../../../scripts/check-source.ts';
+import { checkUi } from '../../../scripts/check-ui.ts';
+import { checkSelectorScope, declaredVarsInCss, declaredVarsInHtml, declaredVarsInTs, expandSelectors, globalStyleImports, runCss, undefinedCssVars } from '../../../scripts/check-css.ts';
 
 function walkCss(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
@@ -17,8 +19,41 @@ function walkCss(dir: string, out: string[] = []): string[] {
   return out;
 }
 
+const srcDir = join(import.meta.dir, '../src');
+const entry = readFileSync(join(srcDir, 'styles.css'), 'utf8');
+const partials = globalStyleImports(entry).map((path) => join(srcDir, path));
+const globalCss = [entry, ...partials.map((path) => readFileSync(path, 'utf8'))].join('\n');
+
+test('the global entry imports every partial exactly once', () => {
+  expect([...partials].sort()).toEqual(walkCss(join(srcDir, 'styles')).sort());
+});
+
+test('modules isolate local classes but still enforce variable, global escape and UI rules', () => {
+  const files = new Map([
+    ['styles.css', "@import './styles/base.css';"],
+    ['styles/base.css', '@layer base { .title { --ink: red; color: var(--ink); } }'],
+    ['Card.module.css', '.card, .title { color: var(--ink); } /* css-scope: shared host */ :global(.host) {}'],
+    ['Card.tsx', "import './Card.css'; import styles from './Card.module.css';"],
+    ['Card.css', '.card {}'],
+  ]);
+  const index = new (class extends SourceIndex {
+    files() { return [...files.keys()].map((path) => join(srcDir, path)); }
+    text(path: string) { return files.get(relative(srcDir, path)) ?? ''; }
+  })();
+  expect(runCss(index).problems).toBe(0);
+  expect(checkUi(srcDir, index).violations).toEqual([]);
+
+  files.set('Card.css', '.title {}');
+  files.set('Card.module.css', '@layer components { :global(.kit-item) { color: var(--missing); border-radius: 99px; z-index: 42; } }');
+  const result = runCss(index);
+  expect(result.problems).toBe(3);
+  expect(result.summary).toContain('styles/base.css');
+  expect(result.summary).toContain(':global');
+  expect(result.summary).toContain('--missing');
+  expect(checkUi(srcDir, index).violations.map((v) => v.rule).sort()).toEqual(['no-kit-restyle', 'no-pills', 'no-raw-zindex']);
+});
+
 test('every block in every web stylesheet closes, and nothing closes twice', () => {
-  const srcDir = join(import.meta.dir, '../src');
   for (const file of walkCss(srcDir)) {
     const css = readFileSync(file, 'utf8')
       .replace(/\/\*[\s\S]*?\*\//g, (c) => c.replace(/[^\n]/g, ''))
@@ -45,9 +80,8 @@ test('every block in every web stylesheet closes, and nothing closes twice', () 
 });
 
 test('styles.css and layered component sheets declare cascade layers in order, --z-* tokens, and standardized breakpoints', () => {
-  const srcDir = join(import.meta.dir, '../src');
   const layers = ['tokens', 'base', 'layout', 'components', 'overlays', 'utilities'] as const;
-  const css = readFileSync(join(srcDir, 'styles.css'), 'utf8');
+  const css = globalCss;
   const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
   expect(clean).toContain(`@layer ${layers.join(', ')};`);
   const blockPositions = layers.map((layer) => clean.search(new RegExp(`@layer\\s+${layer}\\s*\\{`)));
@@ -203,7 +237,7 @@ test('check-css reports an explicit expansion-overflow violation when :is()/:whe
 });
 
 test('inbox clarity and phone ergonomics rules stay intact in styles.css', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = globalCss;
   // Phone bottom-nav badge keeps a non-pill 9px radius and never wraps multi-digit counts under overflow-wrap: anywhere.
   const tabBadge = css.match(/\.tab-badge\s*\{([^}]*)\}/)?.[1] ?? '';
   expect(tabBadge).toContain('white-space: nowrap');

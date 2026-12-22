@@ -1,0 +1,173 @@
+@layer overlays {
+  /* The camera: black and full screen, the preview filling it, controls over it. */
+  .cam {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-modal) + 30);
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    background: #000;
+    color: #fff;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    animation: fade-in 0.15s ease-out;
+  }
+  .cam-video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .cam-video.mirrored {
+    transform: scaleX(-1);
+  }
+  .cam-flash {
+    position: absolute;
+    inset: 0;
+    background: #fff;
+    pointer-events: none;
+    animation: cam-flash 0.3s ease-out forwards;
+  }
+  @keyframes cam-flash {
+    from {
+      opacity: 0.75;
+    }
+    to {
+      opacity: 0;
+    }
+  }
+  .cam-top,
+  .cam-bottom {
+    position: relative;
+    display: flex;
+  }
+  .cam-top {
+    align-items: center;
+    justify-content: space-between;
+    padding: calc(8px + env(safe-area-inset-top)) 12px 8px;
+    background: linear-gradient(rgb(0 0 0 / 0.45), transparent);
+  }
+  /* Beside the window's own buttons in an installed app with the window controls overlay (see .viewer-bar). */
+  @media (display-mode: window-controls-overlay) {
+    .cam-top {
+        padding-left: calc(12px + var(--wco-left));
+        padding-right: calc(12px + var(--wco-right));
+      }
+  }
+  .cam-btn {
+    width: 48px;
+    height: 48px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    color: #fff;
+    background: rgb(0 0 0 / 0.35);
+  }
+  .cam-btn.on {
+    color: #000;
+    background: #fff;
+  }
+  .cam-btn:disabled {
+    opacity: 0.4;
+  }
+  .cam-rec {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 12px;
+    border-radius: 14px;
+    background: rgb(0 0 0 / 0.5);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .cam-rec-dot {
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--danger);
+  }
+  .cam-bottom {
+    flex-direction: column;
+    align-items: center;
+    gap: 14px;
+    padding: 12px 28px calc(28px + env(safe-area-inset-bottom));
+    background: linear-gradient(transparent, rgb(0 0 0 / 0.5));
+  }
+  .cam-hint {
+    min-height: 18px;
+    font-size: 13px;
+    color: rgb(255 255 255 / 0.85);
+    text-shadow: 0 1px 2px #000;
+  }
+  .cam-controls {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .cam-side {
+    flex: none;
+    width: 48px;
+    height: 48px;
+  }
+  .cam-shutter {
+    width: 78px;
+    height: 78px;
+    border-radius: 50%;
+    border: 5px solid #fff;
+    background: rgb(255 255 255 / 0.22);
+    transition:
+      transform 0.15s,
+      background 0.15s;
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+  .cam-shutter:active:not(:disabled) {
+    transform: scale(0.92);
+    background: rgb(255 255 255 / 0.5);
+  }
+  .cam-shutter.recording {
+    transform: scale(1.12);
+    background: var(--danger);
+  }
+  .cam-shutter:disabled {
+    opacity: 0.5;
+  }
+  .cam-failed {
+    position: absolute;
+    left: 24px;
+    right: 24px;
+    top: 38%;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    text-align: center;
+  }
+  .cam-failed p {
+    margin: 0;
+    font-size: 15px;
+  }
+  /* The send screen: the media large on black, the strip and the caption under it. Sized to what is visible, so the
+     keyboard leaves the caption above it. */
+  .send-screen {
+    position: fixed;
+    left: 0;
+    right: 0;
+    top: var(--app-top, 0px);
+    height: var(--app-h, 100%);
+    z-index: calc(var(--z-modal) + 25);
+    display: flex;
+    flex-direction: column;
+    background: #000;
+    color: #fff;
+    animation: fade-in 0.15s ease-out;
+  }
+  /* The picture viewer open from its photo: it is in the app, under this, so this goes until the viewer closes. */
+  .send-screen.under-viewer {
+    visibility: hidden;
+  }
+}

@@ -565,8 +565,8 @@ describe('Toasts component DOM semantics and interactions', () => {
     view.unmount();
   });
 
-  test('styles.css keeps toast text selectable and removes 2-line clamping on error toasts', () => {
-    const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  test('the toast stylesheet keeps toast text selectable and removes 2-line clamping on error toasts', () => {
+    const css = readFileSync(new URL('../src/styles/toasts.css', import.meta.url), 'utf8');
     expect(css).toMatch(/\.toast-text\s*\{[^}]*user-select:\s*text;/);
     expect(css).toMatch(/\.toast\.error\s+\.toast-text\s+span\s*\{[^}]*-webkit-line-clamp:\s*unset;/);
   });

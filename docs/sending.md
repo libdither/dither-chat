@@ -16,7 +16,7 @@ world's Discord account, `hub/src/demosending.ts`), the Discord side against rep
 ## The box on a computer
 
 Everything in the box sits on its last line, as tall as the send button, so a long draft grows up and away from the
-controls rather than splitting them (`styles.css`, "A computer's box"). From left to right:
+controls rather than splitting them (`ui/ChatTimeline.css`, "A computer's box"). From left to right:
 
 - **The + menu** (`Timeline.tsx`, `plusItems`): what this chat's network takes besides words, and only that. Today:
   **Upload a file** (with the network's size limit), **Poll** where an account here has `pollCreate`
