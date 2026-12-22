@@ -98,8 +98,8 @@ const accountLinks: Partial<Record<P.Network, [lookup: string, contact?: string]
 
 function joined(id: string) {
   void [convNamesRev.value, spacesRev.value];
-  for (const s of db.spaces.values()) if (s.accountIds.includes(id)) return true;
-  for (const c of db.conversations.values()) if (c.vantages.some((v) => v.accountId === id)) return true;
+  for (const s of db.spaces.peekValues()) if (s.accountIds.includes(id)) return true;
+  for (const c of db.conversations.peekValues()) if (c.vantages.some((v) => v.accountId === id)) return true;
   return false;
 }
 

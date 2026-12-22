@@ -364,8 +364,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
   convNamesRev.value;
   identitiesRev.value;
   accountsRev.value;
-  const c = db.conversations.get(m.conversationId)!;
-  const open = () => openMessage(c.id, m.id);
+  const open = () => openMessage(m.conversationId, m.id);
   if (!hit)
     return (
       <button class="search-ctx" tabIndex={-1} onClick={open}>

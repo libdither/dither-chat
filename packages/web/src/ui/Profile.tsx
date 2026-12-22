@@ -134,7 +134,7 @@ function FactPeople({ ids }: { ids: string[] }) {
 function placePicture(c: P.ConversationView) {
   const com = c.spaceIds.length ? rootCommunity(c.spaceIds[0]) : null;
   if (com) return { id: com.id, name: com.name, url: com.icon, square: true, network: c.network };
-  const person = c.peerPersonId ? db.persons.get(c.peerPersonId) : null;
+  const person = c.peerPersonId ? db.persons.peek(c.peerPersonId) : null;
   return { id: person?.id ?? c.id, name: convTitle(c), url: person?.avatar ?? c.avatar, square: c.shape !== 'direct', network: c.network };
 }
 

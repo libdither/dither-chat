@@ -266,13 +266,11 @@ export function people(): { person: P.PersonView; directs: P.ConversationView[];
   );
 }
 
-function accountsOf(network: P.Network): P.AccountView[] {
-  return [...db.accounts.values()].filter((a) => a.network === network);
-}
-
-/** Account annotations only appear when you have more than one account on that network. */
+/** The dotsSource computed tracks account changes for the dots and chips that read this. */
 export function annotateAccounts(network: P.Network): boolean {
-  return accountsOf(network).length > 1;
+  let count = 0;
+  for (const a of db.accounts.peekValues()) if (a.network === network && ++count > 1) return true;
+  return false;
 }
 
 /**

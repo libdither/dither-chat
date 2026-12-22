@@ -1527,6 +1527,12 @@ A component in a long list that shows a little of what a domain signal covers wo
 domain. It reads a `computed` instead that follows the change signal and gives, as a string, only what it shows:
 a computed tells what reads it only when its value changes. AccountDots reads `dotsSource` (ui/bits.tsx), and a mail
 row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a computed as carrying the signals it follows.
+When drawing the dots, use `peek` reads for the accounts. A direct subscription would bypass the computed and
+redraw the dots on status changes.
+
+For a presence dot, the `memoOn` wrapper tracks the person, identities and `presenceRev` while computing the state
+and tooltip. The child reads the same data untracked. A child that subscribed to the person and identities could
+be skipped by Preact when only presence changed and the wrapper passed the same props.
 
 ### People nobody asked about (2026-11-30)
 

@@ -728,7 +728,7 @@ function rowTitle(row: LinkRow): string {
   for (const rel of [...new Set(listed.map((l) => l.relationship))]) {
     const of = listed.filter((l) => l.relationship === rel);
     const since = Math.min(...of.map((l) => l.since ?? Infinity));
-    const accounts = [...db.accounts.values()].filter((a) => of.some((l) => l.accountId === a.id));
+    const accounts = [...db.accounts.peekValues()].filter((a) => of.some((l) => l.accountId === a.id));
     lines.push(of.some((l) => l.followsYou) ? `You follow each other on ${accounts.map(accountName).join(' and ')}` : linkSinceLine(rel, Number.isFinite(since) ? since : null, accounts.map(accountName)));
   }
   for (const l of row.links.filter((l) => l.from === 'profile')) {
@@ -752,7 +752,7 @@ function LinkRowView({ row, relationship, active, dots, onEnd }: { row: LinkRow;
   const name = rowName(row);
   // In the order the page lists accounts, as the account menu does.
   const on = new Set(row.links.map((l) => l.accountId));
-  const accounts = [...db.accounts.values()].filter((a) => on.has(a.id));
+  const accounts = [...db.accounts.peekValues()].filter((a) => on.has(a.id));
   const nets = [...new Set(accounts.map((a) => a.network))];
   const ctx = useMenu(() => linkMenu(row, onEnd));
   const talked = talkedLine(lastTalked(row));

@@ -46,7 +46,7 @@ export const NetBadge = memo(function NetBadge({ network, size = 16, class: cls 
 /** The accounts AccountDots shows, none where it shows none. */
 function dotted(network: P.Network, accountIds: string[], force?: boolean): P.AccountView[] {
   if (!force && !annotateAccounts(network)) return [];
-  const accs = accountIds.map((id) => db.accounts.get(id)).filter((a): a is P.AccountView => !!a);
+  const accs = accountIds.map((id) => db.accounts.peek(id)).filter((a): a is P.AccountView => !!a);
   if (!force && accs.length === 1 && accs[0].id === usualAccount(network)) return [];
   return accs;
 }
@@ -65,7 +65,7 @@ export const dotsLook = (network: P.Network, accountIds: string[]) =>
 const dotsSource = computed(() => {
   accountsRev.value;
   convNamesRev.value;
-  const accs = [...db.accounts.values()];
+  const accs = [...db.accounts.peekValues()];
   const nets = [...new Set(accs.map((a) => a.network))].map((n) => `${n} ${annotateAccounts(n)} ${usualAccount(n)}`);
   return `${nets.join('|')}#${accs.map((a) => `${a.id} ${a.color} ${a.label}`).join('|')}`;
 });
@@ -116,7 +116,8 @@ export function FromChips({ network, accounts }: { network: P.Network; accounts:
 
 /** A labelled source chip: glyph + network (+ account label when it disambiguates). */
 export function SourceChip({ network, accountIds }: { network: P.Network; accountIds?: string[] }) {
-  const accs = (accountIds ?? []).map((id) => db.accounts.get(id)).filter((a): a is P.AccountView => !!a);
+  dotsSource.value;
+  const accs = (accountIds ?? []).map((id) => db.accounts.peek(id)).filter((a): a is P.AccountView => !!a);
   const multi = annotateAccounts(network);
   return (
     <span class="source-chip" style={{ '--net': netColor(network) } as Record<string, string | number>}>

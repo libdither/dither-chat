@@ -55,11 +55,12 @@ try {
   for (const theme of ['dither-dark', 'dither-light'] as const) {
     const tag = theme === 'dither-dark' ? 'dark' : 'light';
     await p.size(1280, 860);
-    await p.goto(`${url}/#/inbox`);
+    // Set the preference on the same origin before the app starts. The previous theme can
+    // already have inline styles while the requested one is still loading.
+    await p.goto(`${url}/api/health`);
     await p.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), theme: ${JSON.stringify(theme)} }))`);
-    // A new hash alone does not load the page again; the theme is read as it loads.
-    await p.eval(`location.hash = ${JSON.stringify(`#/inbox/c/${dm.id}`)}; location.reload()`);
-    await p.until(`document.documentElement.style.cssText.length > 0`, 15_000);
+    await p.goto(`${url}/#/inbox/c/${encodeURIComponent(dm.id)}`);
+    await p.until(`document.documentElement.dataset.themeId === ${JSON.stringify(theme)}`, 15_000);
     const scheme = await p.eval<string>(`getComputedStyle(document.body).backgroundColor`);
     console.log(`     ${tag}: page background ${scheme}`);
     await p.until(`document.querySelectorAll('.conv-row').length > 3 && document.querySelectorAll('.msg').length > 0`, 20_000);
@@ -77,7 +78,8 @@ try {
 
     // The profile's picture.
     await p.goto(`${url}/#/p/${encodeURIComponent(dm.peerPersonId!)}`);
-    await p.until(`!!document.querySelector('.pf-hero')`, 15_000);
+    // The local profile shell shows the hero before the full bundle supplies the Activity card.
+    await p.until(`!!document.querySelector('.pf-hero') && !!document.querySelector('.pf-activity-card .pf-presence')`, 15_000);
     const hero = await dots('.pf-hero');
     check(hero.length === 1, `${tag}: the profile's picture shows their dot`, hero);
     const words = await p.eval<string>(`document.querySelector('.pf-activity-card .pf-presence')?.textContent ?? ''`);

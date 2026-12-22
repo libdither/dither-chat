@@ -76,8 +76,8 @@ export function InviteCards({ m, body }: { m: P.MessageView; body: string }) {
 /** A Matrix room by its id that the hub holds already: joined, without asking anyone. */
 function heldRoom(ref: P.AddRef): { space?: string; conversation?: string } | null {
   if (ref.kind !== 'place' || !ref.address.startsWith('!')) return null;
-  for (const s of db.spaces.values()) if (s.network === ref.network && s.nativeId === ref.address) return { space: s.id };
-  for (const c of db.conversations.values()) if (c.network === ref.network && c.nativeId === ref.address) return { conversation: c.id };
+  for (const s of db.spaces.peekValues()) if (s.network === ref.network && s.nativeId === ref.address) return { space: s.id };
+  for (const c of db.conversations.peekValues()) if (c.network === ref.network && c.nativeId === ref.address) return { conversation: c.id };
   return null;
 }
 
@@ -98,7 +98,7 @@ function InviteCard({ f, seenVia }: { f: FoundInvite; seenVia: string[] }) {
   }, [f.key, boxOpen]);
 
   const net = f.ref.network;
-  const row = addRows(f.url, db.accounts.values()).find((r) => addRefKey(r.ref) === f.key);
+  const row = addRows(f.url, db.accounts.peekValues()).find((r) => addRefKey(r.ref) === f.key);
   const resolvers = row?.state.kind === 'resolve' ? row.state.accounts : [];
   // The account the message came through, when it can look this up.
   const mine = resolvers.find((a) => seenVia.includes(a.id)) ?? resolvers[0];

@@ -4,7 +4,7 @@ import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { callDisplay, clock, fullTime, gap, since } from '../../format.ts';
 import { gifLinkOf } from '../../gifs.ts';
-import { convById } from '../../mail/chats.ts';
+import { convById, isMailPlace } from '../../mail/chats.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
 import { authorName, chatPersonOf, convTitle, directsOf, faceOf, netName, plainBody, selfNameParts } from '../../model.ts';
 import { openConv } from '../../opening.ts';
@@ -161,7 +161,10 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
-  if (net || tag) convNamesRev.value;
+  // A route shows the conversation's accounts and peer. Following its whole row would redraw
+  // every tagged message for a new last message or a read.
+  const needsRoute = net || tag || m.kind === 'call';
+  if (needsRoute) convNamesRev.value;
   // On a touch screen the action bar (it shows on hover) and the tooltips are not drawn: a long-press opens the same
   // actions. That is a third of a message's DOM nodes on a phone (docs/perf.md).
   const hover = !touchOnly.value;
@@ -175,7 +178,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
   const face = who !== undefined && !self ? null : faceOf(m.authorId);
   const picture = face ? face.url : author?.avatar;
   const faceElsewhere = !!face?.network && face.network !== m.network && !self;
-  const conv = net || tag ? convById(m.conversationId) : undefined;
+  const conv = !needsRoute ? undefined : isMailPlace(m.conversationId) ? convById(m.conversationId) : db.conversations.peek(m.conversationId);
   const chatPerson = tag ? chatPersonOf(conv) : null;
   // A mail message (mail/chats.ts): its subject is its tag, its words are plain text, and it has mail's menu.
   const mail = m.mail;
@@ -220,8 +223,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
 
   if (m.kind === 'call') {
     const info = callDisplay(m.body);
-    const callConv = conv ?? convById(m.conversationId);
-    const showDir = callConv?.shape === 'direct' && !info.explicit;
+    const showDir = conv?.shape === 'direct' && !info.explicit;
     const hasRoute = !!(conv && chatPerson && onTag);
     return (
       <div class={`msg call ${highlight ? 'flash' : ''} ${referenced ? 'referenced' : ''} ${cameSince ? 'came-since' : ''} ${deleting ? 'deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
