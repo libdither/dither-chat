@@ -97,7 +97,12 @@ test('what mail is drawn in, client/hub core, the demo world, the check and the 
   for (const path of [
     'packages/web/src/ui/App.tsx',
     'packages/web/src/ui/Timeline.tsx',
-    'packages/web/src/ui/Timeline.css',
+    'packages/web/src/ui/ChatTimeline.css',
+    'packages/web/src/ui/ComposerFiles.tsx',
+    'packages/web/src/ui/timeline/window.tsx',
+    'packages/web/src/ui/timeline/scroll.ts',
+    'packages/web/src/ui/composer/Composer.tsx',
+    'packages/web/src/ui/composer/draft.ts',
     'packages/web/src/ui/ContextMenu.tsx',
     'packages/web/src/ui/menuState.tsx',
     'packages/web/src/ordering.ts',

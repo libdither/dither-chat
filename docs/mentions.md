@@ -28,7 +28,7 @@ Canonical bodies (protocol `adapter.ts`, MessageFact) carry mentions as Discord 
 | `<@person:per_…>` | A hub person, by reference (Step 3). Lowered on send, see [References](#references-and-lowering) |
 | `<@identity:idn_…>` | One of a person's accounts, by reference (Step 3). Lowered the same way |
 
-The web app draws these as chips (`markdown.ts`; Timeline.tsx's `useMdContext` names them from the hub's identities).
+The web app draws these as chips (`markdown.ts`; `useMdContext` in `ui/timeline/body.tsx` names them from the hub's identities).
 A reference is a chip too: a person's name, or an account's name and network ("Alice · Signal"), opening their page.
 You see them in a Calendar chat, where they stay, and in your own message until the network's copy comes back. One this
 device does not know reads `@someone`, never the id.
@@ -95,10 +95,10 @@ invisible Unicode tag characters (U+E0020 to U+E007E, one for each ASCII charact
 name, then a cancel tag (U+E007F). So the box's text says everything by itself: undo and redo, a draft, a paste and the
 caret keep a chip whole, and nothing is kept beside it. The tags go after the `@`, not before it: a browser counts tag
 characters as one character with the one before them, so with the tags first a selection could not start at the
-chip, and deleting it left the tags behind. The composer keeps the body (`text` in Timeline.tsx's Composer, the draft
+chip, and deleting it left the tags behind. The composer keeps the body (`text` in `ui/composer/draft.ts`, the draft
 in localStorage): `toBody` takes each chip back to its token and drops any other tag character, so none is ever sent.
 `toShown` makes the box's text for a body (a draft, a message being edited), as chips where this device can name the
-token: its person or account in the db (as a message names it, Timeline.tsx `useMdContext`), else the name the @ list
+token: its person or account in the db (as a message names it, `useMdContext` in `ui/timeline/body.tsx`), else the name the @ list
 gave it this session (a server member the hub never stored, a role). A token it cannot name, or one inside code, stays
 as written.
 

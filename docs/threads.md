@@ -144,8 +144,8 @@ The stream's timeline is `k:<channel>` (docs/sync.md): `GET /api/conversations/:
 pages it (`Store.channelStream`, `Store.mergedTimeline`), sync brings it up to date as it does a person's chat, and a
 live message joins the stream of its thread's channel, a thread new since included. A message moved to another topic
 of the channel stays in the stream; one moved to another channel leaves it (`syncmodel.ts` `leaveOtherTimelines`).
-The page and its chip are a lazy chunk (`web/src/ui/Stream.tsx`); the headers and the switch are in the timeline
-(`web/src/ui/Timeline.tsx`). Under the last message is the timeline's own "Next unread" bar (below).
+The page and its chip are a lazy chunk (`web/src/ui/Stream.tsx`). The headers live in `ui/timeline/window.tsx`
+and the switch in `ui/timeline/panes.tsx`. Under the last message is the timeline's own "Next unread" bar (below).
 
 **Matrix.** A Matrix thread (`m.thread`) is a thread of its room (`shape: 'thread'`, its native id `room|root`, the
 room its parent: `packages/adapter-matrix/src/adapter.ts`). Its root message stays in the room, so the stream shows

@@ -18,7 +18,7 @@ world's Discord account, `hub/src/demosending.ts`), the Discord side against rep
 Everything in the box sits on its last line, as tall as the send button, so a long draft grows up and away from the
 controls rather than splitting them (`ui/ChatTimeline.css`, "A computer's box"). From left to right:
 
-- **The + menu** (`Timeline.tsx`, `plusItems`): what this chat's network takes besides words, and only that. Today:
+- **The + menu** (`ui/composer/Composer.tsx`, `plusItems`): what this chat's network takes besides words, and only that. Today:
   **Upload a file** (with the network's size limit), **Poll** where an account here has `pollCreate`
   ([polls.md](polls.md)), **Sticker** where it has `sendStickers` ([media-kinds.md](media-kinds.md)), and **GIF** on
   Discord or wherever files go (media-kinds.md "GIFs"); the pickers open beside the +. Where files are all the network takes (Matrix, Telegram, WhatsApp and the rest), the + is

@@ -1,0 +1,293 @@
+import type * as P from '@dither-chat/protocol';
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { android } from '../../android.ts';
+import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
+import { convById, refill } from '../../mail/chats.ts';
+import { chatPersonOf, directsOf } from '../../model.ts';
+import { editDrafts, editing, route, startEditing, toast } from '../../state.ts';
+import { channelView } from '../../stream.ts';
+import { dismissToast } from '../../toasts.ts';
+import { composerDone } from '../../typing.ts';
+import { createGrowState, syncGrow, useGrow } from '../grow.ts';
+import { takeQuietOpen } from '../NextUnreadLazy.tsx';
+
+let coarseMq: MediaQueryList | null | undefined;
+export const touchKeyboard = () => {
+  if (coarseMq === undefined) coarseMq = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
+  return !!coarseMq?.matches;
+};
+
+/** Keep the live textarea, saved draft and temporary edit in sync across route changes. */
+export function useComposerDraft({
+  convId, draft, draftFlush, also, disabledReason, reply, onEdit, queuedSend, canAttach, addFiles,
+}: {
+  convId: string;
+  draft?: string;
+  draftFlush?: { current: (() => void) | null };
+  also?: string[];
+  disabledReason?: string | null;
+  reply: P.MessageView | null;
+  onEdit: () => void;
+  queuedSend: boolean;
+  canAttach: boolean;
+  addFiles: (list: File[]) => Promise<unknown>;
+}) {
+  const place = draft ?? convId;
+  // In-flight `post` send (new Stream topic or mail-in-chat): disables Send and prevents duplicate Enter presses.
+  const [posting, setPosting] = useState(false);
+  const postingRef = useRef(false);
+  const postRun = useRef(0);
+  const mounted = useRef(true);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      postRun.current++;
+    },
+    [],
+  );
+  useEffect(() => {
+    postRun.current++;
+    postingRef.current = false;
+    setPosting(false);
+  }, [place]);
+
+  const draftKey = `dither-chat:draft:${place}`;
+  const draftKeyNow = useRef(draftKey);
+  draftKeyNow.current = draftKey;
+  const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '');
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const growState = useRef(createGrowState());
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingDraft = useRef<{ key: string; value: string } | null>(null);
+  const flushDraft = useCallback(() => {
+    if (draftTimer.current !== null) {
+      clearTimeout(draftTimer.current);
+      draftTimer.current = null;
+    }
+    const p = pendingDraft.current;
+    if (!p) return;
+    pendingDraft.current = null;
+    try {
+      if (p.value) localStorage.setItem(p.key, p.value);
+      else localStorage.removeItem(p.key);
+    } catch {}
+  }, []);
+  useImperativeHandle(draftFlush ?? null, () => flushDraft, [flushDraft]);
+  const scheduleDraft = (key: string, v: string, immediate = false) => {
+    pendingDraft.current = { key, value: v };
+    if (immediate || typeof window === 'undefined') return flushDraft();
+    if (draftTimer.current === null) draftTimer.current = setTimeout(flushDraft, 250);
+  };
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.addEventListener('pagehide', flushDraft);
+    return () => {
+      window.removeEventListener('pagehide', flushDraft);
+      flushDraft();
+    };
+  }, [flushDraft]);
+  // The box is made again at times (a computer's window narrowed to a phone's, the poll maker closed). The @ and :
+  // lists listen on it, and are drawn again only when their props change: they are given the box, so a new one draws
+  // them again and they move their listeners to it.
+  const [taEl, setTaEl] = useState<HTMLTextAreaElement | null>(null);
+  const taRef = useCallback((el: HTMLTextAreaElement | null) => {
+    ta.current = el;
+    if (el) setTaEl(el);
+  }, []);
+  const textNow = useRef(text);
+  const setTextBoth = (v: string) => {
+    textNow.current = v;
+    if (ta.current && ta.current.value !== v) ta.current.value = v;
+    setText(v);
+  };
+  const edit = editing.value?.conversationId === convId ? editing.value : null;
+  // A half-written message waits for you in its own conversation. An edit of another one ends; an edit of this one
+  // stays: Edit on a page that is not the message's own (a person's page, a folder) opens the message's chat, and its
+  // box, new or moved there, takes the edit.
+  useEffect(() => {
+    flushDraft();
+    const draft = localStorage.getItem(draftKey) ?? '';
+    setTextBoth(draft);
+    if (editing.value?.conversationId !== convId) editing.value = null;
+    // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
+    const el = ta.current;
+    const busy = document.activeElement instanceof HTMLInputElement || (document.activeElement instanceof HTMLTextAreaElement && document.activeElement !== el);
+    // Gone to by `n` or the next-unread bar: the caret stays out of the box, so `n` goes on (ui/NextUnreadLazy.tsx).
+    const quiet = takeQuietOpen(convId);
+    if (el && !busy && !quiet && !touchKeyboard()) {
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(draft.length, draft.length);
+    }
+    return composerDone;
+  }, [draftKey]);
+  // The edit whose words the box holds. Those words are never sent as a new message: an edit that ends other than by
+  // Send or Esc (the box moved to another thread, the edit dropped) puts the draft back.
+  const editShown = useRef<string | null>(null);
+  useEffect(() => {
+    if (edit) {
+      flushDraft();
+      // An edit the hub refused comes back with what you wrote.
+      const initial = editDrafts.get(edit.id) ?? edit.body;
+      setTextBoth(initial);
+      editShown.current = edit.id;
+      onEdit();
+      const el = ta.current;
+      if (el) {
+        el.focus();
+        requestAnimationFrame(() => {
+          if (ta.current === el) el.setSelectionRange(el.value.length, el.value.length);
+        });
+      }
+    } else if (editShown.current) {
+      editShown.current = null;
+      setTextBoth(localStorage.getItem(draftKey) ?? '');
+    }
+  }, [edit]);
+  // Undo belongs to this empty box. Retire it when the user moves on, even if the next draft is empty too.
+  const clearToast = useRef<number | null>(null);
+  const dismissClear = () => {
+    if (clearToast.current === null) return;
+    dismissToast(clearToast.current);
+    clearToast.current = null;
+  };
+  useLayoutEffect(() => dismissClear, [draftKey, edit, disabledReason]);
+  const needsRenderForText = (prev: string, next: string) =>
+    !!edit ||
+    !!prev !== !!next ||
+    !!prev.trim() !== !!next.trim() ||
+    prev.startsWith('/') ||
+    next.startsWith('/') ||
+    prev.includes('@') ||
+    next.includes('@') ||
+    prev.includes('<') ||
+    next.includes('<');
+  const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean }) => {
+    dismissClear();
+    const prev = textNow.current;
+    textNow.current = v;
+    if (!opts?.fromInput) setTextBoth(v);
+    else if (needsRenderForText(prev, v)) setText(v);
+    else syncGrow(ta.current, v, growState.current, prev);
+    if (edit) return;
+    scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
+  };
+  // A mail sent from this box and undone comes back to it (mail/chats.ts refill), unless you have started another.
+  const back = refill.value;
+  useEffect(() => {
+    if (!back || (back.place !== convId && back.place !== draft && !also?.includes(back.place)) || (!back.append && textNow.current.trim())) return;
+    refill.value = null;
+    type(back.append && textNow.current.trim() ? `${textNow.current}\n${back.text}` : back.text);
+    ta.current?.focus();
+  }, [back?.seq]);
+  // A share goes only to the selected chat. Never add it to a send already in progress.
+  const shared = android?.sharedDraft.value;
+  useEffect(() => {
+    if (!shared || shared.convId !== convId || android?.sharedDraft.peek() !== shared) return;
+    android.sharedDraft.value = null;
+    if (edit || disabledReason || queuedSend || postingRef.current || (shared.files.length && !canAttach)) {
+      toast({ kind: 'error', title: 'Could not add to this draft', body: disabledReason || 'Finish the current message, then share again.' });
+      return;
+    }
+    if (shared.text) {
+      flushDraft();
+      const saved = localStorage.getItem(draftKey);
+      type(saved ? `${saved}\n${shared.text}` : shared.text);
+    }
+    void addFiles(shared.files);
+  }, [shared, convId]);
+  const cancelEdit = (saving = false) => {
+    const m = edit;
+    const drafted = textNow.current;
+    if (m) editDrafts.delete(m.id);
+    editing.value = null;
+    flushDraft();
+    setTextBoth(localStorage.getItem(draftKey) ?? '');
+    if (!saving && m && drafted !== m.body) {
+      toast(
+        {
+          kind: 'info',
+          title: 'Edit cancelled',
+          body: 'Your changes were discarded.',
+          actionLabel: 'Undo',
+          action: () => {
+            editDrafts.set(m.id, drafted);
+            const restored = { ...m };
+            const onSameView = routeShowsConversation(route.peek(), m.conversationId, {
+              convById,
+              directsOfPerson: directsOf,
+              personOfConv: (c) => chatPersonOf(c)?.id,
+              isStream: (c) => channelView(c) === 'stream',
+            });
+            if (onSameView) editing.value = restored;
+            else startEditing(restored);
+          },
+        },
+        8000,
+      );
+    }
+  };
+  const curText = textNow.current;
+  useGrow(ta, curText, growState);
+  useEffect(() => {
+    if (reply) ta.current?.focus();
+  }, [reply]);
+  const clearText = () => {
+    const el = ta.current;
+    const saved = textNow.current;
+    if (!el || !saved) return;
+    // Follow the same input path as deleting the selection so completion lists close and pending saves stop.
+    el.value = '';
+    el.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }));
+    el.focus({ preventScroll: true });
+    const id = toast({
+      kind: 'info',
+      title: 'Text cleared',
+      body: '',
+      actionLabel: 'Undo',
+      action: () => {
+        if (clearToast.current !== id || textNow.current) return;
+        type(saved);
+        ta.current?.focus({ preventScroll: true });
+      },
+    });
+    clearToast.current = id;
+  };
+
+  const postDraft = (post: (body: string, attachments: string[]) => Promise<boolean>, body: string, files: Attached[], onSent: () => void) => {
+    if (postingRef.current) return;
+    postingRef.current = true;
+    setPosting(true);
+    const run = ++postRun.current;
+    // A new topic or mail-in-chat: its files' uploads first, then the post. Text and files stay in the box until it goes.
+    void Promise.all(files.map((f) => f.job!.settle()))
+      .then(
+        async (ups) => {
+          if (!(await post(body, ups.map((u) => u.id)))) return;
+          // A route switch while posting can only clear the original, unchanged draft.
+          if (postRun.current !== run) {
+            try {
+              if ((localStorage.getItem(draftKey) ?? '').trim() === body) localStorage.removeItem(draftKey);
+            } catch {}
+            if (mounted.current && draftKeyNow.current === draftKey && textNow.current.trim() === body) setTextBoth('');
+            return;
+          }
+          composerDone();
+          // What was typed meanwhile stays.
+          if (textNow.current.trim() === body) type('');
+          onSent();
+        },
+        (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
+      )
+      .finally(() => {
+        if (postRun.current === run) {
+          postingRef.current = false;
+          setPosting(false);
+        }
+      });
+  };
+
+  return {
+    posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
+    ta, taEl, taRef, edit, cancelEdit,
+  };
+}

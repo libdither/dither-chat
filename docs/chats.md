@@ -6,7 +6,7 @@ yours, comes to eight routes, and their page shows them as one history. There is
 theirs you open it from, and one row in the inbox.
 
 Code: `packages/hub/src/chats.ts` (the hub), `packages/web/src/chatroutes.ts` (the rule below, and the inbox's one row),
-`packages/web/src/ui/Pairs.tsx` (the parts the page adds), and `PersonChat` in `ui/Timeline.tsx` (the page).
+`packages/web/src/ui/Pairs.tsx` (the parts the page adds), and `PersonChat` in `ui/timeline/panes.tsx` (the page).
 
 ## The model, and why it is small
 
@@ -330,7 +330,7 @@ The pointer on a quote line lights up the message it points to, when that one is
 see which it is before clicking. A click brings the quoted message to the middle of the view and lights it up for two
 seconds once it gets there (`.flash`), as Discord does; a message on screen already is lit up too. One more than a
 screen and a half away is jumped to most of the way at once and glides the rest, so a far one takes no longer than a
-near one (`bringToCenter` in `ui/Timeline.tsx`; with reduced motion it jumps).
+near one (`bringToCenter` in `ui/timeline/anchors.ts`; with reduced motion it jumps).
 
 **Following the newest.** At the newest end, or within 32 px of it, the timeline follows the newest message: one coming
 in, or one growing (a picture loading), stays on screen. The browser's scroll anchoring otherwise holds what is in view

@@ -23,7 +23,7 @@ away.
   conversation's draft when you navigate away and come back (bounded by LRU and inactivity expiry), and move with your
   draft when you switch send routes in a person's chat (re-checking against the new route's upload limit and warning if
   any file exceeds it). Removing, discarding, or expiring a file deletes what the hub has of it
-  (`ui/ComposerFiles.tsx`, `composerDrafts.ts`).
+  (`ui/composer/useAttached.ts`, `composerDrafts.ts`).
 - **A failed upload** says why, with Retry. Send waits until it is retried or removed. A failure for want of the hub
   shows "Waiting for the hub" instead: it tries again when the hub is back, and does not hold a send.
 - **Send while files are still uploading**, and the message goes to the outbox as any send does (docs/sync.md). The
@@ -345,7 +345,7 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
   own upload id with `from: <originalId>`, so previewing, sending, `SendQueue`, `SendLater`, restart survival, and sweep
   all work identically. Deleting the original cascades to unheld derived uploads. Progress broadcasts live as
   `{ t: 'uploadTransform', job }`.
-- **In the composer (`packages/web/src/transforms.ts`, `ComposerFiles.tsx`, `Peek.tsx`, `Attach.tsx`, `LoupeCompare.tsx`):**
+- **In the composer (`packages/web/src/transforms.ts`, `ui/composer/transforms.ts`, `ui/composer/TransformBar.tsx`, `Peek.tsx`, `Attach.tsx`, `LoupeCompare.tsx`):**
   - **Calm auto-fit + `Send when ready`:** oversized transformable files ≤50 MiB upload raw bytes (`packer: null`,
     skipping progressive JPEG packing) and automatically convert on the hub to the highest quality under the limit (or
     lossless `.zip` for compressible files). Send stays enabled while files are auto-fitting: pressing Send queues the
