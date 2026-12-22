@@ -2008,6 +2008,7 @@ class DemoAdapter implements InprocAdapter {
     private key: AccKey,
     private acc: AccountRow,
     private dir: string,
+    private chatter = true,
   ) {
     this.network = acc.network;
     this.self = key === 'dmain' ? D.zyan : key === 'dalt' ? D.zyn : key === 'sig' ? S.self : key === 'wa' ? W.self : key === 'tg' ? TG.self : M.self;
@@ -2661,7 +2662,7 @@ class DemoAdapter implements InprocAdapter {
     this.seedPresence(ago);
     if (firstRun) writeFileSync(marker, String(Date.now()));
     if (this.network === 'discord') this.startThreads();
-    scheduleChatter();
+    if (this.chatter) scheduleChatter();
   }
 
   /** Discord's threads, forums and group DMs (demothreads.ts): the forum's tags and the threads' facts, after the conversations. */
@@ -3527,7 +3528,7 @@ class DemoAdapter implements InprocAdapter {
   }
 }
 
-export function demoFactory(acc: AccountRow, dir: string): InprocAdapter | null {
+export function demoFactory(acc: AccountRow, dir: string, chatter = true): InprocAdapter | null {
   if (acc.adapter !== 'demo') return null;
   if (acc.id === DEMO_X_ACCOUNT.id || acc.id === DEMO_X2_ACCOUNT.id) return new DemoX(acc, dir);
   if (DEMO_POST_ACCOUNTS.some((d) => d.id === acc.id)) return new DemoPosts(acc, dir);
@@ -3537,7 +3538,7 @@ export function demoFactory(acc: AccountRow, dir: string): InprocAdapter | null 
   if (acc.id === DEMO_CLOCKS_ACCOUNT.id) return new DemoClocks(acc, dir);
   if (acc.id === DEMO_ELSEWHERE_ACCOUNT.id) return new DemoElsewhere(acc, dir);
   const key = DEMO_ACCOUNTS.find((d) => d.id === acc.id)?.key;
-  return key ? new DemoAdapter(key, acc, dir) : null;
+  return key ? new DemoAdapter(key, acc, dir, chatter) : null;
 }
 
 /**

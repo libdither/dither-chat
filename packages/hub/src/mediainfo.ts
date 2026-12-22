@@ -66,6 +66,7 @@ function view(r: Row): P.FileInfo {
 
 export class MediaInfo {
   private timer?: Timer;
+  private first?: Timer;
   private busy = false;
   stopped = false;
   /** Files looked at since start, for the log and tests. */
@@ -100,12 +101,13 @@ export class MediaInfo {
 
   start(everyMs = 30_000, firstAfterMs = 15_000) {
     this.timer = setInterval(() => void this.tick(), everyMs);
-    setTimeout(() => void this.tick(), firstAfterMs);
+    this.first = setTimeout(() => void this.tick(), firstAfterMs);
   }
 
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    clearTimeout(this.first);
   }
 
   /** Where the bytes behind a stored URL are on disk, if they are. */

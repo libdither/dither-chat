@@ -62,8 +62,8 @@ test('mail load follows mail, storage and load test dependencies', () => {
   expect(runs('packages/web/src/store.ts').hub_mail).toBe(false);
 });
 
-test('the hub job and schema compatibility check cover nested store files', () => {
-  for (const path of ['schema.sql', 'mail/schema-chats.sql', 'mail/store.ts', 'store.ts', 'schemasync.ts', 'store/messages.ts', 'store/nested/queries.ts']) {
+test('the hub job and schema compatibility check cover store and migration files', () => {
+  for (const path of ['schema.sql', 'mail/schema-chats.sql', 'mail/store.ts', 'store.ts', 'schemasync.ts', 'store/messages.ts', 'store/nested/queries.ts', 'migrations/registry.ts', 'migrations/runner.ts']) {
     const file = 'packages/hub/src/' + path;
     expect(triggersSchemaCheck(file)).toBe(true);
     expect(runs(file)).toEqual(all);

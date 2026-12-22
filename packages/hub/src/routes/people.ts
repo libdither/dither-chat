@@ -13,14 +13,23 @@ import { activityView, closeTo } from '../closeness.ts';
 import { eventsOf } from '../eventseen.ts';
 import { graphTuning, peopleGraph, setGraphTuning } from '../graph.ts';
 import { mailPeople } from '../mail/people.ts';
-import { buildProfileBundle, MAX_PROFILE_BATCH, parseProfileKey } from '../profilebundle.ts';
+import { buildProfileBundle, MAX_PROFILE_BATCH, parseProfileKey, type ProfileContext } from '../profilebundle.ts';
 import type { Router } from '../router.ts';
 import { personVoice, voiceWindow90d } from '../voicetime.ts';
-import type { HubRouteContext } from './context.ts';
+import type { ProfileCollector } from '../samepeople.ts';
+import type { Answers } from '../theiranswer.ts';
+import type { Clocks } from '../theirclock.ts';
+import type { RouteHelpers } from './core.ts';
+
+export interface PeopleRouteContext extends ProfileContext, Pick<RouteHelpers, 'uploads' | 'jxlTools' | 'flush'> {
+  readonly clocks: Clocks;
+  readonly theirAnswers: Answers;
+  readonly collector: ProfileCollector;
+}
 
 const NICKNAME_MOVED = 'A nickname is { nickname }: PATCH /api/persons/:id for the person, /api/identities/:id for one account of theirs';
 
-export function registerPeopleRoutes(router: Router<HubRouteContext>): void {
+export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Router<C>): void {
   // People graph & attention-time
   router.get('/api/graph', ({ ctx, ok }) => ok(peopleGraph(ctx.store)));
 

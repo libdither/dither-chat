@@ -1,0 +1,73 @@
+import { expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+const processState = () => ({
+  mask: process.umask(),
+  listeners: (['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection'] as const).map((s) => process.listeners(s)),
+});
+
+test('an embedded demo hub serves health and bootstrap and disposes without changing the process', async () => {
+  const before = processState();
+  const { startTestHub } = await import('./fixtures/hub.ts');
+  expect(processState()).toEqual(before);
+  const hub = await startTestHub();
+  try {
+    expect(processState()).toEqual(before);
+    expect(hub.port).toBeGreaterThan(0);
+    expect(hub.url).toBe(`http://127.0.0.1:${hub.port}`);
+    const health = await fetch(hub.url + '/api/health');
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({ ok: true });
+    const response = await fetch(hub.url + '/api/bootstrap');
+    expect(response.status).toBe(200);
+    const boot = await response.json() as { accounts: { id: string }[]; conversations: unknown[] };
+    expect(boot.accounts.map((a) => a.id).sort()).toEqual(hub.store.accounts().map((a) => a.id).sort());
+    expect(boot.conversations.length).toBeGreaterThan(0);
+  } finally {
+    await Promise.all([hub.stop(), hub.stop()]);
+  }
+  expect(processState()).toEqual(before);
+  expect(existsSync(hub.dataDir)).toBe(false);
+  expect(() => hub.store.db.query('SELECT 1').get()).toThrow();
+  await expect(fetch(hub.url + '/api/health')).rejects.toThrow();
+}, 30_000);
+
+test('immediate disposal leaves no timers, workers or listeners keeping a plain Bun process alive', async () => {
+  // bun test exits even with live handles. A plain script must reach its last line and exit by itself.
+  const child = Bun.spawn([process.execPath, '-e', `
+    import { startTestHub } from './fixtures/hub.ts';
+    const hub = await startTestHub();
+    await hub.stop();
+    console.log('disposed');
+  `], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+  expect(code, err).toBe(0);
+  expect(out).toContain('disposed');
+  expect(err).not.toContain('closed database');
+}, 35_000);
+
+test('a fresh private hub finishes its initial backup and closes the journal before disposal', async () => {
+  const { parseHubConfig } = await import('../src/runtime/config.ts');
+  const { createHub } = await import('../src/runtime/create-hub.ts');
+  const { Store } = await import('../src/store.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'empty-hub-'));
+  try {
+    const config = parseHubConfig(['--data', dir, '--host', '127.0.0.1', '--port', '0', '--web', join(dir, 'web')], {
+      DITHER_CALENDAR_URL: 'off', DITHER_ALERT_MODEL: 'off', DITHER_SORT_MODEL: 'off', DITHER_CATEGORY_MODEL: 'keyword', DITHER_TRACE: '0',
+    });
+    const hub = await createHub(config);
+    await hub.stop();
+    expect(readdirSync(join(dir, 'backups'))).toEqual([expect.stringMatching(/^auto-.*\.sqlite$/)]);
+    const next = new Store(join(dir, 'hub.sqlite'), () => null);
+    try {
+      expect(next.journal.started).toBe('continued');
+      expect(next.accounts()).toEqual([]);
+    } finally {
+      next.db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

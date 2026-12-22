@@ -8,7 +8,15 @@ import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { pendingLinks } from '../add.ts';
 import { threadParts, type ThreadParts } from '../threads.ts';
 import { deletePlaceMembers } from './members.ts';
-import { edgeView, json, likeEscape, previewOfRow, shownName, type AccountRow, type Row, type StoreHost } from './shared.ts';
+import type { TableRow } from './rows.generated.ts';
+import { query, edgeView, json, likeEscape, previewOfRow, shownName, type AccountRow, type Row } from './shared.ts';
+import type { Store } from '../store.ts';
+
+type ConversationsHost = Pick<Store,
+  | 'account' | 'db' | 'dirty' | 'ensureIdentity' | 'ensurePerson' | 'forgetMembers'
+  | 'isSelf' | 'leavePolicies' | 'logChange' | 'logChanges' | 'media' | 'one'
+  | 'patchPlacePrefs' | 'personPicture' | 'retention'
+>;
 
 const INVITE_RANK: Record<P.PlaceInviteSource, number> = {
   joined: 1,
@@ -18,11 +26,9 @@ const INVITE_RANK: Record<P.PlaceInviteSource, number> = {
   vanity: 5,
 };
 
-export function ensureVantage(host: StoreHost, accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): boolean {
+export function ensureVantage(host: ConversationsHost, accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): boolean {
   const nextMute = nativeMute ? JSON.stringify(nativeMute) : null;
-  const prev = host.db
-    .query('SELECT native_mute FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?')
-    .get(accountId, kind, id) as { native_mute: string | null } | null;
+  const prev = query<TableRow<'vantage', 'native_mute'>>(host.db, 'SELECT native_mute FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?').get(accountId, kind, id);
   let changed = false;
   if (!prev) {
     host.db
@@ -42,20 +48,13 @@ export function ensureVantage(host: StoreHost, accountId: string, kind: 'space' 
   return changed;
 }
 
-export function placeSig(host: StoreHost, kind: 'space' | 'conversation', id: string): string {
-  const edges = host.db.query('SELECT parent_id, position FROM space_edge WHERE child_kind = ? AND child_id = ? ORDER BY parent_id').all(kind, id);
-  if (kind === 'conversation') return JSON.stringify([conversationView(host, id), edges]);
-  const r = host.db.query('SELECT * FROM space WHERE id = ?').get(id) as Row | null;
-  return JSON.stringify([r && spaceView(host, r), edges]);
+function parentsOf(host: ConversationsHost, kind: 'space' | 'conversation', id: string): string[] {
+  return query<TableRow<'space_edge', 'parent_id'>>(host.db, 'SELECT parent_id FROM space_edge WHERE child_kind = ? AND child_id = ?').all(kind, id).map((r) => r.parent_id);
 }
 
-export function parentsOf(host: StoreHost, kind: 'space' | 'conversation', id: string): string[] {
-  return (host.db.query('SELECT parent_id FROM space_edge WHERE child_kind = ? AND child_id = ?').all(kind, id) as Row[]).map((r) => r.parent_id as string);
-}
-
-export function ingestSpace(host: StoreHost, acc: AccountRow, f: P.SpaceFact): void {
+export function ingestSpace(host: ConversationsHost, acc: AccountRow, f: P.SpaceFact): void {
   const id = hubId('spc', acc.network, f.nativeId);
-  const was = host.db.query('SELECT kind, name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id) as Row | null;
+  const was = query<TableRow<'space', 'kind' | 'name' | 'topic' | 'icon_url' | 'upload_limits'>>(host.db, 'SELECT kind, name, topic, icon_url, upload_limits FROM space WHERE id = ?').get(id);
   const name: string = typeof f.name === 'string' ? f.name : (was?.name ?? '');
   if (was) {
     host.logChanges('space', id, acc.id, [
@@ -90,9 +89,7 @@ export function ingestSpace(host: StoreHost, acc: AccountRow, f: P.SpaceFact): v
   let parentsBefore: string[] = [];
   let parentsAfter: string[] = [];
   if (f.parents) {
-    const prevEdges = host.db
-      .query(`SELECT parent_id, position FROM space_edge WHERE child_kind = 'space' AND child_id = ? ORDER BY parent_id`)
-      .all(id) as { parent_id: string; position: string | null }[];
+    const prevEdges = query<TableRow<'space_edge', 'parent_id' | 'position'>>(host.db, `SELECT parent_id, position FROM space_edge WHERE child_kind = 'space' AND child_id = ? ORDER BY parent_id`).all(id);
     const nextMap = new Map<string, string | null>();
     for (const p of f.parents) nextMap.set(hubId('spc', acc.network, p.nativeId), p.position ?? null);
     const sameEdges =
@@ -112,24 +109,22 @@ export function ingestSpace(host: StoreHost, acc: AccountRow, f: P.SpaceFact): v
   for (const pid of allParents) host.dirty.spaces.add(pid);
 }
 
-export function ensureConversation(host: StoreHost, acc: AccountRow, nativeId: string): string {
+export function ensureConversation(host: ConversationsHost, acc: AccountRow, nativeId: string): string {
   const id = hubId('cnv', acc.network, nativeId);
   host.db.query(`INSERT OR IGNORE INTO conversation (id, network, native_id, shape, updated_at) VALUES (?, ?, ?, 'group', ?)`).run(id, acc.network, nativeId, Date.now());
   ensureVantage(host, acc.id, 'conversation', id);
   return id;
 }
 
-function selfNative(host: StoreHost, acc: AccountRow): string | null {
+function selfNative(host: ConversationsHost, acc: AccountRow): string | null {
   if (!acc.self_identity) return null;
-  return ((host.db.query('SELECT native_id FROM identity WHERE id = ?').get(acc.self_identity) as Row) ?? {}).native_id ?? null;
+  return query<TableRow<'identity', 'native_id'>>(host.db, 'SELECT native_id FROM identity WHERE id = ?').get(acc.self_identity)?.native_id ?? null;
 }
 
-export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.ConversationFact): void {
+export function ingestConversation(host: ConversationsHost, acc: AccountRow, f: P.ConversationFact): void {
   const id = hubId('cnv', acc.network, f.nativeId);
   const parent = f.parentConversation ? hubId('cnv', acc.network, f.parentConversation) : null;
-  const was = host.db
-    .query('SELECT shape, variant, parent_id, name, topic, avatar_url, encrypted, archived, last_message_at FROM conversation WHERE id = ?')
-    .get(id) as Row | null;
+  const was = query<TableRow<'conversation', 'shape' | 'variant' | 'parent_id' | 'name' | 'topic' | 'avatar_url' | 'encrypted' | 'archived' | 'last_message_at'>>(host.db, 'SELECT shape, variant, parent_id, name, topic, avatar_url, encrypted, archived, last_message_at FROM conversation WHERE id = ?').get(id);
   if (was && (was.name || was.shape === 'direct')) {
     host.logChanges('conversation', id, acc.id, [
       ['name', was.name, f.name],
@@ -193,7 +188,7 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
       );
     // If only last_message_at triggered the write, verify whether the EXISTS guard actually let it move.
     if (was && mayUpdateLast && was.shape === f.shape && was.variant === variant && was.parent_id === nextParent && was.name === nextName && was.topic === nextTopic && was.avatar_url === nextAvatar && was.encrypted === nextEncrypted && was.archived === nextArchived) {
-      const afterLast = (host.db.query('SELECT last_message_at FROM conversation WHERE id = ?').get(id) as Row | null)?.last_message_at ?? null;
+      const afterLast = query<TableRow<'conversation', 'last_message_at'>>(host.db, 'SELECT last_message_at FROM conversation WHERE id = ?').get(id)?.last_message_at ?? null;
       rowChanged = afterLast !== was.last_message_at;
     }
   }
@@ -206,9 +201,7 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
   let spacesBefore: string[] = [];
   let spacesAfter: string[] = [];
   if (f.spaces) {
-    const prevEdges = host.db
-      .query(`SELECT parent_id, position FROM space_edge WHERE child_kind = 'conversation' AND child_id = ? ORDER BY parent_id`)
-      .all(id) as { parent_id: string; position: string | null }[];
+    const prevEdges = query<TableRow<'space_edge', 'parent_id' | 'position'>>(host.db, `SELECT parent_id, position FROM space_edge WHERE child_kind = 'conversation' AND child_id = ? ORDER BY parent_id`).all(id);
     const nextMap = new Map<string, string | null>();
     for (const s of f.spaces) nextMap.set(hubId('spc', acc.network, s.nativeId), s.position ?? null);
     const sameEdges =
@@ -224,7 +217,7 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
   }
   let partsChanged = false;
   if (f.participants) {
-    const members = new Set((host.db.query('SELECT identity_id FROM participant WHERE conversation_id = ?').all(id) as Row[]).map((r) => r.identity_id as string));
+    const members = new Set(query<TableRow<'participant', 'identity_id'>>(host.db, 'SELECT identity_id FROM participant WHERE conversation_id = ?').all(id).map((r) => r.identity_id));
     const selfNat = f.shape === 'direct' ? selfNative(host, acc) : null;
     const now = new Set<string>();
     for (const n of f.participants) {
@@ -251,21 +244,21 @@ export function ingestConversation(host: StoreHost, acc: AccountRow, f: P.Conver
   for (const sid of allSpaces) host.dirty.spaces.add(sid);
 }
 
-export function touchConversation(host: StoreHost, id: string, now = Date.now()): void {
+export function touchConversation(host: ConversationsHost, id: string, now = Date.now()): void {
   host.db.query('UPDATE conversation SET last_message_at = COALESCE(last_message_at, ?) WHERE id = ?').run(now, id);
   host.dirty.conversations.add(id);
 }
 
 // ------------------------------------------------------------ invites, archives, leave, purge
 
-export function placeInvite(host: StoreHost, kind: 'space' | 'conversation', id: string): P.PlaceInviteView | null {
-  const r = host.db.query('SELECT url, source, expires_at, saved_at FROM place_invite WHERE kind = ? AND id = ?').get(kind, id) as Row | null;
+export function placeInvite(host: ConversationsHost, kind: 'space' | 'conversation', id: string): P.PlaceInviteView | null {
+  const r = query<TableRow<'place_invite', 'url' | 'source' | 'expires_at' | 'saved_at'>>(host.db, 'SELECT url, source, expires_at, saved_at FROM place_invite WHERE kind = ? AND id = ?').get(kind, id);
   if (!r) return null;
   return { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at };
 }
 
 export function savePlaceInvite(
-  host: StoreHost,
+  host: ConversationsHost,
   kind: 'space' | 'conversation',
   id: string,
   inv: { url: string; source: P.PlaceInviteSource; expiresAt?: number | null; savedAt?: number },
@@ -284,7 +277,7 @@ export function savePlaceInvite(
 }
 
 export function maybeRecordInvite(
-  host: StoreHost,
+  host: ConversationsHost,
   kind: 'space' | 'conversation',
   id: string,
   inv: { url: string; source: P.PlaceInviteSource; expiresAt?: number | null; savedAt?: number },
@@ -296,14 +289,14 @@ export function maybeRecordInvite(
   return savePlaceInvite(host, kind, id, inv);
 }
 
-export function clearPlaceInvite(host: StoreHost, kind: 'space' | 'conversation', id: string): void {
+export function clearPlaceInvite(host: ConversationsHost, kind: 'space' | 'conversation', id: string): void {
   const changes = host.db.query('DELETE FROM place_invite WHERE kind = ? AND id = ?').run(kind, id).changes;
   if (changes && host.db.query('SELECT 1 FROM place_archive WHERE kind = ? AND id = ?').get(kind, id)) {
     (kind === 'space' ? host.dirty.spaces : host.dirty.conversations).add(id);
   }
 }
 
-export function placeArchive(host: StoreHost, kind: 'space' | 'conversation', id: string): P.FrozenPlaceView | null {
+export function placeArchive(host: ConversationsHost, kind: 'space' | 'conversation', id: string): P.FrozenPlaceView | null {
   const r = host.db
     .query(
       `SELECT a.archived_at, a.last_account_id, a.reason, i.url, i.source, i.expires_at, i.saved_at
@@ -317,7 +310,7 @@ export function placeArchive(host: StoreHost, kind: 'space' | 'conversation', id
   return { at: r.archived_at, accountId: r.last_account_id ?? null, reason: r.reason as P.FrozenPlaceView['reason'], ...(invite ? { invite } : {}) };
 }
 
-export function allArchives(host: StoreHost, kind: 'space' | 'conversation'): Map<string, P.FrozenPlaceView> {
+export function allArchives(host: ConversationsHost, kind: 'space' | 'conversation'): Map<string, P.FrozenPlaceView> {
   const rows = host.db
     .query(
       `SELECT a.id, a.archived_at, a.last_account_id, a.reason, i.url, i.source, i.expires_at, i.saved_at
@@ -334,12 +327,12 @@ export function allArchives(host: StoreHost, kind: 'space' | 'conversation'): Ma
   return out;
 }
 
-export function spaceDescendants(host: StoreHost, spaceId: string): { spaces: string[]; convs: string[] } {
+export function spaceDescendants(host: ConversationsHost, spaceId: string): { spaces: string[]; convs: string[] } {
   const spaces: string[] = [];
   const convSet = new Set<string>();
   const seen = new Set<string>([spaceId]);
   const walk = (sid: string) => {
-    for (const e of host.db.query('SELECT child_kind, child_id FROM space_edge WHERE parent_id = ?').all(sid) as Row[]) {
+    for (const e of query<TableRow<'space_edge', 'child_kind' | 'child_id'>>(host.db, 'SELECT child_kind, child_id FROM space_edge WHERE parent_id = ?').all(sid)) {
       if (e.child_kind === 'space') {
         if (!seen.has(e.child_id as string)) {
           seen.add(e.child_id as string);
@@ -352,12 +345,12 @@ export function spaceDescendants(host: StoreHost, spaceId: string): { spaces: st
   walk(spaceId);
   if (convSet.size) {
     const list = JSON.stringify([...convSet]);
-    for (const t of host.db.query('SELECT id FROM conversation WHERE parent_id IN (SELECT value FROM json_each(?))').all(list) as Row[]) convSet.add(t.id as string);
+    for (const t of query<TableRow<'conversation', 'id'>>(host.db, 'SELECT id FROM conversation WHERE parent_id IN (SELECT value FROM json_each(?))').all(list)) convSet.add(t.id);
   }
   return { spaces, convs: [...convSet] };
 }
 
-export function spaceStoredStats(host: StoreHost, spaceId: string): { messages: number; channels: number } {
+export function spaceStoredStats(host: ConversationsHost, spaceId: string): { messages: number; channels: number } {
   const { convs } = spaceDescendants(host, spaceId);
   if (!convs.length) return { messages: 0, channels: 0 };
   const list = JSON.stringify(convs);
@@ -366,15 +359,15 @@ export function spaceStoredStats(host: StoreHost, spaceId: string): { messages: 
   return { messages, channels };
 }
 
-export function spacesArchiveInfo(host: StoreHost): P.SpacesArchiveInfoView {
-  const communities = host.db.query(`SELECT id FROM space WHERE kind = 'community'`).all() as Row[];
+export function spacesArchiveInfo(host: ConversationsHost): P.SpacesArchiveInfoView {
+  const communities = query<TableRow<'space', 'id'>>(host.db, `SELECT id FROM space WHERE kind = 'community'`).all();
   const messages: Record<string, number> = {};
   for (const c of communities) {
     const n = spaceStoredStats(host, c.id as string).messages;
     if (n > 0) messages[c.id as string] = n;
   }
   const invites: Record<string, P.PlaceInviteView> = {};
-  for (const r of host.db.query(`SELECT id, url, source, expires_at, saved_at FROM place_invite WHERE kind = 'space'`).all() as Row[]) {
+  for (const r of query<TableRow<'place_invite', 'id' | 'url' | 'source' | 'expires_at' | 'saved_at'>>(host.db, `SELECT id, url, source, expires_at, saved_at FROM place_invite WHERE kind = 'space'`).all()) {
     invites[r.id as string] = { url: r.url, source: r.source as P.PlaceInviteSource, ...(r.expires_at != null ? { expiresAt: r.expires_at } : {}), savedAt: r.saved_at };
   }
   const accountSpaces: Record<string, number> = {};
@@ -386,12 +379,12 @@ export function spacesArchiveInfo(host: StoreHost): P.SpacesArchiveInfoView {
   return { messages, invites, accountSpaces };
 }
 
-function conversationHasMessages(host: StoreHost, id: string): boolean {
+function conversationHasMessages(host: ConversationsHost, id: string): boolean {
   if (host.db.query('SELECT 1 FROM message WHERE conversation_id = ? LIMIT 1').get(id)) return true;
   return !!host.db.query('SELECT 1 FROM conversation t JOIN message m ON m.conversation_id = t.id WHERE t.parent_id = ? LIMIT 1').get(id);
 }
 
-function spaceHasMessagesOrArchive(host: StoreHost, spaceId: string): boolean {
+function spaceHasMessagesOrArchive(host: ConversationsHost, spaceId: string): boolean {
   const { spaces, convs } = spaceDescendants(host, spaceId);
   for (const c of convs) {
     if (host.db.query(`SELECT 1 FROM place_archive WHERE kind = 'conversation' AND id = ?`).get(c)) return true;
@@ -403,13 +396,13 @@ function spaceHasMessagesOrArchive(host: StoreHost, spaceId: string): boolean {
   return false;
 }
 
-function leavePolicyOf(host: StoreHost, kind: 'space' | 'conversation', id: string): boolean | undefined {
+function leavePolicyOf(host: ConversationsHost, kind: 'space' | 'conversation', id: string): boolean | undefined {
   const own = host.leavePolicies.get(`${kind}:${id}`);
   if (own !== undefined) return own;
   const seen = new Set<string>();
   const queue = parentsOf(host, kind, id);
   if (kind === 'conversation') {
-    const parent = (host.db.query('SELECT parent_id FROM conversation WHERE id = ?').get(id) as Row | null)?.parent_id as string | undefined;
+    const parent = query<TableRow<'conversation', 'parent_id'>>(host.db, 'SELECT parent_id FROM conversation WHERE id = ?').get(id)?.parent_id;
     if (parent) {
       const pPol = host.leavePolicies.get(`conversation:${parent}`);
       if (pPol !== undefined) return pPol;
@@ -427,7 +420,7 @@ function leavePolicyOf(host: StoreHost, kind: 'space' | 'conversation', id: stri
   return undefined;
 }
 
-function freezePlace(host: StoreHost, kind: 'space' | 'conversation', id: string, accountId: string | null, reason: P.FrozenPlaceView['reason'] = 'left', at = Date.now()): void {
+function freezePlace(host: ConversationsHost, kind: 'space' | 'conversation', id: string, accountId: string | null, reason: P.FrozenPlaceView['reason'] = 'left', at = Date.now()): void {
   host.db
     .query(
       `INSERT INTO place_archive (kind, id, archived_at, last_account_id, reason) VALUES (?, ?, ?, ?, ?)
@@ -437,7 +430,7 @@ function freezePlace(host: StoreHost, kind: 'space' | 'conversation', id: string
   (kind === 'space' ? host.dirty.spaces : host.dirty.conversations).add(id);
 }
 
-export function purgeArchive(host: StoreHost, kind: 'space' | 'conversation', id: string): boolean {
+export function purgeArchive(host: ConversationsHost, kind: 'space' | 'conversation', id: string): boolean {
   if (host.db.query('SELECT 1 FROM vantage WHERE target_kind = ? AND target_id = ?').get(kind, id)) return false;
   const exists = host.db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
   if (!exists) return false;
@@ -467,7 +460,7 @@ export function purgeArchive(host: StoreHost, kind: 'space' | 'conversation', id
           removed.push({ t: 'space.removed', id: sid });
         }
       } else {
-        const threads = (host.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]).map((r) => r.id as string);
+        const threads = query<TableRow<'conversation', 'id'>>(host.db, 'SELECT id FROM conversation WHERE parent_id = ?').all(id).map((r) => r.id);
         for (const cid of [...threads, id]) {
           if (host.db.query(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).get(cid)) continue;
           host.db.query(`DELETE FROM place_archive WHERE kind = 'conversation' AND id = ?`).run(cid);
@@ -485,7 +478,7 @@ export function purgeArchive(host: StoreHost, kind: 'space' | 'conversation', id
   return true;
 }
 
-export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'conversation', nativeId: string): void {
+export function ingestLeave(host: ConversationsHost, acc: AccountRow, kind: 'space' | 'conversation', nativeId: string): void {
   const id = hubId(kind === 'space' ? 'spc' : 'cnv', acc.network, nativeId);
   host.db.query('DELETE FROM vantage WHERE account_id = ? AND target_kind = ? AND target_id = ?').run(acc.id, kind, id);
   const policy = leavePolicyOf(host, kind, id);
@@ -539,7 +532,7 @@ export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'c
       policy === undefined &&
       !host.db.query('SELECT 1 FROM message WHERE conversation_id = ? LIMIT 1').get(id) &&
       !!host.db.query(`SELECT 1 FROM vantage WHERE account_id = ? AND target_kind = 'space' AND target_id = ?`).get(acc.id, hubId('spc', acc.network, nativeId));
-    const threads = replacedBySpace ? [] : (host.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]).map((r) => r.id as string);
+    const threads = replacedBySpace ? [] : query<TableRow<'conversation', 'id'>>(host.db, 'SELECT id FROM conversation WHERE parent_id = ?').all(id).map((r) => r.id);
     const keep = !replacedBySpace && (policy === true || (policy !== false && conversationHasMessages(host, id)));
     for (const tid of threads) {
       const had = host.db.query(`DELETE FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(acc.id, tid).changes;
@@ -574,9 +567,9 @@ export function ingestLeave(host: StoreHost, acc: AccountRow, kind: 'space' | 'c
 
 // ------------------------------------------------------------ read state, folders, prefs, categories, rules
 
-export function markRead(host: StoreHost, conversationId: string, upToTs: number): { accountId: string; upTo: string | null }[] {
-  const vs = host.db.query(`SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(conversationId) as Row[];
-  const last = host.db.query('SELECT native_id FROM message WHERE conversation_id = ? AND ts <= ? ORDER BY ts DESC LIMIT 1').get(conversationId, upToTs) as Row | null;
+export function markRead(host: ConversationsHost, conversationId: string, upToTs: number): { accountId: string; upTo: string | null }[] {
+  const vs = query<TableRow<'vantage', 'account_id'>>(host.db, `SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(conversationId);
+  const last = query<TableRow<'message', 'native_id'>>(host.db, 'SELECT native_id FROM message WHERE conversation_id = ? AND ts <= ? ORDER BY ts DESC LIMIT 1').get(conversationId, upToTs);
   host.db
     .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE target_kind = 'conversation' AND target_id = ?`)
     .run(upToTs, conversationId);
@@ -584,9 +577,9 @@ export function markRead(host: StoreHost, conversationId: string, upToTs: number
   return vs.map((v) => ({ accountId: v.account_id as string, upTo: (last?.native_id as string | undefined) ?? null }));
 }
 
-export function folders(host: StoreHost): P.FolderView[] {
-  const fs = host.db.query('SELECT * FROM folder ORDER BY position').all() as Row[];
-  const items = host.db.query('SELECT * FROM folder_item ORDER BY position').all() as Row[];
+export function folders(host: ConversationsHost): P.FolderView[] {
+  const fs = query<TableRow<'folder'>>(host.db, 'SELECT * FROM folder ORDER BY position').all();
+  const items = query<TableRow<'folder_item'>>(host.db, 'SELECT * FROM folder_item ORDER BY position').all();
   return fs.map((f) => ({
     id: f.id,
     name: f.name,
@@ -601,11 +594,11 @@ export function folders(host: StoreHost): P.FolderView[] {
   }));
 }
 
-export function setFolders(host: StoreHost, list: P.FolderView[]): void {
+export function setFolders(host: ConversationsHost, list: P.FolderView[]): void {
   host.db
     .transaction(() => {
       const kept = new Set(list.map((f) => f.id));
-      for (const r of host.db.query('SELECT id FROM folder').all() as Row[]) {
+      for (const r of query<TableRow<'folder', 'id'>>(host.db, 'SELECT id FROM folder').all()) {
         if (!kept.has(r.id as string)) host.db.query(`DELETE FROM place_pref WHERE kind = 'folder' AND id = ?`).run(r.id);
       }
       host.db.query('DELETE FROM folder').run();
@@ -633,13 +626,13 @@ export function setFolders(host: StoreHost, list: P.FolderView[]): void {
   host.dirty.extra.push({ t: 'folders', folders: folders(host) });
 }
 
-export function followArchive(host: StoreHost): boolean {
-  const r = host.db.query(`SELECT value FROM arrange_setting WHERE key = 'followArchive'`).get() as Row | null;
+export function followArchive(host: ConversationsHost): boolean {
+  const r = query<TableRow<'arrange_setting', 'value'>>(host.db, `SELECT value FROM arrange_setting WHERE key = 'followArchive'`).get();
   return r?.value !== 'false';
 }
 
-export function placePrefs(host: StoreHost): P.PlacePrefView[] {
-  return (host.db.query('SELECT * FROM place_pref').all() as Row[]).map((r) => ({
+export function placePrefs(host: ConversationsHost): P.PlacePrefView[] {
+  return query<TableRow<'place_pref'> & { kind: P.PlaceKind }>(host.db, 'SELECT * FROM place_pref').all().map((r) => ({
     kind: r.kind,
     id: r.id,
     position: r.position,
@@ -647,13 +640,13 @@ export function placePrefs(host: StoreHost): P.PlacePrefView[] {
     hidden: !!r.hidden,
     open: !!r.open,
     railed: !!r.railed,
-    ...(MENTION_SCOPES.includes(r.mention_scope) ? { mentionScope: r.mention_scope } : {}),
+    ...(MENTION_SCOPES.includes(r.mention_scope as P.MentionScope) ? { mentionScope: r.mention_scope as P.MentionScope } : {}),
     ...(r.mention_same !== null && r.mention_same !== undefined ? { mentionSameNetwork: !!r.mention_same } : {}),
     ...(isPictureLayout(r.pictures) ? { pictures: r.pictures } : {}),
   }));
 }
 
-export function patchPlacePrefs(host: StoreHost, items: P.PlacePrefPatch[]): void {
+export function patchPlacePrefs(host: ConversationsHost, items: P.PlacePrefPatch[]): void {
   const bit = (v: boolean | undefined) => (v === undefined ? null : v ? 1 : 0);
   host.db
     .transaction(() => {
@@ -677,8 +670,8 @@ export function patchPlacePrefs(host: StoreHost, items: P.PlacePrefPatch[]): voi
   host.dirty.extra.push({ t: 'placePrefs', prefs: placePrefs(host) });
 }
 
-export function categories(host: StoreHost): P.CategoryView[] {
-  return (host.db.query('SELECT * FROM category ORDER BY position, name').all() as Row[]).map((c) => ({
+export function categories(host: ConversationsHost): P.CategoryView[] {
+  return query<TableRow<'category'>>(host.db, 'SELECT * FROM category ORDER BY position, name').all().map((c) => ({
     id: c.id,
     name: c.name,
     question: c.question,
@@ -688,7 +681,7 @@ export function categories(host: StoreHost): P.CategoryView[] {
   }));
 }
 
-export function placeCategories(host: StoreHost): P.PlaceCategoryView[] {
+export function placeCategories(host: ConversationsHost): P.PlaceCategoryView[] {
   const rows = host.db
     .query(
       `SELECT category_id, kind, place_id, p, provider, NULL AS assigned FROM category_score WHERE NOT EXISTS (
@@ -701,12 +694,12 @@ export function placeCategories(host: StoreHost): P.PlaceCategoryView[] {
   return rows.map((r) => ({ categoryId: r.category_id, kind: r.kind, id: r.place_id, p: r.p, provider: r.provider, override: r.assigned === null ? null : !!r.assigned }));
 }
 
-export function categoriesChanged(host: StoreHost): void {
+export function categoriesChanged(host: ConversationsHost): void {
   host.dirty.extra = host.dirty.extra.filter((e) => e.t !== 'categories');
   host.dirty.extra.push({ t: 'categories', categories: categories(host), placeCategories: placeCategories(host) });
 }
 
-export function putCategory(host: StoreHost, c: Omit<P.CategoryView, 'id'> & { id?: string }, position?: number): string {
+export function putCategory(host: ConversationsHost, c: Omit<P.CategoryView, 'id'> & { id?: string }, position?: number): string {
   const id = c.id ?? randomId('cat');
   const pos = position ?? (host.db.query('SELECT COALESCE(MAX(position), 0) + 1 AS p FROM category').get() as Row).p;
   host.db
@@ -719,18 +712,18 @@ export function putCategory(host: StoreHost, c: Omit<P.CategoryView, 'id'> & { i
   return id;
 }
 
-export function deleteCategory(host: StoreHost, id: string): void {
+export function deleteCategory(host: ConversationsHost, id: string): void {
   host.db.query('DELETE FROM category WHERE id = ?').run(id);
   categoriesChanged(host);
 }
 
-export function setCategoryOverride(host: StoreHost, categoryId: string, kind: 'space' | 'conversation', placeId: string, assigned: boolean | null): void {
+export function setCategoryOverride(host: ConversationsHost, categoryId: string, kind: 'space' | 'conversation', placeId: string, assigned: boolean | null): void {
   if (assigned === null) host.db.query('DELETE FROM category_override WHERE category_id = ? AND kind = ? AND place_id = ?').run(categoryId, kind, placeId);
   else host.db.query('INSERT OR REPLACE INTO category_override (category_id, kind, place_id, assigned) VALUES (?, ?, ?, ?)').run(categoryId, kind, placeId, assigned ? 1 : 0);
   categoriesChanged(host);
 }
 
-export function putScores(host: StoreHost, kind: 'space' | 'conversation', placeId: string, scores: Record<string, number>, provider: string, hash: string): void {
+export function putScores(host: ConversationsHost, kind: 'space' | 'conversation', placeId: string, scores: Record<string, number>, provider: string, hash: string): void {
   host.db
     .transaction(() => {
       host.db.query('DELETE FROM category_score WHERE kind = ? AND place_id = ?').run(kind, placeId);
@@ -743,7 +736,7 @@ export function putScores(host: StoreHost, kind: 'space' | 'conversation', place
     .immediate();
 }
 
-export function placeStats(host: StoreHost, sinceTs: number): P.PlaceStats {
+export function placeStats(host: ConversationsHost, sinceTs: number): P.PlaceStats {
   const week: Record<string, number> = {};
   const mine: Record<string, number> = {};
   for (const r of host.db.query('SELECT conversation_id AS id, COUNT(*) AS n FROM message WHERE ts >= ? AND deleted = 0 GROUP BY conversation_id').all(sinceTs) as Row[]) week[r.id as string] = r.n;
@@ -753,8 +746,8 @@ export function placeStats(host: StoreHost, sinceTs: number): P.PlaceStats {
   return { week, mine };
 }
 
-export function rules(host: StoreHost): P.RuleView[] {
-  return (host.db.query('SELECT * FROM notify_rule ORDER BY created_at').all() as Row[]).map((r) => ({
+export function rules(host: ConversationsHost): P.RuleView[] {
+  return query<TableRow<'notify_rule'> & { scope: P.NotifyScope; level: P.RuleView['level'] }>(host.db, 'SELECT * FROM notify_rule ORDER BY created_at').all().map((r) => ({
     id: r.id,
     scope: r.scope,
     target: r.target,
@@ -763,7 +756,7 @@ export function rules(host: StoreHost): P.RuleView[] {
   }));
 }
 
-export function setRule(host: StoreHost, scope: P.NotifyScope, target: string | null, level: P.NotifyLevel | null): void {
+export function setRule(host: ConversationsHost, scope: P.NotifyScope, target: string | null, level: P.NotifyLevel | null): void {
   host.db
     .transaction(() => {
       host.db.query('DELETE FROM notify_rule WHERE scope = ? AND target IS ?').run(scope, target);
@@ -777,32 +770,32 @@ export function setRule(host: StoreHost, scope: P.NotifyScope, target: string | 
 
 // ------------------------------------------------------------ views & lookups
 
-export function effectiveAttachmentLimit(host: StoreHost, conversationId: string, accountId: string | null, transportCap?: number): P.ResolvedAttachmentLimit | null {
-  const conv = host.db.query('SELECT network, parent_id FROM conversation WHERE id = ?').get(conversationId) as { network: P.Network; parent_id: string | null } | null;
+export function effectiveAttachmentLimit(host: ConversationsHost, conversationId: string, accountId: string | null, transportCap?: number): P.ResolvedAttachmentLimit | null {
+  const conv = query<TableRow<'conversation', 'network' | 'parent_id'> & { network: P.Network }>(host.db, 'SELECT network, parent_id FROM conversation WHERE id = ?').get(conversationId);
   if (!conv) return null;
   const baseId = conv.parent_id ?? conversationId;
-  const queue = (host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(baseId) as { parent_id: string }[]).map((r) => r.parent_id);
+  const queue = query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(baseId).map((r) => r.parent_id);
   const seen = new Set<string>();
   const spaceLimits: P.UploadLimits[] = [];
   for (let i = 0; i < queue.length; i++) {
     const sid = queue[i]!;
     if (seen.has(sid)) continue;
     seen.add(sid);
-    const sp = host.db.query('SELECT upload_limits FROM space WHERE id = ?').get(sid) as { upload_limits: string | null } | null;
+    const sp = query<TableRow<'space', 'upload_limits'>>(host.db, 'SELECT upload_limits FROM space WHERE id = ?').get(sid);
     const ul = normalizeUploadLimits(json(sp?.upload_limits, null));
     if (ul) spaceLimits.push(ul);
-    for (const p of host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid) as { parent_id: string }[]) queue.push(p.parent_id);
+    for (const p of query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid)) queue.push(p.parent_id);
   }
   const acc = accountId ? host.account(accountId) : null;
   const accLimits = normalizeUploadLimits(json(acc?.upload_limits, null));
   return resolveAttachmentLimit(conv.network, { account: accLimits, spaces: spaceLimits, ...(transportCap !== undefined ? { transportCap } : {}) });
 }
 
-export function spaceView(host: StoreHost, r: Row, accountIds?: string[], mute?: string | null, frozen?: P.FrozenPlaceView | null): P.SpaceView {
+export function spaceView(host: ConversationsHost, r: Row, accountIds?: string[], mute?: string | null, frozen?: P.FrozenPlaceView | null): P.SpaceView {
   let acc = accountIds;
   let nm = mute;
   if (!acc) {
-    const vs = host.db.query(`SELECT account_id, native_mute FROM vantage WHERE target_kind = 'space' AND target_id = ?`).all(r.id) as Row[];
+    const vs = query<TableRow<'vantage', 'account_id' | 'native_mute'>>(host.db, `SELECT account_id, native_mute FROM vantage WHERE target_kind = 'space' AND target_id = ?`).all(r.id);
     acc = vs.map((v) => v.account_id as string);
     nm = vs.find((v) => v.native_mute)?.native_mute ?? null;
   }
@@ -823,8 +816,8 @@ export function spaceView(host: StoreHost, r: Row, accountIds?: string[], mute?:
   };
 }
 
-export function edgesOfSpace(host: StoreHost, id: string): P.SpaceEdgeView[] {
-  return (host.db.query('SELECT * FROM space_edge WHERE parent_id = ? OR (child_kind = ? AND child_id = ?)').all(id, 'space', id) as Row[]).map(edgeView);
+export function edgesOfSpace(host: ConversationsHost, id: string): P.SpaceEdgeView[] {
+  return query<TableRow<'space_edge'>>(host.db, 'SELECT * FROM space_edge WHERE parent_id = ? OR (child_kind = ? AND child_id = ?)').all(id, 'space', id).map(edgeView);
 }
 
 function preview(m: Row | null | undefined): P.MessagePreview | null {
@@ -834,15 +827,15 @@ function preview(m: Row | null | undefined): P.MessagePreview | null {
     authorId: m.author_id,
     ts: m.ts,
     kind: m.kind,
-    text: m.deleted ? (m.gone_how === 'disappeared' ? 'Message disappeared' : 'Message deleted') : previewOfRow(m as { body: string; kind: string; extra?: string | null }),
+    text: m.deleted ? (m.gone_how === 'disappeared' ? 'Message disappeared' : 'Message deleted') : previewOfRow(m as TableRow<'message', 'body' | 'kind' | 'extra'>),
   };
 }
 
-export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }> {
+export function threadPartsOf(host: ConversationsHost, rows: Row[]): Map<string, ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }> {
   const parts = threadParts(host as never, rows as never) as Map<string, ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }>;
   const firsts = [...parts.values()].map((p) => p.firstId).filter((x): x is string => !!x);
   if (!firsts.length) return parts;
-  const found = new Map((host.db.query('SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?)) AND deleted = 0').all(JSON.stringify(firsts)) as Row[]).map((m) => [m.id as string, m]));
+  const found = new Map(query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?)) AND deleted = 0').all(JSON.stringify(firsts)).map((m) => [m.id, m]));
   // Batch cover image lookups in one query instead of N+1 attachment queries per thread inside bootstrap().
   const firstRowIds: string[] = [];
   for (const [cid, p] of parts) {
@@ -854,9 +847,7 @@ export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadP
   }
   const covers = new Map<string, string>();
   if (firstRowIds.length) {
-    for (const a of host.db
-      .query(`SELECT message_id, url FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) AND kind = 'image' ORDER BY message_id, position`)
-      .all(JSON.stringify(firstRowIds)) as Row[]) {
+    for (const a of query<TableRow<'attachment', 'message_id' | 'url'>>(host.db, `SELECT message_id, url FROM attachment WHERE message_id IN (SELECT value FROM json_each(?)) AND kind = 'image' ORDER BY message_id, position`).all(JSON.stringify(firstRowIds))) {
       if (!covers.has(a.message_id as string)) covers.set(a.message_id as string, a.url as string);
     }
   }
@@ -866,29 +857,29 @@ export function threadPartsOf(host: StoreHost, rows: Row[]): Map<string, ThreadP
   return parts;
 }
 
-function peerOf(host: StoreHost, r: Row, parts: string[]): string | null {
+function peerOf(host: ConversationsHost, r: Row, parts: string[]): string | null {
   if (r.shape !== 'direct') return null;
   const peer = parts.find((p) => !host.isSelf(p));
   if (!peer) return null;
-  return ((host.db.query('SELECT person_id FROM identity WHERE id = ?').get(peer) as Row) ?? {}).person_id ?? null;
+  return query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(peer)?.person_id ?? null;
 }
 
-export function postFollow(host: StoreHost, conversationId: string): P.PostFollow | null {
-  const f = host.db.query('SELECT * FROM post_follow WHERE conversation_id = ?').get(conversationId) as Row | null;
+export function postFollow(host: ConversationsHost, conversationId: string): P.PostFollow | null {
+  const f = query<TableRow<'post_follow'>>(host.db, 'SELECT * FROM post_follow WHERE conversation_id = ?').get(conversationId);
   if (!f) return null;
   return {
     conversationId: f.conversation_id,
     accountId: f.account_id,
     since: f.since,
     stopped: f.stopped ?? null,
-    ...(f.why ? { why: f.why } : {}),
+    ...(f.why ? { why: f.why as P.PostFollow['why'] } : {}),
     next: f.next_at ?? null,
     checked: f.checked_at ?? null,
     lastNew: f.last_new,
   };
 }
 
-function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }, via: string | null): P.ThreadView {
+function threadView(host: ConversationsHost, th: ThreadParts & { firstRow?: Row | null; coverUrl?: string | null }, via: string | null): P.ThreadView {
   const base = th.thread ?? {
     following: [],
     notFollowing: [],
@@ -908,7 +899,7 @@ function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null; 
     if (th.coverUrl !== undefined) {
       cover = th.coverUrl ? host.media(th.coverUrl, via) : null;
     } else {
-      const a = host.db.query(`SELECT url FROM attachment WHERE message_id = ? AND kind = 'image' ORDER BY position LIMIT 1`).get(th.firstRow.id) as Row | null;
+      const a = query<TableRow<'attachment', 'url'>>(host.db, `SELECT url FROM attachment WHERE message_id = ? AND kind = 'image' ORDER BY position LIMIT 1`).get(th.firstRow.id);
       cover = a ? host.media(a.url, via) : null;
     }
   }
@@ -916,7 +907,7 @@ function threadView(host: StoreHost, th: ThreadParts & { firstRow?: Row | null; 
 }
 
 export function assembleConversation(
-  host: StoreHost,
+  host: ConversationsHost,
   r: Row,
   spaceIds: string[],
   parts: string[],
@@ -959,18 +950,18 @@ export function assembleConversation(
   };
 }
 
-export function conversationView(host: StoreHost, id: string): P.ConversationView | null {
-  const r = host.db.query('SELECT * FROM conversation WHERE id = ?').get(id) as Row | null;
+export function conversationView(host: ConversationsHost, id: string): P.ConversationView | null {
+  const r = query<TableRow<'conversation'>>(host.db, 'SELECT * FROM conversation WHERE id = ?').get(id);
   if (!r) return null;
-  const spaceIds = (host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(id) as Row[]).map((x) => x.parent_id as string);
-  const parts = (host.db.query('SELECT identity_id FROM participant WHERE conversation_id = ? ORDER BY identity_id').all(id) as Row[]).map((x) => x.identity_id as string);
-  const vs = host.db.query(`SELECT * FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(id) as Row[];
-  const last = r.last_message_id ? (host.db.query('SELECT * FROM message WHERE id = ?').get(r.last_message_id) as Row) : null;
+  const spaceIds = query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(id).map((x) => x.parent_id);
+  const parts = query<TableRow<'participant', 'identity_id'>>(host.db, 'SELECT identity_id FROM participant WHERE conversation_id = ? ORDER BY identity_id').all(id).map((x) => x.identity_id);
+  const vs = query<TableRow<'vantage'>>(host.db, `SELECT * FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(id);
+  const last = r.last_message_id ? query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(r.last_message_id)! : null;
   const other = r.shape === 'direct' ? parts.find((p) => !host.isSelf(p)) : undefined;
   return assembleConversation(host, r, spaceIds, parts, vs, last, peerOf(host, r, parts), other ? pendingLinks(host.db, [other]) : undefined, threadPartsOf(host, [r]).get(id));
 }
 
-export function conversationViews(host: StoreHost, ids: string[]): P.ConversationView[] {
+export function conversationViews(host: ConversationsHost, ids: string[]): P.ConversationView[] {
   if (!ids.length) return [];
   const list = JSON.stringify(ids);
   const q = <T = Row>(sql: string) => host.db.query(sql).all(list) as T[];
@@ -1004,22 +995,22 @@ export function conversationViews(host: StoreHost, ids: string[]): P.Conversatio
   });
 }
 
-function communityName(host: StoreHost, spaceId: string | undefined, depth = 0): string | null {
+function communityName(host: ConversationsHost, spaceId: string | undefined, depth = 0): string | null {
   if (!spaceId || depth > 6) return null;
-  const s = host.db.query('SELECT name, kind FROM space WHERE id = ?').get(spaceId) as Row | null;
+  const s = query<TableRow<'space', 'name' | 'kind'>>(host.db, 'SELECT name, kind FROM space WHERE id = ?').get(spaceId);
   if (!s) return null;
   if (s.kind !== 'section') return s.name as string;
-  const up = host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ? LIMIT 1`).get(spaceId) as Row | null;
+  const up = query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ? LIMIT 1`).get(spaceId);
   return communityName(host, up?.parent_id as string | undefined, depth + 1) ?? (s.name as string);
 }
 
-export function placeLabel(host: StoreHost, conversationId: string): string | null {
+export function placeLabel(host: ConversationsHost, conversationId: string): string | null {
   const c = conversationView(host, conversationId);
   if (!c) return null;
   if (c.shape === 'direct') {
     const peer = c.participantIds.find((p) => !host.isSelf(p));
-    const r = peer ? (host.db.query('SELECT nickname, display_name, handle, native_id FROM identity WHERE id = ?').get(peer) as Row | null) : null;
-    const person = c.peerPersonId ? (host.db.query('SELECT name FROM person WHERE id = ?').get(c.peerPersonId) as Row | null) : null;
+    const r = peer ? query<TableRow<'identity', 'nickname' | 'display_name' | 'handle' | 'native_id'>>(host.db, 'SELECT nickname, display_name, handle, native_id FROM identity WHERE id = ?').get(peer) : null;
+    const person = c.peerPersonId ? query<TableRow<'person', 'name'>>(host.db, 'SELECT name FROM person WHERE id = ?').get(c.peerPersonId) : null;
     return (person?.name as string | undefined) ?? (r ? shownName(r) : 'a direct message');
   }
   if (c.shape === 'self') return 'Notes to self';
@@ -1029,7 +1020,7 @@ export function placeLabel(host: StoreHost, conversationId: string): string | nu
   return top ? `${label} · ${top}` : label;
 }
 
-export function personDirects(host: StoreHost, personId: string): string[] {
+export function personDirects(host: ConversationsHost, personId: string): string[] {
   return (
     host.db
       .query(
@@ -1040,18 +1031,18 @@ export function personDirects(host: StoreHost, personId: string): string[] {
   ).map((r) => r.id as string);
 }
 
-export function channelStream(host: StoreHost, channelId: string): string[] {
-  return (host.db.query(`SELECT id FROM conversation WHERE id = ? OR (parent_id = ? AND shape = 'thread') ORDER BY id`).all(channelId, channelId) as Row[]).map((r) => r.id as string);
+export function channelStream(host: ConversationsHost, channelId: string): string[] {
+  return query<TableRow<'conversation', 'id'>>(host.db, `SELECT id FROM conversation WHERE id = ? OR (parent_id = ? AND shape = 'thread') ORDER BY id`).all(channelId, channelId).map((r) => r.id);
 }
 
-export function conversationsUnder(host: StoreHost, spaceIds: string[]): string[] {
+export function conversationsUnder(host: ConversationsHost, spaceIds: string[]): string[] {
   const out = new Set<string>();
   let frontier = spaceIds;
   const seen = new Set(frontier);
   while (frontier.length) {
     const next: string[] = [];
     for (const sid of frontier) {
-      for (const e of host.db.query('SELECT child_kind, child_id FROM space_edge WHERE parent_id = ?').all(sid) as Row[]) {
+      for (const e of query<TableRow<'space_edge', 'child_kind' | 'child_id'>>(host.db, 'SELECT child_kind, child_id FROM space_edge WHERE parent_id = ?').all(sid)) {
         if (e.child_kind === 'conversation') out.add(e.child_id as string);
         else if (!seen.has(e.child_id as string)) {
           seen.add(e.child_id as string);
@@ -1062,32 +1053,32 @@ export function conversationsUnder(host: StoreHost, spaceIds: string[]): string[
     frontier = next;
   }
   for (const id of [...out]) {
-    for (const t of host.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]) out.add(t.id as string);
+    for (const t of query<TableRow<'conversation', 'id'>>(host.db, 'SELECT id FROM conversation WHERE parent_id = ?').all(id)) out.add(t.id);
   }
   return [...out];
 }
 
-export function conversationsNamed(host: StoreHost, name: string): string[] {
+export function conversationsNamed(host: ConversationsHost, name: string): string[] {
   if (/^cnv_/.test(name)) return [name];
   if (/^per_/.test(name)) {
     const directs = personDirects(host, name);
     if (directs.length) return directs;
   }
   const like = `%${likeEscape(name)}%`;
-  const out = new Set((host.db.query(`SELECT id FROM conversation WHERE name LIKE ? ESCAPE '\\' OR id = ?`).all(like, name) as Row[]).map((r) => r.id as string));
-  const spaces = (host.db.query(`SELECT id FROM space WHERE name LIKE ? ESCAPE '\\' OR id = ?`).all(like, name) as Row[]).map((r) => r.id as string);
+  const out = new Set(query<TableRow<'conversation', 'id'>>(host.db, `SELECT id FROM conversation WHERE name LIKE ? ESCAPE '\\' OR id = ?`).all(like, name).map((r) => r.id));
+  const spaces = query<TableRow<'space', 'id'>>(host.db, `SELECT id FROM space WHERE name LIKE ? ESCAPE '\\' OR id = ?`).all(like, name).map((r) => r.id);
   for (const id of conversationsUnder(host, spaces)) out.add(id);
   for (const id of [...out]) {
-    for (const t of host.db.query('SELECT id FROM conversation WHERE parent_id = ?').all(id) as Row[]) out.add(t.id as string);
+    for (const t of query<TableRow<'conversation', 'id'>>(host.db, 'SELECT id FROM conversation WHERE parent_id = ?').all(id)) out.add(t.id);
   }
   return [...out];
 }
 
-export function vantageAccounts(host: StoreHost, kind: 'space' | 'conversation', id: string): string[] {
-  return (host.db.query('SELECT account_id FROM vantage WHERE target_kind = ? AND target_id = ?').all(kind, id) as Row[]).map((r) => r.account_id as string);
+export function vantageAccounts(host: ConversationsHost, kind: 'space' | 'conversation', id: string): string[] {
+  return query<TableRow<'vantage', 'account_id'>>(host.db, 'SELECT account_id FROM vantage WHERE target_kind = ? AND target_id = ?').all(kind, id).map((r) => r.account_id);
 }
 
-export function notifyLook(host: StoreHost, conversationId: string | undefined, messageId: string | undefined): { icon?: string; network?: P.Network } {
+export function notifyLook(host: ConversationsHost, conversationId: string | undefined, messageId: string | undefined): { icon?: string; network?: P.Network } {
   const c = conversationId ? host.one<Row>('SELECT id, network, shape, avatar_url FROM conversation WHERE id = ?', conversationId) : null;
   if (!c) return {};
   const via = vantageAccounts(host, 'conversation', c.id as string)[0] ?? null;

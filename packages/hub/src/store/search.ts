@@ -3,7 +3,14 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { parseSearch } from '@dither-chat/protocol';
-import { CJK, editDistance, fold, likeEscape, markSnippet, searchKey, type Row, type SearchOptions, type StoreHost } from './shared.ts';
+import type { TableRow } from './rows.generated.ts';
+import { query, CJK, editDistance, fold, likeEscape, markSnippet, searchKey, type Row, type SearchOptions } from './shared.ts';
+import type { Store } from '../store.ts';
+
+type SearchHost = Pick<Store,
+  | 'accountsNamed' | 'conversationsNamed' | 'db' | 'findPeople' | 'identitiesByIds' | 'identitiesNamed'
+  | 'identitiesOf' | 'messageViews' | 'retention' | 'searchTimeReady' | 'selfIdentities'
+>;
 
 const quote = (t: string) => `"${t.replace(/"/g, '""')}"`;
 function ftsQuery(q: P.SearchQuery, exact = false): string | null {
@@ -15,7 +22,7 @@ function ftsQuery(q: P.SearchQuery, exact = false): string | null {
 
 /** Merge two bounded walks. A detail row can match across caption, file and preview. Prefer it when
  * both match. For exclusions only it can decide whether a word appears anywhere on that message. */
-function indexPage(host: StoreHost, q: P.SearchQuery, fts: string, where: string[], args: any[], n: number, timed: boolean, after: number | null = null): Row[] {
+function indexPage(host: SearchHost, q: P.SearchQuery, fts: string, where: string[], args: any[], n: number, timed: boolean, after: number | null = null): Row[] {
   const dir = q.oldest ? 'ASC' : 'DESC';
   const op = q.oldest ? '>' : '<';
   const read = (detail: boolean) => {
@@ -49,7 +56,7 @@ function indexPage(host: StoreHost, q: P.SearchQuery, fts: string, where: string
 
 /** A very busy channel can exhaust the entire recent window. Also ask for the words together,
  * with exactly the same filters, before scoring. Don't extend the chronological cursor this way. */
-function ranked(host: StoreHost, q: P.SearchQuery, fts: string, where: string[], args: any[], n: number) {
+function ranked(host: SearchHost, q: P.SearchQuery, fts: string, where: string[], args: any[], n: number) {
   const recent = indexPage(host, q, fts, where, args, n + 1, host.searchTimeReady);
   const limited = recent.length > n;
   const pool = recent.slice(0, n);
@@ -72,7 +79,7 @@ function topThree(matches: ReturnType<typeof rankMatches>) {
   return [...picked, ...matches.filter((m) => !picked.includes(m))].slice(0, 3);
 }
 
-export function rankMatches(host: StoreHost, rows: Row[], q: P.SearchQuery, now = Date.now()): { r: Row; score: number; why: string }[] {
+export function rankMatches(host: SearchHost, rows: Row[], q: P.SearchQuery, now = Date.now()): { r: Row; score: number; why: string }[] {
   if (!rows.length) return [];
   const words = [...q.phrases, ...q.terms, ...q.filename].flatMap((w) => fold(w).split(/[^\p{L}\p{N}]+/u)).filter(Boolean);
   const convs = [...new Set(rows.map((r) => r.conversation_id as string))];
@@ -87,7 +94,7 @@ export function rankMatches(host: StoreHost, rows: Row[], q: P.SearchQuery, now 
   }
   const authors = [...new Set(rows.map((r) => r.author_id as string).filter(Boolean))];
   const known = new Set(
-    (host.db.query(`SELECT id FROM identity WHERE person_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(authors)) as Row[]).map((r) => r.id as string),
+    query<TableRow<'identity', 'id'>>(host.db, `SELECT id FROM identity WHERE person_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(authors)).map((r) => r.id),
   );
   const DAY = 86_400_000;
   const parsed = rows.map((r) => {
@@ -124,7 +131,7 @@ export function rankMatches(host: StoreHost, rows: Row[], q: P.SearchQuery, now 
   return out.sort((a, b) => b.score - a.score || b.r.ts - a.r.ts);
 }
 
-function spellFix(host: StoreHost, input: string): string | null {
+function spellFix(host: SearchHost, input: string): string | null {
   const q = parseSearch(input);
   let out = input;
   q.terms.forEach((t, i) => {
@@ -144,7 +151,7 @@ function spellFix(host: StoreHost, input: string): string | null {
   return out === input ? null : out;
 }
 
-function surround(host: StoreHost, page: P.SearchPage, n: number): void {
+function surround(host: SearchHost, page: P.SearchPage, n: number): void {
   const near = (id: string, op: '<' | '>') =>
     host.db
       .query(
@@ -184,7 +191,7 @@ function excerpt(message: P.MessageView, q: P.SearchQuery): string {
   return parts.join('  ·  ') || markSnippet(message.body, []);
 }
 
-function searchFilters(host: StoreHost, q: P.SearchQuery) {
+function searchFilters(host: SearchHost, q: P.SearchQuery) {
   const is = new Set(q.is);
   const gone = is.has('deleted')
     ? !host.retention().adversarial || host.retention().show === 'hidden'
@@ -241,13 +248,13 @@ function searchFilters(host: StoreHost, q: P.SearchQuery) {
 }
 
 /** A remote server may support only some filters. Check its returned ids against the same local constraints. */
-export function filterNetworkHits(host: StoreHost, input: string, ids: string[]): Set<string> {
+export function filterNetworkHits(host: SearchHost, input: string, ids: string[]): Set<string> {
   const { where, args } = searchFilters(host, parseSearch(input));
   const rows = host.db.query(`SELECT m.id FROM message m WHERE m.id IN (SELECT value FROM json_each(?)) AND ${where.join(' AND ')}`).all(JSON.stringify(ids), ...args) as Row[];
   return new Set(rows.map((r) => r.id));
 }
 
-function searchOnce(host: StoreHost, input: string, limit: number, cursor: string | null, opts: SearchOptions): P.SearchPage {
+function searchOnce(host: SearchHost, input: string, limit: number, cursor: string | null, opts: SearchOptions): P.SearchPage {
   const q = parseSearch(input);
   const { where, args, filtered } = searchFilters(host, q);
   const offset = q.relevance && cursor ? parseInt(cursor) || 0 : 0;
@@ -331,7 +338,7 @@ function searchOnce(host: StoreHost, input: string, limit: number, cursor: strin
   };
 }
 
-export function search(host: StoreHost, input: string, limit = 50, cursor: string | null = null, context = 0, opts: SearchOptions = {}): P.SearchPage {
+export function search(host: SearchHost, input: string, limit = 50, cursor: string | null = null, context = 0, opts: SearchOptions = {}): P.SearchPage {
   let page = searchOnce(host, input, limit, cursor, opts);
   const fixed = !page.hits.length && !cursor && !opts.typing ? spellFix(host, input) : null;
   const alt = fixed ? searchOnce(host, fixed, limit, null, opts) : null;
@@ -340,9 +347,9 @@ export function search(host: StoreHost, input: string, limit = 50, cursor: strin
   return page;
 }
 
-function* fillTimeIndex(host: StoreHost): Generator<number, void> {
+function* fillTimeIndex(host: SearchHost): Generator<number, void> {
   if (host.searchTimeReady) return;
-  const meta = (k: string) => (host.db.query('SELECT value FROM meta WHERE key = ?').get(k) as Row | null)?.value as string | undefined;
+  const meta = (k: string) => query<TableRow<'meta', 'value'>>(host.db, 'SELECT value FROM meta WHERE key = ?').get(k)?.value;
   const save = host.db.query(`INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
   let below = Number(meta('search_time_rowid') ?? ((host.db.query('SELECT MAX(rowid) AS n FROM message').get() as Row).n ?? 0) + 1);
   const pick = host.db.query(`SELECT m.rowid AS rid, m.id, m.ts, m.body FROM message m WHERE m.rowid < ? AND m.rowid >= ? AND NOT EXISTS (SELECT 1 FROM search_key k WHERE k.msg = m.id)`);
@@ -370,11 +377,11 @@ function* fillTimeIndex(host: StoreHost): Generator<number, void> {
   host.searchTimeReady = true;
 }
 
-export function* fillSearchIndexSteps(host: StoreHost): Generator<number, void> {
+export function* fillSearchIndexSteps(host: SearchHost): Generator<number, void> {
   yield* fillTimeIndex(host);
   if (host.db.query(`SELECT 1 FROM meta WHERE key = 'search_detail_ready'`).get()) return;
   // Keys survive VACUUM and imports. New writes are already covered by the triggers.
-  const saved = host.db.query(`SELECT value FROM meta WHERE key = 'search_detail_before'`).get() as Row | null;
+  const saved = query<TableRow<'meta', 'value'>>(host.db, `SELECT value FROM meta WHERE key = 'search_detail_before'`).get();
   let before = Number(saved?.value ?? Number.MAX_SAFE_INTEGER);
   const keys = host.db.query('SELECT key FROM search_key WHERE key < ? ORDER BY key DESC LIMIT 256');
   const fill = host.db.query(`INSERT INTO search_fields(id) SELECT k.msg FROM search_key k JOIN message m ON m.id = k.msg

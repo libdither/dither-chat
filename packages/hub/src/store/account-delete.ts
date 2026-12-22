@@ -11,11 +11,17 @@
  */
 import type { Database } from 'bun:sqlite';
 import { deletePlaceMembers, reconcilePlaceMembers } from './members.ts';
-import type { Row, StoreHost } from './shared.ts';
+import type { TableRow } from './rows.generated.ts';
+import { query, type Row } from './shared.ts';
+import type { Store } from '../store.ts';
+
+type AccountDeleteHost = Pick<Store,
+  | 'db' | 'dirty' | 'presenceNow' | 'refreshSelf' | 'releaseGoneSelf' | 'selfIdentities'
+>;
 
 function existingTables(db: Database): Set<string> {
   return new Set(
-    (db.query(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((r) => r.name),
+    query<{ name: string }>(db, `SELECT name FROM sqlite_master WHERE type = 'table'`).all().map((r) => r.name),
   );
 }
 
@@ -107,9 +113,9 @@ function deleteNonFkAccountRows(db: Database, id: string): void {
   db.query(`DELETE FROM job WHERE target_kind = 'account' AND target_id = ?`).run(id);
 
   // Remove this account from `presence_now.accounts` CSV lists (delete row if no account remains).
-  const presenceRows = db.query('SELECT identity_id, accounts FROM presence_now WHERE accounts IS NOT NULL').all() as { identity_id: string; accounts: string }[];
+  const presenceRows = query<TableRow<'presence_now', 'identity_id' | 'accounts'>>(db, 'SELECT identity_id, accounts FROM presence_now WHERE accounts IS NOT NULL').all();
   for (const r of presenceRows) {
-    const list = r.accounts.split(',').filter(Boolean);
+    const list = r.accounts!.split(',').filter(Boolean);
     if (!list.includes(id)) continue;
     const rest = list.filter((a) => a !== id);
     if (rest.length) db.query('UPDATE presence_now SET accounts = ? WHERE identity_id = ?').run(rest.join(','), r.identity_id);
@@ -174,7 +180,7 @@ function deleteOrphanSpace(db: Database, sid: string): void {
 
 /** Clean non-FK tables pointing at an orphaned person. */
 function deleteOrphanPerson(db: Database, pid: string): string[] {
-  const attached = (db.query('SELECT id FROM identity WHERE person_id = ?').all(pid) as Row[]).map((r) => r.id as string);
+  const attached = query<TableRow<'identity', 'id'>>(db, 'SELECT id FROM identity WHERE person_id = ?').all(pid).map((r) => r.id);
   db.query('UPDATE identity SET person_id = NULL WHERE person_id = ?').run(pid);
   db.query('DELETE FROM person WHERE id = ?').run(pid);
   db.query(`DELETE FROM folder_item WHERE item_kind = 'person' AND item_id = ?`).run(pid);
@@ -220,9 +226,9 @@ function reconcileSharedObservations(db: Database, id: string): void {
   ).run(id);
 
   // 3. post_group (account_id TEXT NOT NULL): reassign to a surviving account seeing the post/message, else delete.
-  const postRows = db.query('SELECT message_id FROM post_group WHERE account_id = ?').all(id) as { message_id: string }[];
+  const postRows = query<TableRow<'post_group', 'message_id'>>(db, 'SELECT message_id FROM post_group WHERE account_id = ?').all(id);
   if (postRows.length) {
-    const findPostAccount = db.query(
+    const findPostAccount = query<{ account_id: string | null }>(db,
       `SELECT COALESCE(
          (SELECT ms.account_id FROM message_seen ms WHERE ms.message_id = ?1 ORDER BY ms.account_id LIMIT 1),
          (SELECT v.account_id FROM message m
@@ -234,7 +240,7 @@ function reconcileSharedObservations(db: Database, id: string): void {
     const updatePostGroup = db.query('UPDATE post_group SET account_id = ? WHERE message_id = ?');
     const deletePostGroup = db.query('DELETE FROM post_group WHERE message_id = ?');
     for (const { message_id } of postRows) {
-      const alt = (findPostAccount.get(message_id) as { account_id: string | null } | null)?.account_id ?? null;
+      const alt = findPostAccount.get(message_id)?.account_id ?? null;
       if (alt) updatePostGroup.run(alt, message_id);
       else deletePostGroup.run(message_id);
     }
@@ -271,15 +277,11 @@ function reconcileSharedObservations(db: Database, id: string): void {
       WHERE target_kind = 'space' AND account_id = ?`,
   ).run(id);
 
-  const changeIdentities = db
-    .query(`SELECT DISTINCT target_id FROM change_log WHERE target_kind = 'identity' AND account_id = ?`)
-    .all(id) as { target_id: string }[];
-  const profileIdentities = db
-    .query('SELECT DISTINCT identity_id FROM profile_version WHERE account_id = ?')
-    .all(id) as { identity_id: string }[];
+  const changeIdentities = query<TableRow<'change_log', 'target_id'>>(db, `SELECT DISTINCT target_id FROM change_log WHERE target_kind = 'identity' AND account_id = ?`).all(id);
+  const profileIdentities = query<TableRow<'profile_version', 'identity_id'>>(db, 'SELECT DISTINCT identity_id FROM profile_version WHERE account_id = ?').all(id);
 
   if (changeIdentities.length || profileIdentities.length) {
-    const findIdentityAccount = db.query(
+    const findIdentityAccount = query<{ account_id: string | null }>(db,
       `SELECT COALESCE(
          (SELECT a.account_id FROM about a JOIN account acc ON acc.id = a.account_id WHERE a.target_id = ?1 ORDER BY a.account_id LIMIT 1),
          (SELECT i.seen_via FROM identity i JOIN account acc ON acc.id = i.seen_via WHERE i.id = ?1 LIMIT 1),
@@ -310,7 +312,7 @@ function reconcileSharedObservations(db: Database, id: string): void {
     const updateIdentityChange = db.query(`UPDATE change_log SET account_id = ? WHERE target_kind = 'identity' AND target_id = ? AND account_id = ?`);
     const deleteIdentityChange = db.query(`DELETE FROM change_log WHERE target_kind = 'identity' AND target_id = ? AND account_id = ?`);
     for (const { target_id } of changeIdentities) {
-      const alt = (findIdentityAccount.get(target_id) as { account_id: string | null } | null)?.account_id ?? null;
+      const alt = findIdentityAccount.get(target_id)?.account_id ?? null;
       if (alt) updateIdentityChange.run(alt, target_id, id);
       else if (hasSurvivingIdentityPlace.get(target_id)) updateIdentityChange.run(null, target_id, id);
       else deleteIdentityChange.run(target_id, id);
@@ -320,7 +322,7 @@ function reconcileSharedObservations(db: Database, id: string): void {
     const updateProfileVersion = db.query('UPDATE profile_version SET account_id = ? WHERE identity_id = ? AND account_id = ?');
     const deleteProfileVersion = db.query('DELETE FROM profile_version WHERE identity_id = ? AND account_id = ?');
     for (const { identity_id } of profileIdentities) {
-      const alt = (findIdentityAccount.get(identity_id) as { account_id: string | null } | null)?.account_id ?? null;
+      const alt = findIdentityAccount.get(identity_id)?.account_id ?? null;
       if (alt) updateProfileVersion.run(alt, identity_id, id);
       else deleteProfileVersion.run(identity_id, id);
     }
@@ -328,7 +330,7 @@ function reconcileSharedObservations(db: Database, id: string): void {
 }
 
 /** Remove an account and everything that only it could see, inside a single immediate transaction. */
-export function deleteAccountImpl(host: StoreHost, id: string): void {
+export function deleteAccountImpl(host: AccountDeleteHost, id: string): void {
   const db = host.db;
   const prevSelf = new Set(host.selfIdentities);
   const seen: Row[] = [];
@@ -341,7 +343,7 @@ export function deleteAccountImpl(host: StoreHost, id: string): void {
   try {
     db.transaction(() => {
       // Places another account still sees lose this one's vantage: they change rather than go.
-      seen.push(...(db.query('SELECT target_kind, target_id FROM vantage WHERE account_id = ?').all(id) as Row[]));
+      seen.push(...(query<TableRow<'vantage', 'target_kind' | 'target_id'>>(db, 'SELECT target_kind, target_id FROM vantage WHERE account_id = ?').all(id)));
 
       // Delete account row first (cascades all 22 FK-cascading account_id tables under PRAGMA foreign_keys = ON).
       db.query('DELETE FROM account WHERE id = ?').run(id);
@@ -349,28 +351,20 @@ export function deleteAccountImpl(host: StoreHost, id: string): void {
       deleteNonFkAccountRows(db, id);
 
       // Frozen archives survive account removal; drop the removed account as their rejoin hint and notify clients.
-      thawedHint.push(...(db.query('SELECT kind, id FROM place_archive WHERE last_account_id = ?').all(id) as Row[]));
+      thawedHint.push(...(query<TableRow<'place_archive', 'kind' | 'id'>>(db, 'SELECT kind, id FROM place_archive WHERE last_account_id = ?').all(id)));
       db.query('UPDATE place_archive SET last_account_id = NULL WHERE last_account_id = ?').run(id);
 
-      const orphanConvs = db
-        .query(
-          `SELECT id FROM conversation c
+      const orphanConvs = query<TableRow<'conversation', 'id'>>(db, `SELECT id FROM conversation c
             WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation' AND v.target_id = c.id)
-              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'conversation' AND pa.id = c.id)`,
-        )
-        .all() as Row[];
+              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'conversation' AND pa.id = c.id)`).all();
       for (const c of orphanConvs) {
         deleteOrphanConversation(db, c.id as string);
         removedConvs.push(c.id as string);
       }
 
-      const orphanSpaces = db
-        .query(
-          `SELECT id FROM space s
+      const orphanSpaces = query<TableRow<'space', 'id'>>(db, `SELECT id FROM space s
             WHERE NOT EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'space' AND v.target_id = s.id)
-              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'space' AND pa.id = s.id)`,
-        )
-        .all() as Row[];
+              AND NOT EXISTS (SELECT 1 FROM place_archive pa WHERE pa.kind = 'space' AND pa.id = s.id)`).all();
       for (const s of orphanSpaces) {
         deleteOrphanSpace(db, s.id as string);
         removedSpaces.push(s.id as string);
@@ -380,12 +374,8 @@ export function deleteAccountImpl(host: StoreHost, id: string): void {
       reconcileSharedObservations(db, id);
 
       // People known by their mail have no chat to keep them: mail/people.ts lets them go with their mail.
-      const orphanPersons = db
-        .query(
-          `SELECT id FROM person p WHERE is_self = 0 AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.person_id = p.id
-             AND (i.network = 'email' OR EXISTS (SELECT 1 FROM participant pa WHERE pa.identity_id = i.id) OR EXISTS (SELECT 1 FROM message m WHERE m.author_id = i.id)))`,
-        )
-        .all() as Row[];
+      const orphanPersons = query<TableRow<'person', 'id'>>(db, `SELECT id FROM person p WHERE is_self = 0 AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.person_id = p.id
+             AND (i.network = 'email' OR EXISTS (SELECT 1 FROM participant pa WHERE pa.identity_id = i.id) OR EXISTS (SELECT 1 FROM message m WHERE m.author_id = i.id)))`).all();
       for (const p of orphanPersons) {
         touchedIdentities.push(...deleteOrphanPerson(db, p.id as string));
         removedPersons.push(p.id as string);

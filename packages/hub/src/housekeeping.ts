@@ -68,13 +68,20 @@ export class NightlyBackup {
     return this.o.now?.() ?? Date.now();
   }
 
+  private pending?: Promise<string | null>;
+
   start() {
-    this.timer = setInterval(() => void this.tick(), 10 * 60_000);
-    void this.tick();
+    const run = () => {
+      if (!this.running) this.pending = this.tick();
+    };
+    this.timer = setInterval(run, 10 * 60_000);
+    run();
   }
 
+  /** Stop scheduling now. An embedded caller removing the directory must also let the child finish writing. */
   stop() {
     clearInterval(this.timer);
+    return this.pending;
   }
 
   /** The newest nightly copy's time (from its name, auto-<ISO time>.sqlite), or 0. */

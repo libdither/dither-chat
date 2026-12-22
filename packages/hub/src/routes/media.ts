@@ -6,7 +6,17 @@ import { MediaError } from '../media.ts';
 import { infoFor } from '../mediainfo.ts';
 import { HttpError, type Router } from '../router.ts';
 import { cleanFileName } from '../uploads.ts';
-import type { HubRouteContext } from './context.ts';
+import type { MediaInfo } from '../mediainfo.ts';
+import type { TransformManager } from '../transform.ts';
+import type { RouteHelpers } from './core.ts';
+
+export interface MediaRouteContext extends Pick<RouteHelpers, 'store' | 'uploads' | 'kinds'> {
+  readonly transforms: TransformManager;
+  readonly mediaInfo: MediaInfo;
+  archiveOne(url: string, accountId: string | null, from?: string): Promise<boolean>;
+  resolveTransformTarget(b: { targetBytes?: number; conversationId?: string; accountId?: string }): number | null;
+  serveUploadFile(req: Request, id: string): Response;
+}
 
 function uploadFail(e: unknown): Response {
   if (e instanceof HttpError) throw e;
@@ -21,7 +31,7 @@ function uploadFail(e: unknown): Response {
   );
 }
 
-export function registerMediaRoutes(router: Router<HubRouteContext>): void {
+export function registerMediaRoutes<C extends MediaRouteContext>(router: Router<C>): void {
   router.get(/^\/api\/attachments\/([\w-]+)\/info$/, async ({ match, ctx, ok, bad }) => {
     const s = ctx.store;
     const a = s.db

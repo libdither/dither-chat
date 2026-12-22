@@ -20,9 +20,35 @@ import { SearchCalledOff, type SearchAsk } from '../search-thread.ts';
 import type { QueueBody } from '../sendqueue.ts';
 import { TranslateError } from '../translate.ts';
 import { markUnreadFrom } from '../unread.ts';
-import type { HubRouteContext } from './context.ts';
+import type { Events } from '../events.ts';
+import type { Follows } from '../follows.ts';
+import type { NetSearch } from '../netsearch.ts';
+import type { Posts } from '../posts.ts';
+import type { ReplyMarks } from '../replymarks.ts';
+import type { SearchThread } from '../search-thread.ts';
+import type { Timelines } from '../timelines.ts';
+import type { Translator } from '../translate.ts';
+import type { RouteHelpers, ServerOpts } from './core.ts';
 
-export function registerMessageRoutes(router: Router<HubRouteContext>): void {
+export interface MessagesRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'queue' | 'flush' | 'readConversation' | 'queueSend'> {
+  readonly opts: Pick<ServerOpts, 'mail' | 'readQueue'>;
+  readonly netsearch: NetSearch;
+  readonly searchThread: SearchThread | null;
+  readonly posts: Posts;
+  readonly follows: Follows;
+  readonly timelines: Timelines;
+  readonly events: Events;
+  readonly translator: Translator;
+  readonly marks: ReplyMarks;
+  pickAccount(conversationId: string, requested?: string): string | null;
+  sendRefusal(conversationId: string, accountId: string | null): string | null;
+  mediaBytes(raw: string, accountId: string | null): Promise<{ bytes: Uint8Array; mime: string } | null>;
+  typing(conversationId: string, requested: string | undefined, stop: boolean): { sent: boolean; accountId?: string; why?: string };
+  viewed(messageId: string): { sent: boolean; why?: string };
+  resetSession(conversationId: string, requested?: string): Promise<{ ok: true } | { error: string; status: number }>;
+}
+
+export function registerMessageRoutes<C extends MessagesRouteContext>(router: Router<C>): void {
   // Reply marks (registered before /api/mail mount so /api/mail/messages/:id/reply-mark matches first).
   router.post(/^\/api\/(mail\/)?messages\/([\w-]+)\/reply-mark$/, async ({ match, ctx, json, ok, bad }) => {
     const b = await json<{ mark?: unknown; surface?: unknown; device?: unknown }>();

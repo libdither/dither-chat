@@ -6,11 +6,13 @@ import { SourceIndex } from './check-source.ts';
 import { runTests } from './check-tests.ts';
 import { runUi } from './check-ui.ts';
 import { generateAndroidBridge } from './generate-android-bridge.ts';
+import { generateDbTypes } from './generate-db-types.ts';
 import { generateNetworks } from './generate-networks.ts';
 
 await generateAndroidBridge(false);
 await generateNetworks(false);
-console.log('Generated Android bridge and network tables are current');
+await generateDbTypes(false);
+console.log('Generated Android bridge, network tables and SQLite row types are current');
 
 const index = new SourceIndex();
 // Build the redraw check's Program first so all the syntax checks use its parent-linked trees.

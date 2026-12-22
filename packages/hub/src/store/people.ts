@@ -7,7 +7,9 @@ import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { activityChart as buildActivityChart, type Zone } from '../activitychart.ts';
 import { binsFor, estimateMessages, snowflakeTime, type ChannelInput } from '../msgcount.ts';
 import { whole } from '../slices.ts';
+import type { TableRow } from './rows.generated.ts';
 import {
+  query,
   fold,
   json,
   likeEscape,
@@ -22,10 +24,18 @@ import {
   type AccountRow,
   type MergeSnapshot,
   type Row,
-  type StoreHost,
 } from './shared.ts';
+import type { Store } from '../store.ts';
 
-export function ensureIdentity(host: StoreHost, acc: AccountRow, nativeId: string): string {
+type PeopleHost = Pick<Store,
+  | 'conversationsUnder'
+  | 'binCache' | 'bumpGraph' | 'bumpPersonMerge' | 'contactNotesOut' | 'db' | 'dirty'
+  | 'identitiesOf' | 'isSelf' | 'logChanges' | 'logsPresence' | 'logsStatuses' | 'media'
+  | 'memberOf' | 'messageViews' | 'personsChanged' | 'presenceNow' | 'reader' | 'recordsMembers'
+  | 'selfIdentities' | 'updateAccount'
+>;
+
+export function ensureIdentity(host: PeopleHost, acc: AccountRow, nativeId: string): string {
   const id = hubId('idn', acc.network, nativeId);
   const added = host.db
     .query('INSERT OR IGNORE INTO identity (id, network, native_id, seen_via, updated_at) VALUES (?, ?, ?, ?, ?)')
@@ -34,12 +44,12 @@ export function ensureIdentity(host: StoreHost, acc: AccountRow, nativeId: strin
   return id;
 }
 
-export function emailIdentity(host: StoreHost, address: string, name: string | null): string {
+export function emailIdentity(host: PeopleHost, address: string, name: string | null): string {
   const e = address.trim().toLowerCase();
   const id = hubId('idn', 'email', e);
   let dirty = false;
   writeTx(host.db, () => {
-    const before = host.db.query('SELECT display_name, person_id FROM identity WHERE id = ?').get(id) as Row | null;
+    const before = query<TableRow<'identity', 'display_name' | 'person_id'>>(host.db, 'SELECT display_name, person_id FROM identity WHERE id = ?').get(id);
     if (!before) {
       host.db.query('INSERT INTO identity (id, network, native_id, handle, display_name, updated_at) VALUES (?, ?, ?, ?, ?, ?)').run(id, 'email', e, e, name, Date.now());
       dirty = true;
@@ -53,16 +63,16 @@ export function emailIdentity(host: StoreHost, address: string, name: string | n
   return id;
 }
 
-export function ownEmailIdentity(host: StoreHost, address: string, name: string | null): string {
+export function ownEmailIdentity(host: PeopleHost, address: string, name: string | null): string {
   return writeTx(host.db, () => {
     const id = emailIdentity(host, address, name);
-    const r = host.db.query('SELECT person_id FROM identity WHERE id = ?').get(id) as Row | null;
+    const r = query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(id);
     if (r && !r.person_id) linkSelf(host, id, { nativeId: address, handle: address, ...(name ? { displayName: name } : {}) });
     return id;
   });
 }
 
-export function dropEmailIdentities(host: StoreHost, ids: string[]): void {
+export function dropEmailIdentities(host: PeopleHost, ids: string[]): void {
   const droppedIdentities: string[] = [];
   const droppedPersons: string[] = [];
   host.db
@@ -93,9 +103,9 @@ export function dropEmailIdentities(host: StoreHost, ids: string[]): void {
   }
 }
 
-export function ingestIdentity(host: StoreHost, acc: AccountRow, f: P.IdentityFact): string {
+export function ingestIdentity(host: PeopleHost, acc: AccountRow, f: P.IdentityFact): string {
   const id = hubId('idn', acc.network, f.nativeId);
-  const before = host.db.query('SELECT handle, display_name, avatar_url, is_bot FROM identity WHERE id = ?').get(id) as Row | null;
+  const before = query<TableRow<'identity', 'handle' | 'display_name' | 'avatar_url' | 'is_bot'>>(host.db, 'SELECT handle, display_name, avatar_url, is_bot FROM identity WHERE id = ?').get(id);
   if (before && (before.display_name || before.handle)) {
     host.logChanges('identity', id, acc.id, [
       ['displayName', before.display_name, f.displayName],
@@ -116,7 +126,7 @@ export function ingestIdentity(host: StoreHost, acc: AccountRow, f: P.IdentityFa
          updated_at = excluded.updated_at`,
     )
     .run(id, acc.network, f.nativeId, f.handle ?? null, f.displayName ?? null, f.avatarUrl ?? null, f.isBot ? 1 : 0, acc.id, Date.now());
-  const after = host.db.query('SELECT handle, display_name, avatar_url, is_bot, person_id FROM identity WHERE id = ?').get(id) as Row;
+  const after = query<TableRow<'identity', 'handle' | 'display_name' | 'avatar_url' | 'is_bot' | 'person_id'>>(host.db, 'SELECT handle, display_name, avatar_url, is_bot, person_id FROM identity WHERE id = ?').get(id)!;
   const changed = !before || before.handle !== after.handle || before.display_name !== after.display_name || before.avatar_url !== after.avatar_url || before.is_bot !== after.is_bot;
   if (changed) host.dirty.identities.add(id);
 
@@ -139,7 +149,7 @@ export function ingestIdentity(host: StoreHost, acc: AccountRow, f: P.IdentityFa
   return id;
 }
 
-function sameAccount(host: StoreHost, acc: AccountRow, id: string, nativeId: string): void {
+function sameAccount(host: PeopleHost, acc: AccountRow, id: string, nativeId: string): void {
   const other = hubId('idn', acc.network, nativeId);
   if (host.db.query('SELECT 1 FROM identity_same WHERE identity_id = ? AND same_as = ?').get(id, other)) return;
   host.db
@@ -148,7 +158,7 @@ function sameAccount(host: StoreHost, acc: AccountRow, id: string, nativeId: str
   host.db
     .query('INSERT INTO identity_same (identity_id, same_as, at) VALUES (?, ?, ?) ON CONFLICT (identity_id) DO UPDATE SET same_as = excluded.same_as, at = excluded.at')
     .run(id, other, Date.now());
-  const of = (i: string) => (host.db.query('SELECT person_id FROM identity WHERE id = ?').get(i) as Row | null)?.person_id as string | null;
+  const of = (i: string) => query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(i)?.person_id;
   if (host.isSelf(id)) return;
   if (host.isSelf(other)) {
     host.selfIdentities.add(id);
@@ -175,8 +185,8 @@ function sameAccount(host: StoreHost, acc: AccountRow, id: string, nativeId: str
   host.personsChanged?.([into]);
 }
 
-function networkNotes(host: StoreHost, id: string, f: P.IdentityFact): void {
-  const r = host.db.query('SELECT nickname, net_nickname, net_note, person_id FROM identity WHERE id = ?').get(id) as Row;
+function networkNotes(host: PeopleHost, id: string, f: P.IdentityFact): void {
+  const r = query<TableRow<'identity', 'nickname' | 'net_nickname' | 'net_note' | 'person_id'>>(host.db, 'SELECT nickname, net_nickname, net_note, person_id FROM identity WHERE id = ?').get(id)!;
   if (typeof f.nickname === 'string' && f.nickname !== r.net_nickname) {
     const mine = r.nickname ?? '';
     host.db.query('UPDATE identity SET net_nickname = ? WHERE id = ?').run(f.nickname, id);
@@ -186,7 +196,7 @@ function networkNotes(host: StoreHost, id: string, f: P.IdentityFact): void {
     host.db.query('UPDATE identity SET net_note = ? WHERE id = ?').run(f.note, id);
     const pid = r.person_id ?? (f.note ? ensurePerson(host, id) : null);
     if (!pid) return;
-    const mine = ((host.db.query('SELECT note FROM person WHERE id = ?').get(pid) as Row | null)?.note as string | null) ?? '';
+    const mine = (query<TableRow<'person', 'note'>>(host.db, 'SELECT note FROM person WHERE id = ?').get(pid)?.note) ?? '';
     const theirs = f.note;
     if (mine === theirs) return;
     if (!mine || mine === (r.net_note ?? '') || (theirs && theirs.includes(mine))) updatePerson(host, pid as string, { note: theirs });
@@ -199,10 +209,10 @@ function networkNotes(host: StoreHost, id: string, f: P.IdentityFact): void {
   }
 }
 
-function linkSelf(host: StoreHost, identityId: string, f: P.IdentityFact): void {
+function linkSelf(host: PeopleHost, identityId: string, f: P.IdentityFact): void {
   let pid!: string;
   writeTx(host.db, () => {
-    const self = host.db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null;
+    const self = query<TableRow<'person', 'id'>>(host.db, 'SELECT id FROM person WHERE is_self = 1').get();
     pid = self?.id as string;
     if (!pid) {
       pid = 'per_self';
@@ -215,12 +225,12 @@ function linkSelf(host: StoreHost, identityId: string, f: P.IdentityFact): void 
   host.dirty.identities.add(identityId);
 }
 
-export function ensurePerson(host: StoreHost, identityId: string): string {
-  const existing = (host.db.query('SELECT person_id FROM identity WHERE id = ?').get(identityId) as Row).person_id as string | null;
+export function ensurePerson(host: PeopleHost, identityId: string): string {
+  const existing = query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(identityId)!.person_id;
   if (existing) return existing;
   const pid = 'per_' + identityId.slice(4);
   writeTx(host.db, () => {
-    const r = host.db.query('SELECT person_id, nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId) as Row;
+    const r = query<TableRow<'identity', 'person_id' | 'nickname' | 'display_name' | 'handle' | 'native_id' | 'avatar_url'>>(host.db, 'SELECT person_id, nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId)!;
     if (r.person_id) return;
     host.db.query('INSERT OR IGNORE INTO person (id, name, avatar_url, created_at) VALUES (?, ?, ?, ?)').run(pid, shownName(r), r.avatar_url, Date.now());
     host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
@@ -233,7 +243,7 @@ export function ensurePerson(host: StoreHost, identityId: string): string {
   return pid;
 }
 
-function lastTalked(host: StoreHost, ids: string[]): Map<string, number> {
+function lastTalked(host: PeopleHost, ids: string[]): Map<string, number> {
   const out = new Map<string, number>();
   for (const id of ids) {
     const said = (host.db.query('SELECT MAX(ts) AS t FROM message WHERE author_id = ?').get(id) as Row | null)?.t ?? 0;
@@ -248,7 +258,7 @@ function lastTalked(host: StoreHost, ids: string[]): Map<string, number> {
   return out;
 }
 
-function chooseFace(host: StoreHost, ids: Row[]): Row {
+function chooseFace(host: PeopleHost, ids: Row[]): Row {
   const talked = lastTalked(host, ids.map((i) => i.id as string));
   return [...ids].sort(
     (a, b) =>
@@ -258,12 +268,10 @@ function chooseFace(host: StoreHost, ids: Row[]): Row {
   )[0]!;
 }
 
-export function refreshFace(host: StoreHost, pid: string, rechoose = false): void {
-  const p = host.db
-    .query('SELECT name, avatar_url, face_id, face_pinned, picture_identity_id, name_identity_id, name_field, nickname, manual, name_source, is_self FROM person WHERE id = ?')
-    .get(pid) as Row | null;
+export function refreshFace(host: PeopleHost, pid: string, rechoose = false): void {
+  const p = query<TableRow<'person', 'name' | 'avatar_url' | 'face_id' | 'face_pinned' | 'picture_identity_id' | 'name_identity_id' | 'name_field' | 'nickname' | 'manual' | 'name_source' | 'is_self'>>(host.db, 'SELECT name, avatar_url, face_id, face_pinned, picture_identity_id, name_identity_id, name_field, nickname, manual, name_source, is_self FROM person WHERE id = ?').get(pid);
   if (!p) return;
-  const ids = host.db.query('SELECT id, nickname, display_name, handle, native_id, avatar_url, updated_at FROM identity WHERE person_id = ?').all(pid) as Row[];
+  const ids = query<TableRow<'identity', 'id' | 'nickname' | 'display_name' | 'handle' | 'native_id' | 'avatar_url' | 'updated_at'>>(host.db, 'SELECT id, nickname, display_name, handle, native_id, avatar_url, updated_at FROM identity WHERE person_id = ?').all(pid);
   if (!ids.length) return;
   const kept = ids.find((i) => i.id === p.face_id);
   const pinned = !!kept && !!p.face_pinned;
@@ -292,7 +300,7 @@ export function refreshFace(host: StoreHost, pid: string, rechoose = false): voi
   if (!p.is_self && p.name !== next.name) touchDirectsOf(host, pid);
 }
 
-export function setPersonFace(host: StoreHost, pid: string, identityId: string | null): boolean {
+export function setPersonFace(host: PeopleHost, pid: string, identityId: string | null): boolean {
   const ok = writeTx(host.db, () => {
     if (identityId !== null && !host.db.query('SELECT 1 FROM identity WHERE id = ? AND person_id = ?').get(identityId, pid)) return false;
     host.db.query('UPDATE person SET face_id = COALESCE(?, face_id), face_pinned = ? WHERE id = ?').run(identityId, identityId ? 1 : 0, pid);
@@ -307,7 +315,7 @@ export function setPersonFace(host: StoreHost, pid: string, identityId: string |
   return true;
 }
 
-export function setPersonPicture(host: StoreHost, pid: string, identityId: string | null): boolean {
+export function setPersonPicture(host: PeopleHost, pid: string, identityId: string | null): boolean {
   const ok = writeTx(host.db, () => {
     if (identityId !== null && !host.db.query('SELECT 1 FROM identity WHERE id = ? AND person_id = ?').get(identityId, pid)) return false;
     host.db.query('UPDATE person SET picture_identity_id = ? WHERE id = ?').run(identityId, pid);
@@ -321,10 +329,10 @@ export function setPersonPicture(host: StoreHost, pid: string, identityId: strin
   return true;
 }
 
-export function setPersonName(host: StoreHost, pid: string, from: P.NameFrom | null): boolean {
+export function setPersonName(host: PeopleHost, pid: string, from: P.NameFrom | null): boolean {
   const ok = writeTx(host.db, () => {
     if (from) {
-      const i = host.db.query('SELECT * FROM identity WHERE id = ? AND person_id = ?').get(from.identityId, pid) as Row | null;
+      const i = query<TableRow<'identity'>>(host.db, 'SELECT * FROM identity WHERE id = ? AND person_id = ?').get(from.identityId, pid);
       if (!i || !nameIn(i, from.field)) return false;
     }
     host.db.query('UPDATE person SET name_identity_id = ?, name_field = ?, nickname = NULL WHERE id = ?').run(from?.identityId ?? null, from?.field ?? null, pid);
@@ -338,7 +346,7 @@ export function setPersonName(host: StoreHost, pid: string, from: P.NameFrom | n
   return true;
 }
 
-export function setPersonNickname(host: StoreHost, pid: string, nickname: string | null): boolean {
+export function setPersonNickname(host: PeopleHost, pid: string, nickname: string | null): boolean {
   const ok = writeTx(host.db, () => {
     if (!host.db.query('SELECT 1 FROM person WHERE id = ?').get(pid)) return false;
     const text = nickname?.trim().slice(0, 200) || null;
@@ -354,9 +362,9 @@ export function setPersonNickname(host: StoreHost, pid: string, nickname: string
   return true;
 }
 
-export function setIdentityNickname(host: StoreHost, identityId: string, nickname: string | null): boolean {
+export function setIdentityNickname(host: PeopleHost, identityId: string, nickname: string | null): boolean {
   const ok = writeTx(host.db, () => {
-    const r = host.db.query('SELECT * FROM identity WHERE id = ?').get(identityId) as Row | null;
+    const r = query<TableRow<'identity'>>(host.db, 'SELECT * FROM identity WHERE id = ?').get(identityId);
     if (!r) return false;
     const nick = nickname?.trim() || null;
     host.db.query('UPDATE identity SET nickname = ? WHERE id = ?').run(nick, identityId);
@@ -368,10 +376,10 @@ export function setIdentityNickname(host: StoreHost, identityId: string, nicknam
   return true;
 }
 
-export function releaseGoneSelf(host: StoreHost): void {
-  const self = (host.db.query('SELECT id FROM person WHERE is_self = 1').get() as Row | null)?.id as string | undefined;
+export function releaseGoneSelf(host: PeopleHost): void {
+  const self = query<TableRow<'person', 'id'>>(host.db, 'SELECT id FROM person WHERE is_self = 1').get()?.id;
   if (!self) return;
-  const gone = (host.db.query(`SELECT id FROM identity WHERE person_id = ? AND network != 'email'`).all(self) as Row[])
+  const gone = (query<TableRow<'identity', 'id'>>(host.db, `SELECT id FROM identity WHERE person_id = ? AND network != 'email'`).all(self))
     .map((r) => r.id as string)
     .filter((id) => !host.selfIdentities.has(id));
   if (!gone.length) return;
@@ -398,11 +406,11 @@ export function releaseGoneSelf(host: StoreHost): void {
   host.personsChanged?.([self]);
 }
 
-export function mergePersons(host: StoreHost, intoId: string, fromId: string): void {
+export function mergePersons(host: PeopleHost, intoId: string, fromId: string): void {
   if (intoId === fromId) return;
-  const from = host.db.query('SELECT is_self FROM person WHERE id = ?').get(fromId) as Row | null;
+  const from = query<TableRow<'person', 'is_self'>>(host.db, 'SELECT is_self FROM person WHERE id = ?').get(fromId);
   if (from?.is_self) throw Object.assign(new Error('Cannot merge your own self person into another person'), { status: 409 });
-  const into = host.db.query('SELECT id FROM person WHERE id = ?').get(intoId) as Row | null;
+  const into = query<TableRow<'person', 'id'>>(host.db, 'SELECT id FROM person WHERE id = ?').get(intoId);
   if (!into || !from) throw Object.assign(new Error('No such person'), { status: 404 });
   host.db
     .transaction(() => {
@@ -422,12 +430,12 @@ export function mergePersons(host: StoreHost, intoId: string, fromId: string): v
   host.bumpGraph();
   host.bumpPersonMerge();
   host.dirty.removed.push({ t: 'person.removed', id: fromId });
-  for (const r of host.db.query('SELECT id FROM identity WHERE person_id = ?').all(intoId) as Row[]) host.dirty.identities.add(r.id as string);
+  for (const r of query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id = ?').all(intoId)) host.dirty.identities.add(r.id);
   touchDirectsOf(host, intoId);
   host.personsChanged?.([intoId]);
 }
 
-export function snapshotPersonsForMerge(host: StoreHost, sideIds: readonly string[]): MergeSnapshot {
+export function snapshotPersonsForMerge(host: PeopleHost, sideIds: readonly string[]): MergeSnapshot {
   const personIds = new Set<string>();
   const identIds = new Set<string>();
   for (const id of sideIds) {
@@ -435,7 +443,7 @@ export function snapshotPersonsForMerge(host: StoreHost, sideIds: readonly strin
     else identIds.add(id);
   }
   if (identIds.size) {
-    const rows = host.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...identIds])) as Row[];
+    const rows = query<TableRow<'identity', 'id' | 'person_id'>>(host.db, 'SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...identIds]));
     for (const r of rows) if (r.person_id) personIds.add(r.person_id as string);
   }
   const pList = [...personIds];
@@ -443,28 +451,28 @@ export function snapshotPersonsForMerge(host: StoreHost, sideIds: readonly strin
   const iJson = JSON.stringify([...identIds]);
   const identities = (
     pList.length && identIds.size
-      ? host.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))').all(pJson, iJson)
+      ? query<TableRow<'identity', 'id' | 'person_id'>>(host.db, 'SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) OR id IN (SELECT value FROM json_each(?))').all(pJson, iJson)
       : pList.length
-        ? host.db.query('SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(pJson)
+        ? query<TableRow<'identity', 'id' | 'person_id'>>(host.db, 'SELECT id, person_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(pJson)
         : identIds.size
-          ? host.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(iJson)
+          ? query<TableRow<'identity', 'id' | 'person_id'>>(host.db, 'SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(iJson)
           : []
-  ) as { id: string; person_id: string | null }[];
-  const persons = pList.length ? (host.db.query('SELECT * FROM person WHERE id IN (SELECT value FROM json_each(?))').all(pJson) as Row[]) : [];
+  );
+  const persons = pList.length ? query<TableRow<'person'>>(host.db, 'SELECT * FROM person WHERE id IN (SELECT value FROM json_each(?))').all(pJson) : [];
   const chatIds = JSON.stringify(pList.map((id) => `person:${id}`));
-  const chatRoutes = pList.length ? (host.db.query('SELECT * FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').all(chatIds) as Row[]) : [];
-  const folderItems = pList.length ? (host.db.query(`SELECT * FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
-  const notifyRules = pList.length ? (host.db.query(`SELECT * FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).all(pJson) as Row[]) : [];
+  const chatRoutes = pList.length ? query<TableRow<'chat_route'>>(host.db, 'SELECT * FROM chat_route WHERE chat_id IN (SELECT value FROM json_each(?))').all(chatIds) : [];
+  const folderItems = pList.length ? query<TableRow<'folder_item'>>(host.db, `SELECT * FROM folder_item WHERE item_kind = 'person' AND item_id IN (SELECT value FROM json_each(?))`).all(pJson) : [];
+  const notifyRules = pList.length ? query<TableRow<'notify_rule'>>(host.db, `SELECT * FROM notify_rule WHERE scope = 'person' AND target IN (SELECT value FROM json_each(?))`).all(pJson) : [];
   return { persons, identities, chatRoutes, folderItems, notifyRules };
 }
 
-export function restoreMergeSnapshot(host: StoreHost, snap: MergeSnapshot, createdPersonIds: readonly string[], mergedIntoIds: readonly string[]): void {
+export function restoreMergeSnapshot(host: PeopleHost, snap: MergeSnapshot, createdPersonIds: readonly string[], mergedIntoIds: readonly string[]): void {
   const existingPersonIds = new Set(snap.persons.map((p) => p.id as string));
   const snapIdentIds = new Set(snap.identities.map((i) => i.id));
   const toDelete = [...new Set(createdPersonIds.filter((id) => !existingPersonIds.has(id)))];
   const allowed = new Set([...existingPersonIds, ...toDelete, ...mergedIntoIds]);
   if (snap.identities.length) {
-    const cur = host.db.query('SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...snapIdentIds])) as { id: string; person_id: string | null }[];
+    const cur = query<TableRow<'identity', 'id' | 'person_id'>>(host.db, 'SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))').all(JSON.stringify([...snapIdentIds]));
     for (const r of cur) {
       if (r.person_id && !allowed.has(r.person_id)) {
         throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
@@ -472,7 +480,7 @@ export function restoreMergeSnapshot(host: StoreHost, snap: MergeSnapshot, creat
     }
   }
   if (toDelete.length) {
-    const strangers = host.db.query('SELECT id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(toDelete)) as { id: string }[];
+    const strangers = query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id IN (SELECT value FROM json_each(?))').all(JSON.stringify(toDelete));
     if (strangers.some((r) => !snapIdentIds.has(r.id))) {
       throw Object.assign(new Error('Undo the later merge involving this person first'), { status: 409 });
     }
@@ -496,7 +504,7 @@ export function restoreMergeSnapshot(host: StoreHost, snap: MergeSnapshot, creat
       const delPerson = host.db.query('DELETE FROM person WHERE id = ?');
       for (const id of toDelete) delPerson.run(id);
       for (const p of snap.persons) {
-        const cols = Object.keys(p);
+        const cols = Object.keys(p) as (keyof typeof p)[];
         host.db.query(`INSERT OR REPLACE INTO person (${cols.join(', ')}) VALUES (${cols.map(() => '?').join(', ')})`).run(...cols.map((c) => p[c]));
       }
       const attach = host.db.query('UPDATE identity SET person_id = ? WHERE id = ?');
@@ -525,7 +533,7 @@ export function restoreMergeSnapshot(host: StoreHost, snap: MergeSnapshot, creat
 }
 
 /** Detach an identity into its own person again inside an atomic immediate transaction. */
-export function splitIdentity(host: StoreHost, identityId: string): string | undefined {
+export function splitIdentity(host: PeopleHost, identityId: string): string | undefined {
   let oldId: string | null = null;
   let newPid: string | undefined;
   let removedOld = false;
@@ -533,7 +541,7 @@ export function splitIdentity(host: StoreHost, identityId: string): string | und
 
   host.db
     .transaction(() => {
-      const r = host.db.query('SELECT person_id FROM identity WHERE id = ?').get(identityId) as Row | null;
+      const r = query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(identityId);
       if (!r?.person_id) return;
       const old = r.person_id as string;
       oldId = old;
@@ -544,14 +552,14 @@ export function splitIdentity(host: StoreHost, identityId: string): string | und
       const natural = 'per_' + identityId.slice(4);
       let pid: string;
       if (natural === old && left) {
-        const i = host.db.query('SELECT nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId) as Row;
+        const i = query<TableRow<'identity', 'nickname' | 'display_name' | 'handle' | 'native_id' | 'avatar_url'>>(host.db, 'SELECT nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId)!;
         pid = randomId('per');
         host.db.query('INSERT INTO person (id, name, avatar_url, created_at) VALUES (?, ?, ?, ?)').run(pid, shownName(i), i.avatar_url, Date.now());
         host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
         refreshFace(host, pid);
       } else {
         if (natural === old) host.db.query('DELETE FROM person WHERE id = ?').run(old);
-        const i = host.db.query('SELECT nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId) as Row;
+        const i = query<TableRow<'identity', 'nickname' | 'display_name' | 'handle' | 'native_id' | 'avatar_url'>>(host.db, 'SELECT nickname, display_name, handle, native_id, avatar_url FROM identity WHERE id = ?').get(identityId)!;
         pid = natural;
         host.db.query('INSERT OR IGNORE INTO person (id, name, avatar_url, created_at) VALUES (?, ?, ?, ?)').run(pid, shownName(i), i.avatar_url, Date.now());
         host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
@@ -580,10 +588,10 @@ export function splitIdentity(host: StoreHost, identityId: string): string | und
   return newPid;
 }
 
-export function updatePerson(host: StoreHost, id: string, patch: { name?: string; note?: string }): void {
+export function updatePerson(host: PeopleHost, id: string, patch: { name?: string; note?: string }): void {
   writeTx(host.db, () => {
     if (patch.name !== undefined) {
-      const face = (host.db.query('SELECT * FROM identity WHERE person_id = ?').all(id) as Row[]).find((i) => shownName(i) === patch.name);
+      const face = query<TableRow<'identity'>>(host.db, 'SELECT * FROM identity WHERE person_id = ?').all(id).find((i) => shownName(i) === patch.name);
       if (face) {
         host.db.query('UPDATE person SET face_id = ? WHERE id = ?').run(face.id, id);
         refreshFace(host, id);
@@ -597,7 +605,7 @@ export function updatePerson(host: StoreHost, id: string, patch: { name?: string
   host.dirty.persons.add(id);
 }
 
-export function touchDirectsOf(host: StoreHost, personId: string): void {
+function touchDirectsOf(host: PeopleHost, personId: string): void {
   const rows = host.db
     .query(`SELECT DISTINCT p.conversation_id AS id FROM participant p JOIN identity i ON i.id = p.identity_id JOIN conversation c ON c.id = p.conversation_id WHERE i.person_id = ? AND c.shape = 'direct'`)
     .all(personId) as Row[];
@@ -606,7 +614,7 @@ export function touchDirectsOf(host: StoreHost, personId: string): void {
 
 // ------------------------------------------------------------ views & profiles
 
-export function identityView(host: StoreHost, r: Row): P.IdentityView {
+export function identityView(host: PeopleHost, r: Row): P.IdentityView {
   return {
     id: r.id,
     network: r.network,
@@ -621,23 +629,23 @@ export function identityView(host: StoreHost, r: Row): P.IdentityView {
   };
 }
 
-export function identitiesByIds(host: StoreHost, ids: Iterable<string>): P.IdentityView[] {
+export function identitiesByIds(host: PeopleHost, ids: Iterable<string>): P.IdentityView[] {
   const list = [...new Set(ids)].filter(Boolean);
   if (!list.length) return [];
-  const rows = host.db.query(`SELECT * FROM identity WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(list)) as Row[];
+  const rows = query<TableRow<'identity'>>(host.db, `SELECT * FROM identity WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(list));
   return rows.map((r) => identityView(host, r));
 }
 
-export function personPicture(host: StoreHost, personId: string, url: string | null | undefined): string | null {
+export function personPicture(host: PeopleHost, personId: string, url: string | null | undefined): string | null {
   if (!url) return null;
-  const rows = host.db
-    .query(`SELECT i.seen_via AS via, i.avatar_url AS url FROM identity i JOIN account a ON a.id = i.seen_via WHERE i.person_id = ?`)
-    .all(personId) as { via: string; url: string | null }[];
+  const rows = query<{ via: string; url: TableRow<'identity'>['avatar_url'] }>(host.db,
+    `SELECT i.seen_via AS via, i.avatar_url AS url FROM identity i JOIN account a ON a.id = i.seen_via WHERE i.person_id = ?`,
+  ).all(personId);
   return host.media(url, pickVia(rows, url));
 }
 
-export function personView(host: StoreHost, r: Row, identityIds?: string[], vias?: Map<string, { via: string; url: string | null }[]>): P.PersonView {
-  const ids = identityIds ?? (host.db.query('SELECT id FROM identity WHERE person_id = ?').all(r.id) as Row[]).map((x) => x.id as string);
+export function personView(host: PeopleHost, r: Row, identityIds?: string[], vias?: Map<string, { via: string; url: string | null }[]>): P.PersonView {
+  const ids = identityIds ?? query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id = ?').all(r.id).map((x) => x.id);
   const avatar = !r.avatar_url ? null : vias ? host.media(r.avatar_url, pickVia(vias.get(r.id as string), r.avatar_url as string)) : personPicture(host, r.id as string, r.avatar_url as string);
   return {
     id: r.id,
@@ -655,7 +663,7 @@ export function personView(host: StoreHost, r: Row, identityIds?: string[], vias
   };
 }
 
-export function identityLabel(host: StoreHost, identityId: string | null): string | null {
+export function identityLabel(host: PeopleHost, identityId: string | null): string | null {
   if (!identityId) return null;
   const r = host.db
     .query('SELECT i.nickname, i.display_name, i.handle, p.name AS person FROM identity i LEFT JOIN person p ON p.id = i.person_id WHERE i.id = ?')
@@ -663,10 +671,10 @@ export function identityLabel(host: StoreHost, identityId: string | null): strin
   return r ? (r.person ?? (r.nickname || r.display_name || r.handle) ?? null) : null;
 }
 
-export function profile(host: StoreHost, ref: { personId?: string; identityId?: string }): P.ProfileView | null {
-  const person = ref.personId ? (host.db.query('SELECT * FROM person WHERE id = ?').get(ref.personId) as Row | null) : null;
+export function profile(host: PeopleHost, ref: { personId?: string; identityId?: string }): P.ProfileView | null {
+  const person = ref.personId ? query<TableRow<'person'>>(host.db, 'SELECT * FROM person WHERE id = ?').get(ref.personId) : null;
   const ids = person
-    ? (host.db.query('SELECT id FROM identity WHERE person_id = ?').all(person.id) as Row[]).map((r) => r.id as string)
+    ? query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id = ?').all(person.id).map((r) => r.id)
     : ref.identityId && host.db.query('SELECT 1 FROM identity WHERE id = ?').get(ref.identityId)
       ? [ref.identityId]
       : [];
@@ -712,7 +720,7 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
   const latestCalls = [...new Map(calls.map((m) => [m.id, m])).values()].sort((a, b) => b.ts - a.ts).slice(0, 15);
   const recent = host.messageViews([...newest(true), ...newest(false), ...latestCalls].sort((a, b) => b.ts - a.ts));
   return {
-    personId: person?.id ?? ((host.db.query('SELECT person_id FROM identity WHERE id = ?').get(ids[0] ?? '') as Row | null)?.person_id ?? null),
+    personId: person?.id ?? (query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(ids[0] ?? '')?.person_id ?? null),
     note: person?.note ?? null,
     identityIds: ids,
     identities: identitiesByIds(host, ids),
@@ -726,7 +734,7 @@ export function profile(host: StoreHost, ref: { personId?: string; identityId?: 
   };
 }
 
-export function mergeCandidates(host: StoreHost, q: string, exceptId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
+export function mergeCandidates(host: PeopleHost, q: string, exceptId: string | null, limit = 12): { persons: P.PersonView[]; identities: P.IdentityView[] } {
   const needle = q.trim();
   if (!needle) return { persons: [], identities: [] };
   const like = `%${likeEscape(needle)}%`;
@@ -749,23 +757,23 @@ export function mergeCandidates(host: StoreHost, q: string, exceptId: string | n
   return { persons: views, identities: [...identitiesByIds(host, views.flatMap((p) => p.identityIds)), ...loose.map((r) => identityView(host, r))] };
 }
 
-function communityOf(host: StoreHost, convId: string, memo: Map<string, string | null>): string | null {
+function communityOf(host: PeopleHost, convId: string, memo: Map<string, string | null>): string | null {
   if (memo.has(convId)) return memo.get(convId)!;
   memo.set(convId, null);
-  const c = host.db.query('SELECT parent_id FROM conversation WHERE id = ?').get(convId) as Row | null;
+  const c = query<TableRow<'conversation', 'parent_id'>>(host.db, 'SELECT parent_id FROM conversation WHERE id = ?').get(convId);
   let out: string | null = null;
   if (c?.parent_id) out = communityOf(host, c.parent_id as string, memo);
   else {
-    let frontier = (host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(convId) as Row[]).map((r) => r.parent_id as string);
+    let frontier = query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id = ?`).all(convId).map((r) => r.parent_id);
     for (let depth = 0; frontier.length && !out && depth < 6; depth++) {
       const next: string[] = [];
       for (const sid of frontier) {
-        const sp = host.db.query('SELECT kind FROM space WHERE id = ?').get(sid) as Row | null;
+        const sp = query<TableRow<'space', 'kind'>>(host.db, 'SELECT kind FROM space WHERE id = ?').get(sid);
         if (sp?.kind === 'community') {
           out = sid;
           break;
         }
-        next.push(...(host.db.query(`SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid) as Row[]).map((r) => r.parent_id as string));
+        next.push(...(query<TableRow<'space_edge', 'parent_id'>>(host.db, `SELECT parent_id FROM space_edge WHERE child_kind = 'space' AND child_id = ?`).all(sid)).map((r) => r.parent_id));
       }
       frontier = next;
     }
@@ -774,8 +782,8 @@ function communityOf(host: StoreHost, convId: string, memo: Map<string, string |
   return out;
 }
 
-function channelInput(host: StoreHost, convId: string, authored: number): ChannelInput | null {
-  const c = host.db.query('SELECT network, native_id FROM conversation WHERE id = ?').get(convId) as Row | null;
+function channelInput(host: PeopleHost, convId: string, authored: number): ChannelInput | null {
+  const c = query<TableRow<'conversation', 'network' | 'native_id'>>(host.db, 'SELECT network, native_id FROM conversation WHERE id = ?').get(convId);
   if (!c) return null;
   const s = host.db.query('SELECT COUNT(*) AS n, MIN(ts) AS lo, MAX(ts) AS hi FROM message WHERE conversation_id = ?').get(convId) as Row;
   let bins: number[] = [];
@@ -792,12 +800,12 @@ function channelInput(host: StoreHost, convId: string, authored: number): Channe
       host.binCache.set(key, bins);
     }
   }
-  return { network: c.network, nativeId: c.native_id, captured: s.n, oldest: s.lo ?? null, newest: s.hi ?? null, bins, authored };
+  return { network: c.network as P.Network, nativeId: c.native_id, captured: s.n, oldest: s.lo ?? null, newest: s.hi ?? null, bins, authored };
 }
 
-export function messageActivity(host: StoreHost, ref: { personId?: string; identityId?: string }, onlySpace?: string, now = Date.now()): P.ActivityView | null {
+export function messageActivity(host: PeopleHost, ref: { personId?: string; identityId?: string }, onlySpace?: string, now = Date.now()): P.ActivityView | null {
   const ids = ref.personId
-    ? (host.db.query('SELECT id FROM identity WHERE person_id = ?').all(ref.personId) as Row[]).map((r) => r.id as string)
+    ? query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id = ?').all(ref.personId).map((r) => r.id)
     : ref.identityId && host.db.query('SELECT 1 FROM identity WHERE id = ?').get(ref.identityId)
       ? [ref.identityId]
       : [];
@@ -813,13 +821,13 @@ export function messageActivity(host: StoreHost, ref: { personId?: string; ident
     bySpace.set(sid, m);
   }
   if (onlySpace && !bySpace.has(onlySpace) && host.db.query(`SELECT 1 FROM space WHERE id = ? AND kind = 'community'`).get(onlySpace)) bySpace.set(onlySpace, new Map());
-  const made = (host.db.query(`SELECT native_id FROM identity WHERE id IN (SELECT value FROM json_each(?)) AND network = 'discord'`).all(idsJson) as Row[])
+  const made = (query<TableRow<'identity', 'native_id'>>(host.db, `SELECT native_id FROM identity WHERE id IN (SELECT value FROM json_each(?)) AND network = 'discord'`).all(idsJson))
     .map((r) => snowflakeTime(r.native_id, now))
     .filter((t): t is number => t !== null);
   const sum = (m: Map<string, number>) => [...m.values()].reduce((a, b) => a + b, 0);
   const spaces: P.MessageCountEstimate[] = [];
   for (const [sid, authored] of [...bySpace].sort((a, b) => sum(b[1]) - sum(a[1])).slice(0, 20)) {
-    const network = (host.db.query('SELECT network FROM space WHERE id = ?').get(sid) as Row).network as P.Network;
+    const network = query<TableRow<'space', 'network'>>(host.db, 'SELECT network FROM space WHERE id = ?').get(sid)!.network as P.Network;
     const channels = host
       .conversationsUnder([sid])
       .slice(0, 2000)
@@ -837,11 +845,11 @@ export function messageActivity(host: StoreHost, ref: { personId?: string; ident
   return { spaces };
 }
 
-export function activityChart(host: StoreHost, ref: { personId?: string; identityId?: string }, days: number, zone: Zone, now = Date.now()): P.ActivityChartView | null {
-  const person = ref.personId ? (host.db.query('SELECT id, is_self FROM person WHERE id = ?').get(ref.personId) as Row | null) : null;
+export function activityChart(host: PeopleHost, ref: { personId?: string; identityId?: string }, days: number, zone: Zone, now = Date.now()): P.ActivityChartView | null {
+  const person = ref.personId ? query<TableRow<'person', 'id' | 'is_self'>>(host.db, 'SELECT id, is_self FROM person WHERE id = ?').get(ref.personId) : null;
   if (ref.personId && !person) return null;
   const ids = person
-    ? (host.db.query('SELECT id FROM identity WHERE person_id = ?').all(person.id) as Row[]).map((r) => r.id as string)
+    ? query<TableRow<'identity', 'id'>>(host.db, 'SELECT id FROM identity WHERE person_id = ?').all(person.id).map((r) => r.id)
     : ref.identityId && host.db.query('SELECT 1 FROM identity WHERE id = ?').get(ref.identityId)
       ? [ref.identityId]
       : [];
@@ -866,7 +874,7 @@ export class PeopleIndex {
   private peopleForReader: Set<string> | null = null;
   private peopleHanded = new Set<string>();
 
-  constructor(private readonly host: StoreHost) {}
+  constructor(private readonly host: PeopleHost) {}
 
   private entry(r: Row) {
     const names = fold([r.display_name, r.handle, r.nickname, r.net_nickname, r.person_name, r.past].filter(Boolean).join('\u001f'));
@@ -883,7 +891,7 @@ export class PeopleIndex {
       this.peopleHanded.clear();
       return ids;
     }
-    const dirty = (this.host.db.query('SELECT id FROM people_dirty').all() as Row[]).map((r) => r.id as string);
+    const dirty = query<TableRow<'people_dirty', 'id'>>(this.host.db, 'SELECT id FROM people_dirty').all().map((r) => r.id);
     if (!dirty.length) return dirty;
     this.host.db.query('DELETE FROM people_dirty WHERE id IN (SELECT value FROM json_each(?))').run(JSON.stringify(dirty));
     if (this.peopleForReader) for (const id of dirty) this.peopleForReader.add(id);
@@ -936,7 +944,7 @@ export class PeopleIndex {
   identitiesNamed(name: string): string[] {
     if (name.toLowerCase() === 'me') return [...this.host.selfIdentities];
     if (name.startsWith('idn_')) return [name];
-    if (name.startsWith('per_')) return (this.host.db.query('SELECT id FROM identity WHERE person_id = ?').all(name) as Row[]).map((r) => r.id);
+    if (name.startsWith('per_')) return query<TableRow<'identity', 'id'>>(this.host.db, 'SELECT id FROM identity WHERE person_id = ?').all(name).map((r) => r.id);
     const needle = fold(name).trim();
     if (!needle) return [];
     const ids: string[] = [];

@@ -3,17 +3,18 @@
  *
  * Leaf module under `store/`: never imports `../store.ts` or any sibling `store/*` module at runtime.
  */
-import type { Database } from 'bun:sqlite';
+import type { Database, SQLQueryBindings } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { foldSearch as fold } from '@dither-chat/protocol';
-import type { DroppedKind, DroppedTargets } from '../dropped.ts';
 import { sharedLine } from '../feed.ts';
-import type { Journal } from '../journal.ts';
 import { alertBar, type Facts } from '../learn.ts';
-import type { PresenceNow } from '../presence.ts';
-import type { DueReminder } from '../saved.ts';
-import type { TypingRelay } from '../typing.ts';
 import type { ValueDecision } from '../value.ts';
+import type { TableRow } from './rows.generated.ts';
+
+/** Use TableRow for tables and projections. Dynamic joins and computed expressions have their own result shapes. */
+export function query<R>(db: Database, sql: string) {
+  return db.query<R, SQLQueryBindings[]>(sql);
+}
 
 export type Row = Record<string, any>;
 
@@ -33,9 +34,7 @@ export const isDeletedSql = (alias = ''): string => {
 
 /** Recompute a conversation's latest message, ignoring explicitly deleted messages. */
 export function refreshConversationLastMessage(db: Database, conversationId: string): void {
-  const last = db
-    .query(`SELECT id, ts FROM message WHERE conversation_id = ? AND ${notDeletedSql()} ORDER BY ts DESC, rowid DESC LIMIT 1`)
-    .get(conversationId) as Row | null;
+  const last = query<TableRow<'message', 'id' | 'ts'>>(db, `SELECT id, ts FROM message WHERE conversation_id = ? AND ${notDeletedSql()} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(conversationId);
   db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(last?.id ?? null, last?.ts ?? null, conversationId);
 }
 
@@ -55,25 +54,7 @@ export function newestMessages(keys: string[], limit: number, read: (key: string
 /** The colours accounts take in turn: a new account gets the first no other account has. */
 export const ACCOUNT_COLORS = ['#F2A541', '#E86A92', '#B794F6', '#FF8C61', '#9BE15D', '#5CC8FF', '#F7D154', '#FF6B6B'];
 
-export interface AccountRow {
-  id: string;
-  network: P.Network;
-  label: string;
-  color: string;
-  adapter: string;
-  config: string;
-  token: string;
-  self_identity: string | null;
-  status: P.AccountStatus;
-  attention: string | null;
-  capabilities: string;
-  live_view: string | null;
-  upload_limits: string | null;
-  enabled: number;
-  demo: number;
-  position: number;
-  created_at: number;
-}
+export type AccountRow = TableRow<'account'> & { network: P.Network; status: P.AccountStatus };
 
 export type MediaSigner = (raw: string | null | undefined, accountId: string | null | undefined) => string | null;
 
@@ -85,11 +66,11 @@ export interface SearchOptions {
 
 /** Pre-merge rows captured so Same person? merges can be undone cleanly. */
 export interface MergeSnapshot {
-  persons: Row[];
-  identities: { id: string; person_id: string | null }[];
-  chatRoutes: Row[];
-  folderItems: Row[];
-  notifyRules: Row[];
+  persons: TableRow<'person'>[];
+  identities: TableRow<'identity', 'id' | 'person_id'>[];
+  chatRoutes: TableRow<'chat_route'>[];
+  folderItems: TableRow<'folder_item'>[];
+  notifyRules: TableRow<'notify_rule'>[];
 }
 
 /** Objects touched since the last flush; the server turns these into ClientEvents. */
@@ -333,112 +314,4 @@ export interface PageTap {
  */
 export function writeTx<T>(db: Database, fn: () => T): T {
   return db.inTransaction ? fn() : db.transaction(fn).immediate();
-}
-
-/** Internal contract passed from `Store` to its domain modules (`store/*.ts`). */
-export interface StoreHost {
-  readonly db: Database;
-  readonly media: MediaSigner;
-  mediaUrl(raw: string | null | undefined, accountId: string | null | undefined): string | null;
-  readonly dirty: Dirty;
-  readonly journal: Journal;
-  readonly presenceNow: PresenceNow;
-  readonly typers: TypingRelay;
-  readonly dropped: DroppedTargets;
-  readonly ingested: Map<string, number>;
-  readonly selfReacted: Set<string>;
-  readonly selfIdentities: Set<string>;
-  readonly taps: Set<PageTap>;
-  readonly leavePolicies: Map<string, boolean>;
-  readonly binCache: Map<string, number[]>;
-  readonly reader: boolean;
-  readonly originTrackedSince: number;
-  isSending(conversationId: string): boolean;
-  notePendingSend(conversationId: string, messageId: string): void;
-  isPendingSend(messageId: string): boolean;
-  sizelessPictures: boolean;
-  searchTimeReady: boolean;
-  categoryProvider: string;
-  accountsManager: P.AccountsManagerView | null;
-  accountManaged: (id: string) => P.AccountManaged | undefined;
-  personsChanged: ((personIds: string[]) => void) | null;
-  contactNotesOut?: (identityId: string, change: { nickname?: string; note?: string }) => void;
-  reminderDue: ((r: DueReminder) => void) | null;
-  onReactionAdded: ((r: { conversationId: string; messageId: string; authorId: string; key: string; ts: number }) => void) | null;
-  bumpGraph(): void;
-  bumpPersonMerge(): void;
-  accounts(): AccountRow[];
-  account(id: string): AccountRow | null;
-  accountView(r: AccountRow): P.AccountView;
-  updateAccount(id: string, patch: Partial<Pick<AccountRow, 'label' | 'color' | 'config' | 'enabled' | 'status' | 'attention' | 'live_view' | 'capabilities' | 'self_identity' | 'upload_limits'>>): void;
-  refreshSelf(): void;
-  releaseGoneSelf(): void;
-  isSelf(identityId: string | null): boolean;
-  isYou(identityId: string): boolean;
-  held(acc: AccountRow, messageId: string, kind: DroppedKind): boolean;
-  retention(): P.RetentionSettings;
-  keeps(what: keyof P.KeepSettings, acc: { id: string; network: string }): boolean;
-  logsPresence(): boolean;
-  logsStatuses(): boolean;
-  recordsMembers(): boolean;
-  metaJson<T>(key: string): T | null;
-  setMetaJson(key: string, value: unknown): void;
-  ensureIdentity(acc: AccountRow, nativeId: string): string;
-  ensurePerson(identityId: string): string;
-  refreshFace(pid: string, rechoose?: boolean): void;
-  setIdentityNickname(identityId: string, nickname: string | null): boolean;
-  updatePerson(id: string, patch: { name?: string; note?: string }): void;
-  touchDirectsOf(personId: string): void;
-  identityView(r: Row): P.IdentityView;
-  identitiesByIds(ids: Iterable<string>): P.IdentityView[];
-  identitiesNamed(name: string): string[];
-  personView(r: Row, identityIds?: string[], vias?: Map<string, { via: string; url: string | null }[]>): P.PersonView;
-  personPicture(personId: string, url: string | null | undefined): string | null;
-  identityLabel(identityId: string | null): string | null;
-  findPeople(needle: string, limit?: number): P.PersonHit[];
-  ensureVantage(accountId: string, kind: 'space' | 'conversation', id: string, nativeMute?: P.NativeMute): boolean;
-  ensureConversation(acc: AccountRow, nativeId: string): string;
-  ingestConversation(acc: AccountRow, f: P.ConversationFact): void;
-  placeSig(kind: 'space' | 'conversation', id: string): string;
-  parentsOf(kind: 'space' | 'conversation', id: string): string[];
-  spaceView(r: Row, accountIds?: string[], mute?: string | null, frozen?: P.FrozenPlaceView | null): P.SpaceView;
-  edgesOfSpace(id: string): P.SpaceEdgeView[];
-  conversationView(id: string): P.ConversationView | null;
-  conversationViews(ids: string[]): P.ConversationView[];
-  threadPartsOf(rows: Row[]): Map<string, import('../threads.ts').ThreadParts & { firstRow?: Row | null }>;
-  allArchives(kind: 'space' | 'conversation'): Map<string, P.FrozenPlaceView>;
-  assembleConversation(
-    r: Row,
-    spaceIds: string[],
-    parts: string[],
-    vs: Row[],
-    last: Row | null,
-    peer: string | null,
-    links?: Map<string, P.PendingLinkView>,
-    th?: import('../threads.ts').ThreadParts & { firstRow?: Row | null },
-    frozen?: P.FrozenPlaceView | null,
-  ): P.ConversationView;
-  patchPlacePrefs(items: P.PlacePrefPatch[]): void;
-  folders(): P.FolderView[];
-  placePrefs(): P.PlacePrefView[];
-  categories(): P.CategoryView[];
-  placeCategories(): P.PlaceCategoryView[];
-  rules(): P.RuleView[];
-  conversationsNamed(name: string): string[];
-  conversationsUnder(spaceIds: string[]): string[];
-  personDirects(personId: string): string[];
-  placeLabel(conversationId: string): string | null;
-  vantageAccounts(kind: 'space' | 'conversation', id: string): string[];
-  ingestMessage(acc: AccountRow, f: P.MessageFact, live: boolean, late?: boolean): string | null;
-  messageEvent(messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at?: number): void;
-  logChange(kind: P.ChangeView['target']['kind'], id: string, field: string, old: unknown, now: unknown, accountId: string | null, at?: number, actorId?: string | null): void;
-  logChanges(kind: P.ChangeView['target']['kind'], id: string, accountId: string, fields: [string, string | null | undefined, string | null | undefined][]): void;
-  forgetMembers(spaceId: string): void;
-  memberOf(identityIds: string[]): NonNullable<P.ProfileView['memberOf']>;
-  messageViews(rows: Row[]): P.MessageView[];
-  identitiesOf(msgs: P.MessageView[]): P.IdentityView[];
-  reactionUsage(): P.ReactionUsage[];
-  nativeOf(table: 'conversation' | 'message' | 'identity' | 'space', id: string): { network: P.Network; nativeId: string } | null;
-  accountsNamed(name: string): string[];
-  one<T = Row>(sql: string, ...args: any[]): T | null;
 }

@@ -32,7 +32,7 @@ const TRIGGER_PATHS: RegExp[] = [
   /^packages\/hub\/src\/schema\.sql$/,
   /^packages\/hub\/src\/mail\/schema.*\.sql$/,
   /^packages\/hub\/src\/(store|schemasync)\.ts$/,
-  /^packages\/hub\/src\/store\/.*\.ts$/,
+  /^packages\/hub\/src\/(store|migrations)\/.*\.ts$/,
   /^packages\/hub\/src\/mail\/store\.ts$/,
   /^scripts\/check-schema-compat\.ts$/,
 ];

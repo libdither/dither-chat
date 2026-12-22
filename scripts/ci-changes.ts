@@ -27,7 +27,7 @@ const MAIL: [string, RegExp][] = [
   ['shared mail UI', /^packages\/web\/src\/ui\/(timeline|composer)\//],
   ['shared mail UI', /^packages\/web\/src\/(styles\.css|styles\/.+\.css|routes\.ts|phone\.ts|inboxfilter\.ts|markdown\.ts|themes\.ts|state\.ts|escape\.ts|api\.ts|model\.ts|store\.ts|syncmodel\.ts|idb\.ts|keptpages\.ts|main\.tsx|boot\.ts|ws\.ts)$/],
   // The hub HTTP/WebSocket server and SQLite store that mail endpoints and chat state depend on.
-  ['the hub core mail runs on', /^packages\/hub\/src\/(main\.ts|server\.ts|router\.ts|routes\/|store[./]|schema|sync\.ts)/],
+  ['the hub core mail runs on', /^packages\/hub\/src\/(main\.ts|server\.ts|router\.ts|routes\/|runtime\/|migrations\/|store[./]|schema|sync\.ts)/],
   ['the mail check', /^scripts\/(verify-mail|browser|demo-harness|ci-changes)\.ts$|^\.github\/workflows\/(ci|mail-nightly)\.yml$/],
   // A dependency (the editor's, the sanitizer's) or the way the app is built.
   ['what the app is built from', /^packages\/(hub|web)\/package\.json$|^packages\/web\/(vite\.config\.ts|index\.html|build\/|public\/|src\/worker\/)/],
@@ -68,6 +68,7 @@ export function decide(paths: string[], opts?: { event?: string }): Decision {
     if (SKIPPABLE.test(file)) continue;
     run('code', file + ' can affect code');
     if (file.startsWith('packages/protocol/')) return all(file + ' is shared protocol');
+    if (/^packages\/hub\/src\/migrations\/.*\.ts$/.test(file)) run('hub', file + ' changes startup migrations');
     const affected = file.startsWith('packages/') && impact(file);
     if (affected) {
       if (affected.mail) run('mail', file + ' is imported by web mail');

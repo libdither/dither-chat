@@ -764,6 +764,7 @@ export class Attention {
   private timers: ReturnType<typeof setInterval>[] = [];
   /** Wakes the background pump without waiting for its 2 s interval when a sync hits a >500-message refold. */
   private wakePump?: () => void;
+  private pumpTimer?: Timer;
   /** Answers from an AttentionJudge, by conversation (follow-up). */
   readonly judged = new Map<string, Judged>();
   /** A model's say in the order: the learned one (ranker.ts). */
@@ -1765,17 +1766,19 @@ export class Attention {
     let busy = false;
     const pumpSoon = () => {
       if (busy) return;
+      clearTimeout(this.pumpTimer);
       busy = true;
       const step = () => {
+        this.pumpTimer = undefined;
         const n = this.pump();
         this.caughtUp = n === 0;
-        if (n > 0) setTimeout(step, 5);
+        if (n > 0) this.pumpTimer = setTimeout(step, 5);
         else busy = false;
       };
       step();
     };
     this.wakePump = () => {
-      if (!busy) setTimeout(pumpSoon, 0);
+      if (!busy && !this.pumpTimer) this.pumpTimer = setTimeout(pumpSoon, 0);
     };
     pumpSoon();
     this.timers.push(setInterval(pumpSoon, 2000));
@@ -1801,6 +1804,8 @@ export class Attention {
 
   stop() {
     this.wakePump = undefined;
+    clearTimeout(this.pumpTimer);
+    this.pumpTimer = undefined;
     for (const t of this.timers) clearInterval(t);
     this.timers = [];
   }

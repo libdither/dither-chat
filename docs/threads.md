@@ -98,7 +98,7 @@ threads, and Resolved, not Archived (`model.ts` `threadWords`).
 - **Resolved topics** (Zulip's ✔ in front of the name) are archived here, but stay in the channel's list with a
   Resolved chip, the ✔ left out of the shown name (`resolvedTopic`); the name the hub keeps, and searches, still has
   it. Resolving does not hide the topic as a network's archive hides a chat (`Store.conversation`): it is done, not
-  put away. The topics an older hub hid that way are shown again once (`Store.showResolvedTopics`). A moved message's
+  put away. The topics an older hub hid that way are shown again once (`showResolvedTopics` in `migrations/registry.ts`). A moved message's
   mark leaves resolving out, as Zulip does: its `last_moved_timestamp` is not set by resolving or unresolving.
 - **Topic cards** show their unread count (a red one for mentions) and a muted mark. "Newest first" is offered only
   where some post says when it started; Zulip's topics do not, so it would sort as "Latest activity" does.

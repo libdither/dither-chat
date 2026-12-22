@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { Devices } from '../src/devices.ts';
 import { MailStore } from '../src/mail/store.ts';
+import { migrations } from '../src/migrations/registry.ts';
 import { PushService } from '../src/push.ts';
 import { syncSchemaColumns } from '../src/schemasync.ts';
 import { mediaSigner } from '../src/server.ts';
@@ -336,8 +337,8 @@ describe('syncSchemaColumns and centralized hub.sqlite DDL', () => {
       const rel = relative(srcRoot, file).replace(/\\/g, '/');
       if (separateDbs.has(rel) || rel.startsWith('imports/')) continue;
       const code = stripComments(readFileSync(file, 'utf8'));
-      // store.ts / store/sync.ts may only run legacy table-rebuild renames (ALTER TABLE ... RENAME TO), never CREATE/ADD COLUMN DDL.
-      if (rel === 'store.ts' || rel === 'store/sync.ts') {
+      // Legacy migrations may only run legacy table-rebuild renames (ALTER TABLE ... RENAME TO), never CREATE/ADD COLUMN DDL.
+      if (rel === 'migrations/registry.ts') {
         const forbiddenInStore = /\b(?:CREATE\s+(?:TEMP\s+|TEMPORARY\s+|VIRTUAL\s+)?TABLE|CREATE\s+(?:UNIQUE\s+)?INDEX|CREATE\s+TRIGGER|ALTER\s+TABLE\s+\S+\s+ADD\s+COLUMN)\b/i;
         if (forbiddenInStore.test(code)) offenders.push(rel);
         continue;
@@ -346,4 +347,39 @@ describe('syncSchemaColumns and centralized hub.sqlite DDL', () => {
     }
     expect(offenders).toEqual([]);
   });
+});
+
+test('historical markers retain their order, values and one-time effects across a reopen', () => {
+  const keys = migrations.flatMap((step) => step.marker ? [step.marker] : []);
+  expect(keys).toEqual([
+    'stars_cleared', 'tiers_at', 'name_source_set', 'nicknames_by_account', 'person_faces', 'self_person_face',
+    'seen_via_gone', 'gone_self_released', 'bands_without_next', 'spans_without_messages', 'origin_tracked_since', 'last_message_non_deleted',
+  ]);
+  const dir = mkdtempSync(join(tmpdir(), 'migration-markers-'));
+  const path = join(dir, 'hub.sqlite');
+  try {
+    const first = new Store(path, () => null);
+    try {
+      for (const key of keys) {
+        const row = first.one<{ value: string }>('SELECT value FROM meta WHERE key = ?', key);
+        expect(row?.value).toMatch(['seen_via_gone', 'gone_self_released', 'bands_without_next', 'spans_without_messages'].includes(key) ? /^1$/ : /^\d{13}$/);
+        first.db.query("UPDATE meta SET value = '42' WHERE key = ?").run(key);
+      }
+      first.db.exec("INSERT INTO person (id, name, starred, created_at) VALUES ('example', 'Example', 1, 1); PRAGMA user_version = 7");
+      first.journal.close();
+    } finally {
+      first.db.close();
+    }
+    const next = new Store(path, () => null);
+    try {
+      for (const key of keys) expect(next.one('SELECT value FROM meta WHERE key = ?', key)).toEqual({ value: '42' });
+      expect(next.one("SELECT starred FROM person WHERE id = 'example'")).toEqual({ starred: 1 });
+      expect(next.one('PRAGMA user_version')).toEqual({ user_version: 7 });
+      expect(next.journal.started).toBe('continued');
+    } finally {
+      next.db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

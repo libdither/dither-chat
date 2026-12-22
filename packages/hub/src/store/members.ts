@@ -13,7 +13,13 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { MEMBER_CAPABILITIES } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { json, type AccountRow, type StoreHost } from './shared.ts';
+import type { TableRow } from './rows.generated.ts';
+import { query, json, type AccountRow } from './shared.ts';
+import type { Store } from '../store.ts';
+
+type MembersHost = Pick<Store,
+  | 'db' | 'ensureIdentity' | 'recordsMembers'
+>;
 
 const VALID_CAPS = new Set<string>(MEMBER_CAPABILITIES);
 const ADMIN_CAPS = new Set<string>(['owner', 'admin', 'approveJoins']);
@@ -50,7 +56,7 @@ const cleanLabel = (l: unknown): { text?: string; emoji?: string } | null => {
 const finiteInt = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) ? Math.floor(n) : null);
 const nonNegInt = (n: unknown): number | null => (typeof n === 'number' && Number.isFinite(n) && n >= 0 ? Math.floor(n) : null);
 
-function resolveTarget(host: StoreHost, acc: AccountRow, target?: { kind: PlaceKind; nativeId: string }, legacySpace?: string): PlaceTarget | null {
+function resolveTarget(host: MembersHost, acc: AccountRow, target?: { kind: PlaceKind; nativeId: string }, legacySpace?: string): PlaceTarget | null {
   const kind: PlaceKind | null = target ? (target.kind === 'space' || target.kind === 'conversation' ? target.kind : null) : legacySpace ? 'space' : null;
   const nativeId = target ? target.nativeId : legacySpace;
   if (!kind || typeof nativeId !== 'string' || !nativeId) return null;
@@ -60,7 +66,7 @@ function resolveTarget(host: StoreHost, acc: AccountRow, target?: { kind: PlaceK
 }
 
 /** Replace a place's role catalog (`{ t: 'roles' }`). Always kept. */
-export function ingestRoles(host: StoreHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'roles' }>): PlaceTarget | null {
+export function ingestRoles(host: MembersHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'roles' }>): PlaceTarget | null {
   const t = resolveTarget(host, acc, ev.target);
   if (!t || !Array.isArray(ev.roles)) return null;
   const at = finiteInt(ev.ts) ?? Date.now();
@@ -93,7 +99,7 @@ export function ingestRoles(host: StoreHost, acc: AccountRow, ev: Extract<P.Adap
       at,
     );
   }
-  const existing = host.db.query('SELECT role_id FROM place_role WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id) as { role_id: string }[];
+  const existing = query<TableRow<'place_role', 'role_id'>>(host.db, 'SELECT role_id FROM place_role WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id);
   const del = host.db.query('DELETE FROM place_role WHERE place_kind = ? AND place_id = ? AND role_id = ?');
   for (const row of existing) if (!seen.has(row.role_id)) del.run(t.kind, t.id, row.role_id);
   return t;
@@ -105,7 +111,7 @@ export function ingestRoles(host: StoreHost, acc: AccountRow, ev: Extract<P.Adap
  * - `source === 'seen' | 'walk'`: gated by `recordsMembers()` (except `'walk'`), written to both `place_member`
  *   and legacy `membership` / `member_coverage` for spaces.
  */
-export function ingestMembers(host: StoreHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>): PlaceTarget | null {
+export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>): PlaceTarget | null {
   const isRoster = ev.source === 'roster';
   if (!isRoster && !host.recordsMembers() && ev.source !== 'walk') return null;
   const t = resolveTarget(host, acc, ev.target, ev.space);
@@ -235,12 +241,12 @@ export function ingestMembers(host: StoreHost, acc: AccountRow, ev: Extract<P.Ad
 
   // Full roster reconciliation: remove members no longer present.
   if (isRoster && ev.complete === true) {
-    const existing = host.db.query('SELECT identity_id FROM place_member WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id) as { identity_id: string }[];
+    const existing = query<TableRow<'place_member', 'identity_id'>>(host.db, 'SELECT identity_id FROM place_member WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id);
     const del = host.db.query('DELETE FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
     for (const row of existing) if (!presentIds.has(row.identity_id)) del.run(t.kind, t.id, row.identity_id);
   } else if (isRoster && ev.adminsComplete === true) {
     // Partial roster containing all admins (e.g. Telegram supergroup admin list): strip stale admin caps from anyone absent.
-    const existing = host.db.query('SELECT identity_id, capabilities FROM place_member WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(t.kind, t.id) as { identity_id: string; capabilities: string }[];
+    const existing = query<TableRow<'place_member', 'identity_id' | 'capabilities'>>(host.db, 'SELECT identity_id, capabilities FROM place_member WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(t.kind, t.id);
     const upd = host.db.query('UPDATE place_member SET capabilities = ? WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
     for (const row of existing) {
       if (presentIds.has(row.identity_id)) continue;
@@ -283,7 +289,7 @@ export function ingestMembers(host: StoreHost, acc: AccountRow, ev: Extract<P.Ad
  * Enrich `place_role` and `place_member` from an `About` answer whenever `Abouts.keep()` saves one.
  * Preserves richer capabilities/fields already written by `roles` / `roster` events.
  */
-export function ingestAboutMembers(host: StoreHost, acc: AccountRow, placeKind: PlaceKind, placeId: string, about: P.About, at = Date.now()): void {
+export function ingestAboutMembers(host: MembersHost, acc: AccountRow, placeKind: PlaceKind, placeId: string, about: P.About, at = Date.now()): void {
   if (Array.isArray(about.roles) && about.roles.length) {
     const putRole = host.db.query(
       `INSERT INTO place_role (place_kind, place_id, role_id, name, color, position, updated_at)
@@ -343,22 +349,18 @@ export function placeOtherApprovers(
   placeId: string,
   selfIdentityId: string | null,
 ): { otherApprovers: string[]; otherApproverCount?: number } | null {
-  const st = db.query('SELECT admins_known FROM place_member_state WHERE place_kind = ? AND place_id = ?').get(placeKind, placeId) as { admins_known: number } | null;
+  const st = query<TableRow<'place_member_state', 'admins_known'>>(db, 'SELECT admins_known FROM place_member_state WHERE place_kind = ? AND place_id = ?').get(placeKind, placeId);
   if (!st?.admins_known) return null;
 
   const approverRoles = new Set<string>();
-  for (const r of db.query('SELECT role_id, capabilities FROM place_role WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(placeKind, placeId) as { role_id: string; capabilities: string }[]) {
+  for (const r of query<TableRow<'place_role', 'role_id' | 'capabilities'>>(db, 'SELECT role_id, capabilities FROM place_role WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(placeKind, placeId)) {
     const caps = json<string[]>(r.capabilities, []);
     if (caps.includes('approveJoins')) approverRoles.add(r.role_id);
   }
 
-  const rows = db
-    .query(
-      `SELECT identity_id, capabilities, role_ids FROM place_member
+  const rows = query<TableRow<'place_member', 'identity_id' | 'capabilities' | 'role_ids'>>(db, `SELECT identity_id, capabilities, role_ids FROM place_member
        WHERE place_kind = ? AND place_id = ?
-       ORDER BY COALESCE(rank, 0) DESC, identity_id ASC`,
-    )
-    .all(placeKind, placeId) as { identity_id: string; capabilities: string | null; role_ids: string | null }[];
+       ORDER BY COALESCE(rank, 0) DESC, identity_id ASC`).all(placeKind, placeId);
 
   const matched: string[] = [];
   for (const r of rows) {
