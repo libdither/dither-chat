@@ -919,7 +919,7 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   message at least 30 s old (for instance, after a laptop wakes from sleep or a delayed relay delivery), the device
   briefly asks `GET /api/push/still-unread?tag=…&ts=…` (1.5 s timeout, failing open if offline) before making noise. If
   the conversation was already read past `ts`, it suppresses the notification without buzzing. Open pages also skip
-  in-app toasts (`showsHere` in `state.ts`) when they already hold the conversation as read past `ev.ts`.
+  in-app toasts (`showsHere` in `client/navigation.ts`) when they already hold the conversation as read past `ev.ts`.
 - **Live incoming-call log lines.** Incoming call offers and Discord's *Call going on* entries (`kind: 'call'`)
   triage as `silent` even when the entry arrives before the dedicated ring notification. Missed calls still
   triage normally.

@@ -12,7 +12,6 @@ import { reportContent, reportFresh, startAndroid } from './android.ts';
 import { startActivity } from './activity.ts';
 import { startNowPlaying } from './nowplaying.ts';
 import { startClickLog } from './clicklog.ts';
-import { startDevices } from './devices.ts';
 import { installDeskLinks } from './desk.ts';
 import { trackViewport } from './phone.ts';
 import { startAhead } from './ahead.ts';
@@ -42,7 +41,7 @@ afterContent(() => {
   startNowPlaying();
   startActivity();
   startClickLog();
-  startDevices();
+  void import('./devices.ts').then(({ startDevices }) => startDevices());
 });
 
 let source = 'hub';

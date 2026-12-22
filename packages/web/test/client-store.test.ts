@@ -1,0 +1,152 @@
+import { expect, test } from 'bun:test';
+import { h } from 'preact';
+import { effect } from '@preact/signals';
+import type * as P from '@dither-chat/protocol';
+import { ClientProvider, useClient } from '../src/client/context.tsx';
+import { createClientStore } from '../src/client/store.ts';
+import { createTestClient } from './fixtures/client.ts';
+import { createDom } from './fixtures/dom.ts';
+import { defaultClient } from '../src/store.ts';
+import * as state from '../src/state.ts';
+
+test('clients own their data, collections, drafts, connection status and preferences', () => {
+  const a = createClientStore();
+  const b = createClientStore();
+  const msg = { id: 'message' } as P.MessageView;
+  a.setConversationLocal('room', { id: 'room' } as P.ConversationView);
+  a.timelines.set('c:room', { key: 'c:room', loading: false, messages: [msg], hasMore: false });
+  a.quoted.set(msg.id, msg);
+  a.inbox.value.push(msg);
+  a.setPrefs({ details: true });
+  a.pref('collapsed').group = true;
+  a.retention.value.sources.room = { edits: false };
+  a.editDrafts.set(msg.id, 'rewrite');
+  a.sentHere.add(msg.id);
+  a.pending.value.push({ tempId: 'temp', conversationId: 'room', body: '', ts: 1 });
+  a.hubSends.value.offset = 10;
+  a.eventHooks.add(() => {});
+  a.connected.value = true;
+  a.linkPhase.value = 'offline';
+  a.notificationMessage.value = msg.id;
+  a.route.value = { view: 'settings' };
+  expect(a.notificationMessage.value).toBeNull();
+  expect(a.db.mail.access).not.toBe(b.db.mail.access);
+  expect(b.db.conversations.size).toBe(0);
+  expect(b.timelines.size).toBe(0);
+  expect(b.quoted.size).toBe(0);
+  expect(b.inbox.value).toEqual([]);
+  expect(b.pref('details')).toBe(false);
+  expect(b.pref('collapsed')).toEqual({});
+  expect(b.retention.value.sources).toEqual({});
+  expect(b.editDrafts.size).toBe(0);
+  expect(b.sentHere.size).toBe(0);
+  expect(b.pending.value).toEqual([]);
+  expect(b.hubSends.value.offset).toBe(0);
+  expect(b.eventHooks.size).toBe(0);
+  expect(b.connected.value).toBe(false);
+  expect(b.linkPhase.value).toBe('quiet');
+  expect(b.route.value).toEqual({ view: 'inbox' });
+});
+
+test('bound mutations update only their own indexes, mail, rules and redraw counters', () => {
+  const a = createClientStore();
+  const b = createClientStore();
+  const before = defaultClient.versions.dataVersion();
+  const { absorbIdentities, absorbMailThreads, markMailThreadReadLocal, putMailOutbox, recordReactionUsage } = a;
+  absorbIdentities([{ id: 'peer', nativeId: 'native', network: 'matrix' } as P.IdentityView]);
+  absorbMailThreads([{ id: 'thread', unread: 2 } as P.MailThreadView]);
+  expect(markMailThreadReadLocal('thread')).toBe(true);
+  putMailOutbox({ id: 'mail' } as P.MailOutboxView);
+  recordReactionUsage('matrix', 'star');
+  a.noteRulesFromHub();
+  a.versions.flush();
+  expect(a.db.identityByNative.size).toBe(1);
+  expect(a.db.mail.threads.get('thread')?.unread).toBe(0);
+  expect(a.db.mail.outbox.size).toBe(1);
+  expect(a.versions.mailRev.value).toBe(1);
+  expect(a.versions.reactionUsageRev.value).toBe(1);
+  expect(a.versions.dataVersion()).toBeGreaterThan(0);
+  expect(a.rulesGeneration()).toBe(1);
+  expect(b.db.identityByNative.size).toBe(0);
+  expect(b.db.mail.threads.size).toBe(0);
+  expect(b.db.mail.outbox.size).toBe(0);
+  expect(b.db.reactionUsage).toEqual([]);
+  expect(b.versions.mailRev.value).toBe(0);
+  expect(b.versions.reactionUsageRev.value).toBe(0);
+  expect(b.versions.dataVersion()).toBe(0);
+  expect(b.rulesGeneration()).toBe(0);
+  expect(defaultClient.versions.dataVersion()).toBe(before);
+});
+
+test('preferences persist per device and only notify readers of the changed setting', () => {
+  const a = createTestClient();
+  const b = createTestClient();
+  const seen: boolean[] = [];
+  const stop = effect(() => { seen.push(a.pref('details')); });
+  try {
+    a.setPrefs({ theme: 'system' });
+    a.setPrefs({ details: true });
+    expect(seen).toEqual([false, true]);
+    expect(createClientStore({ storage: a.storage }).pref('theme')).toBe('system');
+    expect(b.storage.length).toBe(0);
+    expect(b.pref('details')).toBe(false);
+  } finally {
+    stop();
+  }
+});
+
+test('fixture responses and request logs are local, and reset keeps existing references usable', async () => {
+  const client = createTestClient({ prefs: { details: true }, route: { view: 'settings' } });
+  const other = createTestClient();
+  client.answers.set('/one', (init) => init?.body);
+  expect(await client.api('/one', { body: 'ok' })).toBe('ok');
+  expect(other.asked).toEqual([]);
+  await expect(other.api('/one')).rejects.toThrow(TypeError);
+  const { db, route, timelines, versions } = client;
+  client.setPrefs({ details: false });
+  client.setFoldersLocal([{ id: 'box' } as P.FolderView]);
+  client.noteRulesFromHub();
+  client.eventHooks.add(() => {});
+  route.value = { view: 'inbox' };
+  timelines.set('c:test', { key: 'c:test', messages: [], loading: true, hasMore: false });
+  client.reset();
+  expect(client.asked).toEqual([]);
+  expect(client.storage.length).toBe(0);
+  expect(client.answers.size).toBe(0);
+  expect(client.eventHooks.size).toBe(0);
+  expect(client.rulesGeneration()).toBe(0);
+  expect(client.pref('details')).toBe(true);
+  expect(route.peek()).toEqual({ view: 'settings' });
+  expect(db.folders).toEqual([]);
+  expect(timelines.size).toBe(0);
+  expect(versions.dataVersion()).toBe(0);
+  expect(versions.spacesRev.value).toBe(0);
+});
+
+test('the compatibility facade shares the browser store and revision signals', () => {
+  expect(state.defaultClient).toBe(defaultClient);
+  for (const key of ['db', 'timelines', 'quoted', 'eventHooks', 'inbox', 'connected', 'route', 'pref', 'setPrefs', 'absorbIdentities', 'recordReactionUsage'] as const)
+    expect(state[key]).toBe(defaultClient[key]);
+  expect(state.rev).toBe(defaultClient.versions.rev);
+  expect(state.changed).toBe(defaultClient.versions.changed);
+});
+
+test('useClient follows the nearest provider and falls back to the browser store', async () => {
+  const dom = createDom();
+  const a = createTestClient({ route: { view: 'settings' } });
+  const b = createTestClient({ route: { view: 'directory' } });
+  function Page() {
+    const client = useClient();
+    return h('span', null, client === defaultClient ? 'default' : client.route.value.view);
+  }
+  try {
+    await dom.mount(h('main', null, h(Page, null),
+      h(ClientProvider, { client: a }, h(Page, null), h(ClientProvider, { client: b }, h(Page, null)))));
+    expect(dom.container.textContent).toBe('defaultsettingsdirectory');
+    a.route.value = { view: 'accounts' };
+    await dom.flush();
+    expect(dom.container.textContent).toBe('defaultaccountsdirectory');
+  } finally {
+    await dom.cleanup();
+  }
+});

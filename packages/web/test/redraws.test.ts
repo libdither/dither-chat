@@ -16,7 +16,21 @@ function runCheck(componentSource: string) {
       accounts: new Map<string, string>(),
       identities: new Map<string, string>(),
     };`,
+    '/virtual/src/client/store.ts': `
+      import { db } from '../store.ts';
+      import { versions } from '../versions.ts';
+      export function createClientStore() {
+        const timelines = new Map();
+        const quoted = new Map();
+        return { db, timelines, quoted, versions: versions() };
+      }
+    `,
+    '/virtual/src/state.ts': `
+      export { db } from './store.ts';
+      export { rev } from './versions.ts';
+    `,
     '/virtual/src/versions.ts': `
+      export function versions() { return { rev, spacesRev }; }
       export interface Signal<T> { value: T }
       export const rev: Signal<number> = { value: 0 };
       export const metaRev: Signal<number> = { value: 0 };
@@ -60,6 +74,34 @@ function runCheck(componentSource: string) {
   const program = ts.createProgram(Object.keys(files), opts, host);
   return analyzeRedraws(program, srcDir);
 }
+
+test('the facade, bound helpers and injected stores all expose plain data reads', () => {
+  const res = runCheck(`
+    import { db } from './state.ts';
+    import { createClientStore } from './client/store.ts';
+    import { memo } from './memo.ts';
+    const useClient = createClientStore;
+    function bind({ db } = useClient()) {
+      function rooms() { return db.spaces.size; }
+      return { rooms };
+    }
+    const { rooms } = bind(useClient());
+    export const Facade = memo(() => <span>{db.items.size}</span>);
+    export const ViaHelper = memo(() => <span>{rooms()}</span>);
+    export const Page = memo(() => <span>{useClient().timelines.size}</span>);
+    export const Quote = memo(() => <span>{useClient()['quoted'].size}</span>);
+    export const Renamed = memo(() => {
+      const { db: local } = useClient();
+      return <span>{local.spaces.size}</span>;
+    });
+    export const Subscribed = memo(() => {
+      const c = useClient();
+      c.versions.rev.value;
+      return <span>{c.db.spaces.size}</span>;
+    });
+  `);
+  expect(res.found.sort()).toEqual(['Facade', 'Page', 'Quote', 'Renamed', 'ViaHelper'].map((name) => 'Test.tsx ' + name));
+});
 
 describe('check-redraws memo() and memoOn() coverage', () => {
   test('flags memo() and memoOn() components reading db without a change signal', () => {

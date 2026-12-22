@@ -825,6 +825,28 @@ test('showsHere suppresses notify events for messages already read in local stat
   expect(state.showsHere({ ...base, ts: 1500, keep: true })).toBe(true);
 });
 
+test('the lazy batch prefetch uses the active socket and fills both pages in the browser store', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+
+  const keys = ['c:first', 'c:second'];
+  hub!.syncHandler = (req) => Response.json({
+    full: false, sync: { v: SYNC_VERSION, epoch: req.epoch, seq: 10 }, events: [], identities: [], quoted: [],
+    timelines: req.timelines?.map(({ key }) => ({
+      key, replace: true, messages: [makeMsg('reply-' + key, key.slice(2), 'peer', 'test', 1)],
+    })),
+  });
+  await state.glanceBatch(keys);
+  expect(hub!.requests.filter((r) => r.path === '/api/sync?ahead=1')).toHaveLength(1);
+  for (const key of keys) {
+    const page = state.timelines.get(key);
+    expect(page?.messages.map((m) => m.id)).toEqual(['reply-' + key]);
+    expect(page?.loading).toBe(false);
+    expect(page?.glance).toBe(true);
+  }
+});
+
 test('a background glance on a kept page preserves kept open attribution on real open', async () => {
   state.connect();
   await hub!.waitWs(1);

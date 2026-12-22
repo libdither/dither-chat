@@ -3,8 +3,8 @@
 // Leave the app entry and its HTML outside the shared startup chunk.
 export const STARTUP_ENTRIES = ['index.html', 'src/main.tsx'];
 
-// Boot prefetch and offline picture sends need their static dependencies, including the pack worker and its assets.
-export const CRITICAL_STATIC_ENTRIES = ['src/prefetch.ts', 'src/progressive/pack.ts'];
+// Device registration, prefetch and offline picture sends need their static dependencies even on a cold offline start.
+export const CRITICAL_STATIC_ENTRIES = ['src/devices.ts', 'src/client/ahead.ts', 'src/client/glances.ts', 'src/prefetch.ts', 'src/progressive/pack.ts'];
 
 // Reading and replying offline also needs Timeline's non-heavy dynamic imports.
 export const CRITICAL_DYNAMIC_ENTRIES = ['src/ui/Timeline.tsx'];

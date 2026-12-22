@@ -123,7 +123,7 @@ service worker's too, and fetching ahead is on, as in the app. Times are from th
 | `relaunch.content`, `relaunch.fresh`, `relaunch.fromSnapshot` | the app opened again: times to the list and to fresh data, and whether the list came from the snapshot (1) |
 | `relaunch.toContent.requests`, `.answers`, `.bytes`, `.shell` | requests sent before the list showed, how many of them had their answer by then (the socket's health check and the activity report answer on their own while the list is drawn: the list waits on none of them), their bytes, and how many were the app itself (`document`, `script`, `style`): none once the service worker has the build |
 | `relaunch.toFresh.*` | requests and bytes before the hub's data was in |
-| `socket.resyncs`, `socket.opens`, `socket.drops`, `socket.closes`, `socket.pings`, `socket.pongMax` | over both starts: catch-ups with the hub (a bootstrap, or a sync from the journal: each marks `dither:fresh`) more than one a start, which is what a socket replaced costs (a sync of kept conversations alone is not one); live sockets opened (one a start, one more for a spare that races a late pong: state.ts `probe`), closed by the app (one given up on, or a spare that lost its race), closed from the hub's end, the heartbeat's pings, and the longest wait for a pong (a time). Once the bootstrap's first bytes have come on the cold start the pass sends the page a `focus`, as when someone comes back to the app while it loads, so one ping always goes out while the link is at its busiest |
+| `socket.resyncs`, `socket.opens`, `socket.drops`, `socket.closes`, `socket.pings`, `socket.pongMax` | over both starts: catch-ups with the hub (a bootstrap, or a sync from the journal: each marks `dither:fresh`) more than one a start, which is what a socket replaced costs (a sync of kept conversations alone is not one); live sockets opened (one a start, one more for a spare that races a late pong: client/connection.ts `startRace`), closed by the app (one given up on, or a spare that lost its race), closed from the hub's end, the heartbeat's pings, and the longest wait for a pong (a time). Once the bootstrap's first bytes have come on the cold start the pass sends the page a `focus`, as when someone comes back to the app while it loads, so one ping always goes out while the link is at its busiest |
 
 Each step waits until nothing has rendered for half a second before it counts. A plain reload is not measured: it
 swings 30–80% between runs, because the old page is still saving its snapshot on the way out.
@@ -412,7 +412,7 @@ written again:
 
 ## What the page tells it
 
-- `dither:content` (main.tsx) and `dither:fresh` (state.ts): first content, and the hub's data applied.
+- `dither:content` (main.tsx) and `dither:fresh` (client/catchup.ts): first content, and the hub's data applied.
 - `dither:timeline` (`ui/timeline/window.tsx`): a conversation switched to shows its newest message, or the hub has answered.
   Its detail has the timeline's key and how many messages it holds.
 - With `?perf=1` in the address, `window.__ditherPerf.renders` counts renders of `App`, `InboxSidebar`, `Timeline`
@@ -502,7 +502,7 @@ conversation's messages now come in one render where they came in two, so that o
 
 What changed:
 
-- **Scoped versions and store mutators** (`packages/web/src/versions.ts`, `store.ts`). `rev` moves on any change to
+- **Scoped versions and store mutators** (`packages/web/src/versions.ts`, `client/store.ts`). `rev` moves on any change to
   `db` or the inbox (never `usage`/`arrange`, `presence`, or `mail.*`), and `placesRev` tracks `placesDataVersion`
   changes except pure `attention` rescores (leaving `identity`, `unasked`, `inbox`, and `devices` off it). `metaRev`
   remains a coarse compatibility signal for non-hot views, while hot views subscribe to scoped domain signals
@@ -511,7 +511,7 @@ What changed:
   and pruned on bootstrap). Each timeline has its own (`timelineRev`), for its messages, its loading and the messages
   its replies quote; loading a page no longer moves `rev` at all. All UI (`ui/**`) and general client `db.*` writes
   outside `syncmodel.ts` (with `mail/api.ts` and `mail/model.ts` owning `db.mail` state) go through typed store
-  mutators in `store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
+  mutators in `client/store.ts` (`absorbIdentities`, `absorbMailThreads`, `markMailThreadReadLocal`,
   `setMailListLocal`, `putMailOutbox`, `removeMailOutbox`, `replaceMailOutbox`, `recordReactionUsage`,
   `setConversationLocal`, `setFoldersLocal`, `patchPlacePrefsLocal`, `advanceSyncSeq`), so unchanged identities
   (`syncmodel.ts` `putIdentity`) and narrow local edits only move the exact signals affected. `model.ts` memoizes on
@@ -1163,7 +1163,9 @@ reconnect; and nothing measured how often an open came from the device.
 - **Kept pages** ([sync.md](sync.md#kept-pages)): a record per conversation in IndexedDB, 60 at most (3 million
   characters), least recently used out first, written only when its messages changed and parsed only when opened. A
   catch-up that got no answer tries again by itself.
-- **Fetching ahead** (`prefetch.ts`, `ahead.ts`): the first 12 rows of the inbox (conversations, and a person's chat
+- **Startup** loads the device registration code and prefetch bindings after first paint. Batch prefetch loads
+  when first used. The service worker keeps all three in its critical shell for offline starts.
+- **Fetching ahead** (`prefetch.ts`, `client/ahead.ts`): the first 12 rows of the inbox (conversations, and a person's chat
   of several routes as the one timeline it opens) in its own (learned) order,
   once the hub's data is in and again as the order changes. Those not held are fetched as a glance (what
   the hub stored, no network history); those kept on the device are caught up with a delta, so the open shows what is
@@ -1366,7 +1368,7 @@ picker's usage, and, a second later, the read. Each was a `changed('list')`, and
 activity and count, the badge's total, people's directs and the inbox's rows again from all 5,600 conversations.
 
 Now a change says which conversations it changed, when that is all it changed: `changed('list', ids)`, from the
-socket's events (state.ts `applyEvents`: a conversation's event that leaves its names and place alone, an inbox score,
+socket's events (client/sync.ts `applyEvents`: a conversation's event that leaves its names and place alone, an inbox score,
 a message, reactions' usage) and from the copies a notification brings before the hub answers (arrived.ts). versions.ts
 keeps the last 64 of them by version (`convsChangedSince`); any other change, or more than 64 conversations at once,
 reads as "anything". `placesMemo` then brings a value up to date from those conversations alone where it can:
@@ -1463,7 +1465,7 @@ tone), and so did the list, the rail and the app's badge, so one click drew all 
 the rail again. The theme's effect read the whole signal too, so it set every one of the theme's colours on the
 page's root again and wrote them to localStorage, which restyles the whole page.
 
-`prefs` is now private to state.ts. A setting is read with `pref('details')`, a computed signal per setting, so what
+`prefs` is now private to client/prefs.ts. A setting is read with `pref('details')`, a computed signal per setting, so what
 reads it renders again only when that setting changes. Opening the panel now renders App and the open timeline
 (its header's button) and nothing else: at 1× on this machine 18 to 42 ms where it was 32 to 85, with 2 to 6 ms of
 script where it was 16 to 60. What is left is the browser laying out the narrower conversation: style, layout, paint
@@ -1478,12 +1480,16 @@ names, and every message and row on the screen drew again. Both read by id now, 
 
 ## What redraws (2026-11-26)
 
+Each `createClientStore()` gets separate revision counters and signals. The browser instance shares the ones
+exported by `versions.ts`. The redraw check follows both the names re-exported by `state.ts` and fields of an
+injected store, including destructured fields and helpers returned by a factory.
+
 The client's copy of the hub's data (`db`, `timelines`, `quoted` in store.ts) is plain objects, and reading it
 subscribes nothing: a component shows a change when a signal it read moves (`rev`, `metaRev`, `placesRev`, `mailRev`,
 `presenceRev`, scoped domain signals `identitiesRev`, `accountsRev`, `spacesRev`, `rulesRev`, `globalRulesRev`,
 `requestsRev`, `convNamesRev`, `reactionUsageRev`, or per-entity `convRev(id)`, `reactionScopeRev(id)`,
 `timelineRev(key)` in versions.ts), or when its parent draws it again with different props. All client `db.*` writes
-go through typed store mutators in `store.ts` (enforced across `packages/web/src/ui/**` by an AST check in
+go through typed store mutators in `client/store.ts` (enforced across `packages/web/src/ui/**` by an AST check in
 `packages/web/test/store-encapsulation.test.ts` that also catches local aliases and `.get()` mutations), so every
 mutation moves only the narrow signals that depend on it. @preact/signals
 skips a component whose props are all the same if it read any signal while it rendered, or keeps state
@@ -1516,11 +1522,11 @@ row's swipes `filingSource` (ui/mail/Filing.tsx). The check counts such a comput
 Opening a channel brings who wrote its messages, and every one of them the client did not hold was a
 `changed('identity')`: `metaRev` moved, and every row of the list and every message drew again, for people none of
 them shows. A channel fetched ahead did not, since a look ahead and an older page put new people in without a word
-(state.ts `fillTimeline`). So the every-click check passed or failed by the hour: its world's times are counted back
+(client/timelines.ts `fillTimeline`). So the every-click check passed or failed by the hour: its world's times are counted back
 from midnight, the demo's from now, and which unread channel was first on the list, one fetched ahead or not, went
 with the time of day.
 
-Now someone arriving moves `identitiesRev` (and `metaRev`) only when something may already show them (`store.ts`
+Now someone arriving moves `identitiesRev` (and `metaRev`) only when something may already show them (`client/store.ts`
 `absorbIdentities` with `syncmodel.ts` `identityShown` and `putIdentity`): the
 client holds them, they are an account of a person, or something asked for them by id and found nobody, which
 `db.identities` remembers (`Identities.missed`). Anyone else is `changed('unasked')` (or skipped when
@@ -1759,7 +1765,7 @@ collected twice (`HeapProfiler.collectGarbage`), and it counts:
 | `elements` | the page's own elements |
 | `intervals`, `timeouts`, `objectUrls`, `sockets`, `observers` | counted from the start by a script before the app's (its `INIT`): intervals set and not cleared, timeouts pending (printed only), `URL.createObjectURL` not revoked, sockets open, Resize-, Intersection- and MutationObservers still observing and not collected |
 | `marks` | performance marks and measures kept |
-| `held.*` | the app's own caches, from `window.__ditherPerf.held()` (`sized` in perf.ts, under `?perf=1`): timelines, messages held in them, quoted messages, kept pages, identities, mail bodies, the maps state.ts keeps for the page's life |
+| `held.*` | the app's own caches, from `window.__ditherPerf.held()` (`sized` in perf.ts, under `?perf=1`): timelines, messages held in them, quoted messages, kept pages, identities, mail bodies, the maps the client keeps for the page's life |
 
 What is judged is growth from round 2 to the last (6 on the computer, 5 on the phone), never a size. The page's own
 counts (elements, nodes, listeners) may move by 2% in all, once; what the app keeps running or holds not at all; and

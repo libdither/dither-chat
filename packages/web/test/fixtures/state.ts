@@ -4,7 +4,7 @@
  * test uses this, which has what each of them reads. Its `db` is a real empty one (syncmodel.ts). `selfIds`: the
  * identities a test calls yours (none unless it says).
  */
-import { signal, type Signal } from '@preact/signals';
+import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_PREFS, type Prefs } from '../../src/prefs.ts';
 import { href, parseHash, type Route } from '../../src/routes.ts';
@@ -76,10 +76,8 @@ const inbox = signal<P.MessageView[]>([]);
 const mailTriage = signal<P.MailTriageItem[]>([]);
 const loaded = signal(false);
 const noticesBoot = signal<P.NoticesBoot | null>(null);
-// Share stream.test.ts's route signal when running in the same process so stream.ts's route effect always watches the same signal.
-const gRoute = globalThis as { streamTestRoute?: Signal<Route> };
 export const notificationMessage = signal<string | null>(null);
-export const route = (gRoute.streamTestRoute ??= signal<Route>({ view: 'inbox' }));
+export const route = signal<Route>({ view: 'inbox' });
 export const editing = signal<P.MessageView | null>(null);
 export const savingIds = signal<ReadonlySet<string>>(new Set());
 export const deletingIds = signal<ReadonlySet<string>>(new Set());
