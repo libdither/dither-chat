@@ -1,0 +1,151 @@
+@layer components {
+  /* ================================================================== typing (ui/Typing.tsx, docs/typing.md) */
+  /* The line above the composer is always there, so someone starting to type never moves the timeline. It takes the
+     bottom of the timeline's own padding, as Discord's sits in space its composer keeps for it. */
+  .typing-bar {
+    flex: none;
+    position: relative;
+    height: 20px;
+    margin-top: -6px;
+    padding: 0 16px 0 22px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    line-height: 20px;
+    color: var(--text-dim);
+    white-space: nowrap;
+    overflow: hidden;
+    pointer-events: none;
+  }
+  .typing-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .typing-text b {
+    font-weight: 700;
+    color: var(--text);
+  }
+  /* Your message waiting on their answer: when it is likely to come (Typing.tsx AnswerNote). Pointing shows their day. */
+  .answer-note {
+    pointer-events: auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    color: var(--text-faint);
+    font-size: 12px;
+  }
+  .answer-note:hover {
+    color: var(--text-dim);
+  }
+  .typing-dots {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex: none;
+  }
+  .typing-dots i {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.3;
+    animation: typing-dot 1.4s ease-in-out infinite;
+  }
+  .typing-dots i:nth-child(2) {
+    animation-delay: 0.2s;
+  }
+  .typing-dots i:nth-child(3) {
+    animation-delay: 0.4s;
+  }
+  @keyframes typing-dot {
+    0%,
+    60%,
+    100% {
+      opacity: 0.3;
+      transform: scale(0.8);
+    }
+    30% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+  /* On a DM or group row: a small pill over the avatar's corner, where Discord puts it. */
+  .row-typing {
+    position: absolute;
+    right: -5px;
+    bottom: -4px;
+    z-index: var(--z-base);
+    display: inline-flex;
+    padding: 3px 4px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-raised);
+    box-shadow: 0 0 0 2px var(--bg-sidebar);
+    color: var(--text-dim);
+    line-height: 0;
+  }
+  .row-typing .typing-dots {
+    gap: 2px;
+  }
+  .row-typing .typing-dots i {
+    width: 4px;
+    height: 4px;
+  }
+  @media (max-width: 820px) {
+    .typing-bar {
+        padding: 0 10px 0 16px;
+      }
+  }
+  /* Opening a chat (ui/OpenBar.tsx): a 2 px line along the foot of this row, right over the message box. Nothing for the
+     first 180 ms, which is most opens; the fill moves by Web Animations, on the compositor. */
+  .open-bar {
+    position: absolute;
+    left: 16px;
+    right: 16px;
+    bottom: 0;
+    height: 2px;
+    border-radius: 1px;
+    overflow: hidden;
+    pointer-events: none;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    opacity: 0;
+    animation: open-bar-in 160ms ease-out 180ms forwards;
+  }
+  .open-bar.done {
+    opacity: 1;
+    animation: open-bar-out 220ms ease-in 140ms forwards;
+  }
+  .open-bar-fill {
+    height: 100%;
+    background: var(--accent);
+    transform-origin: left;
+    transform: scaleX(0);
+  }
+  @keyframes open-bar-in {
+    to {
+      opacity: 1;
+    }
+  }
+  @keyframes open-bar-out {
+    to {
+      opacity: 0;
+    }
+  }
+  /* A slow open, in the row's own words: which step, the hub's or the network's (OpenBar.tsx). */
+  .open-note {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-faint);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .open-note.slow {
+    color: var(--warn);
+  }
+  .app.phone .open-bar {
+    left: 10px;
+    right: 10px;
+  }
+  /* ================================================================== end typing */
+}

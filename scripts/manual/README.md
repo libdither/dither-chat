@@ -1,6 +1,6 @@
 # Manual verification scripts
 
-These scripts are **not** run in CI. They live here (and are excluded from `knip.json`'s `entry` list) so they don't keep unused exports alive in `packages/*`, while still being typechecked by `bun run typecheck`.
+These scripts are **not** run in CI. They live here (and are excluded from `knip.ts`'s `entry` list) so they don't keep unused exports alive in `packages/*`, while still being typechecked by `bun run typecheck`.
 
 CI verification scripts stay directly under `scripts/verify-*.ts`.
 

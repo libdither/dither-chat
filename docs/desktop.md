@@ -3,7 +3,7 @@
 ## Themes
 
 Every theme is a palette in [`packages/web/src/themes.ts`](../packages/web/src/themes.ts); `ui/Themes.tsx`
-sets the chosen one as CSS variables on `<html>`, and `styles.css` only reads the variables. To refine a theme,
+sets the chosen one as CSS variables on `<html>`, and the stylesheets under `styles/` read the variables. To refine a theme,
 change its colours there; to add one, copy a theme and give it a new id. Only the first block of tokens is
 required: text on a coloured fill, links, code and the title bar have defaults.
 

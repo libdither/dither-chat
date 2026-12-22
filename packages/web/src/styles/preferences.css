@@ -1,0 +1,176 @@
+@layer components {
+  /* ================================================================== activity log (ui/ActivityLog.tsx, docs/activity.md) */
+  /* ================================================================== end activity log */
+  /* Settings → Each device (DeviceRules.tsx) */
+  .device-block {
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 10px;
+    margin-top: 10px;
+  }
+  .device-block.busy {
+    opacity: 0.7;
+  }
+  .device-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding-bottom: 4px;
+  }
+  .device-head > span {
+    flex: 1;
+    min-width: 0;
+  }
+  .device-head small {
+    display: block;
+    color: var(--text-dim);
+  }
+  .set-rule.sub {
+    padding-left: 18px;
+  }
+  .chip-btn.inherited {
+    opacity: 0.65;
+  }
+  /* ------------------------------------------------------------------ notification tiers and marks (docs/notifications.md) */
+  /* The two marks on a decision (ui/Marks.tsx): chips with their words in details or a sheet, icons alone on a line. */
+  .mark-toggles {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .mark-toggles.small {
+    flex-wrap: nowrap;
+    gap: 1px;
+    padding: 2px;
+    border: 1px solid var(--border-soft);
+    border-radius: 9px;
+    background: var(--bg-center);
+  }
+  .mark-toggles.small .icon-btn.small {
+    border-radius: 6px;
+  }
+  .decision-votes {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+  .triage-fb .decision-votes {
+    width: 100%;
+  }
+  .triage-fb .decision-votes button:first-child {
+    margin-left: auto;
+  }
+  .decision-votes .icon-btn.on,
+  .mark-toggles .icon-btn.on {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+  /* ---------------------------------------------------------------- about and settings (About.tsx) */
+  .space-about {
+    flex: none;
+    color: var(--text-faint);
+  }
+  .det-about {
+    margin-top: 12px;
+  }
+  .about {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .about-text {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+  }
+  .about-text h2 {
+    font-size: 18px;
+    overflow-wrap: anywhere;
+  }
+  .about-text p {
+    margin: 0;
+    color: var(--text-dim);
+    font-size: 13px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .about-text p em {
+    color: var(--text-faint);
+  }
+  .about-text > :first-child {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .about-pencil,
+  .about-lock {
+    flex: none;
+    color: var(--text-faint);
+  }
+  .about-lock {
+    display: inline-flex;
+    padding: 3px;
+  }
+  .about-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .about-input {
+    width: 100%;
+    background: var(--bg-input);
+    border: 1px solid var(--accent);
+    border-radius: 8px;
+    padding: 7px 9px;
+    font: inherit;
+    color: var(--text);
+    resize: vertical;
+  }
+  .about-input.big {
+    font-size: 16px;
+    font-weight: 600;
+  }
+  .about-edit-btns {
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .about-error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-faint);
+  }
+  .about-error {
+    color: var(--danger);
+  }
+  .about-section {
+    border-top: 1px solid var(--border-soft);
+    padding-top: 12px;
+  }
+  .about-section h3 {
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+    color: var(--text-faint);
+    margin-bottom: 8px;
+  }
+  .about-reason,
+  .about-row-text small.about-reason {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    margin-top: 2px;
+    color: var(--text-faint);
+    font-size: 11.5px;
+  }
+  .about-link {
+    max-width: 100%;
+    margin-bottom: 8px;
+  }
+  .about-link code {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}

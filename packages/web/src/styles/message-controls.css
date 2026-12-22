@@ -1,0 +1,340 @@
+@layer components {
+  /* Shared message/control primitives used across startup and lazy views */
+  .day-sep,
+  .new-sep {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 20px;
+    color: var(--text-faint);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+  .day-sep::before,
+  .day-sep::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border-soft);
+  }
+  .new-sep {
+    color: var(--danger);
+  }
+  .new-sep::before,
+  .new-sep::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: color-mix(in oklab, var(--danger) 50%, transparent);
+  }
+  .new-sep span {
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
+  .msg-time {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  /* Yours by another's message: a click opens their usual day (ui/TheirTime.tsx). */
+  .msg-time-btn {
+    padding: 0;
+    border-radius: 4px;
+  }
+  .msg-time-btn:hover,
+  .msg-time-btn:focus-visible {
+    color: var(--text-dim);
+  }
+  /* The author's own time, where it is not yours (ui/TheirTime.tsx): "~" before a guess, a moon at night for them. */
+  .msg-their-time {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: -4px;
+    font-size: 11px;
+    color: var(--text-faint);
+    border-radius: 4px;
+    padding: 0 3px;
+  }
+  .msg-their-time::before {
+    content: '·';
+    margin-right: 3px;
+  }
+  .msg-their-time:hover,
+  .msg-their-time:focus-visible {
+    color: var(--text-dim);
+    background: var(--bg-hover);
+  }
+
+  .row-preview,
+  .model-msg-text {
+    unicode-bidi: plaintext;
+  }
+
+  .form-error {
+    margin: 0;
+    font-size: 13px;
+    color: var(--danger);
+  }
+
+  /* Linux font fallback can land on a monochrome emoji font; ask for colour by name. */
+  .emoji-text,
+  .ep-emoji,
+  .ep-tool,
+  .icon-btn.emoji,
+  .sheet-quick button,
+  .cm-quick button,
+  .burst-piece {
+    font-family: 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', 'Twemoji Mozilla', var(--font);
+  }
+
+  .emoji-img {
+    display: inline-block;
+    object-fit: contain;
+    vertical-align: -3px;
+  }
+  .emoji-img.inline {
+    width: 22px;
+    height: 22px;
+    vertical-align: -5px;
+  }
+  /* Colour emoji fonts draw a glyph taller than its line (Noto: about 1.17em), so clipping vertically cuts off halos and
+     ears. Long free-text reactions (Matrix) still end in an ellipsis sideways. */
+  .emoji-text {
+    display: inline-block;
+    max-width: 14em;
+    overflow-x: clip;
+    overflow-y: visible;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ep-tool {
+    flex: none;
+    height: 32px;
+    min-width: 32px;
+    padding: 0 7px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border-radius: 8px;
+    font-size: 16px;
+    color: var(--text-dim);
+  }
+  .ep-tool:hover {
+    background: var(--bg-hover);
+  }
+  .ep-emoji {
+    aspect-ratio: 1;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border-radius: 6px;
+    font-size: 30px;
+    line-height: 1.25;
+  }
+  .ep-emoji:hover,
+  .ep-emoji:focus-visible {
+    background: var(--bg-hover);
+  }
+  .ep-note {
+    flex: none;
+    padding: 8px 12px;
+    border-top: 1px solid var(--border-soft);
+    color: var(--text-dim);
+    font-size: 12px;
+    line-height: 1.35;
+  }
+
+  .icon-btn.emoji {
+    font-size: 16px;
+    line-height: 1.25;
+  }
+  /* Your reaction, on a network where picking another one replaces it. */
+  .icon-btn.emoji.on,
+  .sheet-quick button.on,
+  .cm-quick button.on {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border-radius: 8px;
+    display: grid;
+    place-items: center;
+    color: var(--text-dim);
+  }
+  .icon-btn:hover,
+  .icon-btn:focus-visible {
+    background: var(--bg-hover);
+    color: var(--text);
+  }
+  .msg-actions .icon-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+  }
+  .icon-btn.small {
+    width: 28px;
+    height: 28px;
+    font-size: 15px;
+  }
+  .icon-btn.on {
+    color: var(--accent);
+  }
+  .icon-btn.back {
+    display: none;
+  }
+  .pending {
+    opacity: 0.6;
+  }
+  /* What waits for you is not faded: it asks for something (docs/sync.md "The send queue"). */
+  .pending.failed,
+  .pending.unsure,
+  .pending.held,
+  .pending.queued,
+  .pending.behind {
+    opacity: 1;
+  }
+  .pending-line {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+  }
+  .pending-note {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+  /* The send's mark (PendingNote.tsx): a clock on this device, one tick at the hub, two at the network. */
+  .send-mark {
+    display: inline-flex;
+    color: var(--text-faint);
+  }
+  .send-mark.network {
+    color: var(--accent);
+  }
+  .pending.failed .pending-note,
+  .pending.failed .send-mark {
+    color: var(--danger);
+  }
+  .pending.unsure .pending-note,
+  .pending.unsure .send-mark,
+  .pending.held .pending-note,
+  .pending.held .send-mark {
+    color: var(--warn);
+  }
+  .pending.unsure .msg-body,
+  .pending.queued .msg-body,
+  .pending.behind .msg-body {
+    opacity: 0.7;
+  }
+  .pending-actions {
+    display: inline-flex;
+    gap: 4px;
+    margin-left: 4px;
+  }
+  /* A message that came in after what you saw when you wrote a held send. */
+  .msg.came-since {
+    box-shadow: inset 2px 0 0 var(--warn);
+  }
+
+  .presence-dot {
+    flex: none;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    background: var(--text-faint);
+  }
+  .presence-dot.online {
+    background: var(--good);
+  }
+  .presence-dot.idle {
+    background: var(--warn);
+  }
+  .presence-dot.dnd {
+    background: var(--danger);
+  }
+  .presence-dot.offline {
+    background: transparent;
+    box-shadow: inset 0 0 0 2px var(--text-faint);
+  }
+  /* A status dot on an avatar (PresenceDot.tsx): bottom right, or top right where the network's badge has that corner.
+     A ring of the surface around it parts it from the picture; offline is a hollow ring there too. No motion. */
+  .avatar-presence {
+    position: absolute;
+    right: -1px;
+    bottom: -1px;
+    box-shadow: 0 0 0 2px var(--bg-sidebar);
+  }
+  .avatar-presence.at-top {
+    top: -1px;
+    bottom: auto;
+  }
+  .avatar-presence.offline {
+    background: var(--bg-sidebar);
+    box-shadow:
+      inset 0 0 0 2px var(--text-faint),
+      0 0 0 2px var(--bg-sidebar);
+  }
+  /* A link in plain text (bits.tsx Linked): a bio, a post. */
+  .text-link {
+    color: var(--link);
+    overflow-wrap: anywhere;
+    text-decoration: none;
+  }
+  .text-link:hover,
+  .text-link:focus-visible {
+    text-decoration: underline;
+  }
+  .typing-bar.with-lead {
+    overflow: visible;
+  }
+  .typing-lead {
+    pointer-events: auto;
+    flex: none;
+    max-width: 100%;
+    margin-left: -6px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .typing-now {
+    margin-left: auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    overflow: hidden;
+  }
+  .typing-lead .pair-token,
+  .typing-lead .pair-last {
+    white-space: nowrap;
+  }
+  .typing-lead .pair-token {
+    border-bottom: none;
+    border-radius: 5px;
+    padding: 0 4px;
+    margin: 0 -1px 0 -3px;
+    align-items: center;
+  }
+  .typing-lead .pair-token.fixed {
+    padding: 0;
+    margin: 0;
+  }
+  .typing-lead button.pair-token:hover {
+    background: var(--bg-hover);
+  }
+  .typing-lead .pair-last {
+    font-size: 11px;
+  }
+  .typing-lead .menu-anchor {
+    display: inline-block;
+  }
+  /* A phone's row is narrow: the line ends in … rather than running off the screen (its lists open as sheets, unclipped). */
+  .app.phone .typing-lead {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}

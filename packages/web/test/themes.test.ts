@@ -90,7 +90,7 @@ test('initials read on every avatar hue', () => {
   for (let h = 0; h < 360; h += 5) expect(contrast('#ffffff', oklch(AVATAR_L, AVATAR_C, h))).toBeGreaterThanOrEqual(AA);
 });
 
-/** Extracts the CSS custom property name set for `color` on a matching selector block in styles.css. */
+/** Extracts the CSS custom property name set for `color` on a matching selector block in the rail stylesheet. */
 function colorTokenFor(css: string, selector: string): string | null {
   const plain = css.replace(/\/\*[\s\S]*?\*\//g, '');
   const blocks = [...plain.matchAll(/([^{}]+)\{([^{}]+)\}/g)];
@@ -105,7 +105,7 @@ function colorTokenFor(css: string, selector: string): string | null {
 }
 
 test('active and idle inbox rail icon reads at WCAG AA in every theme', () => {
-  const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../src/styles/rail.css', import.meta.url), 'utf8');
   const idleTok = colorTokenFor(css, '.rail-logo');
   const activeTok = colorTokenFor(css, '.rail-item.active .rail-logo') ?? idleTok;
   const hoverTok = colorTokenFor(css, '.rail-btn:hover .rail-logo') ?? idleTok;

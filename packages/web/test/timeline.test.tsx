@@ -520,7 +520,7 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
   // Stylesheet keeps .msg-actions display: none when unfocused (0 Tab stops across 300+ messages), preserves z-index token,
   // and reveals on hover, keyboard focus-visible, or focus-within.
   const css = readFileSync(new URL('../src/ui/ChatTimeline.css', import.meta.url), 'utf8');
-  const globalCss = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8');
+  const globalCss = readFileSync(new URL('../src/styles/menus.css', import.meta.url), 'utf8');
   const baseRule = css.match(/^\s*\.msg-actions\s*\{([^}]*)\}/m)?.[1] ?? '';
   expect(baseRule).toContain('display: none');
   expect(baseRule).toContain('z-index: calc(var(--z-base) + 1)');

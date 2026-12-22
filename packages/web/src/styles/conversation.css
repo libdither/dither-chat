@@ -1,0 +1,296 @@
+@layer components {
+  /* ---------------------------------------------------------------- center pane */
+  .pane {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+  .pane-drop {
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-overlay);
+    display: grid;
+    place-items: center;
+    background: color-mix(in oklab, var(--bg) 72%, transparent);
+    backdrop-filter: blur(2px);
+    pointer-events: none;
+    padding: 16px;
+  }
+  .pane-drop-card {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    padding: 20px 28px;
+    border: 2px dashed var(--accent);
+    border-radius: var(--radius-lg);
+    background: var(--bg-raised);
+    color: var(--text);
+    font-size: 14px;
+    font-weight: 600;
+    box-shadow: var(--shadow);
+  }
+  /* A network's feed (ui/feed/): its box is here, not in feed.css, so it holds before the feed's chunk loads. */
+  .feed-pane {
+    overflow: hidden;
+  }
+  .conv-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 11px 16px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+    min-height: 60px;
+  }
+  .conv-head-icon {
+    flex: none;
+  }
+  .conv-head-variant {
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: var(--bg-raised);
+    color: var(--text-dim);
+    display: grid;
+    place-items: center;
+  }
+  .conv-head-text {
+    flex: 1;
+    min-width: 0;
+  }
+  .conv-head-text h2 {
+    font-size: 16px;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .e2ee {
+    color: var(--good);
+    display: inline-flex;
+  }
+  .conv-head-sub {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+    color: var(--text-faint);
+    margin-top: 1px;
+  }
+  .conv-head-sub .status-pill {
+    margin-left: 0;
+  }
+  .via {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .conv-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+  }
+  .hdr-btn {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    color: var(--text-dim);
+    background: var(--bg-raised);
+    font-size: 12.5px;
+    font-weight: 500;
+    border: 1px solid transparent;
+  }
+  .hdr-btn:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .hdr-btn.on {
+    color: var(--accent);
+    border-color: var(--accent-soft);
+  }
+  .hdr-btn.level.all {
+    color: var(--warn);
+  }
+  .hdr-btn.level.none,
+  .hdr-btn.level.digest {
+    color: var(--text-faint);
+  }
+  /* A chat's header: bare icons, a background only under the pointer (labels are in their titles). */
+  .conv-head .hdr-btn {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+    background: none;
+    position: relative;
+  }
+  .conv-head .hdr-btn:hover {
+    background: var(--bg-hover);
+  }
+  .conv-head .hdr-btn-label {
+    display: none;
+  }
+  .conv-head .conv-head-actions {
+    gap: 2px;
+  }
+  /* A notification rule other than Automatic holds here. */
+  .hdr-dot {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: currentColor;
+    box-shadow: 0 0 0 2px var(--bg);
+  }
+  /* A friend request you sent, waiting: by the line under the name, and above the route line. */
+  .req-sent {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+    margin-left: 2px;
+    padding: 1px 8px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    font-weight: 550;
+    color: var(--text-dim);
+    background: none;
+    border: 1px dashed color-mix(in oklab, var(--text-faint) 60%, transparent);
+  }
+  .req-sent:hover {
+    color: var(--text);
+    background: var(--bg-hover);
+  }
+  .req-sent-menu {
+    min-width: 240px;
+  }
+  .req-sent-what {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    padding: 2px 12px 8px;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+  .req-sent-note {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 16px 4px;
+    padding: 6px 12px;
+    background: var(--bg-raised);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    font-size: 12.5px;
+    color: var(--text-faint);
+  }
+  .req-sent-note > svg {
+    flex: none;
+  }
+  .req-sent-note > span {
+    flex: 1;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .req-sent-note .chip-btn {
+    margin-left: auto;
+    flex: none;
+  }
+  .req-sent-note + .typing-bar {
+    margin-top: 0;
+  }
+  .crumbs {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow-x: clip;
+  }
+  /* Under a direct conversation's name, and a person's chat's: where your message goes (Pairs.tsx SendLine). */
+  .send-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+  .send-to {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .conv-head-sub .acc-chip {
+    flex: none;
+  }
+  .send-sep {
+    color: var(--text-faint);
+    opacity: 0.7;
+  }
+  .conv-head-sub:has(> .send-line) {
+    flex-wrap: nowrap;
+  }
+  .conv-head-sub:has(> .crumbs) {
+    flex-wrap: nowrap;
+  }
+  .head-count {
+    flex: none;
+  }
+  /* One line: the places in between give way first (ellipsis). Plain text, so its ellipsis shows (a flex box would only
+     clip). */
+  .crumb {
+    display: inline-block;
+    padding: 0;
+    color: var(--text-faint);
+    white-space: nowrap;
+    min-width: 0;
+    overflow-x: clip;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+  }
+  /* Never shrunk to nothing: a few letters and the ellipsis still say where. */
+  .crumb.link {
+    min-width: 3em;
+  }
+  .crumb-sep {
+    flex: none;
+    color: var(--text-faint);
+    opacity: 0.6;
+  }
+  /* The server's name gives way first; a category's is short, and the conversation's own matters most. */
+  .crumb:where(:not(.link, .last)) {
+    flex-shrink: 0;
+  }
+  .crumb.last {
+    flex-shrink: 0.2;
+    color: var(--text-dim);
+  }
+  .crumb.link:hover {
+    color: var(--text);
+    text-decoration: underline;
+  }
+  .member-nets {
+    flex: none;
+    display: flex;
+    gap: 5px;
+    flex-wrap: wrap;
+  }
+}

@@ -89,8 +89,8 @@ reach what it looks at:
   the hub and the protocol (any path under their `src/` with `mail` in it); the demo world the check reads
   (`packages/hub/src/demo*.ts`); direct web mail imports and shared UI (`App.tsx`, the
   timeline and its stylesheet/box, menus, sheets, search, the sidebar, Accounts, routes, phone layers, themes, the
-  shared stylesheet and client state including `store.ts` and `syncmodel.ts`). The check also covers the hub
-  server, routes, store and schema, the check itself and its harnesses, the workflow and build inputs such as
+  shared stylesheet and its `styles/` partials, and client state including `store.ts` and `syncmodel.ts`). The check
+  also covers the hub server, routes, store and schema, the check itself and its harnesses, the workflow and build inputs such as
   manifests, `bun.lock` and Vite config. `packages/hub/test/ci-changes.test.ts` covers path and event selection.
 - `git diff --name-only --no-renames origin/main... | bun scripts/ci-changes.ts` says whether a branch will run it, and which path
   made it (`mail=true: packages/web/src/ui/Timeline.tsx affects shared mail UI`).
@@ -415,19 +415,18 @@ scripts/redraws-known.json lists the ones found when it began; it should only sh
 
 ### Unused code
 
-`bun run knip` ([knip](https://knip.dev), config in knip.json) runs two passes concurrently.
+`bun run knip` ([knip](https://knip.dev), config in knip.ts) runs two passes concurrently.
 - over every package: a file nothing imports, a dependency no file uses, and an import of a package its package.json
   does not list (one that resolves here only because the workspace hoists it, and breaks on a clean install);
 - over the hub, the web app, the protocol, desk, deploy, approvals and the scripts: an export nothing imports, an exported type,
   class member or enum member nothing uses, and a thing exported twice. The adapters are left out: dither-accounts'
   extractors are where they are written (scripts/accounts-sync.ts), and these copies only fall further behind.
 
-knip follows static imports from each package's entry points in knip.json: its main, the workers, the tests, the
-Discord lab's scripts (the sandbox reads them by path), and in the web app every module it loads with `import()`. A
-module loaded that way is kept in a variable and read later (`typeof import('./CallPanel.tsx')`, `p?.CallPanel`), which
-knip cannot follow, so its exports would all look unused: a new lazily loaded module goes into the web app's `entry`
-list. Manual, live-account, and hardware verification scripts live under `scripts/manual/` (`scripts/manual/README.md`)
-and are excluded from `knip.json` so unrun probes do not keep unused exports alive, while still typechecked by
+Knip follows imports from each package's entry points in `knip.ts`, including the workers, tests and Discord lab
+scripts. Some web components store a dynamic import and read its exports later. When Knip cannot follow that access,
+add the source path to `LAZY_KNIP_ENTRIES` in `packages/web/build/entries.ts`.
+Manual, live-account, and hardware verification scripts live under `scripts/manual/` (`scripts/manual/README.md`)
+and are excluded from `knip.ts` so unrun probes do not keep unused exports alive, while still typechecked by
 `scripts/tsconfig.json`.
 
 The compiler reports the rest: tsconfig.base.json has `noUnusedLocals`, so an unused import, variable, function or
@@ -454,12 +453,32 @@ strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_EN
 present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
 directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
+## Web build entries
+
+`packages/web/build/entries.ts` lists source paths relative to `packages/web`. Keep it free of app imports. Vite uses
+`CHAT_COMMON_ENTRIES` to group shared chat code, including protocol helpers. The service worker precaches the static
+dependencies of `CRITICAL_STATIC_ENTRIES` and follows dynamic imports from `CRITICAL_DYNAMIC_ENTRIES` up to the startup
+bundle. `HEAVY_OPTIONAL_ENTRIES` keeps optional views and vendor assets out of that traversal so they can load after
+activation. Knip imports its lazy entry list from the same file. The bundle test checks that every listed source exists,
+the critical offline paths are present and heavy chunks stay lazy.
+
 ## Stylesheets
 
-A component's own stylesheet (any `.css` under packages/web/src but styles.css, imported by the component: ui/feed/feed.css,
-ui/mentions.css…) is global once it loads. A rule in it applies to every element on the page, so a rule that names
-only classes the rest of the app uses too changes the rest of the app, and only after that component has been shown
-once in the session: a bug that comes and goes. On 2026-11-14 the X feed's `.composer { … }` (its post box) drew a
+`packages/web/src/main.tsx` imports `styles.css` first. That entry sets the cascade order (`tokens`, `base`, `layout`,
+`components`, `overlays`, `utilities`) and imports each global sheet under `styles/` once, in order. Keep the layer
+block in each partial and use a direct `@import './styles/name.css';` in the entry. Order within a layer matters for
+equal-specificity rules. Shared sizes and z-index tokens live in `styles/tokens.css`, theme colours in `themes.ts`.
+
+For styles private to one component, use a sibling `Component.module.css`, import it as `styles` and use
+`class={styles.title}` in TSX. Vite scopes local names and loads the CSS with the component. Anchor element selectors
+to a local class. Give any `:global(...)` selector a `/* css-scope: <reason> */` comment directly before its rule.
+Use stable attributes or accessible names for DOM tests. Both modules and global sheets go through the custom-property
+check and `bun run check:ui` (pill radii, kit restyles and numeric z-index). The production bundle test checks the
+scoped names used by Timeline and Settings against their emitted CSS and service worker tiers.
+
+A plain component stylesheet such as `ui/feed/feed.css` is global once loaded. A selector that uses only shared
+classes can change the rest of the app after the component first appears.
+On 2026-11-14 the X feed's `.composer { … }` (its post box) drew a
 second frame around the chat's message box once the feed had been opened, and the @ picker's `.mc-note` and `.mc-more`
 restyled the mail composer's own (the picker's classes are `mp-` now).
 
@@ -472,14 +491,14 @@ string or template literal whose words could all be classes). Then:
   of its own (`.thread-focal .post-composer`, not `.composer`, `:is(.my-own, .composer)`, `.on`, `button` or
   `textarea:focus` alone);
 - a class it styles as a whole selector (`.x`, `.x:hover`, or via `:is(.x)`/`:where(.x)`) is not styled that way in
-  styles.css or another component's sheet too;
-- every `var(--name)` without a concrete fallback (including inside another `var()`'s fallback), across `styles.css` and
-  component stylesheets alike, references a custom property declared in CSS, `themes.ts`, `index.html`, or JS/TSX.
+  a global partial or another component's sheet too;
+- every `var(--name)` without a concrete fallback (including inside another `var()`'s fallback), across all stylesheets,
+  references a custom property declared in CSS, `themes.ts`, `index.html`, or JS/TSX.
 
 The fix is a class of the component's own: rename the shared one, prefix it (`post-`, `mp-`), or put the component's
 root class in front. A box the rest of the app draws for the component (the feed's `.feed-pane`) is styled in
-styles.css, so it holds before the component loads. A rule that must reach out says why, in the comment right before
-it: `/* css-scope: <reason> */`.
+`styles/conversation.css`, so it holds before the component loads. Explain any exception in a comment immediately before the rule
+with `/* css-scope: <reason> */`.
 
 ### Sideways overflow
 

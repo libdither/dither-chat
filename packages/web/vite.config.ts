@@ -1,44 +1,30 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, extname, join, resolve } from 'node:path';
 import preact from '@preact/preset-vite';
-import { defineConfig, type Plugin, type Rollup } from 'vite';
+import { defineConfig, normalizePath, type Plugin, type Rollup } from 'vite';
+import { CHAT_COMMON_ENTRIES, CRITICAL_DYNAMIC_ENTRIES, CRITICAL_STATIC_ENTRIES, HEAVY_OPTIONAL_ENTRIES, STARTUP_ENTRIES } from './build/entries.ts';
 
-/**
- * Critical lazy roots that must still work offline immediately after a deploy without waiting on the hub:
- * - Timeline.tsx: opening, reading, and replying in chats offline (plus its non-heavy dynamic imports);
- * - prefetch.ts: tiny (~3.5 KB) module unconditionally imported on boot by main.tsx -> startAhead();
- * - progressive/pack.ts: picture-send path (pack*, pack.worker*, jpegtran*.wasm) so queuing a photo offline works.
- */
-const CRITICAL_STATIC_ROOTS = [/[\\/]src[\\/]prefetch\.ts$/, /[\\/]src[\\/]progressive[\\/]pack\.ts$/];
-const CRITICAL_DYNAMIC_ROOTS = [/[\\/]src[\\/]ui[\\/]Timeline\.tsx$/];
+function moduleIds(entries: string[]) {
+  return new Set(entries.map((entry) => normalizePath(resolve(import.meta.dirname, entry))));
+}
 
-/**
- * Heavy optional chunks/libraries that must never block SW install/update even if reachable via dynamic import
- * (e.g. Timeline -> SystemChanges -> HistoryCard -> qrscan -> jsQR). They still fill in the background via __LAZY__.
- */
-const HEAVY_OPTIONAL_EXCLUDES = [
-  /pdf\.worker/i,
-  /PdfView-/,
-  /MailEditor-/,
-  /(?:^|[\\/])code-/,
-  /(?:^|[\\/])rfb-/,
-  /lottie_light/,
-  /jsQR/,
-  /@emoji-mart[\\/]data/,
-  /(?:^|[\\/])native-/,
-  // Non-critical modals, calls, menus, and account/request panes split out of startup; fill via __LAZY__ after activate.
-  /(?:^|[\\/])(?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallPanel|CallWindow|CallSlot|CallBar|CallAvatar|CallControls|CallPage|VoiceLobby|Ringing|InviteCard|Palette|PalettePages|NewMessage|SendLists|AccountPane|AddAccount|Accounts|call)-/,
-  /[\\/]src[\\/]ui[\\/](?:menus|accountMenu|Forward|Requests|Call|CallRoom|CallSlot|CallPage|VoiceLobby|Ringing|InviteCard|Palette|SendLists)\.tsx$/,
-  /[\\/]src[\\/]call\.ts$/,
-];
+const startup = moduleIds(STARTUP_ENTRIES);
+const criticalStatic = moduleIds(CRITICAL_STATIC_ENTRIES);
+const criticalDynamic = moduleIds(CRITICAL_DYNAMIC_ENTRIES);
+const chatCommon = moduleIds(CHAT_COMMON_ENTRIES);
+const optionalModules = moduleIds(HEAVY_OPTIONAL_ENTRIES.sources);
+const optionalPrefixes = HEAVY_OPTIONAL_ENTRIES.sources.map((path) => basename(path, extname(path)) + '-');
 
 type ChunkWithMeta = Rollup.OutputChunk & { viteMetadata?: { importedCss?: Set<string>; importedAssets?: Set<string> } };
 
 function isHeavyOptional(fileName: string, item: Rollup.OutputChunk | Rollup.OutputAsset | undefined): boolean {
-  const facade = item?.type === 'chunk' ? (item.facadeModuleId ?? '') : '';
-  return HEAVY_OPTIONAL_EXCLUDES.some((re) => re.test(fileName) || (facade && re.test(facade)));
+  const facade = item?.type === 'chunk' ? normalizePath(item.facadeModuleId ?? '') : '';
+  const name = basename(fileName);
+  return optionalModules.has(facade)
+    || optionalPrefixes.some((prefix) => name.startsWith(prefix))
+    || HEAVY_OPTIONAL_ENTRIES.vendors.some((re) => re.test(fileName) || re.test(facade));
 }
 
 /** Collects referenced assets inside an emitted worker JS asset (e.g. pack.worker-*.js -> jpegtran-*.wasm). */
@@ -55,7 +41,7 @@ function workerAssetRefs(bundle: Rollup.OutputBundle, fileName: string, item: Ro
 /**
  * Collects `roots` and their transitive imports, CSS, and directly referenced assets (including assets fetched by
  * critical worker scripts such as pack.worker -> jpegtran.wasm). When `followDynamic` is set, also walks
- * `dynamicImports` except across `stopDynamicAt` (e.g. the startup chunk) and skips `HEAVY_OPTIONAL_EXCLUDES`.
+ * `dynamicImports` except across `stopDynamicAt` (e.g. the startup chunk) and skips `HEAVY_OPTIONAL_ENTRIES`.
  */
 function assetClosure(
   bundle: Rollup.OutputBundle,
@@ -120,9 +106,9 @@ function serviceWorkerBuild(): Plugin {
       const dynamicRoots: string[] = [];
       for (const [fileName, item] of Object.entries(bundle)) {
         if (item.type !== 'chunk') continue;
-        const facade = item.facadeModuleId ?? '';
-        if (item.isEntry || CRITICAL_STATIC_ROOTS.some((re) => re.test(facade))) staticRoots.push(fileName);
-        if (CRITICAL_DYNAMIC_ROOTS.some((re) => re.test(facade))) dynamicRoots.push(fileName);
+        const facade = normalizePath(item.facadeModuleId ?? '');
+        if (item.isEntry || criticalStatic.has(facade)) staticRoots.push(fileName);
+        if (criticalDynamic.has(facade)) dynamicRoots.push(fileName);
       }
       const entryStatic = assetClosure(bundle, staticRoots);
       const timelineCritical = assetClosure(bundle, dynamicRoots, { followDynamic: true, stopDynamicAt: new Set(entryStatic) });
@@ -231,11 +217,8 @@ export default defineConfig({
       output: {
         codeSplitting: {
           groups: [
-            { name: 'startup', tags: ['$initial'], test: (id) => !/(\.html|[\\/]src[\\/]main\.tsx)$/.test(id) },
-            {
-              name: 'chat-common',
-              test: /[\\/]src[\\/](?:(?:markdown|invites|send|direct|about|moderate|polls|camera|device|text|sending)|ui[\\/](?:Sticker|Ticks|Marks|fileopen|lazy|wheel|CallRoomLazy|SendExtras))\.(?:ts|tsx)$/,
-            },
+            { name: 'startup', tags: ['$initial'], test: (id) => !startup.has(normalizePath(id)) },
+            { name: 'chat-common', test: (id) => chatCommon.has(normalizePath(id)) },
           ],
         },
       },

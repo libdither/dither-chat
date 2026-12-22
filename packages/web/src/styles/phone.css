@@ -1,0 +1,339 @@
+@layer components {
+  /* ---------------------------------------------------------------- responsive */
+  /* ---------------------------------------------------------------- phone
+
+   The same component tree, laid out the way Discord's app lays it out. The rail and the list sit
+   underneath; the page you are on is a card over them (.center) that slides right to show them, and left
+   to show the details panel. Pager.ts moves it with the finger; these are where it rests. */
+  @media (max-width: 820px) {
+    .app > .rail .rail-foot,
+    .app > .rail .rail-tab {
+        display: none;
+      }
+    .tab {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 3px;
+        color: var(--text-faint);
+        font-size: 11px;
+        font-weight: 600;
+        -webkit-tap-highlight-color: transparent;
+      }
+    .tab.active {
+        color: var(--text);
+      }
+    .tab.active .icon {
+        color: var(--accent);
+      }
+    .tab-icon {
+        position: relative;
+      }
+    .tab-badge {
+        position: absolute;
+        top: -5px;
+        left: 14px;
+        min-width: 20px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 9px;
+        border: 2px solid var(--bg-rail);
+        background: var(--danger);
+        color: #fff;
+        font-size: 10.5px;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        box-sizing: border-box;
+      }
+    .tab-dot {
+        position: absolute;
+        top: -2px;
+        right: -3px;
+        width: 10px;
+        height: 10px;
+        border-radius: 50%;
+        border: 2px solid var(--bg-rail);
+        background: var(--warn);
+      }
+    .icon-btn.back,
+      .profile-back,
+      .dir-back {
+        display: grid;
+      }
+    /* Headers: one line of title, one of where it is, and the actions as bare icons. */
+    .conv-head {
+        gap: 6px;
+        padding: 6px 6px 6px 4px;
+        min-height: 56px;
+      }
+    .conv-head-icon .avatar {
+        width: 32px !important;
+        height: 32px !important;
+      }
+    .conv-head-variant {
+        width: 32px;
+        height: 32px;
+      }
+    .conv-head-text h2 {
+        font-size: 17px;
+      }
+    .conv-head-sub {
+        flex-wrap: nowrap;
+        overflow: hidden;
+        white-space: nowrap;
+        -webkit-mask-image: linear-gradient(to right, #000 85%, transparent);
+        mask-image: linear-gradient(to right, #000 85%, transparent);
+      }
+    .conv-head .crumbs {
+        flex-wrap: nowrap;
+      }
+    /* A phone's header fades out at its edge instead. */
+    .conv-head .crumb {
+        flex-shrink: 0;
+      }
+    /* The list of a person's chats opens out of this line, so nothing may mask it. */
+    .conv-head-sub:has(.pair-dd) {
+        -webkit-mask-image: none;
+        mask-image: none;
+      }
+    .conv-head .send-to {
+        flex-shrink: 0;
+      }
+    .conv-head .hdr-btn-label,
+      .conv-head .hdr-btn.phone-hide {
+        display: none;
+      }
+    .req-sent-label {
+        display: none;
+      }
+    .req-sent {
+        padding: 2px 6px;
+      }
+    .req-sent-note {
+        margin: 0 10px 4px;
+      }
+    .conv-head-actions {
+        gap: 0;
+      }
+    .conv-head .hdr-btn {
+        width: 42px;
+        height: 44px;
+        padding: 0;
+        justify-content: center;
+        background: none;
+        border: none;
+      }
+    .conv-head .hdr-btn.on {
+        color: var(--accent);
+      }
+    .side-head {
+        padding: 14px 14px 10px;
+      }
+    .side-head h1 {
+        font-size: 20px;
+      }
+    /* Lists */
+    .side-scroll {
+        padding: 4px 6px 24px;
+        overscroll-behavior-y: contain;
+      }
+    .row {
+        min-height: 56px;
+        padding: 9px 8px;
+      }
+    .row-title {
+        font-size: 15.5px;
+      }
+    .row-preview {
+        font-size: 13.5px;
+      }
+    .chan {
+        min-height: 44px;
+        font-size: 15.5px;
+      }
+    .chan.thread {
+        min-height: 40px;
+      }
+    .chan-fold {
+        width: 40px;
+        height: 40px;
+        right: 0;
+      }
+    .chan-line > .chan,
+      .chan.thread {
+        padding-right: 44px;
+      }
+    .section-head {
+        padding: 6px 6px 0;
+      }
+    .section-toggle,
+      .tree-head {
+        min-height: 40px;
+      }
+    /* The same for the list beside it: hundreds of conversations, a screenful on show. It halves the first
+         paint's layout on a big hub (docs/android.md). Not the rail, whose unread pills sit outside its items. */
+    .side-scroll > .row,
+      .side-scroll > .inbox-row,
+      .side-scroll > .inbox-group {
+        content-visibility: auto;
+        contain-intrinsic-size: auto 60px;
+      }
+    .row-mark {
+        right: 4px;
+        bottom: 9px;
+      }
+    .board-scroll,
+      .account-scroll,
+      .settings-scroll {
+        padding-left: 14px;
+        padding-right: 14px;
+      }
+    .board-scroll {
+        overscroll-behavior-y: contain;
+      }
+    .board-head {
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px 16px;
+        padding: 14px 16px 12px;
+      }
+    .board-head > div:first-child {
+        flex: 1 1 100%;
+      }
+    .search input {
+        min-height: 44px;
+      }
+    /* Rows of chips scroll sideways under a finger; a scrollbar there is only clutter. */
+    .level-picker {
+        scrollbar-width: none;
+      }
+    .level-picker::-webkit-scrollbar {
+        display: none;
+      }
+    /* iOS zooms into a field whose text is smaller than this. */
+    input,
+      textarea,
+      select,
+      .input,
+      .search input {
+        font-size: 16px;
+      }
+  }
+  /* Fingers need room: 44px targets, or an invisible margin around what is drawn smaller. */
+  @media (max-width: 820px), (pointer: coarse) {
+    .icon-btn {
+        width: 44px;
+        height: 44px;
+      }
+    .icon-btn.small {
+        width: 36px;
+        height: 36px;
+        position: relative;
+      }
+    .icon-btn.small::after,
+      .reaction::after,
+      .crumb.link::after {
+        content: '';
+        position: absolute;
+        inset: -6px -4px;
+      }
+    .reaction,
+      .crumb.link {
+        position: relative;
+      }
+    .reaction {
+        min-height: 32px;
+        padding: 2px 11px;
+        font-size: 15px;
+      }
+    .btn,
+      .chip-btn {
+        min-height: 40px;
+      }
+    .chip-btn {
+        padding: 6px 12px;
+        font-size: 13.5px;
+      }
+    .link-row,
+      .menu-item,
+      .settings-nav-item,
+      .search-place,
+      .member {
+        min-height: 44px;
+      }
+    .toggle-row {
+        min-height: 44px;
+      }
+    .toggle-row input {
+        width: 20px;
+        height: 20px;
+        margin-top: 1px;
+      }
+    .rail-btn {
+        -webkit-tap-highlight-color: transparent;
+      }
+  }
+  @media (max-width: 820px) {
+    .read-progress {
+        bottom: calc(var(--tabbar-h) + 12px);
+      }
+  }
+  /* ---- sheets: the phone's menus, pickers and dialogs ---- */
+  .msg-sheet-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 4px 18px 10px;
+    border-bottom: 1px solid var(--border-soft);
+  }
+  .msg-sheet-head > span:last-child {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .msg-sheet-head small {
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+  /* ---- swipe to reply ---- */
+  .swipe-reply-icon {
+    position: fixed;
+    z-index: calc(var(--z-overlay) + 10);
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--bg-raised);
+    color: var(--text-dim);
+    opacity: 0;
+    pointer-events: none;
+    transition: background 0.12s, color 0.12s;
+  }
+  .swipe-reply-icon.armed {
+    background: var(--accent-fill);
+    color: var(--on-accent);
+  }
+  /* ---- file viewer (Viewer.tsx FileBox, ui/files/, docs/files.md) ---- */
+  .att-file[data-kind='text'],
+  .att-file[data-kind='markdown'],
+  .att-file[data-kind='json'],
+  .att-file[data-kind='csv'],
+  .att-file[data-kind='pdf'],
+  .att-file[data-kind='archive'] {
+    cursor: zoom-in;
+  }
+  .fv-wait,
+  .fv-none {
+    padding: 48px 20px;
+    text-align: center;
+    color: var(--text-dim);
+  }
+}

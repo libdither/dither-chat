@@ -1,0 +1,45 @@
+@layer components {
+  /* Who is in a voice channel, on its row and its page. */
+  .voice-people {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+  .voice-status {
+    font-size: 0.85em;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 100%;
+  }
+  .voice-person {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .voice-name {
+    font-size: 12px;
+    color: var(--text-dim);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .voice-people.chan-voice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 2px 10px 6px;
+  }
+  .voice-people.voice-here {
+    display: flex;
+    padding: 6px 16px;
+    gap: 10px;
+  }
+}

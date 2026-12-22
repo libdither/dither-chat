@@ -13,7 +13,7 @@
  * 3. **Primitives own their look (`no-restyle`)**: rejects `.kit-*` CSS selectors outside `packages/web/src/ui/kit/`
  *    unless preceded by `/* ui-check: <reason> *\/`. Call sites style layout on a parent wrapper or pick a `variant`.
  * 4. **Z-index token scale**: rejects raw numeric `z-index >= 10` in CSS — use `var(--z-*)` tokens declared in
- *    `styles.css` (or `calc(var(--z-...) + N)`).
+ *    `styles/tokens.css` (or `calc(var(--z-...) + N)`).
  * 5. **No legacy `.level-picker` chip clouds**: rejects `level-picker` class usage in TSX — use `<Segmented>` or
  *    `<Picker>` from `ui/kit/`.
  */
@@ -119,7 +119,7 @@ export function checkCssText(relFile: string, css: string): UiViolation[] {
         file: relFile,
         line: i + 1,
         rule: 'no-raw-zindex',
-        message: `Hardcoded z-index: ${zMatch[1]} — use a var(--z-*) token from styles.css`,
+        message: `Hardcoded z-index: ${zMatch[1]} — use a var(--z-*) token from styles/tokens.css`,
       });
     }
   }
@@ -200,6 +200,7 @@ export function checkTsxText(relFile: string, code: string, source?: ts.SourceFi
 /** Run all UI checks across `packages/web/src/`. */
 export function checkUi(srcDir = SRC, index = new SourceIndex()): { violations: UiViolation[]; cssFiles: number; tsxFiles: number } {
   const files = index.files(srcDir);
+  // The design rules apply equally to global partials, component sheets and Vite CSS Modules.
   const cssFiles = files.filter((f) => f.endsWith('.css')).sort();
   const tsxFiles = files.filter((f) => f.endsWith('.tsx')).sort();
   const violations: UiViolation[] = [];

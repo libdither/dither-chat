@@ -1,0 +1,202 @@
+@layer overlays {
+  .sheet-layer {
+    position: fixed;
+    inset: 0;
+    z-index: calc(var(--z-modal) + 10);
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+  }
+  /* The shade behind a sheet, which lightens as the sheet is dragged down. */
+  .sheet-layer::before,
+  .modal-backdrop::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: #000;
+    opacity: calc(0.5 * var(--sheet-fade, 1));
+    animation: fade-in 0.2s ease-out;
+  }
+  .modal-backdrop::before {
+    display: none;
+  }
+  .sheet {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    max-height: calc(100% - 48px - env(safe-area-inset-top));
+    padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    overflow: hidden;
+    background: var(--bg-sidebar);
+    border-radius: 16px 16px 0 0;
+    box-shadow: 0 -8px 40px rgb(0 0 0 / 0.35);
+    animation: sheet-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+    outline: none;
+  }
+  .sheet.tall {
+    height: min(78%, 620px);
+  }
+  .sheet-grip {
+    flex: none;
+    width: 40px;
+    height: 5px;
+    margin: 8px auto 4px;
+    border-radius: 3px;
+    background: var(--border);
+  }
+  /* The grabber has a finger-sized handle around it. */
+  .sheet > .sheet-grip,
+  .modal > .sheet-grip {
+    position: relative;
+  }
+  .sheet > .sheet-grip::after,
+  .modal > .sheet-grip::after {
+    content: '';
+    position: absolute;
+    inset: -12px -60px;
+  }
+  .modal > .sheet-grip {
+    display: none;
+  }
+  .sheet-menu {
+    overflow-y: auto;
+    padding: 4px 8px;
+  }
+  .sheet-menu .menu-title {
+    padding: 6px 12px 8px;
+    color: var(--text-dim);
+    font-size: 13px;
+    font-weight: 600;
+  }
+  .sheet-menu .menu-item {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    width: 100%;
+    min-height: 50px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    color: var(--text);
+    font-size: 15px;
+    text-align: left;
+  }
+  .sheet-menu .menu-item:active:not(:disabled) {
+    background: var(--bg-hover);
+  }
+  .sheet-menu .menu-item:disabled {
+    opacity: 0.4;
+  }
+  .sheet-menu .menu-item small {
+    display: block;
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+  .sheet-menu .menu-item.on {
+    color: var(--accent);
+  }
+  .sheet-menu .level-menu,
+  .sheet-menu .triage-pop {
+    min-width: 0;
+  }
+  .sheet-menu .menu-foot {
+    padding: 10px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .sheet-menu .triage-pop ul {
+    margin: 0 0 10px;
+    padding-left: 30px;
+  }
+  .sheet-menu .triage-fb {
+    padding: 0 12px 8px;
+  }
+  .sheet-actions {
+    display: flex;
+    flex-direction: column;
+    margin: 0 10px;
+    border-radius: 12px;
+    background: var(--bg-raised);
+    overflow: hidden;
+  }
+  .sheet-actions .sheet-action {
+    min-height: 50px;
+    padding: 12px 16px;
+  }
+  .sheet-actions .sheet-action + .sheet-action {
+    border-top: 1px solid var(--border-soft);
+  }
+  .sheet-action.danger {
+    color: var(--danger);
+  }
+  .sheet-triage {
+    margin: 10px 10px 0;
+    padding: 10px 14px;
+    border-radius: 12px;
+    background: var(--bg-raised);
+    font-size: 13.5px;
+  }
+  .sheet-triage h4 {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: var(--text-dim);
+  }
+  .sheet-triage ul {
+    margin: 0 0 10px;
+    padding-left: 20px;
+    color: var(--text-dim);
+  }
+  .sheet-triage .triage-fb {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  @keyframes sheet-in {
+    from {
+      transform: translateY(100%);
+    }
+  }
+  @keyframes fade-in {
+    from {
+      opacity: 0;
+    }
+  }
+  /* Dialogs become sheets on a phone. */
+  @media (max-width: 820px) {
+    .modal-backdrop {
+        place-items: end stretch;
+        padding: 0;
+        background: none;
+        backdrop-filter: none;
+      }
+    .modal-backdrop::before {
+        display: block;
+      }
+    .modal,
+      .modal.wide {
+        width: 100%;
+        /* The viewport, not 100%: the backdrop's grid row is sized by its content, so a percentage never limits a tall dialog. */
+        max-height: calc(100dvh - 40px - env(safe-area-inset-top));
+        border: none;
+        border-radius: 16px 16px 0 0;
+        padding-bottom: env(safe-area-inset-bottom);
+        animation: sheet-in 0.28s cubic-bezier(0.2, 0.8, 0.2, 1);
+      }
+    .modal > .sheet-grip {
+        display: block;
+      }
+    .modal-head {
+        padding: 4px 10px 10px 18px;
+      }
+    .modal-body {
+        padding: 14px 16px 18px;
+        overscroll-behavior: contain;
+      }
+  }
+}

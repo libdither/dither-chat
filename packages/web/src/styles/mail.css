@@ -1,0 +1,149 @@
+@layer components {
+  /* ---------------------------------------------------------------- mail (docs/mail.md) */
+  .rail-mail {
+    position: relative;
+    display: grid;
+    place-items: center;
+  }
+  .rail-mail-dot {
+    position: absolute;
+    top: -2px;
+    right: -4px;
+    width: 9px;
+    height: 9px;
+    background: var(--accent);
+    border-radius: 50%;
+    border: 2px solid var(--rail-btn);
+  }
+  .mail-note {
+    margin: 8px 12px 0;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-raised);
+    color: var(--text-dim);
+    font-size: 13px;
+    line-height: 1.45;
+  }
+  .mail-acc-dot.warn {
+    box-shadow: 0 0 0 2px var(--bg-sidebar), 0 0 0 3.5px var(--warn);
+  }
+  /* Under "Mail": whose mail the views show (MailSidebar AccountPicker), with the dot its threads carry. */
+  .mail-acc-btn {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    margin-top: 2px;
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--text-faint);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    text-align: left;
+    cursor: pointer;
+  }
+  .mail-acc-btn:hover,
+  .mail-acc-btn[aria-expanded='true'] {
+    color: var(--text);
+  }
+  .mail-stale {
+    color: var(--warn);
+  }
+  .mail-acc-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  @media (pointer: coarse) {
+    /* A finger-sized target on a small line. */
+    .mail-acc-btn::after {
+        content: '';
+        position: absolute;
+        inset: -10px -8px;
+      }
+  }
+  .mail-acc-note {
+    max-width: 260px;
+    margin: 2px 8px 4px;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--text-faint);
+    white-space: normal;
+  }
+  .mail-acc-dot {
+    display: inline-block;
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+  }
+  /* Settings' Mail block: each mail account, a link to its page under Accounts. */
+  .mail-accounts {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 8px 0;
+  }
+  .mail-accounts .mail-acc-name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* ------------------------------------------------------------ the mail editor (ui/mail/editor) */
+  .me {
+    display: flex;
+    flex-direction: column;
+    flex: 1 0 auto;
+    min-height: 180px;
+  }
+  /* HTML: the code, folded where the forward is, and the mail as it arrives beside it. */
+  .me-html {
+    display: none;
+  }
+  .me-html.shown,
+  .me-html.leaving {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px;
+    padding: 10px 0;
+  }
+  /* Narrow: the code over the mail. */
+  @container (max-width: 560px) {
+    .me-html.shown,
+      .me-html.leaving {
+        grid-template-columns: minmax(0, 1fr);
+      }
+  }
+  @media (max-width: 600px) {
+    /* Narrow: the code or the mail, one at a time; rows as tall as they are. */
+    .me-html.shown,
+      .me-html.leaving {
+        grid-template-columns: minmax(0, 1fr);
+        align-content: start;
+      }
+  }
+  .inbox-mail-row .row-subject {
+    color: var(--text);
+  }
+  .inbox-mail-row:not(.unread) .row-subject {
+    color: var(--text-dim);
+  }
+  .about-invite-link {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 8px;
+  }
+  .about-invite-link .about-link {
+    margin-bottom: 0;
+    min-width: 0;
+  }
+}
