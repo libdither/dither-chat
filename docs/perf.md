@@ -413,7 +413,7 @@ written again:
 ## What the page tells it
 
 - `dither:content` (main.tsx) and `dither:fresh` (state.ts): first content, and the hub's data applied.
-- `dither:timeline` (Timeline.tsx): a conversation switched to shows its newest message, or the hub has answered.
+- `dither:timeline` (`ui/timeline/window.tsx`): a conversation switched to shows its newest message, or the hub has answered.
   Its detail has the timeline's key and how many messages it holds.
 - With `?perf=1` in the address, `window.__ditherPerf.renders` counts renders of `App`, `InboxSidebar`, `Timeline`
   and `MessageItem` (`packages/web/src/perf.ts`). Without it, each of those pays one check of a constant.
@@ -456,7 +456,7 @@ What made the difference:
 
 - **Older pages loaded themselves.** At the very top of a timeline the browser keeps the view at the top as older
   messages come in above, so the page that just arrived was in view and asked for the next one, every half second,
-  down to the conversation's start. Timeline.tsx now keeps the message that was first where it was. The long
+  down to the conversation's start. `ui/timeline/scroll.ts` now keeps the message that was first where it was. The long
   timeline and arrival "before" numbers are mostly this: 5,040 messages on screen where 960 were asked for.
 - **Date formatting** made a new `Intl.DateTimeFormat` for every clock, tooltip and day line (format.ts), two to four
   per message per render.
@@ -541,7 +541,7 @@ What changed:
 - **Batched**: the signals move once the task that changed things is done (a timer), not on every change. Once per
   animation frame measured worse: the render then ran in the same task as the frame's layout and paint, and the
   longest task of a first open went from about 320 to 512 ms at 4×; a hidden page gets no frames either.
-- **A window on long timelines** (Timeline.tsx). A timeline draws its newest 150 messages (`WINDOW`); the rest stay
+- **A window on long timelines** (`ui/timeline/scroll.ts`). A timeline draws its newest 150 messages (`WINDOW`); the rest stay
   in memory. Nearing the top of what is drawn draws 100 more from memory, keeping the message that was first where it
   was, and only at the oldest held does it ask the hub for an older page, which is then drawn whole with everything
   above it. Back at the newest, it draws only the newest 150 again (what goes is above the view). A link to a held

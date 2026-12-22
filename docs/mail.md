@@ -199,7 +199,7 @@ asked for, never copied into the message table.
   list is open or when it is not at its default. Subjects are drawn without their Re: and Fwd: (`bareSubject`);
   what is sent keeps them. A "Draft" pill joins them while a message waits in the full editor for one of the chat's
   threads (below).
-- **The full editor in a chat** (web `ui/Timeline.tsx` `MailBox`, `ui/mail/ComposerCard.tsx`, `mail/chatsend.ts`
+- **The full editor in a chat** (web `ui/composer/mail.tsx` `MailBox`, `ui/mail/ComposerCard.tsx`, `mail/chatsend.ts`
   `editFromChat`): a mail chat's box has ⤢, which opens the mail composer ("Sending": formatting, the Markdown, HTML
   and Plain views, From, Cc and Bcc, the subject, files) on the mail the box would have sent: the same people, the same
   thread or new subject. What the box holds goes with you, read as Markdown, and the box is emptied; it is kept as a

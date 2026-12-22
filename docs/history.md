@@ -34,7 +34,7 @@ so any section, Adversarial features included, is two taps from anywhere in Sett
 Code: `packages/hub/src/store.ts` (`gone`, `logChange`, `logChanges`, `messageEvent`, `receipt`, `setStatus`, `setPresence`, `keeps`,
 `changes`, `messageHistory`, `eraseKept`), `about.ts` (settings), `people.ts` (profiles); adapters emit `pin`, `role`,
 `customStatus`, `presence`, `receipt` and `members` (packages/protocol/src/adapter.ts); `packages/web/src/history.ts`,
-`ui/HistorySettings.tsx`, `ui/HistoryCard.tsx`, `ui/ActivityCard.tsx`, `ui/MessageHistory.tsx`, `ui/Timeline.tsx` (`Gone`, `Edited`, `Marks`).
+`ui/HistorySettings.tsx`, `ui/HistoryCard.tsx`, `ui/ActivityCard.tsx`, `ui/MessageHistory.tsx`, `ui/timeline/message.tsx` (`GoneLine`, `Marks`) and `ui/timeline/body.tsx` (`Edited`).
 
 ## Adversarial features
 
@@ -133,7 +133,7 @@ Rules that keep it honest and small:
 
 ## Deleted and disappeared
 
-In the chat (`GoneLine` in ui/Timeline.tsx) a kept message is one line, well below the faintest text, so the eye
+In the chat (`GoneLine` in `ui/timeline/message.tsx`) a kept message is one line, well below the faintest text, so the eye
 passes over it: a small grey picture, the name, the words cut at the edge, and at the end how long it was up before it
 went and how long ago that was. A mention of you keeps a faint amber, the whole line. A click or a tap opens it in
 place, files and all, and another folds it; its menu is still on a right-click or a long press.
@@ -227,7 +227,7 @@ Nothing is underlined when an edit only took words out, or when no word of the o
 either way.
 
 When you send a message through the platform's own app instead of dither-chat, the chat marks it quietly (`originCue.ts`,
-`Timeline.tsx`): the first turn you switch to the official app shows `· <Network> app` beside the timestamp, consecutive
+`ui/timeline/message.tsx`): the first turn you switch to the official app shows `· <Network> app` beside the timestamp, consecutive
 turns on the same network fade to a whisper icon, and switching mid-burst keeps a single profile picture with a slim
 inline switch line. Clicking any origin mark opens the message's history.
 
