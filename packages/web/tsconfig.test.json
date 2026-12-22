@@ -1,7 +1,10 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "types": ["bun"]
+    "types": ["bun"],
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/typecheck/web-test.tsbuildinfo"
   },
-  "include": ["test", "src/shims.d.ts"]
+  "include": ["test", "src/shims.d.ts"],
+  "references": [{ "path": "../protocol/tsconfig.build.json" }]
 }

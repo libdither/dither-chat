@@ -26,25 +26,16 @@
  *
  *   bun scripts/check-css.ts
  */
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const WEB = join(ROOT, 'packages/web');
 const SRC = join(WEB, 'src');
 const GLOBAL = join(SRC, 'styles.css');
 const INDEX_HTML = join(WEB, 'index.html');
-
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'dist' || name.startsWith('.')) continue;
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else out.push(p);
-  }
-  return out;
-}
 
 // ------------------------------------------------------------------ CSS custom properties
 
@@ -434,8 +425,8 @@ export function checkSelectorScope(
 
 // ------------------------------------------------------------------ the check
 
-function main() {
-  const files = walk(SRC);
+export function runCss(index = new SourceIndex()): CheckResult {
+  const files = index.files(SRC);
   const fileSet = new Set(files);
   const code = files.filter((f) => /\.(tsx?|jsx?)$/.test(f) && !f.endsWith('.d.ts'));
   const sheets = files.filter((f) => f.endsWith('.css') && f !== GLOBAL);
@@ -455,8 +446,7 @@ function main() {
   }
 
   for (const f of code) {
-    const text = readFileSync(f, 'utf8');
-    const sf = ts.createSourceFile(f, text, ts.ScriptTarget.Latest, false, f.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const sf = index.source(f);
     const out: string[] = [];
     const w = new Set<string>();
     const addWords = (s: string) => {
@@ -485,7 +475,7 @@ function main() {
   }
 
   if (existsSync(INDEX_HTML)) {
-    for (const v of declaredVarsInHtml(readFileSync(INDEX_HTML, 'utf8'))) declaredVars.add(v);
+    for (const v of declaredVarsInHtml(index.text(INDEX_HTML))) declaredVars.add(v);
   }
 
   const importers = new Map<string, Set<string>>();
@@ -515,7 +505,7 @@ function main() {
 
   const topClasses = new Map<string, Set<string>>(); // class -> sheets that style it as a whole selector
   const allSheets = [GLOBAL, ...sheets];
-  const sheetTexts = new Map(allSheets.map((s) => [s, readFileSync(s, 'utf8')]));
+  const sheetTexts = new Map(allSheets.map((s) => [s, index.text(s)]));
   const parsed = new Map(allSheets.map((s) => [s, rules(sheetTexts.get(s)!)]));
   for (const css of sheetTexts.values()) for (const v of declaredVarsInCss(css)) declaredVars.add(v);
   const scopeProblems: string[] = [];
@@ -576,20 +566,25 @@ function main() {
     }
   }
 
+  const messages: string[] = [];
   if (scopeProblems.length) {
-    console.log(`check-css: ${scopeProblems.length} selector${scopeProblems.length > 1 ? 's' : ''} in a component's stylesheet reach outside it:`);
-    for (const p of scopeProblems) console.log(`  ${p}`);
-    console.log(
+    messages.push(`check-css: ${scopeProblems.length} selector${scopeProblems.length > 1 ? 's' : ''} in a component's stylesheet reach outside it:`);
+    for (const p of scopeProblems) messages.push(`  ${p}`);
+    messages.push(
       '\nGive the selector a class of the component\'s own (rename a shared one, or put the component\'s root class in\nfront), or say why it must reach out: /* css-scope: <reason> */ right before the rule (docs/testing.md "Stylesheets").',
     );
   }
   if (varProblems.length) {
-    console.log(`check-css: ${varProblems.length} undefined CSS custom propert${varProblems.length > 1 ? 'ies' : 'y'}:`);
-    for (const p of varProblems) console.log(`  ${p}`);
-    console.log('\nUse a declared token (see packages/web/src/themes.ts or styles.css :root) or provide a concrete fallback.');
+    messages.push(`check-css: ${varProblems.length} undefined CSS custom propert${varProblems.length > 1 ? 'ies' : 'y'}:`);
+    for (const p of varProblems) messages.push(`  ${p}`);
+    messages.push('\nUse a declared token (see packages/web/src/themes.ts or styles.css :root) or provide a concrete fallback.');
   }
-  if (scopeProblems.length || varProblems.length) process.exit(1);
-  console.log(`check-css: ${sheets.length} component stylesheets scoped, ${allSheets.length} stylesheets checked against ${declaredVars.size} declared CSS variables`);
+  const problems = scopeProblems.length + varProblems.length;
+  return {
+    problems,
+    summary: problems ? messages.join('\n') :
+      `check-css: ${sheets.length} component stylesheets scoped, ${allSheets.length} stylesheets checked against ${declaredVars.size} declared CSS variables`,
+  };
 }
 
-if (import.meta.main) main();
+if (import.meta.main) standalone(runCss());

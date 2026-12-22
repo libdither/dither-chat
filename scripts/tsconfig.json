@@ -6,7 +6,10 @@
       "@dither-chat/protocol": ["../packages/protocol/src/index.ts"],
       "@dither-chat/protocol/client": ["../packages/protocol/src/adapter-client.ts"],
       "@dither-chat/protocol/*": ["../packages/protocol/src/*"]
-    }
+    },
+    "incremental": true,
+    "tsBuildInfoFile": "../.cache/typecheck/scripts.tsbuildinfo"
   },
-  "include": ["*.ts", "static-demo/*.ts", "manual/*.ts"]
+  "include": ["*.ts", "static-demo/*.ts", "manual/*.ts"],
+  "references": [{ "path": "../packages/protocol/tsconfig.build.json" }]
 }

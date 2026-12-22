@@ -7,7 +7,7 @@
 | Job | What it runs | The same locally |
 |---|---|---|
 | `changes` | decides what the pull request needs (scripts/ci-changes.ts) | `git diff --name-only origin/main... \| bun scripts/ci-changes.ts` |
-| `typecheck` | tsc on every package's `src/` and `test/` (with `packages/web/tsconfig.test.json` keeping `src/` free of Bun globals) and `scripts/` at once (scripts/typecheck.ts), then the checks below: test hygiene, stylesheets, UI design-system guard, import cycles, unused code, Escape handlers, redraws | `bun run typecheck`, `bun run check:tests`, `bun run check:css`, `bun run check:ui`, `bun run check:cycles`, `bun run knip`, `bun run check:escape`, `bun run check:redraws` |
+| `typecheck` | incremental TypeScript checks for every package and scripts, six shared static checks and two concurrent Knip passes | `bun run typecheck`, `bun run check:static`, `bun run knip` |
 | `test-hub` | the hub's tests including the profile query plans and GET route inventory, except for mail-load, on 4 workers (`bun test --parallel=4`) | `bun scripts/test-all.ts hub -- --path-ignore-patterns=test/mail-load.test.ts` |
 | `test-hub-mail` | the hub's mail-load tests (60k messages; 20 to 30 s, as long as the rest of the hub's) | `bun scripts/test-all.ts hub -- test/mail-load.test.ts` |
 | `test-packages` | other packages in parallel, with isolated web tests except the bundle test run by `web` | `bun scripts/test-all.ts --except hub -- --path-ignore-patterns=test/bundle.test.ts` |
@@ -46,6 +46,25 @@
   own rather than waiting behind another: `perf` (about 70 s of browser runs, 21 s of them the slow link's), `test-hub-mail` (one file of 20 to
   30 s) and `test-hub` (the other 69 files) run side by side. A code pull request's run took about 70 s on 2026-11-10,
   against 140 s with verify-perf inside `boot`.
+
+### TypeScript and static checks
+
+`bun run typecheck` checks all projects with up to four workers. To select projects, run
+`bun scripts/typecheck.ts hub web` or `bun scripts/typecheck.ts scripts`. The web project checks production code
+with browser globals and tests separately with Bun globals. Each project has its own `.tsbuildinfo` under
+`.cache/typecheck/`. Before checking any protocol consumers, the runner builds the protocol declarations once
+with `tsc -b tsconfig.build.json`. Project references redirect consumers to `.cache/typecheck/protocol/types/`.
+Bun and Vite still load the TypeScript source.
+
+Use `bun scripts/typecheck.ts --clean --diagnostics` for a cold run, then omit `--clean` for a warm one.
+`--clean` clears the whole typecheck cache even when selecting projects. `--diagnostics` reports cache presence,
+compiler timings and elapsed time. CI restores this directory from a matching OS, architecture, lockfile,
+TypeScript configuration and runner script, then saves it under the current commit.
+
+`bun run check:static` runs `check:tests`, `check:css`, `check:ui`, `check:cycles`, `check:escape` and
+`check:redraws` in one process. The checks share the web TypeScript program, syntax trees and file reads.
+Each reports its own result and duration. Run a check individually for its options, such as
+`bun run check:redraws --why` or `bun run check:tests --update`.
 
 ### The mail check
 
@@ -385,10 +404,10 @@ scripts/redraws-known.json lists the ones found when it began; it should only sh
 
 ### Unused code
 
-`bun run knip` ([knip](https://knip.dev), config in knip.json) runs two passes, as T3 Code's `knip:check` does:
+`bun run knip` ([knip](https://knip.dev), config in knip.json) runs two passes concurrently.
 - over every package: a file nothing imports, a dependency no file uses, and an import of a package its package.json
   does not list (one that resolves here only because the workspace hoists it, and breaks on a clean install);
-- over the hub, the web app, the protocol, desk, deploy and the scripts: an export nothing imports, an exported type,
+- over the hub, the web app, the protocol, desk, deploy, approvals and the scripts: an export nothing imports, an exported type,
   class member or enum member nothing uses, and a thing exported twice. The adapters are left out: dither-accounts'
   extractors are where they are written (scripts/accounts-sync.ts), and these copies only fall further behind.
 

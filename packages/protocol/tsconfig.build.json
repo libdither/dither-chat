@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "incremental": true,
+    "noEmit": false,
+    "declaration": true,
+    "emitDeclarationOnly": true,
+    "rootDir": "src",
+    "outDir": "../../.cache/typecheck/protocol/types",
+    "tsBuildInfoFile": "../../.cache/typecheck/protocol/build.tsbuildinfo"
+  },
+  "include": ["src/**/*.ts"]
+}
