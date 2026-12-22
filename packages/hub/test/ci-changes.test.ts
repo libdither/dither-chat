@@ -15,12 +15,12 @@ test('a Kotlin-only generated contract edit still checks both bridge outputs', (
   expect(runs('apps/android/app/src/main/java/org/libdither/chat/BridgeContract.generated.kt')).toEqual({ ...none, code: true });
 });
 
-test('docs and the Android app (including android workflows) alone skip everything', () => {
+test('docs and the Android app skip everything, Android workflows still check the catalog', () => {
   expect(runs('README.md', 'docs/mail.md')).toEqual(none);
   expect(runs('apps/android/app/build.gradle.kts', 'docs/android.md')).toEqual(none);
-  expect(runs('.github/workflows/android.yml')).toEqual(none);
-  expect(runs('.github/workflows/android-device.yml')).toEqual(none);
-  expect(runs('apps/android/app/src/main/MainActivity.kt', '.github/workflows/android-device.yml', 'docs/android.md')).toEqual(none);
+  expect(runs('.github/workflows/android.yml')).toEqual({ ...none, code: true });
+  expect(runs('.github/workflows/android-device.yml')).toEqual({ ...none, code: true });
+  expect(runs('apps/android/app/src/main/MainActivity.kt', '.github/workflows/android-device.yml', 'docs/android.md')).toEqual({ ...none, code: true });
   // A doc about mail is still a doc.
   expect(runs('docs/mail-design.md')).toEqual(none);
 });

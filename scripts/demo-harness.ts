@@ -416,12 +416,6 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
     cleanupSync();
   };
 
-  const json = async <T = any>(path: string, init?: RequestInit): Promise<T> => {
-    const r = await fetch(`${url}${path}`, init);
-    if (!r.ok) throw new Error(`${path}: ${r.status}`);
-    return r.json() as Promise<T>;
-  };
-
   return {
     url,
     port,
@@ -439,6 +433,14 @@ export async function startDemoHub(opts: DemoHubOptions = {}): Promise<DemoHub> 
     kill,
     restart,
     stop,
-    json,
+    json: demoJson(url),
+  };
+}
+
+export function demoJson(url: string) {
+  return async <T = any>(path: string, init?: RequestInit): Promise<T> => {
+    const r = await fetch(`${url}${path}`, init);
+    if (!r.ok) throw new Error(`${path}: ${r.status}`);
+    return r.json() as Promise<T>;
   };
 }

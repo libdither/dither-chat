@@ -9,6 +9,7 @@
  */
 import { launch } from './browser.ts';
 import { startDemoHub, until as waitUntil } from './demo-harness.ts';
+import { loadScenarios } from './scenarios.ts';
 
 let failed = 0;
 const check = (ok: unknown, what: string, detail?: unknown) => {
@@ -27,20 +28,8 @@ const hub = await startDemoHub({
 const { url } = hub;
 const { page: p, close } = await launch();
 
-type Conv = { id: string; name: string; network: string; shape: string; parentId: string | null; vantages: { unread: number; mentions: number }[] };
 try {
-  const boot = await until(async () => {
-    const r = await fetch(`${url}/api/bootstrap`);
-    return r.ok ? ((await r.json()) as { conversations: Conv[]; spaces: { id: string; network: string }[] }) : null;
-  }, 180_000);
-  if (!boot) throw new Error('the hub did not start');
-  const zulip = boot.conversations.filter((c) => c.network === 'zulip');
-  const space = boot.spaces.find((s) => s.network === 'zulip')!;
-  const unread = (c: Conv) => c.vantages.some((v) => v.unread > 0);
-  const topic = zulip.find((c) => c.shape === 'thread' && unread(c));
-  if (!topic) throw new Error('the Zulip world has no unread topic');
-  const channel = zulip.find((c) => c.id === topic.parentId)!;
-  const other = zulip.find((c) => c.shape === 'channel' && c.id !== channel.id)!;
+  const { space, topic, channel, other } = (await loadScenarios(hub)).unreadTopic();
 
   /** The topic's sidebar row: whether it is bold, and its count. */
   const row = () =>

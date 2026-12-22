@@ -6,6 +6,7 @@ import { strict as assert } from 'node:assert';
 import type * as P from '@dither-chat/protocol';
 import { launch } from './browser.ts';
 import { startDemoHub, until } from './demo-harness.ts';
+import { loadScenarios } from './scenarios.ts';
 
 const hub = await startDemoHub();
 const { page, close } = await launch();
@@ -38,11 +39,8 @@ const point = async (selector: string) => {
 };
 
 try {
-  const boot = await hub.json<P.Bootstrap>('/api/bootstrap');
-  assert(boot.accounts.every((a) => a.demo));
-  const chat = boot.conversations.find((c) => c.network === 'discord' && c.name === 'general' && c.vantages.length === 2)!;
+  const { chat, author, pictures, files, media } = (await loadScenarios(hub)).contextMenus();
   const url = 'https://example.org/garden/planting-guide?season=spring&region=north';
-  const author = boot.identities.find((i) => i.network === chat.network && !boot.accounts.some((a) => a.selfIdentityId === i.id))!;
   const account = chat.vantages[0].accountId;
   const result = await hub.json(`/api/accounts/${account}/action`, {
     method: 'POST',
@@ -172,14 +170,13 @@ try {
       await page.until(`window.copied === 'Garden club: calendar and https://discord.gg/pixelart' && !document.querySelector('.cm') && !history.state?.layer`);
       await page.size(1440, 900);
     }
-    for (const [name, selector, file, action] of [
-      ['Family', 'a[data-att]', 'garden.jpg', 'Open Image'],
-      ['Housemates', '.att-file[data-att]', 'rent-split.xlsx', 'Save File'],
-      ['Allotment', '.voice-msg[data-att]', 'voice-message.webm', 'Open Audio'],
-      ['Allotment', '.att-gif[data-att],.vp[data-att]', 'digging.webm', 'Open Video'],
-      ['Allotment', 'img.embed-image', null, 'Open Image'],
+    for (const [room, selector, file, action] of [
+      [pictures, 'a[data-att]', 'garden.jpg', 'Open Image'],
+      [files, '.att-file[data-att]', 'rent-split.xlsx', 'Save File'],
+      [media, '.voice-msg[data-att]', 'voice-message.webm', 'Open Audio'],
+      [media, '.att-gif[data-att],.vp[data-att]', 'digging.webm', 'Open Video'],
+      [media, 'img.embed-image', null, 'Open Image'],
     ] as const) {
-      const room = boot.conversations.find((c) => c.name === name)!;
       await page.eval(`location.hash = '#/inbox/c/${room.id}'`);
       await open(selector);
       assert.equal(await page.eval(`document.querySelector('.cm-target')?.textContent ?? null`), file);

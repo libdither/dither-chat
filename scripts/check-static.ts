@@ -8,7 +8,9 @@ import { runUi } from './check-ui.ts';
 import { generateAndroidBridge } from './generate-android-bridge.ts';
 import { generateDbTypes } from './generate-db-types.ts';
 import { generateNetworks } from './generate-networks.ts';
+import { checkScenarioCatalog } from './scenario-catalog.ts';
 
+checkScenarioCatalog();
 await generateAndroidBridge(false);
 await generateNetworks(false);
 await generateDbTypes(false);

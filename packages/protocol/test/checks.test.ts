@@ -40,7 +40,12 @@ test('static checks match the standalone commands and report all failures', () =
   fixture('package.json', '{}');
   fixture('scripts/test-waits.json', '{"files":{}}');
   fixture('scripts/redraws-known.json', '{"known":[]}');
-  fixture('scripts/verify-back.ts', '');
+  // Only the Android driver needs contents. The catalog checks all other paths against workflow jobs.
+  fixture('scripts/scenario-catalog.ts');
+  for (const file of new Bun.Glob('.github/workflows/*.{yml,yaml}').scanSync(repo)) fixture(file);
+  for (const dir of ['scripts', 'scripts/manual']) {
+    for (const file of new Bun.Glob(dir + '/verify-*.ts').scanSync(repo)) fixture(file, file === 'scripts/verify-android.ts' ? undefined : '');
+  }
   fixture('packages/web/tsconfig.json', '{"compilerOptions":{"noLib":true,"types":[]},"include":["src"]}');
   fixture('packages/web/src/routes.ts', 'export {};');
   fixture('packages/web/src/styles.css', '');
@@ -49,6 +54,10 @@ test('static checks match the standalone commands and report all failures', () =
   const component = 'packages/web/src/View.tsx';
   fixture(component, 'export const View = () => <div />;');
   expect(run('scripts/check-static.ts').code).toBe(0);
+
+  const extra = fixture('scripts/verify-uncatalogued.ts', '');
+  expect(run('scripts/check-static.ts').output).toContain('uncatalogued: scripts/verify-uncatalogued.ts');
+  rmSync(extra);
 
   // Check each side independently, including an APK-only edit.
   for (const file of ['packages/web/src/android-bridge.generated.ts', 'apps/android/app/src/main/java/org/libdither/chat/BridgeContract.generated.kt']) {

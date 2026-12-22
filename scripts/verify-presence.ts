@@ -9,9 +9,9 @@
  */
 import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type * as P from '@dither-chat/protocol';
 import { launch } from './browser.ts';
 import { startDemoHub, until as waitUntil } from './demo-harness.ts';
+import { loadScenarios } from './scenarios.ts';
 
 const args = process.argv.slice(2);
 const shots = args.includes('--shots') ? resolve(args[args.indexOf('--shots') + 1]) : null;
@@ -29,22 +29,10 @@ const hub = await startDemoHub({ prefix: 'dither-presence-hub-' });
 const { url } = hub;
 const { page: p, close } = await launch();
 try {
-  // The demo accounts tell presence as they start: wait for the bootstrap to carry it.
-  const boot = await until('presence in the bootstrap', async () => {
-    const b = (await (await fetch(`${url}/api/bootstrap`)).json()) as P.Bootstrap;
-    return (b.presence?.length ?? 0) >= 8 ? b : null;
-  });
-  const known = new Map(boot.presence!.map((v) => [v.identityId, v]));
-  const ids = new Map(boot.identities.map((i) => [i.id, i]));
-  const persons = new Map(boot.persons.map((x) => [x.id, x]));
-  // Server members the page learns of later (from a message page or the member list) are in it too, without their identity.
-  const nets = new Set<string>([...known.keys()].flatMap((id) => ids.get(id)?.network ?? []));
+  const demo = await loadScenarios(hub, 'presence');
+  const { dm, person, group, unknown, networks: nets } = demo.presence();
+  const channel = demo.discordGeneral();
   check(['discord', 'matrix', 'telegram'].every((n) => nets.has(n)) && !nets.has('whatsapp'), 'the bootstrap carries presence from the networks that give it', [...nets]);
-  const present = (pid: string | null | undefined) => !!pid && (persons.get(pid)?.identityIds ?? []).some((i) => known.has(i));
-  const dm = boot.conversations.find((c) => c.shape === 'direct' && c.network === 'discord' && present(c.peerPersonId) && c.lastMessageAt);
-  const group = boot.conversations.find((c) => c.shape === 'group' && c.participantIds.some((i) => known.has(i) && known.get(i)!.state !== 'offline'));
-  const channel = boot.conversations.find((c) => c.shape === 'channel' && c.network === 'discord' && c.name === 'general');
-  if (!dm || !group || !channel) throw new Error(`the demo world lacks a place this checks: ${JSON.stringify({ dm: !!dm, group: !!group, channel: !!channel })}`);
 
   const dots = (scope: string) =>
     p.eval<{ state: string; title: string }[]>(
@@ -77,7 +65,7 @@ try {
     await shot(`inbox-${tag}`);
 
     // The profile's picture.
-    await p.goto(`${url}/#/p/${encodeURIComponent(dm.peerPersonId!)}`);
+    await p.goto(`${url}/#/p/${encodeURIComponent(person.id)}`);
     // The local profile shell shows the hero before the full bundle supplies the Activity card.
     await p.until(`!!document.querySelector('.pf-hero') && !!document.querySelector('.pf-activity-card .pf-presence')`, 15_000);
     const hero = await dots('.pf-hero');
@@ -114,7 +102,6 @@ try {
   await p.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `{ const W = WebSocket; window.__sockets = []; window.WebSocket = class extends W { constructor(...a) { super(...a); window.__sockets.push(this); } }; }`,
   });
-  const person = persons.get(dm.peerPersonId!)!;
   const frame = (state: string) =>
     `window.__sockets.at(-1).onmessage({ data: JSON.stringify([{ t: 'presence', items: ${JSON.stringify(person.identityIds)}.map((identityId) => ({ identityId, state: ${JSON.stringify(state)}, at: Date.now() })), removed: [] }]) })`;
   const live = (state: string) =>
@@ -144,12 +131,9 @@ try {
   check(heroNow[0]?.state === 'online' && /^Online on /.test(wordsNow), "on a profile, its picture's dot and the Activity card's words follow", { hero: heroNow, words: wordsNow });
 
   // Unknown is no dot: someone with no presence heard.
-  const unknown = boot.persons.find((x) => !x.isSelf && !present(x.id) && x.identityIds.length);
-  if (unknown) {
-    await p.goto(`${url}/#/p/${encodeURIComponent(unknown.id)}`);
-    await p.until(`!!document.querySelector('.pf-hero')`, 15_000);
-    check((await dots('.pf-hero')).length === 0, 'no dot for someone whose presence is unknown', unknown.name);
-  }
+  await p.goto(`${url}/#/p/${encodeURIComponent(unknown.id)}`);
+  await p.until(`!!document.querySelector('.pf-hero')`, 15_000);
+  check((await dots('.pf-hero')).length === 0, 'no dot for someone whose presence is unknown', unknown.name);
   check(p.errors.length === 0, 'no page errors', p.errors.slice(0, 3));
 } finally {
   await close();

@@ -181,7 +181,7 @@ async function startDemoHub(repoDir: string, webDir: string, dataDir: string, en
 }
 
 /** Bundle `scripts/static-demo/shim.ts` once into browser IIFE JS text. */
-async function bundleShim(): Promise<string> {
+export async function bundleShim(): Promise<string> {
   const built = await Bun.build({
     entrypoints: [join(STATIC_DEMO_DIR, 'shim.ts')],
     target: 'browser',
@@ -243,6 +243,8 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
   const browser = await launch({ jank: null });
   const problems: string[] = [];
   let stage = 'init';
+  // Requests and notices are ranked alongside chats and can occupy the first row.
+  const conversation = '.sidebar .conv-row:is([data-row^="person:"], [data-row^="cnv_"])';
   try {
     const page: Page = browser.page;
     const urls = new Map<string, string>();
@@ -270,10 +272,10 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
       stage = side;
       await page.goto('about:blank');
       await page.goto(`${srv.url}/${side}/#/inbox`);
-      await page.until(`!!document.querySelector('.app') && !!document.querySelector('.sidebar .conv-row')`, 20_000);
+      await page.until(`!!document.querySelector('.app') && !!document.querySelector('${conversation}')`, 20_000);
       // Click the first conversation row and verify messages load cleanly.
       const clicked = await page.eval<boolean>(`(() => {
-        const el = document.querySelector('.sidebar .conv-row');
+        const el = document.querySelector('${conversation}');
         if (!el) return false;
         el.click();
         return true;
@@ -336,7 +338,7 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
         await page.until(
           `(() => {
             const f = document.getElementById('frame-${side}');
-            try { return !!f?.contentDocument?.querySelector('.app') && !!f?.contentDocument?.querySelector('.sidebar .conv-row'); } catch { return false; }
+            try { return !!f?.contentDocument?.querySelector('.app') && !!f?.contentDocument?.querySelector('${conversation}'); } catch { return false; }
           })()`,
           20_000,
         );
@@ -350,7 +352,7 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
         });
       })()`);
       const clickedBefore = await page.eval<boolean>(`(() => {
-        const el = document.getElementById('frame-before')?.contentDocument?.querySelector('.sidebar .conv-row');
+        const el = document.getElementById('frame-before')?.contentDocument?.querySelector('${conversation}');
         if (!el) return false;
         el.click();
         return true;
