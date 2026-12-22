@@ -1,11 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": [
-    "src",
-    "test",
-    "../protocol/src"
-  ],
   "compilerOptions": {
-    "noUnusedLocals": false
-  }
+    "noUnusedLocals": false,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/typecheck/adapter-signal.tsbuildinfo"
+  },
+  "include": ["src", "test"],
+  "references": [{ "path": "../protocol/tsconfig.build.json" }]
 }

@@ -26,9 +26,10 @@
  *   bun scripts/check-redraws.ts --why      with, for each, a chain of calls that reaches the data
  *   bun scripts/check-redraws.ts --update   writes scripts/redraws-known.json from what it finds
  */
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const WEB = join(ROOT, 'packages/web');
@@ -411,44 +412,34 @@ export function analyzeRedraws(
   return { checked, found, problems };
 }
 
-function main() {
-  const why = process.argv.includes('--why');
-  const update = process.argv.includes('--update');
-  const known = new Set<string>((JSON.parse(readFileSync(KNOWN_FILE, 'utf8')) as { known: string[] }).known);
+export function runRedraws(index = new SourceIndex(), { why = false, update = false } = {}): CheckResult {
+  const known = new Set<string>((JSON.parse(index.text(KNOWN_FILE)) as { known: string[] }).known);
 
-  const cfg = ts.getParsedCommandLineOfConfigFile(join(WEB, 'tsconfig.json'), {}, {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: (d) => {
-      throw new Error(ts.flattenDiagnosticMessageText(d.messageText, '\n'));
-    },
-  });
-  if (!cfg) throw new Error('packages/web/tsconfig.json did not parse');
-  const program = ts.createProgram({ rootNames: cfg.fileNames, options: { ...cfg.options, noEmit: true } });
-
-  const { checked, found, problems } = analyzeRedraws(program, SRC, { known, why });
+  const { checked, found, problems } = analyzeRedraws(index.webProgram(), SRC, { known, why });
   if (update) {
     const note = "bun scripts/check-redraws.ts --update: components that read the hub's data while they render, may be skipped by Preact, and read no change signal, when the check began. It should only shrink.";
     writeFileSync(KNOWN_FILE, `${JSON.stringify({ note, known: [...new Set(found)].sort() }, null, 1)}\n`);
-    console.log(`check-redraws: wrote ${new Set(found).size} to scripts/redraws-known.json`);
-    process.exit(0);
+    return { problems: 0, summary: `check-redraws: wrote ${new Set(found).size} to scripts/redraws-known.json` };
   }
   for (const k of known)
     if (!found.includes(k)) problems.push(`  ${k} is in scripts/redraws-known.json but reads what says its data changed now: take it off`);
 
   const fresh = problems.filter((p) => !p.includes('(known)'));
+  const messages: string[] = [];
   if (fresh.length || why) {
-    if (problems.length) console.log(`check-redraws: ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n${problems.join('\n')}\n`);
+    if (problems.length) messages.push(`check-redraws: ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n${problems.join('\n')}\n`);
     if (fresh.length) {
-      console.log('A component Preact may skip draws again only when its props change or a signal it read moves. Read the');
-      console.log('change signal for what it shows (rev for lists and counts, metaRev for names and settings, timelineRev(key)');
-      console.log("for a timeline's messages), or say why its props are enough: `// redraws: <reason>` (docs/perf.md \"What");
-      console.log('redraws"). bun scripts/check-redraws.ts --why shows how each reaches the data.');
-      process.exit(1);
+      messages.push('A component Preact may skip draws again only when its props change or a signal it read moves. Read the');
+      messages.push('change signal for what it shows (rev for lists and counts, metaRev for names and settings, timelineRev(key)');
+      messages.push("for a timeline's messages), or say why its props are enough: `// redraws: <reason>` (docs/perf.md \"What");
+      messages.push('redraws"). bun scripts/check-redraws.ts --why shows how each reaches the data.');
+      return { problems: fresh.length, summary: messages.join('\n') };
     }
   }
-  console.log(
+  messages.push(
     `check-redraws: ${checked} components; those that read the hub's data and may be skipped read what says it changed${known.size ? `, but for ${known.size} known (scripts/redraws-known.json)` : ''}`,
   );
+  return { problems: 0, summary: messages.join('\n') };
 }
 
-if (import.meta.main) main();
+if (import.meta.main) standalone(runRedraws(undefined, { why: process.argv.includes('--why'), update: process.argv.includes('--update') }));

@@ -66,23 +66,16 @@ jobs:
           restore-keys: |
             bun-${{ runner.os }}-
       - run: bun install --frozen-lockfile
+      - uses: actions/cache@v4
+        with:
+          path: .cache/typecheck
+          key: typecheck-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'tsconfig*.json', 'packages/*/tsconfig*.json', 'scripts/tsconfig.json', 'scripts/typecheck.ts') }}-${{ github.sha }}
+          restore-keys: |
+            typecheck-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bun.lock', 'tsconfig*.json', 'packages/*/tsconfig*.json', 'scripts/tsconfig.json', 'scripts/typecheck.ts') }}-
       - run: bun run typecheck
-      # No .only, retries or bare skips, and no new real-time waits in tests (scripts/check-tests.ts, docs/testing.md).
-      - run: bun run check:tests
-      # A component's stylesheet styles only its own classes (scripts/check-css.ts, docs/testing.md "Stylesheets").
-      - run: bun run check:css
-      # UI design-system guard: zero pills, universal ui/kit pickers, no kit restyles, z-index tokens (scripts/check-ui.ts, UI_DESIGN_PRINCIPLES.md).
-      - run: bun run check:ui
-      # No import cycles in a package (scripts/check-cycles.ts), no unused files or dependencies and no unlisted
-      # imports (knip.json); docs/testing.md "Checks across the code".
-      - run: bun run check:cycles
+      # Test hygiene, stylesheet scope, UI rules, import cycles, Escape handlers and redraws.
+      - run: bun run check:static
       - run: bun run knip
-      # Every Escape handler says it took the key, and verify-back.ts covers every page and layer (scripts/check-escape.ts,
-      # docs/desktop.md "Escape and back").
-      - run: bun run check:escape
-      # A component Preact may skip reads what says the hub's data it shows changed (scripts/check-redraws.ts,
-      # docs/perf.md "What redraws").
-      - run: bun run check:redraws
 
   # The hub's suite is the longest; its files run on --parallel workers (scripts/test-all.ts). All but mail-load's,
   # which runs beside it in test-hub-mail.

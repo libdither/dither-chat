@@ -1,12 +1,10 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": [
-    "src",
-    "test",
-    "testbed",
-    "../protocol/src"
-  ],
   "compilerOptions": {
-    "noUnusedLocals": false
-  }
+    "noUnusedLocals": false,
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/typecheck/adapter-matrix.tsbuildinfo"
+  },
+  "include": ["src", "test", "testbed"],
+  "references": [{ "path": "../protocol/tsconfig.build.json" }]
 }

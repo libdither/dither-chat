@@ -17,9 +17,9 @@
  * 5. **No legacy `.level-picker` chip clouds**: rejects `level-picker` class usage in TSX — use `<Segmented>` or
  *    `<Picker>` from `ui/kit/`.
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SRC = join(ROOT, 'packages/web/src');
@@ -32,16 +32,6 @@ export interface UiViolation {
 }
 
 const UI_CHECK_COMMENT = /\bui-check\s*:\s*\S/;
-
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'dist' || name.startsWith('.')) continue;
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else out.push(p);
-  }
-  return out;
-}
 
 function lineNumberAt(text: string, index: number): number {
   let line = 1;
@@ -159,10 +149,10 @@ function jsxAttrString(el: ts.JsxOpeningLikeElement, name: string): string | nul
 }
 
 /** Check a single TSX file's source for raw `<select>` / date / time inputs and legacy `.level-picker` usage. */
-export function checkTsxText(relFile: string, code: string): UiViolation[] {
+export function checkTsxText(relFile: string, code: string, source?: ts.SourceFile): UiViolation[] {
   const out: UiViolation[] = [];
   const lines = code.split('\n');
-  const sf = ts.createSourceFile(relFile, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+  const sf = source ?? ts.createSourceFile(relFile, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
   const visit = (node: ts.Node) => {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
@@ -208,32 +198,35 @@ export function checkTsxText(relFile: string, code: string): UiViolation[] {
 }
 
 /** Run all UI checks across `packages/web/src/`. */
-export function checkUi(srcDir = SRC): { violations: UiViolation[]; cssFiles: number; tsxFiles: number } {
-  const files = walk(srcDir);
+export function checkUi(srcDir = SRC, index = new SourceIndex()): { violations: UiViolation[]; cssFiles: number; tsxFiles: number } {
+  const files = index.files(srcDir);
   const cssFiles = files.filter((f) => f.endsWith('.css')).sort();
   const tsxFiles = files.filter((f) => f.endsWith('.tsx')).sort();
   const violations: UiViolation[] = [];
 
   for (const f of cssFiles) {
-    violations.push(...checkCssText(relative(srcDir, f), readFileSync(f, 'utf8')));
+    violations.push(...checkCssText(relative(srcDir, f), index.text(f)));
   }
   for (const f of tsxFiles) {
-    violations.push(...checkTsxText(relative(srcDir, f), readFileSync(f, 'utf8')));
+    violations.push(...checkTsxText(relative(srcDir, f), index.text(f), index.source(f)));
   }
   return { violations, cssFiles: cssFiles.length, tsxFiles: tsxFiles.length };
 }
 
-if (import.meta.main) {
-  const { violations, cssFiles, tsxFiles } = checkUi();
+export function runUi(index = new SourceIndex()): CheckResult {
+  const { violations, cssFiles, tsxFiles } = checkUi(SRC, index);
   if (violations.length) {
+    const messages: string[] = [];
     const byRule = new Map<string, number>();
     for (const v of violations) {
       byRule.set(v.rule, (byRule.get(v.rule) ?? 0) + 1);
-      console.error(`${v.file}:${v.line} [${v.rule}] ${v.message}`);
+      messages.push(`${v.file}:${v.line} [${v.rule}] ${v.message}`);
     }
     const summary = [...byRule.entries()].map(([k, n]) => `${k}: ${n}`).join(', ');
-    console.error(`\ncheck-ui: ${violations.length} violation(s) (${summary}) across ${cssFiles} CSS and ${tsxFiles} TSX files`);
-    process.exit(1);
+    messages.push(`\ncheck-ui: ${violations.length} violation(s) (${summary}) across ${cssFiles} CSS and ${tsxFiles} TSX files`);
+    return { problems: violations.length, summary: messages.join('\n') };
   }
-  console.log(`check-ui: ${cssFiles} stylesheets and ${tsxFiles} TSX files checked — zero pills, zero raw pickers, zero kit restyles`);
+  return { problems: 0, summary: `check-ui: ${cssFiles} stylesheets and ${tsxFiles} TSX files checked — zero pills, zero raw pickers, zero kit restyles` };
 }
+
+if (import.meta.main) standalone(runUi());

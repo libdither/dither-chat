@@ -1,4 +1,8 @@
 {
   "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "incremental": true,
+    "tsBuildInfoFile": "../../.cache/typecheck/deploy.tsbuildinfo"
+  },
   "include": ["src", "test"]
 }

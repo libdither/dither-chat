@@ -17,24 +17,15 @@
  *
  *   bun scripts/check-cycles.ts
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { readdirSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import ts from 'typescript';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'dist' || name === 'test' || name.startsWith('.')) continue;
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else if (/\.(tsx?|mts)$/.test(p) && !p.endsWith('.d.ts') && !/\.test\.tsx?$/.test(p)) out.push(p);
-  }
-  return out;
-}
-
 /** Each file's static, non-type imports of other files in the set. */
-function graph(files: string[]): Map<string, string[]> {
+function graph(files: string[], index: SourceIndex): Map<string, string[]> {
   const set = new Set(files);
   const resolveLocal = (from: string, spec: string) => {
     if (!spec.startsWith('.')) return null;
@@ -44,7 +35,7 @@ function graph(files: string[]): Map<string, string[]> {
   };
   const g = new Map<string, string[]>();
   for (const f of files) {
-    const sf = ts.createSourceFile(f, readFileSync(f, 'utf8'), ts.ScriptTarget.Latest, false, f.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const sf = index.source(f);
     const out: string[] = [];
     for (const st of sf.statements) {
       let spec: string | null = null;
@@ -127,27 +118,38 @@ function loopIn(group: string[], g: Map<string, string[]>): string[] {
   return group;
 }
 
-let files = 0;
-let edges = 0;
-const problems: string[] = [];
-for (const pkg of readdirSync(join(ROOT, 'packages'))) {
-  const src = join(ROOT, 'packages', pkg, 'src');
-  if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) continue;
-  const g = graph(walk(src));
-  files += g.size;
-  for (const deps of g.values()) edges += deps.length;
-  for (const group of cycles(g)) {
-    const rel = (f: string) => relative(src, f);
-    problems.push(`packages/${pkg}/src: ${group.length} files import each other in a loop, e.g. ${loopIn(group, g).map(rel).join(' → ')}${group.length > 2 ? `\n    all of them: ${group.map(rel).sort().join(', ')}` : ''}`);
+export function runCycles(index = new SourceIndex()): CheckResult {
+  let files = 0;
+  let edges = 0;
+  const problems: string[] = [];
+  for (const pkg of readdirSync(join(ROOT, 'packages'))) {
+    const src = join(ROOT, 'packages', pkg, 'src');
+    if (!statSync(src, { throwIfNoEntry: false })?.isDirectory()) continue;
+    const code = index.files(src).filter((f) =>
+      /\.(tsx?|mts)$/.test(f) && !f.endsWith('.d.ts') && !/\.test\.tsx?$/.test(f) && !relative(src, f).split(sep).includes('test'),
+    );
+    const g = graph(code, index);
+    files += g.size;
+    for (const deps of g.values()) edges += deps.length;
+    for (const group of cycles(g)) {
+      const rel = (f: string) => relative(src, f);
+      problems.push(`packages/${pkg}/src: ${group.length} files import each other in a loop, e.g. ${loopIn(group, g).map(rel).join(' → ')}${group.length > 2 ? `\n    all of them: ${group.map(rel).sort().join(', ')}` : ''}`);
+    }
   }
-}
-// A resolver that silently finds nothing would pass: there are well over a thousand imports to follow.
-if (edges < 500) problems.push(`only ${edges} imports found among ${files} files: the check is not reading them`);
+  // A resolver that silently finds nothing would pass: there are well over a thousand imports to follow.
+  if (edges < 500) problems.push(`only ${edges} imports found among ${files} files: the check is not reading them`);
 
-if (problems.length) {
-  console.log(`check-cycles: ${problems.length} import cycle${problems.length > 1 ? 's' : ''}:`);
-  for (const p of problems) console.log(`  ${p}`);
-  console.log('\nMove what both sides need into a module of its own that imports neither (docs/testing.md "Import cycles").');
-  process.exit(1);
+  if (problems.length) {
+    return {
+      problems: problems.length,
+      summary: [
+        `check-cycles: ${problems.length} import cycle${problems.length > 1 ? 's' : ''}:`,
+        ...problems.map((p) => `  ${p}`),
+        '\nMove what both sides need into a module of its own that imports neither (docs/testing.md "Import cycles").',
+      ].join('\n'),
+    };
+  }
+  return { problems: 0, summary: `check-cycles: ${files} files, ${edges} imports, no cycles` };
 }
-console.log(`check-cycles: ${files} files, ${edges} imports, no cycles`);
+
+if (import.meta.main) standalone(runCycles());

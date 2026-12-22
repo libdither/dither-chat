@@ -19,8 +19,9 @@
  *   bun scripts/check-tests.ts            # check
  *   bun scripts/check-tests.ts --update   # write the counts that went down (never one that went up)
  */
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const BASELINE = join(ROOT, 'scripts/test-waits.json');
@@ -31,31 +32,7 @@ type Counts = Partial<Record<Kind, number>>;
 
 // ------------------------------------------------------------------ files
 
-function walk(dir: string, out: string[] = []): string[] {
-  for (const name of readdirSync(dir)) {
-    if (name === 'node_modules' || name === 'dist' || name.startsWith('.')) continue;
-    const p = join(dir, name);
-    if (statSync(p).isDirectory()) walk(p, out);
-    else out.push(p);
-  }
-  return out;
-}
-
 const rel = (p: string) => relative(ROOT, p).split('\\').join('/');
-const all = walk(join(ROOT, 'packages')).map(rel);
-const testFiles = all.filter((p) => /\.(test\.tsx?)$/.test(p) || (/(^|\/)test\//.test(p) && /\.tsx?$/.test(p))).sort();
-/** Where a `--retry` could be passed to bun test. */
-const runFiles = [
-  'package.json',
-  ...all.filter((p) => /(^|\/)package\.json$/.test(p)),
-  ...(existsSync(join(ROOT, '.github/workflows')) ? readdirSync(join(ROOT, '.github/workflows')).map((f) => `.github/workflows/${f}`) : []),
-  ...readdirSync(join(ROOT, 'scripts'))
-    .filter((f) => /\.(ts|sh)$/.test(f))
-    .map((f) => `scripts/${f}`)
-    .filter((f) => f !== SELF),
-];
-const bunfigs = ['bunfig.toml', ...all.filter((p) => /(^|\/)bunfig\.toml$/.test(p))].filter((p) => existsSync(join(ROOT, p)));
-
 // ------------------------------------------------------------------ reading code
 
 /**
@@ -217,63 +194,81 @@ export function scan(file: string, src: string): { problems: Problem[]; counts: 
 
 // ------------------------------------------------------------------ the check
 
-const update = process.argv.includes('--update');
-const problems: Problem[] = [];
-const current: Record<string, Counts> = {};
-for (const f of testFiles) {
-  const r = scan(f, readFileSync(join(ROOT, f), 'utf8'));
-  problems.push(...r.problems);
-  if (Object.keys(r.counts).length) current[f] = r.counts;
-}
-for (const f of runFiles) {
-  const lines = readFileSync(join(ROOT, f), 'utf8').split('\n');
-  lines.forEach((l, i) => /--retry\b/.test(l) && problems.push({ file: f, line: i + 1, what: '--retry: fix the test, or quarantine it' }));
-}
-for (const f of bunfigs) {
-  const lines = readFileSync(join(ROOT, f), 'utf8').split('\n');
-  lines.forEach((l, i) => /^\s*retry\s*=/.test(l) && problems.push({ file: f, line: i + 1, what: 'retry in bunfig: fix the test, or quarantine it' }));
-}
+export function runTests(index = new SourceIndex(), update = false): CheckResult {
+  const all = index.files(join(ROOT, 'packages')).map(rel);
+  const testFiles = all.filter((p) => /\.(test\.tsx?)$/.test(p) || (/(^|\/)test\//.test(p) && /\.tsx?$/.test(p))).sort();
+  /** Where a `--retry` could be passed to bun test. */
+  const runFiles = [
+    'package.json',
+    ...all.filter((p) => /(^|\/)package\.json$/.test(p)),
+    ...(existsSync(join(ROOT, '.github/workflows')) ? readdirSync(join(ROOT, '.github/workflows')).map((f) => `.github/workflows/${f}`) : []),
+    ...readdirSync(join(ROOT, 'scripts'))
+      .filter((f) => /\.(ts|sh)$/.test(f))
+      .map((f) => `scripts/${f}`)
+      .filter((f) => f !== SELF),
+  ];
+  const bunfigs = ['bunfig.toml', ...all.filter((p) => /(^|\/)bunfig\.toml$/.test(p))].filter((p) => existsSync(join(ROOT, p)));
 
-// No baseline yet: --update starts one from what there is.
-const first = !existsSync(BASELINE);
-const baseline: Record<string, Counts> = first ? (update ? current : {}) : (JSON.parse(readFileSync(BASELINE, 'utf8')).files ?? {});
-const up: string[] = [];
-const down: string[] = [];
-for (const f of new Set([...Object.keys(current), ...Object.keys(baseline)])) {
-  for (const k of KINDS) {
-    const now = current[f]?.[k] ?? 0;
-    const was = baseline[f]?.[k] ?? 0;
-    if (now > was) up.push(`${f}: ${k} ${was} -> ${now}`);
-    else if (now < was) down.push(`${f}: ${k} ${was} -> ${now}`);
+  const problems: Problem[] = [];
+  const current: Record<string, Counts> = {};
+  for (const f of testFiles) {
+    const r = scan(f, index.text(join(ROOT, f)));
+    problems.push(...r.problems);
+    if (Object.keys(r.counts).length) current[f] = r.counts;
   }
-}
+  for (const f of runFiles) {
+    const lines = index.text(join(ROOT, f)).split('\n');
+    lines.forEach((l, i) => /--retry\b/.test(l) && problems.push({ file: f, line: i + 1, what: '--retry: fix the test, or quarantine it' }));
+  }
+  for (const f of bunfigs) {
+    const lines = index.text(join(ROOT, f)).split('\n');
+    lines.forEach((l, i) => /^\s*retry\s*=/.test(l) && problems.push({ file: f, line: i + 1, what: 'retry in bunfig: fix the test, or quarantine it' }));
+  }
 
-if (update) {
-  // Down only: what went up stays at the baseline (and still fails below).
-  const next: Record<string, Counts> = {};
-  for (const f of Object.keys(current).sort()) {
-    const c: Counts = {};
+  // No baseline yet: --update starts one from what there is.
+  const first = !existsSync(BASELINE);
+  const baseline: Record<string, Counts> = first ? (update ? current : {}) : (JSON.parse(index.text(BASELINE)).files ?? {});
+  const up: string[] = [];
+  const down: string[] = [];
+  for (const f of new Set([...Object.keys(current), ...Object.keys(baseline)])) {
     for (const k of KINDS) {
-      const n = Math.min(current[f][k] ?? 0, baseline[f]?.[k] ?? 0);
-      if (n) c[k] = n;
+      const now = current[f]?.[k] ?? 0;
+      const was = baseline[f]?.[k] ?? 0;
+      if (now > was) up.push(`${f}: ${k} ${was} -> ${now}`);
+      else if (now < was) down.push(`${f}: ${k} ${was} -> ${now}`);
     }
-    if (Object.keys(c).length) next[f] = c;
   }
-  // One line a file, so a change reads as one line in the diff.
-  const lines = Object.entries(next).map(([f, c]) => `    ${JSON.stringify(f)}: ${JSON.stringify(c).replace(/":/g, '": ').replace(/,"/g, ', "')}`);
-  const about = 'Real-time waits and wall-clock measurement in tests, per file: a count may go down, never up (scripts/check-tests.ts, docs/testing.md).';
-  writeFileSync(BASELINE, `{\n  "about": ${JSON.stringify(about)},\n  "files": {\n${lines.join(',\n')}\n  }\n}\n`);
-  console.log(`wrote ${rel(BASELINE)}: ${down.length} count(s) lowered`);
+
+  if (update) {
+    // Down only: what went up stays at the baseline (and still fails below).
+    const next: Record<string, Counts> = {};
+    for (const f of Object.keys(current).sort()) {
+      const c: Counts = {};
+      for (const k of KINDS) {
+        const n = Math.min(current[f][k] ?? 0, baseline[f]?.[k] ?? 0);
+        if (n) c[k] = n;
+      }
+      if (Object.keys(c).length) next[f] = c;
+    }
+    // One line a file, so a change reads as one line in the diff.
+    const lines = Object.entries(next).map(([f, c]) => `    ${JSON.stringify(f)}: ${JSON.stringify(c).replace(/":/g, '": ').replace(/,"/g, ', "')}`);
+    const about = 'Real-time waits and wall-clock measurement in tests, per file: a count may go down, never up (scripts/check-tests.ts, docs/testing.md).';
+    writeFileSync(BASELINE, `{\n  "about": ${JSON.stringify(about)},\n  "files": {\n${lines.join(',\n')}\n  }\n}\n`);
+    console.log(`wrote ${rel(BASELINE)}: ${down.length} count(s) lowered`);
+  }
+
+  const total = (m: Record<string, Counts>) => Object.fromEntries(KINDS.map((k) => [k, Object.values(m).reduce((n, c) => n + (c[k] ?? 0), 0)]));
+  for (const p of problems) console.error(`${p.file}:${p.line}: ${p.what}`);
+  if (first && !update) console.error(`no baseline yet (${rel(BASELINE)}): bun run check:tests --update writes one`);
+  for (const u of up) console.error(`more real-time waits than allowed: ${u}. Wait on the event instead (docs/testing.md), or end the line with \`// wall-clock: <reason>\`.`);
+  if (down.length && !update) console.log(`fewer than the baseline (good): ${down.join('; ')}\n  lower it: bun run check:tests --update`);
+  console.log(`${testFiles.length} test files; real-time waits and clock reads: ${JSON.stringify(total(current))}`);
+  return {
+    problems: problems.length + up.length,
+    summary: problems.length || up.length
+      ? `check:tests failed: ${problems.length} problem(s), ${up.length} count(s) over the baseline`
+      : 'check:tests passed',
+  };
 }
 
-const total = (m: Record<string, Counts>) => Object.fromEntries(KINDS.map((k) => [k, Object.values(m).reduce((n, c) => n + (c[k] ?? 0), 0)]));
-for (const p of problems) console.error(`${p.file}:${p.line}: ${p.what}`);
-if (first && !update) console.error(`no baseline yet (${rel(BASELINE)}): bun run check:tests --update writes one`);
-for (const u of up) console.error(`more real-time waits than allowed: ${u}. Wait on the event instead (docs/testing.md), or end the line with \`// wall-clock: <reason>\`.`);
-if (down.length && !update) console.log(`fewer than the baseline (good): ${down.join('; ')}\n  lower it: bun run check:tests --update`);
-console.log(`${testFiles.length} test files; real-time waits and clock reads: ${JSON.stringify(total(current))}`);
-if (problems.length || up.length) {
-  console.error(`check:tests failed: ${problems.length} problem(s), ${up.length} count(s) over the baseline`);
-  process.exit(1);
-}
-console.log('check:tests passed');
+if (import.meta.main) standalone(runTests(undefined, process.argv.includes('--update')));

@@ -11,19 +11,12 @@
  *
  *   bun scripts/check-escape.ts
  */
-import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import ts from 'typescript';
+import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const SRC = join(ROOT, 'packages/web/src');
-
-function files(dir: string): string[] {
-  return readdirSync(dir).flatMap((n) => {
-    const p = join(dir, n);
-    return statSync(p).isDirectory() ? files(p) : /\.tsx?$/.test(n) && !/\.test\.tsx?$/.test(n) ? [p] : [];
-  });
-}
 
 const isFn = (n: ts.Node): n is ts.FunctionLikeDeclaration =>
   ts.isArrowFunction(n) || ts.isFunctionExpression(n) || ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n);
@@ -416,10 +409,10 @@ function fnUnconditionallyPrevents(fn: ts.FunctionLikeDeclaration): boolean {
 }
 
 /** Check a single TS/TSX source file for Escape handlers that fail to call preventDefault() or listen from useEffect. */
-export function checkEscapeSource(displayPath: string, text: string): string[] {
+export function checkEscapeSource(displayPath: string, text: string, source?: ts.SourceFile): string[] {
   if (!text.includes('Escape')) return [];
   const problems: string[] = [];
-  const sf = ts.createSourceFile(
+  const sf = source ?? ts.createSourceFile(
     displayPath,
     text,
     ts.ScriptTarget.Latest,
@@ -474,21 +467,22 @@ export function checkEscapeSource(displayPath: string, text: string): string[] {
   return problems;
 }
 
-function main() {
+export function runEscape(index = new SourceIndex()): CheckResult {
   const problems: string[] = [];
   const layerFiles = new Set<string>();
-  for (const file of files(SRC)) {
-    const text = readFileSync(file, 'utf8');
+  const files = index.files(SRC).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f));
+  for (const file of files) {
+    const text = index.text(file);
     const rel = relative(SRC, file);
     if (rel !== 'phone.ts' && /\b(useLayer|pushLayer)\(/.test(text)) layerFiles.add(rel);
-    problems.push(...checkEscapeSource(relative(ROOT, file), text));
+    if (text.includes('Escape')) problems.push(...checkEscapeSource(relative(ROOT, file), text, index.source(file)));
   }
 
   // 2. verify-back.ts covers every view and every layer.
-  const routes = readFileSync(join(SRC, 'routes.ts'), 'utf8');
+  const routes = index.text(join(SRC, 'routes.ts'));
   // The Route union's members, one a line: `  | { view: 'inbox'; … }`.
   const views = new Set([...routes.matchAll(/^\s+\| \{ view: '(\w+)'/gm)].map((m) => m[1]));
-  const verify = readFileSync(join(ROOT, 'scripts/verify-back.ts'), 'utf8');
+  const verify = index.text(join(ROOT, 'scripts/verify-back.ts'));
   const covered = new Set([...verify.matchAll(/view: '(\w+)'/g)].map((m) => m[1]));
   for (const v of views)
     if (!covered.has(v)) problems.push(`  view '${v}' (routes.ts) is in no case of scripts/verify-back.ts`);
@@ -500,22 +494,20 @@ function main() {
     if (!named.has(f))
       problems.push(`  ${f} opens a layer, and scripts/verify-back.ts neither opens it nor says why not (UNCOVERED)`);
   for (const f of named)
-    if (!/^ui\/|^graph\//.test(f) || !files(SRC).some((x) => relative(SRC, x) === f))
+    if (!/^ui\/|^graph\//.test(f) || !files.some((x) => relative(SRC, x) === f))
       problems.push(`  scripts/verify-back.ts names ${f}, which is not in packages/web/src`);
 
   if (problems.length) {
-    console.log(`check-escape: ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n${problems.join('\n')}\n`);
-    console.log(
-      'Escape is the back button of a keyboard (docs/desktop.md "Escape and back"): a handler that takes it calls',
-    );
-    console.log(
-      'preventDefault() (or says why not, `// escape: <reason>`), and verify-back.ts covers each page and layer.',
-    );
-    process.exit(1);
+    return {
+      problems: problems.length,
+      summary: [
+        `check-escape: ${problems.length} problem${problems.length > 1 ? 's' : ''}:\n${problems.join('\n')}\n`,
+        'Escape is the back button of a keyboard (docs/desktop.md "Escape and back"): a handler that takes it calls',
+        'preventDefault() (or says why not, `// escape: <reason>`), and verify-back.ts covers each page and layer.',
+      ].join('\n'),
+    };
   }
-  console.log(
-    `check-escape: every Escape handler takes it with preventDefault; verify-back covers ${views.size} views and ${layerFiles.size} layers`,
-  );
+  return { problems: 0, summary: `check-escape: every Escape handler takes it with preventDefault; verify-back covers ${views.size} views and ${layerFiles.size} layers` };
 }
 
-if (import.meta.main) main();
+if (import.meta.main) standalone(runEscape());
