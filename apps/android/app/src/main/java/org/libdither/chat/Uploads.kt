@@ -147,7 +147,7 @@ object Uploads {
     }
 
     internal fun stateJson(j: JobRecord?, liveReceived: Long? = null, state: String? = null): JSONObject {
-        val o = JSONObject().put("t", "upload")
+        val o = BridgeEvent.UPLOAD.message()
         if (j == null) return o.put("state", state ?: "none")
         return o.put("state", state ?: j.state).put("source", j.source ?: JSONObject.NULL).put("accountId", j.account).put("name", j.name.ifEmpty { JSONObject.NULL })
             .put("received", liveReceived ?: j.received).put("size", j.size).put("files", j.parts.size)
@@ -212,7 +212,7 @@ object Uploads {
         val (name, parts) = if (j.tree != null) listTree(c, j.tree) else listFiles(c, j.picked)
         if (parts.isEmpty()) throw IOException("There are no files in $name.")
         if (parts.sumOf { it.size } <= 0) throw IOException("Those files are empty.")
-        Push.toPage(JSONObject().put("t", "upload").put("state", "listing").put("accountId", j.account).put("name", name).put("files", parts.size))
+        Push.toPage(BridgeEvent.UPLOAD.message().put(BridgeField.STATE, "listing").put(BridgeField.ACCOUNT_ID, j.account).put(BridgeField.NAME, name).put(BridgeField.FILES, parts.size))
         val source = findPartial(c, j.account, parts) ?: create(c, j.account, parts)
         return Job(source, j.account, name, parts, "running", null, 0, j.picked, j.tree)
     }

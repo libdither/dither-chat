@@ -77,9 +77,8 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   const hub = new MailHub({ db: chat.db, backend: fake, log: () => {} });
   const triage = new Triage(chat);
   const votes = new TriageVotes(chat, triage);
-  const loud = new LoudLearner(chat);
+  const loud = new LoudLearner(chat, triage.inbox);
   triage.loud = loud;
-  loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
   votes.onMark = (id, marks) => loud.fromMark(id, marks);
   const attention = new Attention(chat, triage);
   const devices = new Devices(chat, triage);
@@ -91,8 +90,7 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   mailAttention(hub)!.connect(chat, attention);
   const connect = () => mt.connect({ store: chat, triage, votes, deliver: (n) => sent.push(n) });
   if (!late) connect();
-  devices.otherChain = (id) => mt.chain(id);
-  delivery.other = mt;
+  triage.inbox.register(mt.source());
   hub.start();
   await hub.sync(ACC)!.whenSynced();
   // The people and the classes worked out in the background after the first sync.

@@ -59,7 +59,8 @@ async function makeWorld(seed: (put: (i: FakeInput) => void) => void = () => {})
   const fakeNotices = new FakeNoticeSource();
   const notices = new Notices({ store, triage, link: fakeNotices, access: 'granted', clock });
   const na = new NoticeAttention(store, now);
-  attention.sources.push(na);
+  triage.inbox.register(mt.source());
+  triage.inbox.register(notices.source(na));
   notices.onChange = () => na.touch();
   fakeNotices.addAccount(GH, 'github', 'Forge', 'write');
   fakeNotices.attach(notices);

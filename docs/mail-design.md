@@ -83,8 +83,8 @@ and into a label it leaves Inbox only, as its `mail.move` names no source.
   (`MAIL_INBOX`, the same as `MAIL_WINDOW`: mail's turns stay owed for two weeks, docs/inbox.md "Mail owes for two
   weeks"), so a year of synced mail is not a year of inbox. `mail_feature` holds the fold and `owed_since`,
   `unknown` and `sent_at` (a send from here, until Sent's copy comes); `mail_author_feature` is keyed by address and
-  summed by person at scoring time, so a merge needs no new fold. Tallies are summed both ways (`Attention.otherTallies`).
-- Mail rows reach the client through `Attention.sources`, so `server.ts` and `sync.ts` are unchanged.
+  summed by person at scoring time, so a merge needs no new fold. Tallies are summed both ways (`InboxSourceRegistry.tallies`).
+- Mail rows reach the client through `InboxSourceRegistry.attention`, so `server.ts` and `sync.ts` are unchanged.
 
 **As built in slice 9** (`hub/src/mail/triage.ts`, `schema-triage.sql`; docs/mail.md "Triage and notifications"):
 
@@ -97,7 +97,7 @@ and into a label it leaves Inbox only, as its `mail.move` names no source.
   conversation is the thread, so the browser and the Android app open it as they are; `mailThreadId` rides along.
   The Android app shows its own mark for mail until a build adds an envelope (`Looks.NETWORKS`).
 - Votes share chat's route (`POST /api/messages/:id/feedback` takes a mail message id) besides
-  `POST /api/mail/triage/:id/vote`; `TriageVotes.others` is where mail's examples join chat's.
+  `POST /api/mail/triage/:id/vote`; `InboxSourceRegistry.voteExamples` is where mail's examples join chat's.
 
 **As built with the three tiers** (2026-11; docs/notifications.md, docs/mail.md "Triage and notifications"). Chat's
 four levels (Important, Active, Digest, Not interesting) became three tiers, and wherever the text below or slice 9's

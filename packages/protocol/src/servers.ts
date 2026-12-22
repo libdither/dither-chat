@@ -143,7 +143,7 @@ export function normalizePlaceInvite(network: Network, raw: string): { url: stri
 }
 
 /** Well-known per-account community cap for networks that enforce one (Discord free tier: 100). */
-export const NETWORK_SPACE_CAP: Partial<Record<Network, number>> = { discord: 100 };
+export { NETWORK_SPACE_CAP } from './networks/rules.generated.ts';
 
 // ---------------------------------------------------------------- invite links
 

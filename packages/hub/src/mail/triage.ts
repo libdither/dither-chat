@@ -33,7 +33,7 @@
  *
  * **Marks** (`POST /api/messages/:id/feedback` with a mail message id, or `POST /api/mail/triage/:id/vote`, from the
  * board, a notification or the reader): "less like this" is the one mark mail has. It is kept here (as the feedback
- * 'drop') and joins chat's in training (votes.ts `others`), with the votes from before the tiers. "Not a person"
+ * 'drop') and joins chat's in training (inbox sources), with the votes from before the tiers. "Not a person"
  * (classify.ts's `override` event) is "less like this".
  *
  * The rating lets a sender nobody knows into the one-list inbox when it is on the list or above (§14 Q4,
@@ -49,7 +49,8 @@ import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.t
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
 import { mailWaitVector, scoreValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
-import type { OtherVotes, TriageVotes } from '../votes.ts';
+import type { InboxSource } from '../sources/types.ts';
+import type { TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
 import { bigOf } from './backfill.ts';
 import { signInCode } from './codes.ts';
@@ -222,18 +223,26 @@ class MailTriage {
     a.triageFacts = (ids) => this.factsOf(ids);
   }
 
+  source(): InboxSource {
+    const attention = mailAttention(this.hub);
+    return {
+      id: 'mail',
+      ...attention?.source(),
+      resolveChain: (id) => this.chain(id),
+      readTs: (id) => this.readTs(id),
+      gatherDelivery: (id, messageId) => this.gather(id, messageId),
+      voteExamples: (now) => this.examples(now),
+      mark: (id, marks, now) => this.mark(id, marks, now),
+      names: { conversation: (id) => this.threadName(id), space: (id) => this.accountName(id) },
+    };
+  }
+
   /** The chat side: its model, its votes, and how a notification goes out (main.ts). */
   connect(deps: MailTriageDeps, now: () => number = Date.now) {
     this.deps = deps;
     this.now = now;
     this.toTiers(deps.store.tiersAt());
     this.seams();
-    const v: OtherVotes = {
-      examples: (at) => this.examples(at),
-      mark: (id, x, at) => this.mark(id, x, at),
-      names: { conversation: (id) => this.threadName(id), space: (id) => this.accountName(id) },
-    };
-    deps.votes?.others.push(v);
     this.sweepSoon(5_000);
     if (!this.sweepEvery) {
       this.sweepEvery = setInterval(() => this.sweepSoon(0), MAIL_TRIAGE.quietEveryMs);

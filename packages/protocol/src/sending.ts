@@ -6,6 +6,7 @@
  * All additive: an adapter says it has each with a capability, and the hub and the app offer it only then. The hub's
  * own Send later needs nothing from an adapter: it sends through the ordinary send path when the time comes.
  */
+import { PREVIEW_EDIT_WINDOW_MS } from './networks/rules.generated.ts';
 import type { Network, Shape, Variant } from './ontology.ts';
 
 export type SendCapability =
@@ -106,7 +107,7 @@ export const SAVED_LIMITS = { reminders: 50, saved: 500 } as const;
 // ------------------------------------------------------------------ previews off
 
 /** How long a network that takes previews off with an edit lets you edit: Signal's apps 24 hours, Telegram 48. */
-export const PREVIEW_EDIT_WINDOW_MS: Partial<Record<Network, number>> = { signal: 24 * 3_600_000, telegram: 48 * 3_600_000 };
+export { PREVIEW_EDIT_WINDOW_MS };
 
 /**
  * Whether the previews can still come off your own message sent at `sentAt`: where the network does it with an edit,
@@ -238,7 +239,7 @@ export const SEND_LATER_QUIET_MAX_MS = 7 * 24 * 3_600_000;
 /** Maximum sends allowed on a repeating schedule's cap. */
 export const SEND_LATER_MAX_SENDS = 1000;
 /** Networks whose adapters report live presence (used for online triggers/conditions). */
-export const PRESENCE_NETWORKS: readonly Network[] = ['discord', 'matrix', 'telegram', 'zulip'];
+export { PRESENCE_NETWORKS } from './networks/rules.generated.ts';
 
 /** A scheduled, repeating, or conditional/auto send, as the app shows it. */
 export interface ScheduledSendView {

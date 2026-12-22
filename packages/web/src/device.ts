@@ -51,11 +51,11 @@ const captureUrl = (captureId: string) => `${base()}/capture/${captureId}`;
 const fileUrl = (path: string) => `${base()}/file?path=${encodeURIComponent(path)}`;
 
 export function listMedia(o: { album?: string | null; before?: string | null; limit?: number }) {
-  return android!.request<{ access: 'all' | 'partial' | 'none'; items: DeviceMedia[]; next: string | null; albums?: DeviceAlbum[] }>({ t: 'device.media', album: o.album ?? '', before: o.before ?? '', limit: o.limit ?? 60 });
+  return android!.request({ t: 'device.media', album: o.album ?? '', before: o.before ?? '', limit: o.limit ?? 60 });
 }
 
 export function listFiles(o: { path?: string; q?: string; recent?: boolean }) {
-  return android!.request<{ access: boolean; path: string; entries: DeviceFile[]; error?: string }>({ t: 'device.files', path: o.path ?? '', q: o.q ?? '', recent: !!o.recent });
+  return android!.request({ t: 'device.files', path: o.path ?? '', q: o.q ?? '', recent: !!o.recent });
 }
 
 /** Android's question for the gallery (all, or the ones picked); asked again, it changes the pick. */

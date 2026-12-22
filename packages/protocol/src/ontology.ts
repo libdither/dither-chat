@@ -15,6 +15,9 @@
  * (persons, folders, notification rules, triage) are never written back.
  */
 
+import { EVENT_NETWORKS, ATTACHMENT_LIMITS } from './networks/core.generated.ts';
+import { MAX_UPLOAD } from './networks/types.ts';
+
 export type Network = 'discord' | 'signal' | 'matrix' | 'whatsapp' | 'telegram' | 'gmessages' | 'messenger' | 'instagram' | 'x' | 'email' | 'calendar' | 't3' | 'mastodon' | 'reddit' | 'lemmy' | 'substack' | 'bluesky' | 'lesswrong' | 'zulip' | 'luma' | 'partiful' | 'patreon';
 /**
  * The chat networks this hub offers. telegram, gmessages (Google Messages: SMS and RCS), messenger, instagram and x
@@ -39,12 +42,12 @@ export const NETWORKS: readonly Network[] = ['discord', 'signal', 'matrix', 'wha
  * The networks of posts: an account of one brings the Feed page (docs/feed.md) its home timelines, threads and
  * notifications. X, the event sites and Patreon are also chat networks; the others are posts only.
  */
-export const POST_NETWORKS: readonly Network[] = ['x', 'mastodon', 'reddit', 'lemmy', 'substack', 'bluesky', 'lesswrong', 'luma', 'partiful', 'patreon'];
+export { POST_NETWORKS } from './networks/core.generated.ts';
 /** Event sites (docs/events.md): their posts are events (PostFact.event), their timelines Explore and your events. */
-export const EVENT_NETWORKS: readonly Network[] = ['luma', 'partiful'];
-export const isEventNetwork = (n: string | null | undefined): boolean => n === 'luma' || n === 'partiful';
+export { EVENT_NETWORKS };
+export const isEventNetwork = (n: string | null | undefined): boolean => EVENT_NETWORKS.includes(n as Network);
 /** Posts only, no chats: an account of one has no inbox of its own. */
-export const POSTS_ONLY: readonly Network[] = ['mastodon', 'reddit', 'lemmy', 'substack', 'bluesky', 'lesswrong'];
+export { POSTS_ONLY } from './networks/core.generated.ts';
 
 /** Where a conversation sits in the social structure, independent of network. */
 export type Shape =
@@ -164,43 +167,7 @@ export interface ReactionRules {
   maxDistinct?: number;
 }
 
-export const REACTION_RULES: Record<Network, ReactionRules> = {
-  discord: { exclusive: false, freeText: false, maxDistinct: 20 },
-  signal: { exclusive: true, freeText: false },
-  matrix: { exclusive: false, freeText: true },
-  whatsapp: { exclusive: true, freeText: false },
-  // One reaction each without Premium.
-  telegram: { exclusive: true, freeText: false },
-  // RCS reactions; SMS has none.
-  gmessages: { exclusive: true, freeText: false },
-  // One reaction each, any emoji.
-  messenger: { exclusive: true, freeText: false },
-  instagram: { exclusive: true, freeText: false },
-  // XChat keeps a set per person (its reaction table's key includes the emoji); any emoji.
-  x: { exclusive: false, freeText: false },
-  // Mail has no reactions.
-  email: { exclusive: true, freeText: false, maxDistinct: 0 },
-  // The calendar's chats have none either.
-  calendar: { exclusive: true, freeText: false, maxDistinct: 0 },
-  // Nor a coding agent's threads.
-  t3: { exclusive: true, freeText: false, maxDistinct: 0 },
-  // Networks of posts: a post is liked (favourited, upvoted) on the Feed page, never reacted to as a message.
-  mastodon: { exclusive: true, freeText: false, maxDistinct: 0 },
-  reddit: { exclusive: true, freeText: false, maxDistinct: 0 },
-  lemmy: { exclusive: true, freeText: false, maxDistinct: 0 },
-  substack: { exclusive: true, freeText: false, maxDistinct: 0 },
-  bluesky: { exclusive: true, freeText: false, maxDistinct: 0 },
-  lesswrong: { exclusive: true, freeText: false, maxDistinct: 0 },
-  // Zulip: any number of emoji on a message, each person once per emoji; Unicode, the organization's own and :zulip:.
-  zulip: { exclusive: false, freeText: false },
-  // Luma's chat takes any emoji, one each; its events have no comments to react to.
-  luma: { exclusive: true, freeText: false },
-  // Partiful: reactions on an event's comments and in its chats (Stream Chat), several per person.
-  partiful: { exclusive: false, freeText: false },
-  // Patreon: its chats are Stream Chat's, but patreon.com sends each reaction with enforce_unique: one per person, a new
-  // one replacing the old. A post's like is the Feed page's.
-  patreon: { exclusive: true, freeText: false },
-};
+export { REACTION_RULES } from './networks/core.generated.ts';
 
 export function discordEmojiUrl(id: string, animated?: boolean): string {
   return `https://cdn.discordapp.com/emojis/${id}.webp?size=64${animated ? '&animated=true' : ''}`;
@@ -244,7 +211,7 @@ export function showsInline(mime: string | null | undefined): boolean {
  * The most the hub takes in one file for direct sending, in bytes. Uploads go to disk, but adapters still read a file
  * whole to send it (Discord's as base64), so this stays where every network's transport ceiling sits.
  */
-export const MAX_UPLOAD = 25 * 1024 * 1024;
+export { MAX_UPLOAD };
 /**
  * The largest raw file the hub accepts into its upload spool (docs/uploads.md "Shrinking files on the hub"): larger
  * than MAX_UPLOAD so oversized files can be uploaded and compressed/transcoded on the hub down to the network's limit.
@@ -260,39 +227,7 @@ export const UPLOAD_CHUNK = 2 * 1024 * 1024;
  */
 export const UPLOAD_PIECE = 256 * 1024;
 /** What each network takes, as far as we can tell without asking. Discord's is the limit without Nitro. */
-export const ATTACHMENT_LIMITS: Record<Network, { bytes: number; files: number }> = {
-  discord: { bytes: 10 * 1024 * 1024, files: 10 },
-  signal: { bytes: MAX_UPLOAD, files: 10 },
-  matrix: { bytes: MAX_UPLOAD - 1024 * 1024, files: 10 },
-  whatsapp: { bytes: MAX_UPLOAD, files: 10 },
-  telegram: { bytes: MAX_UPLOAD, files: 10 },
-  // RCS takes large files; a carrier's MMS fallback may not.
-  gmessages: { bytes: MAX_UPLOAD, files: 10 },
-  messenger: { bytes: MAX_UPLOAD, files: 10 },
-  instagram: { bytes: MAX_UPLOAD, files: 10 },
-  // A direct message carries one photo, GIF or video.
-  x: { bytes: MAX_UPLOAD, files: 1 },
-  // dither-accounts' mail.attachment and OutgoingFile: 25 MB a file.
-  email: { bytes: MAX_UPLOAD, files: 20 },
-  // Words only.
-  calendar: { bytes: 0, files: 0 },
-  // A turn sent to a T3 thread is words (dither-accounts' docs/t3.md).
-  t3: { bytes: 0, files: 0 },
-  // Networks of posts send no messages; a post's pictures are compose.ts's (POST_RULES media).
-  mastodon: { bytes: 0, files: 0 },
-  reddit: { bytes: 0, files: 0 },
-  lemmy: { bytes: 0, files: 0 },
-  substack: { bytes: 0, files: 0 },
-  bluesky: { bytes: 0, files: 0 },
-  lesswrong: { bytes: 0, files: 0 },
-  // Zulip's default upload limit (each organization may set its own: max_file_upload_size_mib); files go as links.
-  zulip: { bytes: 25 * 1024 * 1024, files: 10 },
-  // Event sites: words only from here (a photo album is the site's own; docs/events.md).
-  luma: { bytes: 0, files: 0 },
-  partiful: { bytes: 0, files: 0 },
-  // Patreon: words only from here this round (docs/feed.md "Patreon").
-  patreon: { bytes: 0, files: 0 },
-};
+export { ATTACHMENT_LIMITS };
 
 /** Dynamic per-file upload limit reported by an adapter for an account or space (docs/uploads.md "Limits"). */
 export interface UploadLimits {
@@ -382,31 +317,4 @@ export function fileBatches<T>(items: T[], per: number): T[][] {
 }
 
 /** Brand colours used to annotate the source of every object in the UI. */
-export const NETWORK_META: Record<Network, { name: string; color: string; spaceNoun: string; sectionNoun: string }> = {
-  discord: { name: 'Discord', color: '#5865F2', spaceNoun: 'server', sectionNoun: 'category' },
-  signal: { name: 'Signal', color: '#3A91F5', spaceNoun: 'group', sectionNoun: 'section' },
-  matrix: { name: 'Matrix', color: '#0DBD8B', spaceNoun: 'space', sectionNoun: 'subspace' },
-  whatsapp: { name: 'WhatsApp', color: '#1DAA61', spaceNoun: 'community', sectionNoun: 'section' },
-  telegram: { name: 'Telegram', color: '#2AABEE', spaceNoun: 'group', sectionNoun: 'folder' },
-  gmessages: { name: 'Google Messages', color: '#1A73E8', spaceNoun: 'group', sectionNoun: 'section' },
-  messenger: { name: 'Messenger', color: '#0866FF', spaceNoun: 'group', sectionNoun: 'section' },
-  instagram: { name: 'Instagram', color: '#FF0069', spaceNoun: 'group', sectionNoun: 'section' },
-  x: { name: 'X', color: '#000000', spaceNoun: 'group', sectionNoun: 'section' },
-  email: { name: 'Email', color: '#5B7083', spaceNoun: 'mailbox', sectionNoun: 'folder' },
-  calendar: { name: 'Calendar', color: '#7E57C2', spaceNoun: 'calendar', sectionNoun: 'section' },
-  t3: { name: 'T3 Code', color: '#E5484D', spaceNoun: 'project', sectionNoun: 'section' },
-  mastodon: { name: 'Mastodon', color: '#6364FF', spaceNoun: 'server', sectionNoun: 'section' },
-  reddit: { name: 'Reddit', color: '#FF4500', spaceNoun: 'subreddit', sectionNoun: 'section' },
-  lemmy: { name: 'Lemmy', color: '#00BC8C', spaceNoun: 'community', sectionNoun: 'section' },
-  substack: { name: 'Substack', color: '#FF6719', spaceNoun: 'publication', sectionNoun: 'section' },
-  // Bluesky has no communities: a space is never made, the noun only names one if it were.
-  bluesky: { name: 'Bluesky', color: '#0085FF', spaceNoun: 'feed', sectionNoun: 'section' },
-  // LessWrong has no communities either: posts carry tags, so a space, if one were made, would be a tag.
-  lesswrong: { name: 'LessWrong', color: '#5F9B65', spaceNoun: 'tag', sectionNoun: 'section' },
-  zulip: { name: 'Zulip', color: '#6492FE', spaceNoun: 'organization', sectionNoun: 'folder' },
-  // Event sites have no communities: a space, if one were made, would be a calendar (Luma's word) or a host's page.
-  luma: { name: 'Luma', color: '#E0399F', spaceNoun: 'calendar', sectionNoun: 'section' },
-  partiful: { name: 'Partiful', color: '#7C3AED', spaceNoun: 'host', sectionNoun: 'section' },
-  // Patreon: each creator you support or follow is a space, their community chats its channels.
-  patreon: { name: 'Patreon', color: '#FF424D', spaceNoun: 'creator', sectionNoun: 'section' },
-};
+export { NETWORK_META } from './networks/core.generated.ts';

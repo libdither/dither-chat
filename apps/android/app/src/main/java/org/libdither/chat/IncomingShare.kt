@@ -45,7 +45,7 @@ internal class IncomingShare(private val activity: MainActivity) {
                     ?: i.type?.takeUnless { '*' in it } ?: "application/octet-stream"
                 files.put(JSONObject().put("name", name).put("mime", mime))
             }
-            JSONObject().put("t", "share").put("id", pending.id).put("files", files).put("text", text)
+            BridgeEvent.SHARE.message().put(BridgeField.ID, pending.id).put(BridgeField.FILES, files).put(BridgeField.TEXT, text)
         }) {
             if (batch !== pending || activity.isDestroyed) return@run
             if (it.has("error")) {

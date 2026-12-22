@@ -1,6 +1,6 @@
 /**
  * Notices in the unified inbox (docs/notices.md, docs/inbox.md): every unread notice the physical attention/value
- * engine rated inbox, show, or sound joins `Attention.sources` as an `AttentionView` with `kind: 'notice'`.
+ * engine rated inbox, show, or sound joins `Attention.inbox` as an `AttentionView` with `kind: 'notice'`.
  * Reading a notice removes it immediately; below-the-list (`drop`) and muted (`silent`) notices stay out of the inbox.
  */
 import type * as P from '@dither-chat/protocol';

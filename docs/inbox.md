@@ -113,6 +113,19 @@ Code: `packages/hub/src/attention.ts` (features and score), `rank.ts`, `rankhist
 learned order), `packages/web/src/inbox.ts` (the order on screen), `ordering.ts` (the snapshot rules, shared with
 the sidebar, and the filter: `filterKeeps`), `ui/Sidebar.tsx` (`InboxSidebar`).
 
+## Inbox sources
+
+The hub shares one [InboxSourceRegistry](../packages/hub/src/sources/registry.ts) through `triage.inbox`.
+At startup `main.ts` supplies requests, approvals, mail and notices in that order, then the registry calls
+`delivery.restore()` so it can consult every read marker. A source supplies only the
+[operations](../packages/hub/src/sources/types.ts) it supports.
+
+Device rules and delivery lines check chat conversations first. Requests and approvals have their own device
+rules. For other IDs the first source with a result wins, including an empty chain or a read time of zero.
+Read markers fall back to the chat database when no source claims the ID. Attention rows, author tallies and
+training examples include every participating source in registration order. The first source to accept a
+mark handles it, with chat as the fallback.
+
 ## The score
 
 This is the formula. It is the order on a fresh hub, the learned order's prior, and always the source of `needs`

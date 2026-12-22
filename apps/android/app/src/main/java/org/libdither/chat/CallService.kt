@@ -128,7 +128,7 @@ class CallService : Service() {
                 if (!state.optBoolean("active")) stopSelf()
                 else if (intent.identifier == hangupId()) hangUp()
             }
-            MUTE -> Push.toPage(JSONObject().put("t", "call.mute").put("muted", !state.optBoolean("muted")))
+            MUTE -> Push.toPage(BridgeEvent.CALL_MUTE.message().put(BridgeField.MUTED, !state.optBoolean(BridgeField.MUTED)))
             ROUTE -> {
                 val routes = Audio.routes(this)
                 val current = Audio.current(this)
@@ -206,7 +206,7 @@ class CallService : Service() {
 
     private fun hangUp() {
         val key = state.optString("key")
-        Push.toPage(JSONObject().put("t", "call.hangup").put("key", key))
+        Push.toPage(BridgeEvent.CALL_HANGUP.message().put(BridgeField.KEY, key))
         // A suspended WebView may not process the tap. Race it with the same leave
         // through the hub, scoped to this owner. Release the service on confirmation
         // even if the page has yet to wake up and close its media tracks.

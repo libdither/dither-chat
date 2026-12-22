@@ -15,7 +15,7 @@
  *  - The why, when given, replaces what its answer taught with what it names.
  *  - Your own words are read by the local model only, turned into one of the reasons, and never kept.
  *  - Marks given in place (syncMarks, kept as answers of source 'mark'): Should have alerted, Alert was wrong, Less
- *    like this, and older votes at half weight. Notices' and mail's marks join too (`others`).
+ *    like this, and older votes at half weight. Notices' and mail's marks join too (inbox sources).
  *
  * Label weights: answers and marks 1 (old votes 0.5); replied/reacted 0.3; tapped notification 0.15; long unprompted
  * open (>=15 s) 0.05; swiped away unopened 0.10 (want=0); notified burst ignored for 24 h 0.08 (want=0); unengaged
@@ -23,7 +23,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY } from '@dither-chat/protocol';
-import { OLD_VOTE, type Example, type Namer } from './learn.ts';
+import type { InboxSourceRegistry } from './sources/registry.ts';
+import { OLD_VOTE, type Namer } from './learn.ts';
 import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
 import { CalibrationFeed, IN_PLACE, ipsWeight, lateWeight, newId } from './calfeed.ts';
 import { gatherOutcomes, type Outcome } from './labels.ts';
@@ -94,15 +95,13 @@ export class LoudLearner {
   /** Mirrors Louder / Quieter onto triage marks (and votes.ts for mail/notices). */
   mark: ((messageId: string, marks: P.TriageMarks) => void) | null = null;
   namer: Namer | null = null;
-  /** Notices' and mail's marks (votes.ts `others`). */
-  others: ((now: number) => Example[]) | null = null;
   /** Called after the model refits so the inbox can rescore conversations whose affinity moved. */
   onLearn?: () => void;
   private otherCache: { at: number; examples: AttnExample[] } | null = null;
   /** Model missing, upgraded (v1 → v2), or new marks at start: the first round refits. */
   private stale = false;
 
-  constructor(private store: Store) {
+  constructor(private store: Store, private inbox?: InboxSourceRegistry) {
     this.retrain = acquireRetrainThread(store);
     const saved = store.metaValue<Saved>('attn_model');
     if (saved && validAttnModel(saved.model)) {
@@ -195,10 +194,10 @@ export class LoudLearner {
 
   /** Notices' and mail's marks as what they teach (markRouted), read again at most every ten minutes. */
   otherExamples(now = Date.now(), fresh = false): AttnExample[] {
-    if (!this.others) return [];
+    if (!this.inbox) return [];
     if (!fresh && this.otherCache && now - this.otherCache.at < 10 * MIN && now >= this.otherCache.at) return this.otherCache.examples;
     const out: AttnExample[] = [];
-    for (const x of this.others(now)) {
+    for (const x of this.inbox.voteExamples(now)) {
       const base: AttnExample = { facts: x.facts, words: x.words, weight: 0, at: x.at };
       const e = (y: Partial<AttnExample>): AttnExample => ({ ...base, ...y, weight: x.weight, at: x.at });
       const marks: string[] = [];

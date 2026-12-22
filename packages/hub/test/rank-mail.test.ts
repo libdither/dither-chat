@@ -108,6 +108,7 @@ async function world(seed: (put: (i: FakeInput) => void) => void, at = T0 + 10 *
   const attention = new Attention(chat, triage, () => clock.now);
   mailPeople(hub)!.connect(chat);
   mailAttention(hub)!.connect(chat, attention, () => clock.now);
+  attention.inbox.register(mailAttention(hub)!.source());
   hub.start();
   await hub.sync(ACC)!.whenSynced();
   while (!mailClassifier(hub)!.idle || !mailPeople(hub)!.idle) await new Promise((r) => setImmediate(r));

@@ -91,7 +91,7 @@ class MediaService : Service() {
                 override fun onPlay() = toPage(PLAY)
                 override fun onPause() = toPage(PAUSE)
                 override fun onStop() = toPage(STOP)
-                override fun onSeekTo(pos: Long) = Push.toPage(JSONObject().put("t", "media.do").put("action", "seek").put("to", pos))
+                override fun onSeekTo(pos: Long) = Push.toPage(BridgeEvent.MEDIA_DO.message().put(BridgeField.ACTION, "seek").put(BridgeField.TO, pos))
                 override fun onCustomAction(action: String, extras: android.os.Bundle?) {
                     if (action == STOP) close()
                 }
@@ -120,7 +120,7 @@ class MediaService : Service() {
         stopSelf()
     }
 
-    private fun toPage(action: String) = Push.toPage(JSONObject().put("t", "media.do").put("action", action))
+    private fun toPage(action: String) = Push.toPage(BridgeEvent.MEDIA_DO.message().put(BridgeField.ACTION, action))
 
     fun apply(s: JSONObject) {
         state = s

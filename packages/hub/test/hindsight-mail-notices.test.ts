@@ -62,12 +62,11 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   const hindsight = new Hindsight(chat.db);
   triage.hindsight = hindsight;
   const votes = new TriageVotes(chat, triage);
-  const loud = new LoudLearner(chat);
+  const loud = new LoudLearner(chat, triage.inbox);
   triage.loud = loud;
   loud.mark = (id, marks) => {
     votes.mark(id, marks, clock.now(), { defer: true });
   };
-  loud.others = (now) => votes.others.flatMap((o) => o.examples(now));
   votes.onMark = (id, marks) => {
     loud.fromMark(id, marks, clock.now(), { defer: true });
     hindsight.refit(clock.now());
@@ -81,7 +80,9 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
   mt.connect({ store: chat, triage, votes }, () => clock.now());
 
   const fakeNotices = new FakeNoticeSource();
-  const notices = new Notices({ store: chat, triage, votes, link: fakeNotices, clock });
+  const notices = new Notices({ store: chat, triage, link: fakeNotices, clock });
+  triage.inbox.register(mt.source());
+  triage.inbox.register(notices.source());
   fakeNotices.addAccount(GH, 'github', 'GitHub', 'write');
   fakeNotices.attach(notices);
 

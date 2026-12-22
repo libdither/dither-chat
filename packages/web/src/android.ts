@@ -6,6 +6,7 @@
  *
  * Messages are JSON both ways, `{ t: ... }`. Everywhere else `android` is null and nothing here runs.
  */
+import { decodeEvent, encodeCommand, type AndroidCommand, type AndroidEvent, type CameraEvent, type Reply, type ReplyTag, type RpcCommand } from './android-bridge.generated.ts';
 import { effect, signal } from '@preact/signals';
 import { activeCall, callRole } from './callState.ts';
 import { noteOpen } from './activity.ts';
@@ -25,11 +26,7 @@ export interface AndroidPort {
 
 const port: AndroidPort | null = (globalThis as any).DitherAndroid ?? null;
 
-export interface NativeShare {
-  id: number;
-  text: string;
-  files: { name: string; mime: string }[];
-}
+export type NativeShare = Pick<Extract<AndroidEvent, { t: 'share' }>, 'id' | 'text' | 'files'>;
 
 interface NativePush {
   endpoint: string;
@@ -44,8 +41,8 @@ interface NativePush {
 interface NativeUpload {
   state: 'listing' | 'running' | 'paused' | 'error' | 'done' | 'failed';
   accountId: string;
-  source?: string;
-  name?: string;
+  source?: string | null;
+  name?: string | null;
   received: number;
   size: number;
   files?: number;
@@ -81,7 +78,7 @@ interface AppInfo {
 interface PendingRpc {
   rid: number;
   legacyType?: string;
-  settle: (d: any) => void;
+  settle: (d: AndroidEvent) => void;
 }
 
 // Each name is a disabled-by-default .Link… activity alias in AndroidManifest.xml.
@@ -146,8 +143,8 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   const share = signal<NativeShare | null>(null);
   const sharedDraft = signal<{ convId: string; text: string; files: File[] } | null>(null);
 
-  const send = (msg: Record<string, unknown>) => {
-    p.postMessage(JSON.stringify(msg));
+  const send = (msg: AndroidCommand) => {
+    p.postMessage(encodeCommand(msg));
   };
 
   const cleanup = (entry: PendingRpc) => {
@@ -158,7 +155,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   };
 
   /** Unified `rid`-correlated RPC (with optional legacy `t`/`${t}.error` fallback for older APKs). */
-  const request = <T>(msg: Record<string, unknown>, ms = 30_000, legacyType?: string): Promise<T> => {
+  const request = <C extends RpcCommand>(msg: C, ms = 30_000, legacyType?: ReplyTag<C>): Promise<Reply<C>> => {
     const rid = ++rids;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -171,7 +168,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         settle(d) {
           clearTimeout(timer);
           if (d.error) reject(Object.assign(new Error(d.error), { data: d }));
-          else resolve(d as T);
+          else resolve(d as Reply<C>);
         },
       };
       byRid.set(rid, entry);
@@ -203,21 +200,21 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
   async function openIncoming(id: number, url: string) {
     const open = await import('./androidLinks.ts').then((m) => m.prepareLink(url)).catch(() => null);
     // The native fallback may have already taken over, or a newer link arrived.
-    const reply = await request<{ accepted: boolean }>({ t: 'link.done', id, handled: !!open }).catch(() => null);
+    const reply = await request({ t: 'link.done', id, handled: !!open }).catch(() => null);
     if (reply?.accepted) open?.();
   }
 
-  const receive = (d: any) => {
+  const receive = (d: AndroidEvent) => {
     const t = String(d?.t ?? '');
     const hasRid = d?.rid !== undefined && d?.rid !== null;
     if (hasRid) ridCapable = true;
-    if (t === 'info' && ((d.opens ?? []).includes('crashes.done') || d.rid !== undefined)) ridCapable = true;
+    if (d?.t === 'info' && ((d.opens ?? []).includes('crashes.done') || d.rid !== undefined)) ridCapable = true;
     const ridEntry = typeof d?.rid === 'number' ? byRid.get(d.rid) : undefined;
     const base = t.endsWith('.error') ? t.slice(0, -6) : t;
     const legacyEntry = !ridCapable && !hasRid ? legacyByType.get(base) : undefined;
     const rpcEntry = ridEntry ?? legacyEntry;
 
-    switch (t) {
+    switch (d?.t) {
       case 'resume':
         onWakeLink('wake');
         break;
@@ -260,7 +257,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         audio.value = { routes: d.routes ?? [], current: d.current ?? null };
         break;
       case 'push':
-        push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh, auth: d.auth } : null;
+        push.value = d.endpoint ? { endpoint: d.endpoint, p256dh: d.p256dh!, auth: d.auth! } : null;
         break;
       case 'link':
         void openIncoming(d.id, d.url);
@@ -301,7 +298,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         if (['play', 'pause', 'stop', 'seek'].includes(d.action)) control(d.action, typeof d.to === 'number' ? d.to : undefined);
         break;
       default:
-        if (t.startsWith('camera.')) for (const fn of cameraListeners) fn(d);
+        if (t.startsWith('camera.')) for (const fn of cameraListeners) fn(d as CameraEvent);
         break;
     }
 
@@ -316,7 +313,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     listening = true;
     p.addEventListener('message', (e) => {
       try {
-        receive(JSON.parse(e.data));
+        receive(decodeEvent(e.data));
       } catch (err) {
         console.error('android bridge', err);
       }
@@ -350,9 +347,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     forgetUpload: () => send({ t: 'upload.forget' }),
     send,
     /** Resolves with the reply carrying this request's `rid`, or rejects with its `error` (and `.data`). */
-    request: <T>(msg: Record<string, unknown>, ms = 30_000): Promise<T> => request<T>(msg, ms),
+    request: <C extends RpcCommand>(msg: C, ms = 30_000) => request(msg, ms),
     /** Sends a `rid`-correlated request, falling back to reply type `t` / `${t}.error` for older APKs. */
-    ask: <T>(msg: Record<string, unknown>, t: string, ms = 60_000): Promise<T> => request<T>(msg, ms, t),
+    ask: <C extends RpcCommand>(msg: C, t: ReplyTag<C>, ms = 60_000) => request(msg, ms, t),
     /** Acknowledge uploaded crash IDs so Android removes them from disk. */
     ackCrashes(ids: string[]) {
       if (ids.length) send({ t: 'crashes.done', ids });
@@ -389,7 +386,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
 }
 
 const uploadListeners = new Set<(u: NativeUpload | null) => void>();
-const cameraListeners = new Set<(ev: any) => void>();
+const cameraListeners = new Set<(ev: CameraEvent) => void>();
 
 export const android = port ? createAndroidBridge(port) : null;
 
@@ -400,7 +397,7 @@ export function onNativeUpload(fn: (u: NativeUpload | null) => void): () => void
 }
 
 /** Hear native CameraX bridge messages (`camera.state`, `camera.shot`, `camera.rec`, `camera.error`, `camera.key`, `camera.systemResult`). */
-export function onNativeCamera(fn: (ev: any) => void): () => void {
+export function onNativeCamera(fn: (ev: CameraEvent) => void): () => void {
   cameraListeners.add(fn);
   return () => void cameraListeners.delete(fn);
 }
@@ -431,7 +428,7 @@ export function startAndroid() {
   effect(() => {
     const c = activeCall.value;
     const live = !!c && c.phase !== 'ended';
-    const msg = live
+    const msg: AndroidCommand = live
       ? {
           t: 'call', active: true, conversationId: c.conversationId, title: db.conversations.get(c.conversationId)?.name ?? 'Call',
           phase: c.phase, muted: c.muted, camera: c.camera, since: c.since, key: c.key,

@@ -61,6 +61,10 @@ export function decide(paths: string[], opts?: { event?: string }): Decision {
   const files = paths.filter((p) => p.trim());
   if (!files.length) return all('no diff available, running everything');
   for (const file of files) {
+    if (file.endsWith('/BridgeContract.generated.kt')) {
+      run('code', 'generated Android bridge needs a drift check');
+      continue;
+    }
     if (SKIPPABLE.test(file)) continue;
     run('code', file + ' can affect code');
     if (file.startsWith('packages/protocol/')) return all(file + ' is shared protocol');

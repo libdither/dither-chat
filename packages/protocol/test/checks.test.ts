@@ -27,6 +27,12 @@ function run(...args: string[]) {
 test('static checks match the standalone commands and report all failures', () => {
   const checks = ['tests', 'css', 'ui', 'cycles', 'escape', 'redraws'];
   for (const name of [...checks, 'source', 'static']) fixture(`scripts/check-${name}.ts`);
+  fixture('scripts/generate-android-bridge.ts');
+  fixture('scripts/generate-networks.ts');
+  fixture('packages/protocol/src/android-bridge/schema.ts');
+  for (const file of ['types', 'index', 'posts']) fixture(`packages/protocol/src/networks/${file}.ts`);
+  expect(run('scripts/generate-android-bridge.ts', '--write').code).toBe(0);
+  expect(run('scripts/generate-networks.ts', '--write').code).toBe(0);
   fixture('package.json', '{}');
   fixture('scripts/test-waits.json', '{"files":{}}');
   fixture('scripts/redraws-known.json', '{"known":[]}');
@@ -39,6 +45,18 @@ test('static checks match the standalone commands and report all failures', () =
   const component = 'packages/web/src/View.tsx';
   fixture(component, 'export const View = () => <div />;');
   expect(run('scripts/check-static.ts').code).toBe(0);
+
+  // Check each side independently, including an APK-only edit.
+  for (const file of ['packages/web/src/android-bridge.generated.ts', 'apps/android/app/src/main/java/org/libdither/chat/BridgeContract.generated.kt']) {
+    fixture(file, '// stale');
+    const stale = run('scripts/generate-android-bridge.ts', '--check');
+    expect(stale.code).toBe(1);
+    expect(stale.output).toContain(file);
+    expect(run('scripts/generate-android-bridge.ts', '--write').code).toBe(0);
+  }
+  fixture('packages/protocol/src/networks/core.generated.ts', '// stale');
+  expect(run('scripts/generate-networks.ts', '--check').code).toBe(1);
+  expect(run('scripts/generate-networks.ts', '--write').code).toBe(0);
 
   fixture(component, `export const View = () => <select />;
     const key = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };`);

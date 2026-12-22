@@ -776,10 +776,8 @@ export class Attention {
   priorsOf?: () => GraphPriors | null;
   private timeModel: TimeCostModel | null = null;
   private timeModelAt = 0;
-  /** Other rows of the inbox: mail threads (mail/attention.ts). */
-  readonly sources: AttentionSource[] = [];
-  /** How you answer an author elsewhere (their mail, mail/attention.ts), summed with their chat tallies. */
-  otherTallies?: (authorKey: string) => Tally[];
+  get inbox() { return this.triage.inbox; }
+  get sources() { return this.inbox.attention; }
   /** The clock the pump's and a sync's time budgets are kept by, in ms (a test's stands in for it). */
   budgetClock: () => number = () => performance.now();
   /** What an unanswered turn weighs at its age (owed.ts): fitted on this hub's turns, else the default. */
@@ -1338,7 +1336,7 @@ export class Attention {
     const turn = state.turn?.addressed != null ? state.turn : null;
     if (!turn) this.turnFacts.delete(cid);
     const author = turn?.authorKey
-      ? sumTallies([...(db.query('SELECT tally FROM conv_author_feature WHERE author_key = ?').all(turn.authorKey) as Row[]).map((r) => JSON.parse(r.tally)), ...(this.otherTallies?.(turn.authorKey) ?? [])], now)
+      ? sumTallies([...(db.query('SELECT tally FROM conv_author_feature WHERE author_key = ?').all(turn.authorKey) as Row[]).map((r) => JSON.parse(r.tally)), ...this.inbox.tallies(turn.authorKey)], now)
       : null;
     const usageKey = c.shape === 'direct' && peer?.person_id ? ['person', peer.person_id] : ['conversation', cid];
     const u = db.query('SELECT score, visit_score, score_at, last_visit FROM place_usage WHERE kind = ? AND id = ?').get(usageKey[0], usageKey[1]) as Row | null;

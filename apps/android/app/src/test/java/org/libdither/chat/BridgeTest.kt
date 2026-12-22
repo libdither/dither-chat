@@ -12,6 +12,21 @@ import java.io.File
 import java.nio.file.Files
 
 class BridgeTest {
+    @Test
+    fun generatedCodecRetainsOpaqueIdsAndRejectsUnknownCommands() {
+        for (cmd in BridgeCommand.entries) {
+            val input = JSONObject().put("t", cmd.tag).put("rid", "old")
+            val parsed = BridgeContract.parse(input.toString())!!
+            assertEquals(cmd, BridgeCommand.decode(parsed))
+            val reply = cmd.reply ?: continue
+            val result = BridgeContract.withRid(reply.message(), BridgeContract.rid(parsed))
+            assertEquals(reply.tag, result.getString("t"))
+            assertEquals("old", result.getString("rid"))
+        }
+        assertNull(BridgeCommand.decode(JSONObject().put("t", "future")))
+        assertFalse(BridgeContract.withRid(BridgeEvent.AUDIO.message(), JSONObject.NULL).has("rid"))
+    }
+
     private class RecordingHandler : Bridge.Handler {
         val events = ArrayList<String>()
         val clears = ArrayList<Bridge.ClearItem>()
@@ -40,12 +55,12 @@ class BridgeTest {
         override fun onArrivedDone(upTo: Long) { events.add("arrived.done:$upTo") }
         override fun onCrashesList(rid: Any?, channel: BridgeChannel) {
             events.add("crashes.list:$rid")
-            channel.send(Bridge.withRid(JSONObject().put("t", "crashes").put("list", JSONArray()), rid))
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "crashes").put("list", JSONArray()), rid))
         }
         override fun onCrashesDone(ids: List<String>, rid: Any?, channel: BridgeChannel) {
             lastCrashDoneIds = ids
             events.add("crashes.done:${ids.joinToString(",")}:$rid")
-            if (rid != null) channel.send(Bridge.withRid(JSONObject().put("t", "crashes.done").put("ok", true).put("removed", ids.size), rid))
+            if (rid != null) channel.send(BridgeContract.withRid(JSONObject().put("t", "crashes.done").put("ok", true).put("removed", ids.size), rid))
         }
         override fun onPageTiming(kind: String, ms: Long, source: String?) { events.add("timing:$kind:$ms:$source") }
         override fun onProbe(ms: Long, at: Long, origin: Long) { events.add("probe:$ms:$at:$origin") }
@@ -53,11 +68,11 @@ class BridgeTest {
         override fun onMedia(m: JSONObject) { events.add("media:${m.optString("state")}") }
         override fun onAudioGet(rid: Any?, channel: BridgeChannel) {
             events.add("audio.get:$rid")
-            channel.send(Bridge.withRid(JSONObject().put("t", "audio"), rid))
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "audio"), rid))
         }
         override fun onAudioSet(id: Int, rid: Any?, channel: BridgeChannel) {
             events.add("audio.set:$id:$rid")
-            channel.send(Bridge.withRid(JSONObject().put("t", "audio").put("id", id), rid))
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "audio").put("id", id), rid))
         }
         override fun onPushRegister(vapid: String, rid: Any?) {
             lastPushRegister = vapid to rid
@@ -66,7 +81,7 @@ class BridgeTest {
         override fun onPushUnregister() { events.add("push.unregister") }
         override fun onPushStatus(rid: Any?, channel: BridgeChannel) {
             events.add("push.status:$rid")
-            channel.send(Bridge.withRid(JSONObject().put("t", "push"), rid))
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "push"), rid))
         }
         override fun onTheme(bg: String) { events.add("theme:$bg") }
         override fun onLinks(kinds: Set<String>) { events.add("links:$kinds") }
@@ -82,7 +97,7 @@ class BridgeTest {
         override fun onUploadForget() { events.add("upload.forget") }
         override fun onUploadStatus(rid: Any?, channel: BridgeChannel) {
             events.add("upload.status:$rid")
-            channel.send(Bridge.withRid(JSONObject().put("t", "upload"), rid))
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "upload"), rid))
         }
         override fun onDeviceMedia(query: Bridge.MediaQuery, channel: BridgeChannel) { lastMediaQuery = query; events.add("device.media") }
         override fun onDeviceFiles(query: Bridge.FilesQuery, channel: BridgeChannel) { lastFilesQuery = query; events.add("device.files") }
@@ -108,11 +123,11 @@ class BridgeTest {
         assertFalse(Bridge.acceptOrigin(true, null, "chat.example.net", -1, "https", "chat.example.net", -1))
         assertFalse(Bridge.acceptOrigin(true, "https", null, -1, "https", "chat.example.net", -1))
 
-        assertNull(Bridge.parseMessage(null))
-        assertNull(Bridge.parseMessage(""))
-        assertNull(Bridge.parseMessage("{not-json"))
-        assertNull(Bridge.parseMessage("[1,2,3]"))
-        val ok = Bridge.parseMessage("""{"t":"hello"}""")
+        assertNull(BridgeContract.parse(null))
+        assertNull(BridgeContract.parse(""))
+        assertNull(BridgeContract.parse("{not-json"))
+        assertNull(BridgeContract.parse("[1,2,3]"))
+        val ok = BridgeContract.parse("""{"t":"hello"}""")
         assertNotNull(ok)
         assertEquals("hello", ok!!.getString("t"))
     }

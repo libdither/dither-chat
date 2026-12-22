@@ -19,7 +19,7 @@
  *  - **Read here** (opening it, Mark read): read here, and `notify.markRead` upstream, best effort.
  *
  * Kept 30 days; a marked one while it is learned from. Marks (`ntc_` ids on POST /api/messages/:id/feedback) join
- * chat's examples (votes.ts `others`).
+ * chat's examples (inbox sources).
  */
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
@@ -30,7 +30,8 @@ import { readAffinityOf } from '../loudness.ts';
 import { realClock, type Clock } from '../clock.ts';
 import { loudViewOf, type Store } from '../store.ts';
 import type { Triage } from '../triage.ts';
-import type { OtherVotes, TriageVotes } from '../votes.ts';
+import type { InboxSource } from '../sources/types.ts';
+import type { AttentionSource } from '../attention.ts';
 import { decideNotice, NOTICE_TRIAGE, sourceName, textOf, wantsJudge, type NoticeDecision, type NoticeInput, type NoticeRule, type Urgency } from './triage.ts';
 import { jobFailed } from '../errors.ts';
 
@@ -91,7 +92,6 @@ export interface NoticeDelivery {
 interface NoticesOpts {
   store: Store;
   triage: Triage;
-  votes?: TriageVotes | null;
   link: NoticeLink;
   /** Sends its notification; false when nothing went out (the phone's list held it, or it came within ten minutes). */
   deliver?: (n: NoticeDelivery) => boolean;
@@ -167,13 +167,20 @@ export class Notices implements NoticeSink {
     this.clock = o.clock ?? realClock;
     this.now = () => this.clock.now();
     this.state = o.access ?? 'unreachable';
-    const v: OtherVotes = {
-      examples: (at) => this.examples(at),
-      mark: (id, m, at) => this.mark(id, m, at),
+    this.prune();
+  }
+
+  source(attention?: AttentionSource): InboxSource {
+    return {
+      id: 'notices',
+      attention,
+      resolveChain: (id) => this.chain(id),
+      readTs: (id) => this.readTs(id),
+      gatherDelivery: (id, messageId) => this.gather(id, messageId),
+      voteExamples: (now) => this.examples(now),
+      mark: (id, marks, now) => this.mark(id, marks, now),
       names: { conversation: (id) => this.groupName(id), space: (id) => this.accountName(id) },
     };
-    o.votes?.others.push(v);
-    this.prune();
   }
 
   /** Catch-ups and local model's answers under way. */
@@ -612,7 +619,7 @@ export class Notices implements NoticeSink {
     return fit({ count, conv: { title: groupTitle(own.source, own.context), shape: 'group' }, sender: { name: s.author, key: s.key }, lines, icons: {} });
   }
 
-  // ---------------------------------------------------------- votes (votes.ts `others`)
+  // ---------------------------------------------------------- votes (inbox sources)
 
   /** A mark on a notice; undefined when the id is not a notice's. */
   mark(id: string, marks: P.TriageMarks, now = this.now()): P.TriageMarks | undefined {

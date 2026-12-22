@@ -94,13 +94,6 @@ interface Showing {
  * alert, or for one to you; every other update changes the row silently. Reading the conversation anywhere takes it
  * off the phones.
  */
-/** Threads that are not chat conversations (mail/triage.ts): their lines, and when they were read. */
-interface OtherThreads {
-  gather(id: string, messageId: string): Omit<Grouped, 'alert'> | null;
-  /** Read up to this time (the newest shown at or before it counts as read); null: not one of its own. */
-  readTs(id: string): number | null;
-}
-
 export class Delivery {
   private showing = new Map<string, Showing>();
   /**
@@ -108,8 +101,6 @@ export class Delivery {
    * chat does not flicker between bands message to message. 0: a burst's five minutes, as before.
    */
   keepTop = 0;
-  /** Mail threads (mail/triage.ts). */
-  other: OtherThreads | null = null;
   /** Live desktop presence from connected sockets (server.ts `presence`): instant, and works with activity log off. */
   liveDesktop?: (now: number) => boolean;
   /** The computer comes first (Settings): silence phone buzzes while a computer is in use. Absent: true. */
@@ -254,16 +245,16 @@ export class Delivery {
     return out;
   }
 
-  /** Read up to this time anywhere: a chat's read marker, or a mail thread's own (OtherThreads). */
+  /** Read up to this time anywhere: a chat's read marker, or a mail thread's own. */
   readTs(conversationId: string): number {
-    return this.other?.readTs(conversationId) ?? this.store.one<Row>(`SELECT MAX(last_read_ts) AS ts FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, conversationId)?.ts ?? 0;
+    return this.triage.inbox.readTs(conversationId) ?? this.store.one<Row>(`SELECT MAX(last_read_ts) AS ts FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, conversationId)?.ts ?? 0;
   }
 
   /** The conversation's unread lines from others, oldest first and ending with this message, within the push's budget. */
   gather(conversationId: string, messageId: string): Omit<Grouped, 'alert'> | null {
     const s = this.store;
     const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
-    if (!c) return this.other?.gather(conversationId, messageId) ?? null;
+    if (!c) return this.triage.inbox.gatherDelivery(conversationId, messageId);
     const m = s.one<Row>('SELECT ts FROM message WHERE id = ?', messageId);
     if (!m) return null;
     const via = s.vantageAccounts('conversation', c.id)[0] ?? null;

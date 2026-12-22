@@ -20,6 +20,7 @@
  * With none set it is Automatic, and the network's own mutes still keep muted places to Inbox. 'none' is absolute.
  */
 
+import { InboxSourceRegistry } from './sources/registry.ts';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ATTENTION_PREFS, mutedNow, NETWORK_META, reminderOf } from '@dither-chat/protocol';
 import { previewText, type Store } from './store.ts';
@@ -92,6 +93,7 @@ const NATIVE_DEFAULT: Record<P.Shape, 'all' | 'mentions' | 'none'> = { direct: '
 export const URGENT = /\b(urgent|asap|emergency|right now|call me|help!|deadline|today|tonight|are you (around|there|free))\b/i;
 
 export class Triage {
+  readonly inbox = new InboxSourceRegistry();
   /** Shared importance/alert model for mail and notices (votes.ts keeps it). Chat uses `loud`. */
   learned: Model = emptyModel();
   /** Names places and people, for reasons in words (votes.ts). */

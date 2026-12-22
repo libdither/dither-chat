@@ -331,7 +331,7 @@ Each mark on a chat message is kept as an answer of its own (`attn_answer`, sour
 `syncMarks`), read again at every start so the marks from before the scale count too, and kept in step when a mark
 changes or is taken back; a mark that an answer already stands for (Louder, Quieter, Could have waited, Shouldn't have
 reached me, or a feed answer against what was done) is not kept twice. Notices' and mail's marks are read where they
-are kept (votes.ts `others`).
+are kept (`InboxSourceRegistry.voteExamples`).
 
 | Mark | Teaches |
 | --- | --- |

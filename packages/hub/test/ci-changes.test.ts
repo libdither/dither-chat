@@ -11,6 +11,10 @@ const runs = (...paths: string[]) => {
   return flags;
 };
 
+test('a Kotlin-only generated contract edit still checks both bridge outputs', () => {
+  expect(runs('apps/android/app/src/main/java/org/libdither/chat/BridgeContract.generated.kt')).toEqual({ ...none, code: true });
+});
+
 test('docs and the Android app (including android workflows) alone skip everything', () => {
   expect(runs('README.md', 'docs/mail.md')).toEqual(none);
   expect(runs('apps/android/app/build.gradle.kts', 'docs/android.md')).toEqual(none);

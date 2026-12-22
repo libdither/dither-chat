@@ -483,6 +483,7 @@ describe('hub load & query-plan gate', () => {
     const mAttn = mailAttention(hub)!;
     const attn = new Attention(store, new Triage(store), () => NOW);
     mAttn.connect(store, attn, () => NOW);
+    attn.inbox.register(mAttn.source());
 
     // Seed 150 personal inbox threads so rescoreSteps yields multiple RESCORE_STEP (64) slices.
     const insThread = store.db.query(
