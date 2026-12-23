@@ -793,8 +793,9 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **Unified Louder / Quieter marks and Why sheet.** Mail uses the same physical attention engine (`value.ts`) and two-way
   marks as chat and notices: Louder (`alert: true`) and Quieter (`alert: false` on alerts, `less: true` otherwise) work
   on How it sorts, on notifications and in the message menu. Right-click or long-press a rated email and choose
-  **Notification** to see why it received that rating and give feedback on that message. This works while the rest
-  of the thread loads (`GET /api/messages/:id/loudness`, `POST /api/loudness/answers`, or
+  **Notification** to see why it received that rating and give feedback on that message. Choosing Louder or Quieter
+  replaces the previous choice on that email. Preferences for the person or chat stay separate. The menu works
+  while the rest of the thread loads (`GET /api/messages/:id/loudness`, `POST /api/loudness/answers`, or
   `POST /api/mail/triage/:id/vote { alert, less }`). Answers on a sender transfer
   across email and chat once merged into one person, and across issues of a newsletter by sender address.
 - **Automated invites and regularly-read newsletters in the unified inbox.** Mail triage runs on both `personal` and

@@ -29,6 +29,7 @@ export function setMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView
     rating: rating === undefined ? t.rating : rating ?? undefined,
     answer: answer === undefined ? t.answer : answer ?? undefined,
   });
+  const patch = (m: P.MessageView): P.MessageView => (m.triage ? { ...m, triage: put(m.triage) } : m);
   if (isMailId(id)) {
     mailTriage.value = mailTriage.value.map((m) => (m.id === id ? { ...m, triage: put(m.triage) } : m));
     // The reader's copy of the message too.
@@ -38,10 +39,9 @@ export function setMarks(id: string, marks: P.TriageMarks, rating?: P.TriageView
     }
     changed('inbox');
     mailChanged();
-    return;
+  } else {
+    inbox.value = inbox.value.map((m) => (m.id === id ? patch(m) : m));
   }
-  const patch = (m: P.MessageView): P.MessageView => (m.triage ? { ...m, triage: put(m.triage) } : m);
-  inbox.value = inbox.value.map((m) => (m.id === id ? patch(m) : m));
   patchMessage(id, patch);
 }
 

@@ -6,6 +6,8 @@ import { http } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { callEndpoint, toast } from './state.ts';
+import { chooseMailMark } from './mail/feedback.ts';
+import { isMailId } from './marks.ts';
 import { noticesPage } from './notices.ts';
 import { loadPolicy, setMarks, type Markable } from './triage.ts';
 
@@ -142,11 +144,12 @@ export function rateDecision({ id, triage }: Markable, vote: 'up' | 'down' | nul
   });
 }
 
-/** A chat message has one direction. Clicking it again removes the mirrored marks and the answer together. */
+/** Mail and chat each keep one direction. On chat, clicking it again also undoes the answer. */
 export function answer(m: { id: string; triage?: P.TriageView | null }, a: P.BellAnswer, scope?: 'person' | 'chat') {
   const t = m.triage;
   const before = t?.marks ?? {};
   const beforeAnswer = t?.answer ?? null;
+  const mail = isMailId(m.id);
   const correction = !scope && m.id.startsWith('msg_');
   const undo = correction && currentAnswerOf(t) === a;
   const mark: P.TriageMarks =
@@ -157,16 +160,20 @@ export function answer(m: { id: string; triage?: P.TriageView | null }, a: P.Bel
         : t?.decision === 'push'
           ? { alert: false, less: true }
           : { less: true };
-  const next = undo ? {} : correction ? mark : { ...before, ...mark };
+  const next = undo ? {} : correction || mail ? mark : { ...before, ...mark };
   const nextAnswer = undo ? null : correction ? a : undefined;
-  if (t && t.decision !== 'silent') showMarks(m.id, next, correction ? null : undefined, nextAnswer);
+  const update = t && t.decision !== 'silent' && !(mail && scope);
+  const finish = mail && update ? chooseMailMark(m.id, before, next) : undefined;
+  if (update) showMarks(m.id, next, correction ? null : undefined, nextAnswer);
   return inOrder(m.id, async () => {
     try {
       if (undo) await callEndpoint(http.feedback, { params: { id: m.id }, body: { alert: null, less: false } });
       else await callEndpoint(http.loudAnswer, { body: { messageId: m.id, answer: a, source: 'sheet', scope } });
+      finish?.(true);
       void loadPolicy();
     } catch (e) {
-      if (t) showMarks(m.id, before, t.rating ?? null, beforeAnswer);
+      const restore = finish ? finish(false) : before;
+      if (update && restore) showMarks(m.id, restore, t.rating ?? null, beforeAnswer);
       failed('Could not send that')(e as Error);
     }
   });

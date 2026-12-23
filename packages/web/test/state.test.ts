@@ -1161,6 +1161,38 @@ test('a read thread updates held mail before a refresh, including messages outsi
   });
 });
 
+test('an earlier mail refresh keeps new feedback, then a later page can bring a change from elsewhere', async () => {
+  const { catchUp } = await import('../src/client/timelines.ts');
+  const { answer } = await import('../src/loudness.ts');
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:mth_1';
+  const path = '/api/mail/chats/mth_1/messages';
+  const m = makeMsg('mml_choice', 'mth_1', 'peer', 'Plans', 1, {
+    network: 'email', mail: { threadId: 'mth_1', seen: false } as P.MessageMailView,
+    triage: { decision: 'quiet', score: null, decidedBy: 'rules', feedback: null, reasons: [] },
+  });
+  const messages = [m];
+  state.timelines.set(key, { key, messages, hasMore: false, loading: false });
+  const stale = Promise.withResolvers<Response>();
+  const page = (marks: P.TriageMarks) => Response.json({
+    messages: [{ ...m, mail: { ...m.mail, seen: true }, triage: { ...m.triage, marks } }], identities: [], hasMore: false,
+  });
+  hub!.routeHandler = (_, url) => url === path ? stale.promise : url === '/api/loudness/answers' ? Response.json({ ok: true }) : null;
+  const refresh = catchUp(key);
+  await hub!.waitReq((r) => r.path === path + '?limit=60');
+  await answer(m, 'louder');
+  expect(messages[0].triage?.marks).toEqual({ alert: true });
+  stale.resolve(page({}));
+  await refresh;
+  expect(messages[0].mail?.seen).toBe(true);
+  expect(messages[0].triage?.marks).toEqual({ alert: true });
+  hub!.routeHandler = (_, url) => url === path ? page({ less: true }) : null;
+  await catchUp(key);
+  expect(messages[0].triage?.marks).toEqual({ less: true });
+});
+
 test('email-only history follows both a replayed thread and a live route update', async () => {
   state.connect();
   const first = await hub!.waitWs(1);

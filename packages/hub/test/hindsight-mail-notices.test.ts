@@ -166,6 +166,35 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     expect(w.hindsight.priceParams.switchLog).toBeGreaterThan(swBefore);
   });
 
+  test('changing email feedback replaces both marks and the previous answer, keeping person preferences separate', async () => {
+    const w = await setup();
+    const hdr = '<choices@x>';
+    const row = await w.arrive({ messageId: hdr, subject: 'Plans' });
+    expect(row.decision).toBe('quiet');
+    const messageId = w.mid(hdr);
+    const say = (answer: 'louder' | 'quieter', source: 'sheet' | 'notification' = 'sheet', scope?: 'person') =>
+      w.loud.answer({ messageId, answer, source, scope }, w.clock.now(), { defer: true });
+    const marks = () => w.chat.one('SELECT feedback, alert_mark FROM mail_triage WHERE message_id = ?', messageId);
+    const choices = () => w.chat.raw('SELECT answer, scope FROM attn_answer WHERE message_id = ? ORDER BY scope', messageId);
+
+    say('louder');
+    expect(marks()).toEqual({ alert_mark: 1, feedback: null });
+    say('quieter');
+    expect(marks()).toEqual({ alert_mark: null, feedback: 'drop' });
+    expect(w.mt.rated(w.tid(hdr))).toBe(false);
+    expect(choices()).toEqual([{ answer: 'quieter', scope: null }]);
+    say('louder');
+    expect(marks()).toEqual({ alert_mark: 1, feedback: null });
+    expect(w.mt.rated(w.tid(hdr))).toBe(true);
+    say('quieter', 'sheet', 'person');
+    expect(marks()).toEqual({ alert_mark: 1, feedback: null });
+    say('quieter', 'notification');
+    expect(marks()).toEqual({ alert_mark: null, feedback: 'drop' });
+    say('louder');
+    expect(choices()).toEqual([{ answer: 'louder', scope: null }, { answer: 'quieter', scope: 'person' }]);
+    expect(marks()).toEqual({ alert_mark: 1, feedback: null });
+  });
+
   test('cross-network person transfer: rating Sam in mail moves Sam in Signal, and vice versa', async () => {
     const w = await setup();
     await w.arrive({ messageId: '<sam-x@x>', subject: 'Trip plan' });

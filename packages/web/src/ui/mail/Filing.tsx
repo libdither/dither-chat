@@ -1,6 +1,6 @@
 /**
  * Filing mail (docs/mail.md, slice 4), plugged in through slots.tsx: the reader's buttons (archive, trash, star, ⋯),
- * a message's star, and around each row the swipes (right archives, left marks read or unread), the selection (a
+ * and around each row the swipes (right archives, left marks read or unread), the selection (a
  * long press, the avatar, or Ctrl/Shift-click; then taps add and remove) and its menu. Above the list: the selection's
  * bar, "Archived · Undo", and what still waits for the hub or the server. Keys: e archives, # trashes, s stars,
  * u marks unread, ! marks junk, Escape lets the selection go.
