@@ -24,7 +24,8 @@ import {
 } from './fixtures/state.ts';
 
 const send = mock(async (_conv: string, _body: string, _opts: { accountId?: string }) => {});
-mock.module('../src/state.ts', () => ({ ...stateMock(), send }));
+const editMessage = mock(async (_m: P.MessageView, _body: string) => {});
+mock.module('../src/state.ts', () => ({ ...stateMock(), send, editMessage }));
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
@@ -118,6 +119,7 @@ beforeEach(() => {
   resetDraftRuntime();
   seedWorld();
   send.mockClear();
+  editMessage.mockClear();
   route.value = { view: 'inbox', conv: 'cnv_1' };
 });
 
@@ -298,6 +300,77 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
     expect(dom.container.querySelector('.composer-reply')?.textContent).toContain('Replying to');
     expect(dom.container.querySelector('button.send-btn')?.getAttribute('aria-label')).toBe('Send');
   });
+
+  // Observe the committed composer before the next frame runs passive effects.
+  const editBanner = (visible: boolean) => new Promise<void>((resolve) => {
+    const observer = new MutationObserver(() => {
+      if (!!dom.container.querySelector('.composer-edit') !== visible) return;
+      observer.disconnect();
+      resolve();
+    });
+    observer.observe(dom.container, { childList: true, subtree: true });
+  });
+
+  test('an immediate save after opening an edit cannot replace the message with the draft', async () => {
+    localStorage.setItem('dither-chat:draft:cnv_1', 'Unsent draft');
+    await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />);
+    const ta = dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+    const opened = editBanner(true);
+    editing.value = makeMsg('m_2', 'idn_self', 'Original body');
+    await opened;
+    expect(ta.value).toBe('Original body');
+    fireKey(ta, 'Enter');
+    await dom.flush();
+    expect(ta.value).toBe('Unsent draft');
+    expect(editMessage).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  test('interrupting an edit restores the shared draft before Enter can send the edited words', async () => {
+    localStorage.setItem('dither-chat:draft:stream:room', 'Shared draft');
+    editing.value = makeMsg('m_2', 'idn_self', 'Original body');
+    await dom.mount(<Composer targets={{ convId: 'cnv_1' }} draft="stream:room" placeholder="Message" reply={null} clearReply={() => {}} />);
+    const ta = dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+    expect(ta.value).toBe('Original body');
+    const closed = editBanner(false);
+    editing.value = null;
+    await closed;
+    expect(ta.value).toBe('Shared draft');
+    fireKey(ta, 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('cnv_1', 'Shared draft', expect.anything());
+  });
+
+  for (const key of ['Enter', 'Escape']) {
+    test(`typing immediately after ${key} ends an edit keeps the new message`, async () => {
+      const draft = key === 'Escape' ? 'Existing draft' : '';
+      if (draft) localStorage.setItem('dither-chat:draft:cnv_1', draft);
+      editing.value = makeMsg('m_2', 'idn_self', 'Original body');
+      await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />);
+      const ta = dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+      const input = (text: string) => {
+        ta.value = text;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      input('Corrected body');
+      await dom.flush();
+
+      const closed = editBanner(false);
+      fireKey(ta, key);
+      await closed;
+      expect(ta.value).toBe(draft);
+      expect(editMessage).toHaveBeenCalledTimes(key === 'Enter' ? 1 : 0);
+      if (key === 'Enter') expect(editMessage).toHaveBeenCalledWith(expect.objectContaining({ id: 'm_2' }), 'Corrected body');
+      input('Follow-up message');
+      await dom.flush();
+      expect(ta.value).toBe('Follow-up message');
+      fireKey(ta, 'Enter');
+      await dom.flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith('cnv_1', 'Follow-up message', expect.anything());
+    });
+  }
 
   test('dirty-edit Undo checks live route.value: restores in place on same route, navigates back after leaving/unmounting', async () => {
     const mMine = makeMsg('m_2', 'idn_self', 'Original body');
