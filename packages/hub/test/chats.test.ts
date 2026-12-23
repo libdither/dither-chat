@@ -776,3 +776,53 @@ test('your own person: default name, chosen account name, main account, picture,
     rmSync(d2, { recursive: true, force: true });
   }
 });
+
+test('ordinary history pages and context traverse tied timestamps in both directions', async () => {
+  const id = cnv('discord', 'tied');
+  store.ingest(main, { t: 'conversation', conversation: { nativeId: 'tied', shape: 'group', name: 'Ties' } });
+  const at = 1000;
+  const add = (nativeId: string, ts: number) => {
+    store.ingest(main, { t: 'message', live: false, message: { nativeId, conversation: 'tied', author: 'peer', ts, body: 'hi' } });
+    return hubId('msg', 'discord', nativeId);
+  };
+  const tied = Array.from({ length: 121 }, (_, i) => add(`tie-${i}`, at)).sort();
+  // A replay at the same time cannot move the sidebar preview away from the end of the page.
+  const first = store.messageView(tied[0]!)!;
+  add(first.nativeId, at);
+  expect(store.conversationView(id)?.lastMessage?.id).toBe(tied.at(-1));
+  const all = [add('before', at - 1), ...tied, add('after', at + 1)];
+  const get = async (query: string) => (await call<P.MessagePage>('GET', `/api/conversations/${id}/messages?limit=60&${query}`)).json;
+  const ids = (page: P.MessagePage) => page.messages.map((m) => m.id);
+  const cursor = (m: P.MessageView) => `${m.ts}:${encodeURIComponent(m.id)}`;
+  const newest = await get('');
+  const middle = await get('before=' + cursor(newest.messages[0]!));
+  const oldest = await get('before=' + cursor(middle.messages[0]!));
+  expect([...ids(oldest), ...ids(middle), ...ids(newest)]).toEqual(all);
+  expect([oldest.hasMore, middle.hasMore, newest.hasMore]).toEqual([false, true, true]);
+  const next = await get('after=' + cursor(oldest.messages.at(-1)!));
+  const last = await get('after=' + cursor(next.messages.at(-1)!));
+  expect([...ids(next), ...ids(last)]).toEqual(all.slice(3));
+  expect([next.hasMore, last.hasMore]).toEqual([true, false]);
+  const context = (await call<P.MessageContext>('GET', `/api/messages/${tied[60]}/context?around=2`)).json;
+  expect(ids(context)).toEqual(tied.slice(58, 63));
+  expect(context).toMatchObject({ hasMore: true, hasNewer: true });
+  expect(ids(await get('before=' + at))).toEqual(all.slice(0, 1));
+  expect(ids(await get('after=' + at))).toEqual(all.slice(-1));
+
+  // A fresh history row with the same time as the edge has no journal entry. A delta can still find it.
+  hub.flush();
+  const { v, epoch, seq } = store.journal.position();
+  const t = { key: 'c:' + id, seq, oldest: at, newest: at, oldestId: tied[58], newestId: tied[118] };
+  const sync = async (req: P.SyncTimelineRequest) => {
+    const { json } = await call<P.SyncResponse>('POST', '/api/sync', { v, epoch, timelines: [req] });
+    if (json.full) throw new Error(json.reason);
+    return json.timelines[0]!.messages.map((m) => m.id);
+  };
+  expect(await sync(t)).toEqual([...tied.slice(119), all.at(-1)!]);
+  // Journal changes just outside a detached window must not move either page boundary.
+  for (const mid of [tied[56], tied[60], tied[119]]) store.dirty.messages.set(mid!, false);
+  hub.flush();
+  expect(await sync({ ...t, newer: false })).toEqual([tied[60]!]);
+  // At the live end a tied arrival sorting earlier must reach the client too.
+  expect(await sync(t)).toEqual([tied[56]!, tied[60]!, ...tied.slice(119), all.at(-1)!]);
+});

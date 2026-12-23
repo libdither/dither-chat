@@ -58,6 +58,7 @@ export interface LiveTimeline {
   elsewhere?: P.ElsewhereView[];
   conversationIds?: string[];
   detached?: boolean;
+  before?: string;
   loading?: boolean;
   sync?: P.SyncPosition;
 }
@@ -212,7 +213,8 @@ export class PageCache {
     for (const key of order) {
       const t = o.live(key);
       // A glance only when it was fetched ahead (touched): Catch up's cards never are.
-      const usable = t && !t.detached && !t.loading && t.messages.length > 0;
+      // A live arrival outside the loaded span must not become a saved page boundary.
+      const usable = t && !t.detached && !t.before && !t.loading && t.messages.length > 0;
       let text: string | null = null;
       let made: { msgs: P.MessageView[]; ew: P.ElsewhereView[] | undefined; convs: string; epoch: string } | null = null;
       if (usable) {

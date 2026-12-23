@@ -5,6 +5,7 @@ import type * as P from '@dither-chat/protocol';
 import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, NETWORK_META, NETWORKS, postIdOf } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bearerOf, cookieOf } from '../auth.ts';
+import { parseCursor } from '../chats.ts';
 import { chatElsewhere } from '../elsewhere.ts';
 import { feedRefusalFor, isFeed } from '../feed.ts';
 import { forwardMessage } from '../forward.ts';
@@ -246,19 +247,20 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
   router.post(/^\/api\/messages\/([\w-]+)\/viewed$/, ({ match, ctx, ok }) => ok(ctx.viewed(match[1]!)));
 
   // Conversation messages, send, read, history, typing, reset-session, reaction-context, mentionables
-  router.get(/^\/api\/conversations\/([\w-]+)\/messages$/, ({ match, num, ctx, ok }) => {
+  router.get(/^\/api\/conversations\/([\w-]+)\/messages$/, ({ match, url, num, ctx, ok }) => {
     const s = ctx.store;
-    const after = num('after');
-    if (after !== null) return ok(s.messagesAfter(match[1]!, after, Math.min(num('limit') ?? 60, 200)));
-    const before = num('before');
-    const page: P.MessagePage = s.messages(match[1]!, before, Math.min(num('limit') ?? 60, 200));
+    const limit = Math.min(num('limit') ?? 60, 200);
+    const after = parseCursor(url.searchParams.get('after'));
+    if (after) return ok(s.messagesAfter(match[1]!, after, limit));
+    const before = parseCursor(url.searchParams.get('before'));
+    const page = s.messages(match[1]!, before, limit);
     // Skip full 7-query conversationView() assembly on channels, groups, and threads: only direct chats show elsewhere.
     const shape = s.one<{ shape: string }>('SELECT shape FROM conversation WHERE id = ?', match[1]!)?.shape;
     if (shape === 'direct') {
       const conv = s.conversationView(match[1]!);
       if (conv?.peerPersonId && !s.one('SELECT 1 FROM person WHERE id = ? AND is_self = 1', conv.peerPersonId)) {
         const lo = page.hasMore && page.messages.length ? page.messages[0]!.ts : 0;
-        const hi = before ?? Number.MAX_SAFE_INTEGER;
+        const hi = before?.ts ?? Number.MAX_SAFE_INTEGER;
         const places = mailPlaces(ctx.opts.mail);
         const mail = places?.chat ? mailElsewhere(ctx.opts.mail!, places, s, conv.peerPersonId, lo, hi) : [];
         const chat = chatElsewhere(s, conv.peerPersonId, lo, hi, { triage: ctx.triage });

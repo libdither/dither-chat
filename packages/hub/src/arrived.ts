@@ -27,6 +27,7 @@ export function arrivedCopy(store: { messageView(id: string): P.MessageView | nu
     nativeId: m.nativeId,
     authorId: m.authorId,
     ts: m.ts,
+    ...(m.liveSeq !== undefined ? { liveSeq: m.liveSeq } : {}),
     editedTs: m.editedTs,
     kind: m.kind,
     body: m.body,

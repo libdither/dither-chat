@@ -246,12 +246,14 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   const extra = person || stream ? { conversationIds: convs } : {};
   const newest = Number(t.newest) || 0;
   const oldest = Number(t.oldest) || 0;
-  const latest = (n: number) => {
-    if (!convs.length) return [];
-    if (convs.length === 1) return store.raw(`SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT ?`, convs[0]!, newest, n);
-    // Walk message_conv_ts per conversation and merge the heads so SQLite never temp-B-tree sorts 100k+ history rows.
-    const q = store.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT ?`);
-    return newestMessages(convs, n, (cid) => q.all(cid, newest, n) as Row[]);
+  const hi = typeof t.newestId === 'string' && t.newestId;
+  const lo = typeof t.oldestId === 'string' && t.oldestId;
+  // Walk message_conv_ts per conversation. The delta and the fresh page use the same order.
+  const latest = (n: number, all = false) => {
+    const range = all ? '' : hi ? 'AND (ts, id) > (?, ?)' : 'AND ts > ?';
+    const args = all ? [] : hi ? [newest, hi] : [newest];
+    const q = store.db.query(`SELECT * FROM message WHERE conversation_id = ? ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
+    return newestMessages(convs, n, (cid) => q.all(cid, ...args, n) as Row[]);
   };
 
   let newer: Row[] = [];
@@ -270,24 +272,18 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
     behind = newer.length > PAGE;
   }
   if (behind) {
-    const rows = !convs.length
-      ? []
-      : convs.length === 1
-        ? store.raw(`SELECT * FROM message WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?`, convs[0]!, PAGE + 1)
-        : (() => {
-            const q = store.db.query(`SELECT * FROM message WHERE conversation_id = ? ORDER BY ts DESC LIMIT ?`);
-            return newestMessages(convs, PAGE + 1, (cid) => q.all(cid, PAGE + 1) as Row[]);
-          })();
+    const rows = latest(PAGE + 1, true);
     return { key: t.key, messages: store.messageViews(rows.slice(0, PAGE).reverse()), replace: true, hasMore: rows.length > PAGE, ...extra };
   }
+  // A detached window must not expand at either edge. In a live chat, a new arrival can tie
+  // the earliest visible time but sort before its ID. The client keeps its paging cursor.
+  const fixed = t.newer === false && lo;
   const changed = store.raw(
     `SELECT m.* FROM sync_change c JOIN message m ON m.id = c.id
-     WHERE c.kind = 'message' AND c.conv IN (SELECT value FROM json_each(?)) AND c.seq > ? AND m.ts >= ? AND m.ts <= ?`,
-    list,
-    t.seq,
-    oldest,
-    newest,
+     WHERE c.kind = 'message' AND c.conv IN (SELECT value FROM json_each(?)) AND c.seq > ?
+       AND ${fixed ? '(m.ts, m.id) >= (?, ?)' : 'm.ts >= ?'} AND ${hi ? '(m.ts, m.id) <= (?, ?)' : 'm.ts <= ?'}`,
+    list, t.seq, oldest, ...(fixed ? [lo] : []), newest, ...(hi ? [hi] : []),
   );
-  const rows = [...changed, ...newer].sort((a, b) => a.ts - b.ts);
+  const rows = [...changed, ...newer].sort((a, b) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return { key: t.key, messages: store.messageViews(rows), replace: false, ...extra };
 }

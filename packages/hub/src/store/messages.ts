@@ -108,11 +108,16 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
     old.mentions_group !== nextMentionsGroup ||
     old.extra !== resolvedExtra;
 
+  // In the ingest transaction only a first live delivery advances the chat. Backfill can be
+  // the only message a device saw, so keep its position too, without treating it as news.
+  const conv = query<TableRow<'conversation', 'last_message_at' | 'last_message_id' | 'variant' | 'live_seq'>>(host.db, 'SELECT last_message_at, last_message_id, variant, live_seq FROM conversation WHERE id = ?').get(cid)!;
+  const arrival = !existed && live && !f.moved && f.editedTs == null;
+  if (arrival) host.db.query('UPDATE conversation SET live_seq = live_seq + 1 WHERE id = ?').run(cid);
   if (rowChanged) {
     host.db
       .query(
-        `INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, edited_ts, kind, body, reply_to_id, thread_id, mentions_self, mentions_all, mentions_group, extra)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO message (id, conversation_id, network, native_id, author_id, ts, edited_ts, kind, body, reply_to_id, thread_id, mentions_self, mentions_all, mentions_group, extra, arrival_seq, arrived_live)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (network, native_id) DO UPDATE SET
            edited_ts = COALESCE(excluded.edited_ts, edited_ts), kind = excluded.kind, imported = 0,
            body = excluded.body,
@@ -121,13 +126,13 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
            mentions_all = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_all ELSE mentions_all END,
            mentions_group = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_group ELSE mentions_group END, extra = COALESCE(excluded.extra, extra)`,
       )
-      .run(id, cid, acc.network, f.nativeId, author, f.ts, f.editedTs ?? null, kind, f.body, replyTo, thread, mentionsSelf, mentionsAll, mentionsGroup, nextExtra);
+      .run(id, cid, acc.network, f.nativeId, author, f.ts, f.editedTs ?? null, kind, f.body, replyTo, thread, mentionsSelf, mentionsAll, mentionsGroup, nextExtra, conv.live_seq + Number(arrival), Number(arrival));
   }
   if (replyTo && old?.reply_to_id !== replyTo && !host.db.query('SELECT 1 FROM message WHERE id = ?').get(replyTo)) host.dropped.note(acc, 'replyTo');
   let moved = false;
   if (f.moved && old && old.conversation_id !== cid) {
     moved = true;
-    host.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(cid, id);
+    host.db.query('UPDATE message SET conversation_id = ?, arrival_seq = ?, arrived_live = 0 WHERE id = ?').run(cid, conv.live_seq, id);
     host.db.query('UPDATE reply_mark SET conversation_id = ? WHERE message_id = ?').run(cid, id);
     host.db.query('UPDATE saved_message SET conversation_id = ? WHERE message_id = ?').run(cid, id);
     refreshConversationLastMessage(host.db, old.conversation_id as string);
@@ -196,15 +201,12 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
   const newForAccount = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id).changes > 0;
 
-  const conv = query<TableRow<'conversation', 'last_message_at' | 'last_message_id' | 'variant'>>(host.db, 'SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid)!;
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
-  if (conv.last_message_at == null || f.ts >= conv.last_message_at) {
-    if (conv.last_message_id !== id || conv.last_message_at !== f.ts) {
-      host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
-      convChanged = true;
-      newLastId = id;
-    }
+  if (conv.last_message_at == null || f.ts > conv.last_message_at || (f.ts === conv.last_message_at && id > (conv.last_message_id ?? ''))) {
+    host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
+    convChanged = true;
+    newLastId = id;
     if (!live && conv.last_message_id !== id) host.dirty.identities.add(author);
   }
   const fromSelf = author === acc.self_identity || host.isSelf(author);
@@ -229,7 +231,7 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
   if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
-  if (!existed && live && !f.moved && f.editedTs == null) host.onLiveMessage?.(id, cid, f.ts, recovered);
+  if (arrival) host.onLiveMessage?.(id, cid, f.ts, recovered);
   return !existed && (live || late) && !fromSelf ? id : null;
 }
 
@@ -1307,6 +1309,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       nativeId: r.native_id,
       authorId: r.author_id,
       ts: r.ts,
+      ...(r.arrived_live ? { liveSeq: r.arrival_seq } : {}),
       editedTs: r.edited_ts,
       kind: r.kind,
       body: sealed ? '' : r.body,
@@ -1419,8 +1422,14 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
   return host.identitiesByIds(ids);
 }
 
-export function messages(host: MessagesHost, conversationId: string, beforeTs: number | null, limit: number): P.MessagePage {
-  const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?`).all(conversationId, beforeTs ?? Number.MAX_SAFE_INTEGER, limit + 1);
+export type MessageCursor = { ts: number; id: string | null };
+
+export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
+  if (!convs.length) return { messages: [], identities: [], hasMore: false };
+  const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
+  const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
+  const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
+  const rows = newestMessages(convs, limit + 1, (id) => q.all(id, ts, ...(before?.id ? [before.id] : []), limit + 1) as Row[]);
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
@@ -1441,20 +1450,6 @@ export function postActivity(host: MessagesHost, network: P.Network, postId: str
     .all(network, network, postId, limit + 1) as Row[];
   const msgs = messageViews(host, rows.slice(0, limit));
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit } as P.MessagePage;
-}
-
-export function mergedTimeline(host: MessagesHost, convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
-  if (!convs.length) return { messages: [], identities: [], hasMore: false, conversationIds: [] };
-  const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
-  const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
-  const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
-  const rows = newestMessages(convs, limit + 1, (id) => q.all(id, ts, ...(before?.id ? [before.id] : []), limit + 1) as Row[]);
-  const hasMore = rows.length > limit;
-  const page = rows.slice(0, limit).reverse();
-  const msgs = messageViews(host, page);
-  const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !page.some((p) => p.id === x)))];
-  const quoted = replyIds.length ? messageViews(host, query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds))) : [];
-  return { messages: msgs, identities: identitiesOf(host, [...msgs, ...quoted]), hasMore, conversationIds: convs, ...(quoted.length ? { quoted } : {}) } as P.MessagePage & { conversationIds: string[] };
 }
 
 export function inboxQueries(sinceTs: number, now = Date.now()) {
@@ -1502,17 +1497,19 @@ export function inbox(host: MessagesHost, sinceTs: number, now = Date.now()): P.
 }
 
 export function messageContext(host: MessagesHost, messageId: string, around: number): P.MessageContext | null {
-  const t = host.db.query('SELECT rowid AS rid, * FROM message WHERE id = ?').get(messageId) as Row | null;
+  const t = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(messageId);
   if (!t) return null;
-  const older = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts < ? ORDER BY ts DESC LIMIT ?').all(t.conversation_id, t.ts, around + 1);
-  const newer = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts >= ? AND id != ? ORDER BY ts ASC LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
+  const older = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) < (?, ?) ORDER BY ts DESC, id DESC LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
+  const newer = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) > (?, ?) ORDER BY ts, id LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: older.length > around, hasNewer: newer.length > around };
 }
 
-export function messagesAfter(host: MessagesHost, conversationId: string, afterTs: number, limit: number): P.MessagePage {
-  const rows = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts ASC LIMIT ?').all(conversationId, afterTs, limit + 1);
+export function messagesAfter(host: MessagesHost, conversationId: string, after: MessageCursor, limit: number): P.MessagePage {
+  const range = after.id ? '(ts, id) > (?, ?)' : 'ts > ?';
+  const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts, id LIMIT ?`)
+    .all(conversationId, after.ts, ...(after.id ? [after.id] : []), limit + 1);
   const msgs = messageViews(host, rows.slice(0, limit));
   return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit };
 }

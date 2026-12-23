@@ -33,7 +33,8 @@ const storeOf = (m: P.MessageView | null) => ({ messageView: () => m, conversati
 const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 
 test('the copy is the message without embeds, reactions or extras, with where its conversation stands', () => {
-  const a = arrivedCopy(storeOf(msg('hello')), 'cnv_1', 'msg_1')!;
+  const a = arrivedCopy(storeOf(msg('hello', { liveSeq: 41 })), 'cnv_1', 'msg_1')!;
+  expect(a.message.liveSeq).toBe(41);
   expect(a.message.body).toBe('hello');
   expect(a.message.embeds).toEqual([]);
   expect(a.message.reactions).toEqual([]);

@@ -1073,17 +1073,17 @@ export class Store {
   identitiesOf(msgs: P.MessageView[]): P.IdentityView[] {
     return msgsMod.identitiesOf(this, msgs);
   }
-  messages(conversationId: string, beforeTs: number | null, limit: number): P.MessagePage {
-    return msgsMod.messages(this, conversationId, beforeTs, limit);
+  messages(conversationId: string, before: number | msgsMod.MessageCursor | null, limit: number): P.MessagePage {
+    return msgsMod.messages(this, [conversationId], typeof before === 'number' ? { ts: before, id: null } : before, limit);
   }
   postActivity(network: P.Network, postId: string, limit = 1000): P.MessagePage {
     return msgsMod.postActivity(this, network, postId, limit);
   }
-  personTimeline(personId: string, before: number | { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
+  personTimeline(personId: string, before: number | msgsMod.MessageCursor | null, limit: number): P.MessagePage & { conversationIds: string[] } {
     return this.mergedTimeline(this.personDirects(personId), typeof before === 'number' ? { ts: before, id: null } : before, limit);
   }
-  mergedTimeline(convs: string[], before: { ts: number; id: string | null } | null, limit: number): P.MessagePage & { conversationIds: string[] } {
-    return msgsMod.mergedTimeline(this, convs, before, limit);
+  mergedTimeline(convs: string[], before: msgsMod.MessageCursor | null, limit: number): P.MessagePage & { conversationIds: string[] } {
+    return { ...msgsMod.messages(this, convs, before, limit), conversationIds: convs };
   }
   inbox(sinceTs: number, now = Date.now()): P.InboxPage {
     return msgsMod.inbox(this, sinceTs, now);
@@ -1094,8 +1094,8 @@ export class Store {
   messageContext(messageId: string, around: number): P.MessageContext | null {
     return msgsMod.messageContext(this, messageId, around);
   }
-  messagesAfter(conversationId: string, afterTs: number, limit: number): P.MessagePage {
-    return msgsMod.messagesAfter(this, conversationId, afterTs, limit);
+  messagesAfter(conversationId: string, after: number | msgsMod.MessageCursor, limit: number): P.MessagePage {
+    return msgsMod.messagesAfter(this, conversationId, typeof after === 'number' ? { ts: after, id: null } : after, limit);
   }
 
   // ------------------------------------------------------------ search

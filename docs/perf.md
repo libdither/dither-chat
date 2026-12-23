@@ -1881,9 +1881,9 @@ What caused upward scroll jitter and what changed:
   frame).
 - **`metaRev` re-render storm on older pages.** Brand-new author identities arriving in older pages called
   `putIdentity`, moving `metaRev` and re-rendering every mounted `MessageItem` and sidebar row mid-scroll (181–963
-  redundant message renders). Older pages now insert previously unseen identities quietly like glances, merge pages in
-  one `O(N + K)` pass (`mergeMessages`), skip mid-scroll snapshot saves, and key `.day-sep` / `.new-sep` /
-  `.arrived-sep` nodes.
+  redundant message renders). Older pages now insert previously unseen identities quietly like glances.
+  `mergeMessages` indexes and sorts only the incoming page, then merges it into the loaded history in one
+  linear pass. Older pages skip mid-scroll snapshot saves and key `.day-sep` / `.new-sep` / `.arrived-sep` nodes.
 - **Forced layouts on mobile scroll.** `onScroll` read `el.scrollHeight` on every scroll event, and `.msg` had
   `content-visibility: auto` on narrow viewports, triggering a layout invalidation on nearly every scroll frame
   (203–237 layouts on phone/low-end). `onScroll` now reads cached `ResizeObserver` heights when scrolled up, and `.msg`

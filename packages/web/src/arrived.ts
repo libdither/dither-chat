@@ -18,7 +18,7 @@
 import type { ArrivedRecord, FromWorker } from './worker/messages.ts';
 import type * as P from '@dither-chat/protocol';
 import { db, inbox, setConversationLocal, timelines, type Timeline } from './store.ts';
-import { conversationMetaChanged, mergeInbox, upsertInto } from './syncmodel.ts';
+import { conversationMetaChanged, firstHeld, mergeInbox, pushCopies as copies, upsertInto } from './syncmodel.ts';
 import { changed, timelineChanged } from './versions.ts';
 
 export type { ArrivedRecord };
@@ -98,7 +98,6 @@ let records: unknown[] = [];
 const swapped = new Map<string, { before: P.ConversationView; put: P.ConversationView }>();
 /** Conversations the hub's own row replaced while the layer showed: it leaves them alone from then on. */
 const yielded = new Set<string>();
-const copies = new WeakSet<P.MessageView>();
 let shown: P.MessageView[] = [];
 /** What the copies pushed off the end of a full inbox, put back when they go. */
 let bumped: P.MessageView[] = [];
@@ -233,12 +232,11 @@ function close() {
 }
 
 /** The newest and oldest of a timeline's messages that came from the hub, not from a push (state.ts timelineRequest). */
-export function heldEnds(messages: P.MessageView[]): { newest: number; oldest: number } {
+export function heldEnds(messages: P.MessageView[]) {
   let i = messages.length - 1;
   while (i >= 0 && copies.has(messages[i])) i--;
-  let j = 0;
-  while (j < messages.length && copies.has(messages[j])) j++;
-  return { newest: messages[i]?.ts ?? 0, oldest: messages[j]?.ts ?? 0 };
+  const first = firstHeld(messages);
+  return { newest: messages[i]?.ts ?? 0, newestId: messages[i]?.id, oldest: first?.ts ?? 0, oldestId: first?.id };
 }
 
 // ------------------------------------------------------------------ where they are kept

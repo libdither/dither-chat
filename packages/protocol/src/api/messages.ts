@@ -192,6 +192,8 @@ export interface MessageView {
   nativeId: NativeId;
   authorId: HubId | null;
   ts: number;
+  /** Order of first live delivery in this conversation, absent on backfill and older copies. */
+  liveSeq?: number;
   editedTs: number | null;
   kind: MessageKind;
   body: string;

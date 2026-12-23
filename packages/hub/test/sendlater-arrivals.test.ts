@@ -143,6 +143,17 @@ for (const guard of ['noReply', 'noSelfMessage', 'reply', 'selfMessage', 'keywor
   });
 }
 
+test('two scheduled sends can both stop on tied history after an early match', async () => {
+  const later = scheduler();
+  const schedule = () => later.create({ conversationId, accountId, body: 'hi', dueAt: clock.now() + 120_000, stopOn: [{ kind: 'keyword', match: 'done' }] });
+  const rules = [schedule(), schedule()];
+  for (const id of ['one', 'two']) message(id, clock.now() + 1, 'peer', 'done');
+  await clock.advance(120_000);
+  await later.tick();
+  expect(rules.map((r) => later.get(r.id)?.state)).toEqual(['done', 'done']);
+  expect(calls).toEqual([]);
+});
+
 test('a historical stop also prevents an immediate live auto-reply before the next tick', () => {
   const server = setupHub();
   const later = server.sendExtras.later;

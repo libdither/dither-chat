@@ -143,3 +143,13 @@ test("an older build's pages, kept inside its snapshot, are kept as records at t
   expect(JSON.parse(w.put[0].text).sync).toEqual(pos(3));
   expect(k.save().put).toEqual([]);
 });
+
+test('an arrival before the loaded range defers a new save until paging fills the gap', () => {
+  const { c, live, save } = cache();
+  c.touch('c:a');
+  const t = tl('a', 2, { before: '1:a-1' });
+  live.set('c:a', t);
+  expect(save().put).toEqual([]);
+  t.before = undefined;
+  expect(save().put.map((p) => p.key)).toEqual(['c:a']);
+});

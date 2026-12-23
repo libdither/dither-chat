@@ -16,6 +16,19 @@ export function query<R>(db: Database, sql: string) {
   return db.query<R, SQLQueryBindings[]>(sql);
 }
 
+/**
+ * A history check can stop at a match or its count limit. Leaving a cached Bun SQLite
+ * iterator early can keep it busy for the next chat, so own and close the statement.
+ */
+export function* scanRows<R>(db: Database, sql: string, ...args: SQLQueryBindings[]): Generator<R> {
+  const stmt = db.prepare<R, SQLQueryBindings[]>(sql);
+  try {
+    yield* stmt.iterate(...args);
+  } finally {
+    stmt.finalize();
+  }
+}
+
 export type Row = Record<string, any>;
 
 /** A late acknowledgement or a saved-list refresh must not add a new copy after deletion or import undo. */
@@ -40,7 +53,7 @@ export const isDeletedSql = (alias = ''): string => {
 
 /** Recompute a conversation's latest message, ignoring explicitly deleted messages. */
 export function refreshConversationLastMessage(db: Database, conversationId: string): void {
-  const last = query<TableRow<'message', 'id' | 'ts'>>(db, `SELECT id, ts FROM message WHERE conversation_id = ? AND ${notDeletedSql()} ORDER BY ts DESC, rowid DESC LIMIT 1`).get(conversationId);
+  const last = query<TableRow<'message', 'id' | 'ts'>>(db, `SELECT id, ts FROM message WHERE conversation_id = ? AND ${notDeletedSql()} ORDER BY ts DESC, id DESC LIMIT 1`).get(conversationId);
   db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(last?.id ?? null, last?.ts ?? null, conversationId);
 }
 

@@ -9,8 +9,8 @@
  *   Try again (`act`), since an error the hub cannot read may hide one that went out.
  * - One worker per conversation sends the oldest open row and nothing behind it until that one is sent, failed or
  *   cancelled. A held or in-doubt one blocks the rows behind it: they wait with it.
- * - Held: the newest message you could see when you pressed Send (`seen_ts`) is no longer the newest in the chat, and
- *   what came after it is not this device's own earlier sends there. Checked when the row comes and right before it
+ * - Held: live messages came after the last one you could see when you pressed Send (`seen_seq`), other than
+ *   this device's own earlier sends there. Checked when the row comes and right before it
  *   goes. It waits for you (Send, Edit, Cancel); while some device shows the chat at its newest, it counts down
  *   (`hold_until`, the setting's seconds) and goes by itself at the end; nobody watching, no countdown, and you are
  *   told. Nothing held goes out unwatched.
@@ -30,6 +30,7 @@ import { atLeast, CUT_QUALITIES, HOLD_SECONDS_DEFAULT, HOLD_SECONDS_MAX } from '
 import { type Clock, realClock, unref } from './clock.ts';
 import { unknownOutcome } from './outcome.ts';
 import type { Store } from './store.ts';
+import { scanRows } from './store/shared.ts';
 
 type Row = Record<string, any>;
 
@@ -50,8 +51,8 @@ export interface QueuedSend {
 export type QueueBody = QueuedSend & P.SendQueueFields;
 
 interface SendQueueDeps {
-  /** The hub's send (server.ts sendNow): its answer, or a throw when the account failed it. */
-  send: (conversationId: string, b: QueuedSend) => Promise<Response>;
+  /** The hub's send (server.ts sendNow): null if a hold stopped it just before dispatch. */
+  send: (conversationId: string, b: QueuedSend, hold: () => boolean) => Promise<Response | null>;
   /** A device shows this chat at its newest message now, phones too. */
   watched: (conversationId: string) => boolean;
   broadcast: (events: P.ClientEvent[]) => void;
@@ -191,17 +192,18 @@ export class SendQueue {
     return this.settings();
   }
 
-  /**
-   * What the sender could see, as sent: its time, or, with only an id (a reply from a notification names the message it
-   * answers), that message's time here. Neither: an old caller, never held.
-   */
-  private seenOf(conversationId: string, s: P.SeenUpTo | undefined): { ts: number; id?: string } | null {
+  /** Resolve the id even when the device also gave a network time. A notification gives only the id. */
+  private seenOf(conversationId: string, s: P.SeenUpTo | undefined) {
     if (!s || typeof s !== 'object') return null;
-    const id = typeof s.id === 'string' && s.id ? s.id : undefined;
-    if (typeof s.ts === 'number' && Number.isFinite(s.ts)) return { ts: s.ts, ...(id ? { id } : {}) };
-    if (!id) return null;
-    const m = this.db.query(`SELECT ts FROM message WHERE id = ? AND conversation_id = ?`).get(id, conversationId) as { ts: number } | null;
-    return m ? { ts: m.ts, id } : null;
+    const id = typeof s.id === 'string' && s.id ? s.id : null;
+    const m = id ? this.store.one<{ conversation_id: string; ts: number; arrival_seq: number | null }>(
+      'SELECT conversation_id, ts, arrival_seq FROM message WHERE id = ?', id,
+    ) : null;
+    if (m?.conversation_id === conversationId) return { id, ts: m.ts, seq: m.arrival_seq };
+    // An old merged-chat client may name a different route. If the message moved or vanished
+    // before submission, its position is also unusable. Preserve the old time boundary if known.
+    const ts = typeof s.ts === 'number' && Number.isFinite(s.ts) ? s.ts : m?.ts;
+    return ts == null ? null : { id: null, ts, seq: null };
   }
 
   /** Upload ids rows still need: the upload sweep keeps them. */
@@ -277,21 +279,22 @@ export class SendQueue {
       silent: b.silent === true ? 1 : 0,
       mention_replied: typeof b.mentionReplied === 'boolean' ? (b.mentionReplied ? 1 : 0) : null,
       seen_ts: seen ? Math.floor(seen.ts) : null,
-      seen_id: seen && typeof seen.id === 'string' ? seen.id : null,
+      seen_id: seen?.id ?? null,
+      seen_seq: seen?.seq ?? null,
       pressed_at: typeof b.pressedAt === 'number' && Number.isFinite(b.pressedAt) ? Math.floor(b.pressedAt) : now,
     };
     this.db.transaction(() => {
       this.db
         .query(
-          `INSERT INTO send_queue (client_id, seq, conversation_id, account_id, device, body, reply_to, attachments, files, sticker, voice, gif, view_once, silent, mention_replied, seen_ts, seen_id, pressed_at, state, told, files_coming, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+          `INSERT INTO send_queue (client_id, seq, conversation_id, account_id, device, body, reply_to, attachments, files, sticker, voice, gif, view_once, silent, mention_replied, seen_ts, seen_id, seen_seq, pressed_at, state, told, files_coming, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
         )
         .run(clientId, this.nextSeq(), conversationId, ...Object.values(fields), o.answered ? 1 : 0, coming ? 1 : 0, now);
       // Older hubs could already have pruned this ID. A countdown must never release an unverified device copy.
       if (supplied && fields.pressed_at < now - PRUNE_KEEP_MS) {
         this.set(clientId, "state = 'unsure', error = ?", 'This send is too old to verify. Check the chat before sending it again.');
       } else this.holdIfMoved(this.row(clientId)!);
-    })();
+    }).immediate();
     this.afterHold(clientId);
     // As committed: the worker may take it on at once.
     const row = this.get(clientId)!;
@@ -422,7 +425,7 @@ export class SendQueue {
         return;
       }
       // Right before it goes: did the chat move on while it waited?
-      if (!head.confirmed && this.db.transaction(() => this.holdIfMoved(head))()) {
+      if (this.holdIfMoved(head)) {
         this.afterHold(head.client_id);
         this.changed();
         return;
@@ -451,7 +454,13 @@ export class SendQueue {
     // cuts off (the database closed first) is found `sending` at the next start and put in doubt, as after a crash.
     let record: () => void;
     try {
-      const res = await this.d.send(r.conversation_id, send);
+      // File conversion or a link preview can yield after the worker checked the head.
+      const res = await this.d.send(r.conversation_id, send, () => this.holdIfMoved(r));
+      if (!res) {
+        if (!this.stopped) this.afterHold(r.client_id);
+        this.changed();
+        return;
+      }
       const answer = (await res.json().catch(() => ({}))) as { error?: string; messageId?: string; accountId?: string; result?: { nativeId?: unknown } };
       const native = typeof answer.result?.nativeId === 'string' ? answer.result.nativeId : null;
       // Account removal can clear account_id while the call is out. Keep its answer without restoring the sender.
@@ -551,7 +560,7 @@ export class SendQueue {
     const qs = coming.map((u) => d.cuttable!(u.id));
     if (!qs.every((q) => atLeast(q, set.atLeast))) return null;
     // The hold check it would get right before it goes, made before the cut. Once you let it go it is not asked again.
-    if (!r.confirmed && this.db.transaction(() => this.holdIfMoved(r))()) return 'held';
+    if (this.holdIfMoved(r)) return 'held';
     if (!coming.every((u) => d.cut!(u.id))) return null;
     if (!ids.every((id) => {
       const u = d.upload!(id);
@@ -592,32 +601,44 @@ export class SendQueue {
     } else if (!this.d.watched(r.conversation_id)) this.tell(clientId);
   }
 
-  /** Message ids in the row's chat newer than what you saw, that are not this device's own earlier sends there. */
+  /** Live arrivals in delivery order. The network's clock can tie or run backwards. */
+  private *arrivals(r: Row): Generator<Row> {
+    const cols = 'SELECT id, body, author_id FROM message WHERE conversation_id = ? AND deleted = 0';
+    const anchor = r.seen_id ? this.store.one<{ rid: number }>('SELECT rowid AS rid FROM message WHERE id = ? AND conversation_id = ?', r.seen_id, r.conversation_id) : null;
+    if (r.seen_seq === null && !anchor) {
+      // Timestamp-only clients and unresolvable old IDs have no position. Exclude known backfill.
+      yield* scanRows<Row>(this.db, `${cols} AND ts > ? AND (arrived_live = 1 OR arrival_seq IS NULL) ORDER BY ts, id`, r.conversation_id, r.seen_ts);
+      return;
+    }
+    // A rolled-back hub can write untracked rows even after a tracked anchor. Without
+    // the anchor, do not mistake old history for new messages on a queued send.
+    if (anchor) {
+      yield* scanRows<Row>(this.db, `${cols} AND arrival_seq IS NULL AND ts > ? AND rowid > ? ORDER BY ts, id`, r.conversation_id, r.seen_ts, anchor.rid);
+    }
+    // Only an old anchor needs the insertion order. A saved live position survives removal.
+    const after = r.seen_seq === null && anchor ? [anchor.rid] : [];
+    yield* scanRows<Row>(this.db, `${cols} AND arrived_live = 1 AND arrival_seq > ? ${after.length ? 'AND rowid > ?' : ''} ORDER BY arrival_seq`, r.conversation_id, r.seen_seq ?? 0, ...after);
+  }
+
   private cameSince(r: Row): string[] {
-    // Newer than what you saw, and stored after it when the hub has it: a message the hub already held that only got a
-    // later time (a demo world dated again at its start) is not news.
-    const msgs = this.db
-      .query(
-        `SELECT id, body, author_id FROM message WHERE conversation_id = ? AND ts > ? AND deleted = 0 AND id IS NOT ?
-           AND rowid > COALESCE((SELECT rowid FROM message WHERE id = ?), -1) ORDER BY ts LIMIT 200`,
-      )
-      .all(r.conversation_id, r.seen_ts, r.seen_id, r.seen_id) as Row[];
-    if (!msgs.length) return [];
-    const mine = r.device
-      ? (this.db.query(`SELECT message_id, body FROM send_queue WHERE conversation_id = ? AND device = ? AND seq < ? AND state = 'sent'`).all(r.conversation_id, r.device, r.seq) as Row[])
-      : [];
-    const expected = new Set(mine.map((m) => m.message_id).filter(Boolean));
-    // A network that named no message for a send: its echo is the oldest message of ours with the same text.
-    const unnamed = mine.filter((m) => !m.message_id).map((m) => String(m.body).trim());
     const out: string[] = [];
-    for (const m of msgs) {
-      if (expected.has(m.id)) continue;
+    let expected: Set<string> | undefined;
+    let unnamed: string[] = [];
+    for (const m of this.arrivals(r)) {
+      if (r.device && !expected) {
+        const mine = this.db.query(`SELECT message_id, body FROM send_queue WHERE conversation_id = ? AND device = ? AND seq < ? AND state = 'sent'`).all(r.conversation_id, r.device, r.seq) as Row[];
+        expected = new Set(mine.map((x) => x.message_id).filter(Boolean));
+        // A network that named no message for a send: match the oldest self echo with the same text.
+        unnamed = mine.filter((x) => !x.message_id).map((x) => String(x.body).trim());
+      }
+      if (expected?.has(m.id)) continue;
       const k = unnamed.indexOf(String(m.body).trim());
       if (k >= 0 && m.author_id && this.selfAuthor(m.author_id)) {
         unnamed.splice(k, 1);
         continue;
       }
       out.push(m.id);
+      if (out.length === 200) break; // Bound the count after filtering, so even a long run of echoes cannot hide news.
     }
     return out;
   }
@@ -678,7 +699,7 @@ export class SendQueue {
   }
 
   private changed() {
-    this.d.broadcast([this.event()]);
+    if (!this.stopped) this.d.broadcast([this.event()]);
     for (const w of [...this.waiters]) w();
   }
 }

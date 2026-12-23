@@ -774,6 +774,174 @@ describe('order and keeping', () => {
 });
 
 describe('held when the chat moved on', () => {
+  for (const [label, delta, live, held] of [
+    ['same time', 0, true, true],
+    ['clock behind', -100, true, true],
+    ['newer history', 100, false, false],
+  ] as const) {
+    test(`send holds follow live arrivals: ${label}`, async () => {
+      const w = fresh();
+      const seenUpTo = w.message('seen', 'peer', 'seen');
+      w.store.ingest(w.acc, { t: 'message', live, message: { nativeId: 'another', conversation: 'c', author: 'peer', ts: seenUpTo.ts + delta, body: 'next' } });
+      const res = await w.send({ clientId: 'answer', body: 'ok', seenUpTo });
+      expect(res.status).toBe(held ? 202 : 200);
+      expect(w.row('answer').state).toBe(held ? 'held' : 'sent');
+      expect(w.calls).toHaveLength(held ? 0 : 1);
+    });
+  }
+
+  test('a history anchor remembers prior live arrivals, while replays, edits, moves and deletions do not count', async () => {
+    const w = fresh();
+    const earlier = w.message('first', 'peer', 'hi');
+    const fact = { nativeId: 'backfill', conversation: 'c', author: 'peer', ts: earlier.ts - 500, body: 'earlier' };
+    w.store.ingest(w.acc, { t: 'message', live: false, message: fact });
+    const history = w.store.messages(w.conv, null, 10).messages;
+    expect(history.map((m) => m.liveSeq)).toEqual([undefined, 1]);
+    w.store.ingest(w.acc, { t: 'message', live: true, message: fact });
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, nativeId: 'edit', editedTs: earlier.ts } });
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, nativeId: 'move', moved: true } });
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, nativeId: 'first', editedTs: earlier.ts, body: 'edited' } });
+    expect(w.store.messageView(earlier.id)?.liveSeq).toBe(1);
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, nativeId: 'moved-in', conversation: 'other' } });
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, nativeId: 'moved-in', moved: true } });
+    expect(w.store.messages(w.conv, null, 10).messages.find((m) => m.nativeId === 'moved-in')).toMatchObject({ conversationId: w.conv });
+    expect(w.store.one("SELECT arrival_seq, arrived_live FROM message WHERE native_id = 'moved-in'")).toEqual({ arrival_seq: 1, arrived_live: 0 });
+    w.message('removed', 'peer', 'gone');
+    w.store.ingest(w.acc, { t: 'delete', nativeId: 'removed', conversation: 'c' });
+    expect((await w.send({ body: 'answer', seenUpTo: { id: history[0]!.id } })).status).toBe(200);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  for (const anchor of ['time', 'foreign route', 'moved', 'removed'] as const) {
+    test(`legacy time boundary for ${anchor} ignores prior arrivals and later backfill, but counts new live and old-format messages`, async () => {
+      const w = fresh();
+      w.message('prior', 'peer', 'before');
+      const seen = w.message('anchor', 'peer', 'seen');
+      const fact = { nativeId: 'anchor', conversation: 'other', author: 'peer', ts: seen.ts, body: 'seen' };
+      if (anchor === 'moved' || anchor === 'foreign route') w.store.ingest(w.acc, { t: 'message', live: true, message: { ...fact, moved: true } });
+      if (anchor === 'removed') w.store.db.query('DELETE FROM message WHERE id = ?').run(seen.id);
+      const seenUpTo = anchor === 'time' ? { ts: seen.ts } : anchor === 'moved' ? { id: seen.id } : seen;
+      w.store.ingest(w.acc, { t: 'message', live: false, message: { ...fact, conversation: 'c', nativeId: 'history', ts: seen.ts + 1 } });
+      const old = w.message('old-format', 'peer', 'from an older hub');
+      w.store.db.query('UPDATE message SET arrival_seq = NULL, arrived_live = 0 WHERE id = ?').run(old.id);
+      const next = w.message('next', 'peer', 'new');
+      expect((await w.send({ body: 'answer', clientId: 'test', seenUpTo })).status).toBe(202);
+      expect(w.row('test').hold).toEqual({ count: 2, ids: [old.id, next.id] });
+      expect(w.calls).toHaveLength(0);
+    });
+  }
+
+  test('an old merged-chat client can send to a quiet route, even when the notification anchor is gone', async () => {
+    const w = fresh();
+    w.message('prior', 'peer', 'before');
+    const seen = w.message('seen', 'peer', 'later');
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { nativeId: 'seen', conversation: 'other', author: 'peer', ts: seen.ts, body: 'later', moved: true } });
+    expect((await w.send({ body: 'answer', seenUpTo: seen })).status).toBe(200);
+    w.store.db.query('DELETE FROM message WHERE id = ?').run(seen.id);
+    expect((await w.send({ body: 'also', seenUpTo: { id: seen.id } })).status).toBe(200);
+    expect(w.calls).toHaveLength(2);
+  });
+
+  test('pre-upgrade anchors count new live arrivals even if their timestamps tie', async () => {
+    const w = fresh();
+    const seen = w.message('old', 'peer', 'before upgrade');
+    w.store.db.exec('UPDATE message SET arrival_seq = NULL, arrived_live = 0; UPDATE conversation SET live_seq = 0');
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { nativeId: 'later', conversation: 'c', author: 'peer', ts: seen.ts, body: 'after upgrade' } });
+    expect((await w.send({ body: 'response', seenUpTo: seen })).status).toBe(202);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  for (const mode of ['live', 'time only', 'rollback'] as const) {
+    test(`capping a hold at 200 leaves the next chat's send usable (${mode})`, async () => {
+      const w = fresh();
+      const seen = w.message('seen', 'peer', 'before');
+      for (let i = 0; i < 201; i++) w.message('peer-' + i, 'peer', 'next');
+      if (mode === 'rollback') w.store.db.query('UPDATE message SET arrival_seq = NULL, arrived_live = 0 WHERE id != ?').run(seen.id);
+      w.store.ingest(w.acc, { t: 'message', live: true, message: { nativeId: 'quiet', conversation: 'other', author: 'peer', ts: seen.ts, body: 'last' } });
+      const other = w.store.one<{ id: string; conversation_id: string }>("SELECT id, conversation_id FROM message WHERE native_id = 'quiet'")!;
+      const answer = (id: string, body: string) => ({ body, accountId: w.acc.id, seenUpTo: { ts: seen.ts, id: mode === 'time only' ? undefined : id } });
+      // Exercise reuse both behind another hold and in an unrelated conversation.
+      for (const body of ['first', 'second']) expect(w.hub.queue.accept(w.conv, answer(seen.id, body)).hold?.count).toBe(200);
+      const next = w.hub.queue.accept(other.conversation_id, answer(other.id, 'unrelated'));
+      expect((await w.hub.queue.settled(next.clientId)).state).toBe('sent');
+      expect(w.calls.map((c) => c.body)).toEqual(['unrelated']);
+    });
+  }
+
+  test("a run of this device's echoes cannot hide the next peer message", async () => {
+    const w = fresh();
+    const seen = w.message('first', 'peer', 'before');
+    const insert = w.store.db.query(`INSERT INTO send_queue (client_id, seq, conversation_id, device, body, pressed_at, updated_at, state, message_id)
+      VALUES (?, ?, ?, 'dev', 'mine', 0, 0, 'sent', ?)`);
+    for (let i = 1; i <= 200; i++) {
+      const m = w.message('echo-' + i, 'me', 'mine');
+      insert.run('local-' + i, i, w.conv, m.id);
+    }
+    const next = w.message('peer', 'peer', 'new');
+    const res = await w.send({ clientId: 'answer', device: 'dev', body: 'reply', seenUpTo: seen });
+    expect(res.status).toBe(202);
+    expect(w.row('answer').hold).toEqual({ count: 1, ids: [next.id] });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('a message written by a rolled-back hub still counts against an earlier tracked anchor', async () => {
+    const w = fresh();
+    const seen = w.message('seen', 'peer', 'before rollback');
+    const during = w.message('during', 'peer', 'during rollback');
+    w.store.db.query('UPDATE message SET arrival_seq = NULL, arrived_live = 0 WHERE id = ?').run(during.id);
+    expect((await w.send({ clientId: 'old', body: 'answer', seenUpTo: seen })).status).toBe(202);
+    expect(w.row('old').hold?.ids).toEqual([during.id]);
+    await w.act('old', 'cancel');
+    expect((await w.send({ body: 'later', seenUpTo: during })).status).toBe(200);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('an offline queued send remembers its position after the anchor is removed and the hub restarts', async () => {
+    const w = fresh();
+    const prior = w.message('prior', 'peer', 'before');
+    // The old row has a later network time but was stored before the removed anchor.
+    w.store.db.query('UPDATE message SET arrival_seq = NULL, arrived_live = 0, ts = ts + 2000 WHERE id = ?').run(prior.id);
+    const seen = w.message('seen', 'peer', 'anchor');
+    w.stop();
+    w.hub.queue.accept(w.conv, { body: 'answer', clientId: 'paused', accountId: w.acc.id, seenUpTo: seen });
+    w.store.db.query('DELETE FROM message WHERE id = ?').run(seen.id);
+    w.store.ingest(w.acc, { t: 'message', live: true, message: { nativeId: 'next', conversation: 'c', author: 'peer', ts: seen.ts, body: 'new' } });
+    const next = w.store.one<{ id: string }>("SELECT id FROM message WHERE native_id = 'next'")!;
+    w.start();
+    expect(await w.hub.queue.settled('paused')).toMatchObject({ state: 'held', hold: { count: 1, ids: [next.id] } });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  for (const stop of [false, true]) {
+    test(`a tied arrival during file preparation holds the send ${stop ? 'quietly on shutdown' : 'with files available for confirmation'}`, async () => {
+      const started = Promise.withResolvers<void>();
+      const tools = Promise.withResolvers<null>();
+      const w = fresh(() => {
+        started.resolve();
+        return tools.promise;
+      });
+      w.store.ingest(w.acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send', 'sendMedia'] });
+      const seen = w.message('seen', 'peer', 'first');
+      const upload = await fetch(w.url + '/api/uploads', { method: 'POST', headers: { 'x-file-name': 'note.txt' }, body: 'text' });
+      const { id } = await upload.json() as P.UploadView;
+      const accepted = await w.send({ body: 'pending', clientId: 'prep', ack: 'hub', attachments: [id], seenUpTo: { id: seen.id } });
+      expect(accepted.ok).toBe(true);
+      await started.promise;
+      w.store.ingest(w.acc, { t: 'message', live: true, message: { nativeId: 'another', conversation: 'c', author: 'peer', ts: seen.ts, body: 'new' } });
+      const settled = w.hub.queue.settled('prep');
+      if (stop) w.hub.queue.stop();
+      tools.resolve(null);
+      expect((await settled).state).toBe('held');
+      expect(w.told).toHaveLength(stop ? 0 : 1);
+      expect(w.row('prep')).toMatchObject({ state: 'held', hold: { count: 1 }, files: ['note.txt'] });
+      expect(w.calls).toHaveLength(0);
+      if (stop) return;
+      await w.act('prep', 'send');
+      expect((await w.hub.queue.settled('prep')).state).toBe('sent');
+      expect(w.calls).toHaveLength(1);
+    });
+  }
+
   test('a message after what you saw holds it at once; the sends behind it wait with it', async () => {
     const w = fresh();
     const seen = w.message('m1', 'bob', 'hi');

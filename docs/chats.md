@@ -216,11 +216,12 @@ and dither-calendar.
 
 ### The cursor
 
-A person's timeline spans conversations, so two messages can share a millisecond. Paging by time alone (`ts < before`)
-skipped the other one. `before` is now `<ts>:<message id>`, the oldest message held. Messages are ordered by
-`(ts, id)`, and a page holds what comes before that pair. A cursor with only a time still works the old way. A
-channel's stream (`k:<channel>`, `GET /api/conversations/:id/stream`, docs/threads.md "The channel stream") spans
-conversations too and pages with the same cursor.
+Messages can share a millisecond even in one chat. The hub orders them by network time, then hub message ID
+in binary order. To page backward, pass the oldest message held as `before=<ts>:<message id>`. This works for
+`GET /api/conversations/:id/messages`, a person's merged timeline and a channel's stream. A jump to a message
+uses the same order on both sides. To page forward from there, pass the newest message held as
+`after=<ts>:<message id>` to the conversation endpoint. Both boundaries are exclusive. A time alone still
+means strictly earlier or later, so older clients can miss messages tied at that boundary.
 
 ## The page
 
