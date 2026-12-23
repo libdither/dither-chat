@@ -1923,7 +1923,7 @@ Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 
 Runs in CI on every push (`test-hub`) and 15× nightly (`stress.yml`). Replicates the live-hub database shapes that
 caused multi-second stalls and high CPU — a bot message edited 10,000 times (`message_event`), 1,500 mail threads
-flushed through `MailPlaces.touched()`, 20,000 `sync_change` journal rows pruned by age, 10,000 mostly-bulk
+flushed through `MailPlaces.touched()` and resumed by indexed address and thread lookups, 20,000 `sync_change` journal rows pruned by age, 10,000 mostly-bulk
 `mail_thread` rows scanned by `MailAttention.candidates()`, SQLite `PRAGMA cache_size` on main/reader handles, and
 `ActivityStore` feature cache TTL, LRU eviction, person-visit invalidation, and concurrent `featuresSliced()` bursts.
 

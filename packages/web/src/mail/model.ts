@@ -8,7 +8,7 @@
  * longer does comes out.
  */
 import type * as P from '@dither-chat/protocol';
-import { bareSubject, MAIL_PLATFORM_NAMES, mailboxList, mailPlatform, parseMailList, parseWithList, platformScope, searchOfList, viewList } from '@dither-chat/protocol';
+import { bareSubject, MAIL_PLATFORM_NAMES, mailboxList, mailPlatform, parseMailList, parseWithList, platformScope, rungKey, searchOfList, viewList } from '@dither-chat/protocol';
 import { inboxView, type Ranked } from '../ordering.ts';
 
 interface MailList {
@@ -38,7 +38,7 @@ interface MailState {
   outbox: Map<string, P.MailOutboxView>;
   /** Each person's email routes (mail as chats, mail/chats.ts), by route id `email:<account>:<address>`. */
   chats: Map<string, P.MailChatView>;
-  /** The rungs you chose for places in people's chats, by `<view> <place>`. */
+  /** The rungs you chose for places in people's chats, by view and place. */
   rungs: Map<string, P.PlaceRungView>;
 }
 
@@ -140,14 +140,20 @@ export function updatesFold(s: MailState, key: string): UpdatesFold | null {
   return { key: ukey, count: ts.length, unread: ts.filter((t) => t.unread > 0).length, names, lastAt: ts[0].lastAt };
 }
 
+function indexed<T extends { id: string }>(rows: T[] = []) {
+  const items = new Map<string, T>();
+  for (const row of rows) items.set(row.id, row);
+  return items;
+}
+
 export function applyMailBootstrap(s: MailState, b: P.MailBootstrap | undefined) {
   s.access = b?.access ?? noAccess();
-  s.accounts = new Map((b?.accounts ?? []).map((a) => [a.id, a]));
-  s.mailboxes = new Map((b?.mailboxes ?? []).map((m) => [m.id, m]));
-  s.threads = new Map((b?.threads ?? []).map((t) => [t.id, t]));
-  s.outbox = new Map((b?.outbox ?? []).map((o) => [o.id, o]));
-  s.chats = new Map((b?.chats ?? []).map((c) => [c.id, c]));
-  s.rungs = new Map((b?.rungs ?? []).map((r) => [rungKey(r.view, r.place), r]));
+  s.accounts = indexed(b?.accounts);
+  s.mailboxes = indexed(b?.mailboxes);
+  s.threads = indexed(b?.threads);
+  s.outbox = indexed(b?.outbox);
+  s.chats = indexed(b?.chats);
+  s.rungs = new Map((b?.rungs ?? []).map((r) => [rungKey(r), r]));
   // Loaded lists may be behind what the hub has now: each loads again when shown.
   s.lists = new Map();
 }
@@ -191,11 +197,11 @@ export function applyMailEvent(s: MailState, ev: P.ClientEvent): boolean {
     }
     case 'mail.outbox':
       // The whole list, each time.
-      s.outbox = new Map(ev.items.map((o) => [o.id, o]));
+      s.outbox = indexed(ev.items);
       return true;
     case 'rung': {
-      const k = rungKey(ev.view, ev.place);
-      if (ev.rung) s.rungs.set(k, { view: ev.view, place: ev.place, rung: ev.rung, setAt: Date.now() });
+      const k = rungKey(ev);
+      if (ev.rung) s.rungs.set(k, { view: ev.view, place: ev.place, rung: ev.rung, setAt: ev.setAt ?? Date.now() });
       else s.rungs.delete(k);
       return true;
     }
@@ -207,8 +213,6 @@ export function applyMailEvent(s: MailState, ev: P.ClientEvent): boolean {
       return false;
   }
 }
-
-const rungKey = (view: string, place: string) => `${view} ${place}`;
 
 function removeThreads(s: MailState, ids: string[]) {
   if (!ids.length) return;

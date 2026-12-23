@@ -25,6 +25,7 @@ import { asMailError, MailCallError, type MailBackend, type MailBackendAccount, 
 import { MAIL_LIMITS } from './limits.ts';
 import { MailOutbox } from './outbox.ts';
 import { mountRouters, type MailRoute } from './routes.ts';
+import type { MailPlaces } from './places.ts';
 import { MailStore } from './store.ts';
 import { AccountSync } from './sync.ts';
 import { jobFailed } from '../errors.ts';
@@ -279,7 +280,7 @@ export class MailHub {
   }
 
   /** Mail as chats (places.ts): people's email routes for the bootstrap, and `mail.chats` for threads that changed. */
-  chats: { touched(threadIds: string[]): P.ClientEvent[]; boot(): Pick<P.MailBootstrap, 'chats' | 'rungs'> } | null = null;
+  chats: MailPlaces | null = null;
 
   // ---------------------------------------------------------- for the routes
 

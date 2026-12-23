@@ -24,6 +24,7 @@ import type { MailRouter } from './routes.ts';
 import { chatMailPage } from './chatpage.ts';
 
 type Row = Record<string, any>;
+type MailChatEvent = Extract<P.ClientEvent, { t: 'mail.chats' }>;
 
 /** A thread placed in a person's chat: whose, through which of your accounts, and which address of theirs. */
 export interface Placed {
@@ -42,19 +43,18 @@ function parseEmailRoute(id: string): { accountId: string; address: string } | n
   return m ? { accountId: m[1], address: m[2].toLowerCase() } : null;
 }
 
-/** Which threads to place: all of them, those of some persons' addresses, or these. */
-type Among = { all: true } | { persons: string[] } | { threads: string[] };
+/** Which threads to place: all, specific people, specific email routes, or specific threads. */
+type Among = { all: true } | { persons: string[] } | { routes: string[] } | { threads: string[] };
 
 export class MailPlaces {
   /** What the last `mail.chats` said: each person's route ids and threads, so a thread that left a person is told. */
   private routesOf = new Map<string, Set<string>>();
   private threadsOf = new Map<string, Set<string>>();
   private personOf = new Map<string, string>();
-  private primed = false;
   private ownSig = '';
 
   constructor(private hub: MailHub) {
-    hub.chats = { touched: (ids) => this.touched(ids), boot: () => this.boot() };
+    hub.chats = this;
   }
 
   /** The chat store, where identities and persons live; null until mail/people.ts is connected. */
@@ -65,6 +65,9 @@ export class MailPlaces {
   connected(chat: Store) {
     chat.mailRoutes = (personId) => this.chatsOf(personId).map(routeOf);
     this.ensureOwn();
+    // A clean restart can resume clients without a bootstrap. Remember membership before the
+    // first change can erase the last thread of a route.
+    this.remember(this.allChats());
   }
 
   // ---------------------------------------------------------- your own addresses
@@ -104,19 +107,24 @@ export class MailPlaces {
     const db = this.hub.store.db;
     const own = JSON.stringify([...this.ownAddresses()]);
     let cand: string;
-    let arg: string | null = null;
-    if ('all' in among) cand = '';
-    else if ('persons' in among) {
-      if (!among.persons.length) return new Map();
-      // Seek identity_person(person_id) first instead of letting SQLite scan every network='email' identity.
-      const addrs = (
-        db
-          .query(`SELECT native_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) AND +network = 'email'`)
-          .all(JSON.stringify(among.persons)) as Row[]
-      ).map((r) => r.native_id as string);
-      if (!addrs.length) return new Map();
+    let arg: string;
+    if ('routes' in among) {
+      // Start with the changed addresses, then check all parties on those threads as usual.
+      const routes = among.routes.map(parseEmailRoute).filter((r) => r !== null);
+      if (!routes.length) return new Map();
+      cand = `AND p.thread_id IN (
+        SELECT q.thread_id FROM json_each(?2) r CROSS JOIN mail_party q
+        ON q.address = r.value ->> 'address' AND q.account_id = r.value ->> 'accountId')`;
+      arg = JSON.stringify(routes);
+    } else if ('all' in among || 'persons' in among) {
+      // Every personal thread has at least one known address. Even at startup, skip unrelated mail.
+      // With specific people, seek identity_person first instead of scanning email identities.
+      const rows = 'all' in among
+        ? db.query("SELECT native_id FROM identity WHERE network = 'email' AND person_id IS NOT NULL").all()
+        : db.query("SELECT native_id FROM identity WHERE person_id IN (SELECT value FROM json_each(?)) AND +network = 'email'").all(JSON.stringify(among.persons));
+      if (!rows.length) return new Map();
       cand = `AND p.thread_id IN (SELECT q.thread_id FROM mail_party q WHERE q.address IN (SELECT value FROM json_each(?2)))`;
-      arg = JSON.stringify(addrs);
+      arg = JSON.stringify((rows as Row[]).map((r) => r.native_id));
     } else {
       if (!among.threads.length) return new Map();
       cand = 'AND p.thread_id IN (SELECT value FROM json_each(?2))';
@@ -131,7 +139,7 @@ export class MailPlaces {
          WHERE p.address NOT IN (SELECT value FROM json_each(?1)) AND COALESCE(t.class, '') != 'bulk' ${cand}
          GROUP BY p.thread_id HAVING n = 1 AND loose = 0`,
       )
-      .all(...(arg === null ? [own] : [own, arg])) as Row[];
+      .all(own, arg) as Row[];
     const mine = rows.filter((r) => r.pid && r.pid !== self);
     const out = new Map<string, Placed>();
     if (!mine.length) return out;
@@ -214,23 +222,7 @@ export class MailPlaces {
 
   // ---------------------------------------------------------- events
 
-  /** Every route, and what each person had, so a later change can say which went. */
-  private prime(): P.MailChatView[] {
-    const all = this.allChats();
-    if (!this.primed) {
-      this.primed = true;
-      this.remember(new Set(all.map((c) => c.personId)), all);
-    }
-    return all;
-  }
-
-  /** Populate the in-memory person/route index once without rescanning every thread on later flushes. */
-  private ensurePrimed() {
-    if (this.primed) return;
-    this.prime();
-  }
-
-  private remember(persons: Set<string>, chats: P.MailChatView[]) {
+  private remember(chats: P.MailChatView[], persons: Iterable<string> = []) {
     for (const pid of persons) {
       for (const t of this.threadsOf.get(pid) ?? []) if (this.personOf.get(t) === pid) this.personOf.delete(t);
       this.threadsOf.delete(pid);
@@ -246,12 +238,18 @@ export class MailPlaces {
     }
   }
 
+  /** A thread can name several addresses. Only return routes the journal named, including ones now gone. */
+  changed(routes: string[]): MailChatEvent {
+    const wanted = new Set(routes);
+    const chats = this.views([...this.placed({ routes }).values()].filter((p) => wanted.has(p.routeId)));
+    return routeChanges(wanted, chats);
+  }
+
   /** Threads changed (new mail, a read, who is on it, a merge of persons): the routes of everyone they touch. */
-  touched(threadIds: string[]): P.ClientEvent[] {
+  touched(threadIds: string[]): MailChatEvent[] {
     const chat = this.chat;
     if (!chat || !threadIds.length) return [];
     this.ensureOwn();
-    this.ensurePrimed();
     const persons = new Set<string>();
     for (const t of threadIds) {
       const pid = this.personOf.get(t);
@@ -268,17 +266,14 @@ export class MailPlaces {
     const list = [...persons];
     const chats = this.views([...this.placed({ persons: list }).values()].filter((p) => persons.has(p.personId)));
     const had = new Set(list.flatMap((pid) => [...(this.routesOf.get(pid) ?? [])]));
-    this.remember(persons, chats);
-    const have = new Set(chats.map((c) => c.id));
-    const removed = [...had].filter((id) => !have.has(id));
-    return chats.length || removed.length ? [{ t: 'mail.chats', chats, removed }] : [];
+    this.remember(chats, persons);
+    return chats.length || had.size ? [routeChanges(had, chats)] : [];
   }
 
   boot(): Pick<P.MailBootstrap, 'chats' | 'rungs'> {
     if (!this.chat) return {};
     this.ensureOwn();
-    const chats = this.prime();
-    return { chats, rungs: placeRungs(this.hub.store.db) };
+    return { chats: this.allChats(), rungs: placeRungs(this.hub.store.db) };
   }
 }
 
@@ -294,11 +289,14 @@ const routeOf = (c: P.MailChatView): P.ChatRoute => ({
   mentions: 0,
 });
 
-const PLACES = new WeakMap<MailHub, MailPlaces>();
+function routeChanges(had: Set<string>, chats: P.MailChatView[]): MailChatEvent {
+  for (const c of chats) had.delete(c.id);
+  return { t: 'mail.chats', chats, removed: [...had] };
+}
 
 /** The hub's mail places; null on a hub made without this router. */
 export function mailPlaces(hub: MailHub | null | undefined): MailPlaces | null {
-  return (hub && PLACES.get(hub)) ?? null;
+  return hub?.chats ?? null;
 }
 
 const ok = (x: unknown) => Response.json(x);
@@ -311,7 +309,6 @@ const bad = (error: string, status = 400) => Response.json({ error }, { status }
  */
 export const placesRoutes: MailRouter = (hub) => {
   const places = new MailPlaces(hub);
-  PLACES.set(hub, places);
   mailPeople(hub)?.connected.push((chat) => places.connected(chat));
   return [
     {

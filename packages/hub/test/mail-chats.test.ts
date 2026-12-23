@@ -4,12 +4,13 @@
  * mail by one cursor, one mail to two accounts shown once, what they wrote in threads with others and how each shows, and
  * the endpoints. Invented people and addresses only.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { applyMailBootstrap, applyMailEvent, emptyMail } from '../../web/src/mail/model.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
 import { MailHub } from '../src/mail/index.ts';
 import { mailPeople, type MailPeople } from '../src/mail/people.ts';
@@ -61,6 +62,33 @@ const flush = () => {
   events.push(...out);
   return out;
 };
+// Two clients start together. Deliver broadcasts only to the first, then reconnect the other through the server.
+async function compareResume(change: () => void | Promise<void>) {
+  people.settle();
+  server.flush(true);
+  const boot = hub.bootstrap();
+  const pos = store.journal.position();
+  const live = emptyMail(), resumed = emptyMail(), fresh = emptyMail();
+  applyMailBootstrap(live, boot);
+  applyMailBootstrap(resumed, boot);
+  const sent = spyOn(server, 'broadcast');
+  try {
+    await change();
+    for (const [frame] of sent.mock.calls) for (const e of frame) applyMailEvent(live, e);
+  } finally {
+    sent.mockRestore();
+  }
+  const { json: answer } = await call<P.SyncResponse>('POST', '/api/sync', { ...pos, since: pos.seq });
+  if (answer.full) throw new Error(answer.reason);
+  for (const e of answer.events) applyMailEvent(resumed, e);
+  applyMailBootstrap(fresh, hub.bootstrap());
+  for (const client of [live, resumed]) {
+    expect(client.chats).toEqual(fresh.chats);
+    expect(client.rungs).toEqual(fresh.rungs);
+  }
+  return answer.events;
+}
+
 /** Every page of a chat, `limit` at a time, oldest first. */
 async function allPages(path: string, limit: number): Promise<{ ids: string[]; pages: P.MessagePage[] }> {
   const ids: string[] = [];
@@ -190,11 +218,14 @@ describe('where a thread is shown', () => {
     expect(places.placeOf(threadOf('<st1@x>'))).toBe(threadOf('<st1@x>'));
   });
 
-  test('two addresses of one person: both their chat, a route each', () => {
+  test('two addresses of one person: both their chat, a route each', async () => {
     const work = personOf(SAM_WORK.email)!;
     expect(places.placeOf(threadOf('<w1@x>'))).toBe(`person:${work}`);
-    store.mergePersons(sam(), work);
-    const ev = flush().filter((e) => e.t === 'mail.chats') as Extract<P.ClientEvent, { t: 'mail.chats' }>[];
+    const delta = await compareResume(() => {
+      store.mergePersons(sam(), work);
+      server.broadcast(flush());
+    });
+    const ev = delta.filter((e) => e.t === 'mail.chats');
     expect(places.placeOf(threadOf('<w1@x>'))).toBe(`person:${sam()}`);
     const routes = places.chatsOf(sam());
     expect(routes.map((r) => r.id).sort()).toEqual([`email:${ACC}:${SAM.email}`, `email:${ACC}:${SAM_WORK.email}`, `email:${ACC2}:${SAM.email}`].sort());
@@ -416,9 +447,7 @@ describe('mail chats of their own and the routes list', () => {
     expect(seen(ids[1])).toBe(0);
   });
 
-  test('touched does not rescan allChats once MailPlaces is already primed', () => {
-    // Ensure primed first.
-    places.boot();
+  test('touched does not rescan allChats after connecting mail', () => {
     let fullScans = 0;
     const orig = places.allChats.bind(places);
     places.allChats = () => {
@@ -432,4 +461,73 @@ describe('mail chats of their own and the routes list', () => {
       places.allChats = orig;
     }
   });
+});
+
+describe('resuming mail chats', () => {
+  test('the last private thread gains a Cc and removes just its route', async () => {
+    const id = `email:${ACC}:${THEO.email}`;
+    expect(places.chatsOf(personOf(THEO.email)!).map((c) => c.id)).toEqual([id]);
+    const delta = await compareResume(() => {
+      fake.deliver(ACC, { mailboxId: 'INBOX', messageId: '<t3@x>', inReplyTo: '<t2@x>', references: ['<t1@x>', '<t2@x>'], from: [THEO], to: [ME], cc: [JO], subject: 'Re: Hello from Theo', receivedAt: T0 + 52 * H });
+      server.broadcast(flush());
+    });
+    expect(delta.filter((e) => e.t === 'mail.chats')).toEqual([{ t: 'mail.chats', chats: [], removed: [id] }]);
+  });
+
+  test('a choice alone advances the cursor, preserves its time and can be cleared independently', async () => {
+    const view = `person:${personOf(ALICE.email)}`, place = threadOf('<g1@x>');
+    const choose = async (v: string, p: string, rung: P.Rung | null) => {
+      expect((await call('PUT', '/api/rungs', { view: v, place: p, rung })).status).toBe(200);
+    };
+    const delta = await compareResume(async () => {
+      await choose(view, place, 'open');
+      await choose(view, place, 'hidden');
+      await choose(view + ':other', place, 'closed');
+    });
+    const saved = hub.bootstrap().rungs!;
+    expect(delta.filter((e) => e.t === 'rung')).toHaveLength(2);
+    expect(delta).toContainEqual({ t: 'rung', ...saved.find((r) => r.view === view)! });
+    const cleared = await compareResume(() => choose(view, place, null));
+    expect(cleared.filter((e) => e.t === 'rung')).toEqual([{ t: 'rung', view, place, rung: null }]);
+  });
+});
+
+test('the first flush after a clean restart can remove a route before any client bootstraps', async () => {
+  const path = join(dir, 'resume.sqlite');
+  const backend = new FakeMailBackend();
+  backend.addAccount(ACC, ME);
+  backend.put(ACC, { mailboxId: 'Sent', messageId: '<private@x>', from: [ME], to: [THEO], subject: 'Private', receivedAt: T0 });
+  const open = () => {
+    const chat = new Store(path, mediaSigner('s'));
+    const mail = new MailHub({ db: chat.db, backend, log: () => {} });
+    const peers = mailPeople(mail)!;
+    peers.connect(chat);
+    return {
+      chat, mail, peers,
+      close() {
+        peers.stop();
+        mail.stop();
+        chat.journal.close();
+        chat.db.close();
+      },
+    };
+  };
+  const before = open();
+  try {
+    before.mail.start();
+    await before.mail.sync(ACC)!.whenSynced();
+    before.peers.settle();
+    before.mail.flush();
+    expect(before.mail.bootstrap().chats).toHaveLength(1);
+  } finally {
+    before.close();
+  }
+  const after = open();
+  try {
+    expect(after.chat.journal.started).toBe('continued');
+    after.mail.store.deleteAccount(ACC);
+    expect(after.mail.flush()).toContainEqual({ t: 'mail.chats', chats: [], removed: [`email:${ACC}:${THEO.email}`] });
+  } finally {
+    after.close();
+  }
 });

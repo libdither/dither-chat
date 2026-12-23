@@ -137,8 +137,7 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
     if (typeof b.view !== 'string' || !b.view || b.view.length > 300) return bad('view: a chat id');
     if (typeof b.place !== 'string' || !b.place || b.place.length > 300) return bad('place: a place id');
     if (b.rung !== null && !isRung(b.rung)) return bad(`rung: one of ${RUNGS.join(', ')}, or null`);
-    setPlaceRung(ctx.store.db, b.view, b.place, b.rung);
-    ctx.broadcast([{ t: 'rung', view: b.view, place: b.place, rung: b.rung }]);
+    ctx.broadcast([setPlaceRung(ctx.store.db, b.view, b.place, b.rung)]);
     return ok();
   });
 

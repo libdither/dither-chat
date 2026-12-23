@@ -264,7 +264,11 @@ asked for, never copied into the message table.
   Star and Trash in ⋯. In a mail message's menu the thread's trash comes last, under a line of its own.
 - **Events**: `mail.chats` (routes changed, and `removed` route ids) goes out in the flush that sends `mail.threads`,
   for every person on a thread that changed (new mail, a read, a Cc, a merge or a split, which send their threads
-  again); `rung` when one is chosen or taken back.
+  again). On startup the hub remembers current route membership before mail starts changing, so it can report
+  the loss of a last thread even if every device resumes without a bootstrap. Catch-up looks up the changed
+  routes by address and account and checks all participants on those threads.
+  Choosing a rung or taking one back sends `rung`. A replay carries the original time of the choice so that
+  newer mail can still reopen a row. A cleared choice comes back as `null`.
 - **Marking read**: In a chat the "New" line starts at the first unread incoming message across the routes shown.
   Mail uses each message's seen flag. The line stays on that message for the visit, even after reaching the bottom
   marks the thread (or the email route's threads) read with `POST /api/mail/flag {threadIds, seen: true}`.
