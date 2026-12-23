@@ -536,6 +536,9 @@ export function timelineResume(pos: P.SyncPosition) {
     for (const tl of r.timelines) {
       const page = pending.get(tl.key);
       if (!page || page.loading || page.t.loading || timelines.get(tl.key) !== page.t) continue;
+      // A page already current before the drop has no saved cursor to invalidate.
+      // Supersede any earlier request even when both cursors are undefined.
+      syncing.delete(page.t);
       applyTimeline(page.t, tl);
       page.t.from = undefined;
       page.t.fetchedAt = now;
@@ -600,14 +603,15 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   if (v !== SYNC_VERSION) return 'refused';
   const generation = pageGeneration;
   const cursor = t.from;
-  let r: P.SyncResponse;
+  let r: P.SyncResponse | undefined;
   try {
     r = await api<P.SyncResponse>('/api/sync', { body: { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest });
   } catch (e) {
-    return e instanceof TypeError ? 'failed' : 'refused';
+    if (e instanceof TypeError) return 'failed';
   }
   if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
-  if (r.full) return 'refused';
+  if (syncing.get(t)?.changes !== changes) return 'failed';
+  if (!r || r.full) return 'refused';
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);

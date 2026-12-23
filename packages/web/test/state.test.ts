@@ -934,6 +934,28 @@ test('opening a mixed person page asks for the missed chat edits even when it al
   expect(state.timelines.get(key)?.from).toBeUndefined();
 });
 
+test('an older single-page answer cannot undo a deletion already received on reconnect', async () => {
+  const { catchUp } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const page = { key, messages: [head], fetchedAt: 1, loading: false, hasMore: false };
+  state.timelines.set(key, page);
+  const reply = (seq: number, message: P.MessageView) => Response.json({
+    sync: { ...state.db.sync, seq }, events: [], timelines: [{ key, replace: false, messages: [message] }], identities: [], quoted: [],
+  });
+  const delayed = Promise.withResolvers<Response>();
+  const removed = { ...head, deleted: true, body: '' };
+  hub!.routeHandler = (_, path, body) => path !== '/api/sync' ? null
+    : (body as P.SyncRequest).since === undefined ? delayed.promise : reply(12, removed);
+  const pending = catchUp(key);
+  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).since === undefined);
+  await reconnectFrom(10);
+  expect(page.messages).toEqual([removed]);
+  delayed.resolve(reply(11, head));
+  await pending;
+  expect(page.messages).toEqual([removed]);
+});
+
 test('a late reconnect answer cannot overwrite a replacement page with the same key', async () => {
   state.applyBootstrap(makeBootstrap(10));
   const key = 'c:cnv_1';
