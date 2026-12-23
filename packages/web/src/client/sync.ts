@@ -2,12 +2,13 @@ import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { dropPages } from '../snapshot.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, NOT_DB, sameJson, streamChannelOf, prefKey, receiveMessage } from '../syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey, receiveMessage } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
 import { applyTyping } from '../typers.ts';
 import { applyPlanEvent, calendarFromBootstrap, loadPlans } from '../plans.ts';
 import { api } from '../api.ts';
+import { liveInbox, loadChatInbox, resumeInbox } from './inbox.ts';
 import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, quoted, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
@@ -111,14 +112,16 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
 }
 
 export function applyEvents(events: P.ClientEvent[]) {
-  batch(() => applyEventsBatch(events));
+  batch(() => {
+    applyEventsBatch(events);
+    liveInbox(events);
+  });
 }
 
 function applyEventsBatch(events: P.ClientEvent[]) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
-  let inboxBatch: P.MessageView[] | null = null;
   /** Timelines a newer message may be missing from, and that message's id. */
   const behind = new Map<string, string>();
   const regrouped = new Set<string>();
@@ -432,7 +435,6 @@ function applyEventsBatch(events: P.ClientEvent[]) {
           quoted.set(m.id, m);
           timelineChanged();
         }
-        if (m.triage && m.triage.decision !== 'silent' && m.triage.decision !== 'drop') (inboxBatch ??= []).push(m);
         break;
       }
       case 'notify':
@@ -494,7 +496,6 @@ function applyEventsBatch(events: P.ClientEvent[]) {
   }
   if (accountsDirty) rebuildSelfAccounts();
   if (presenceChanged) presenceRev.value++;
-  if (inboxBatch) mergeInbox(inboxBatch);
   if (threadsDirty) indexThreads(db);
   for (const [key, last] of behind) {
     const t = timelines.get(key);
@@ -513,12 +514,6 @@ function applyEventsBatch(events: P.ClientEvent[]) {
   if (mail) mailChanged();
 }
 
-function mergeInbox(ms: P.MessageView[]) {
-  if (!ms.length) return;
-  inbox.value = merged(inbox.value, ms);
-  changed('inbox');
-}
-
 export function isSelfIdentity(id: string | null | undefined): boolean {
   if (!id) return false;
   if (selfAccountByIdentity.has(id)) return true;
@@ -527,13 +522,7 @@ export function isSelfIdentity(id: string | null | undefined): boolean {
 }
 
 export async function loadInbox() {
-  const epoch = db.sync?.epoch;
-  const [page] = await Promise.all([api<P.InboxPage>('/api/inbox'), loadMailTriage()]);
-  if (epoch && epoch !== db.sync?.epoch) return;
-  absorbIdentities(page.identities);
-  inbox.value = page.items.map((i) => i.message);
-  // The inbox button's count is counted from the inbox (model.ts `board`); the rail's places and the badge are not.
-  changed('inbox');
+  await Promise.all([loadChatInbox(), loadMailTriage()]);
 }
 
 /** Apply the non-timeline part of a journal response, preserving narrow redraws. */
@@ -547,6 +536,8 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>) {
   if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
   if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
   absorbIdentities(r.identities);
-  applyEvents(r.events);
-  if (r.inbox) mergeInbox(r.inbox);
+  batch(() => {
+    applyEventsBatch(r.events);
+    resumeInbox(r);
+  });
 }

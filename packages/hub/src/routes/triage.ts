@@ -1,7 +1,7 @@
 /**
  * Inbox, attention, For You, triage feedback/policy/factors, loudness scale, model scorecard, and activity log routes.
  */
-import { http } from '@dither-chat/protocol';
+import { http, INBOX_DAYS } from '@dither-chat/protocol';
 import { route } from './contract.ts';
 import type * as P from '@dither-chat/protocol';
 import { attentionReport } from '../attnreport.ts';
@@ -61,7 +61,10 @@ function loudError<T>(e: unknown, bad: (msg: string, status?: number) => T): T {
 }
 
 export function registerTriageRoutes<C extends TriageRouteContext>(router: Router<C>): void {
-  router.get('/api/inbox', ({ num, ctx, ok }) => ok(ctx.store.inbox(num('since') ?? Date.now() - 7 * 86_400_000)));
+  router.get('/api/inbox', ({ num, ctx, ok }) => {
+    const now = Date.now();
+    return ok(ctx.store.inbox(num('since') ?? now - INBOX_DAYS * 86_400_000, now));
+  });
 
   // Attention & hindsight routes (static paths registered before /api/attention/:id)
   router.get('/api/attention', ({ ctx, ok, bad }) => {

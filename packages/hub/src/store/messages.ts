@@ -3,7 +3,7 @@
  * domain module extracted from `Store`.
  */
 import type * as P from '@dither-chat/protocol';
-import { canonicalReactionKey, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
+import { BELOW_DAYS, canonicalReactionKey, inboxGroup, INBOX_LIMITS, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { eraseVoice, voiceKept } from '../callstate.ts';
 import { hasGapBetween } from '../downtime.ts';
@@ -1471,46 +1471,51 @@ export function postActivity(host: MessagesHost, network: P.Network, postId: str
 }
 
 export function inboxQueries(sinceTs: number, now = Date.now()) {
-  const at = `t.decision`;
-  const ok = `m.ts >= ? AND m.deleted = 0 AND t.decision != 'silent'`;
-  const byLevel = (level: string, scored: boolean) =>
-    scored
-      ? `SELECT m.* FROM triage t CROSS JOIN message m ON m.id = t.message_id WHERE ${at} = '${level}' AND t.score IS NOT NULL AND ${ok} ORDER BY t.score DESC, m.ts DESC LIMIT ?`
-      : `SELECT m.* FROM message m CROSS JOIN triage t ON t.message_id = m.id WHERE ${at} = '${level}' AND t.score IS NULL AND ${ok} ORDER BY m.ts DESC LIMIT ?`;
-  const drop = Math.max(sinceTs, now - 2 * 86_400_000);
+  // Split the unscored tail so SQLite can seek straight to the time cutoff after the scored rows.
+  const select = 'SELECT m.id FROM triage t CROSS JOIN message m ON m.id = t.message_id';
+  const recent = 't.message_ts >= ? AND m.deleted = 0';
+  const newest = 't.message_ts DESC, t.message_id';
+  const ranked = (pick: 'digest' | 'drop', since: number) => [true, false].map((scored) => ({
+    pick, limit: INBOX_LIMITS[pick], since,
+    sql: `${select} WHERE t.decision = '${pick}' AND t.score IS ${scored ? 'NOT ' : ''}NULL AND ${recent}
+          ORDER BY ${scored ? 't.score DESC, ' : ''}${newest} LIMIT ?`,
+  }));
   return [
     {
-      pick: 'notified',
-      limit: 150,
+      pick: 'notified' as const,
+      limit: INBOX_LIMITS.notified,
       since: sinceTs,
-      sql: `SELECT m.* FROM triage t INDEXED BY triage_notified CROSS JOIN message m ON m.id = t.message_id WHERE ${at} IN ('push', 'quiet') AND t.message_ts >= ? AND m.deleted = 0 ORDER BY t.message_ts DESC LIMIT ?`,
+      sql: `SELECT m.id FROM triage t INDEXED BY triage_notified CROSS JOIN message m ON m.id = t.message_id
+            WHERE t.decision IN ('push', 'quiet') AND ${recent} ORDER BY ${newest} LIMIT ?`,
     },
-    { pick: 'digest', limit: 300, since: sinceTs, sql: byLevel('digest', true) },
-    { pick: 'digest', limit: 300, since: sinceTs, sql: byLevel('digest', false) },
-    { pick: 'drop', limit: 40, since: drop, sql: byLevel('drop', true) },
-    { pick: 'drop', limit: 40, since: drop, sql: byLevel('drop', false) },
+    ...ranked('digest', sinceTs),
+    ...ranked('drop', Math.max(sinceTs, now - BELOW_DAYS * 86_400_000)),
   ];
 }
 
-export function inbox(host: MessagesHost, sinceTs: number, now = Date.now()): P.InboxPage {
-  const rows: Row[] = [];
+/** The page and journal use the same selection. A delta only needs to test groups with changes,
+ * and only loads the bodies and related rows of messages the client will actually keep. */
+export function inboxMessages(host: MessagesHost, sinceTs: number, now: number, changed?: ReadonlyMap<string, P.TriageDecision | null>): P.MessageView[] {
+  const ids: string[] = [];
+  const groups = changed && new Set([...changed.values()].map(inboxGroup));
+  groups?.delete(null);
+  if (groups?.size === 0) return [];
   const got = new Map<string, number>();
   for (const q of inboxQueries(sinceTs, now)) {
+    if (groups && !groups.has(q.pick)) continue;
     const left = q.limit - (got.get(q.pick) ?? 0);
     if (left <= 0) continue;
-    // Skip the unscored message_ts scan completely when no unscored triage rows exist in this tier's window.
-    if (
-      q.sql.includes('t.score IS NULL') &&
-      !host.db.query(`SELECT 1 FROM triage WHERE decision = ? AND score IS NULL AND (message_ts IS NULL OR message_ts >= ?) LIMIT 1`).get(q.pick, q.since)
-    ) {
-      continue;
-    }
-    const r = host.db.query(q.sql).all(q.since, left) as Row[];
-    got.set(q.pick, (got.get(q.pick) ?? 0) + r.length);
-    rows.push(...r);
+    const rows = query<{ id: string }>(host.db, q.sql).all(q.since, left);
+    got.set(q.pick, (got.get(q.pick) ?? 0) + rows.length);
+    for (const { id } of rows) if (!changed || changed.has(id)) ids.push(id);
   }
-  rows.sort((a, b) => b.ts - a.ts);
-  const msgs = messageViews(host, rows);
+  if (!ids.length) return [];
+  const rows = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?)) ORDER BY ts DESC, id').all(JSON.stringify(ids));
+  return messageViews(host, rows);
+}
+
+export function inbox(host: MessagesHost, sinceTs: number, now = Date.now()): P.InboxPage {
+  const msgs = inboxMessages(host, sinceTs, now);
   return { items: msgs.map((m) => ({ message: m, conversationId: m.conversationId })), identities: identitiesOf(host, msgs) };
 }
 

@@ -49,8 +49,9 @@ journal, as after restoring an older database) or:
 - `events`: the live socket's own events for everything changed after `since`, read as it is now: `account`,
   `identity`, `person`, `space` (with its edges), `conversation`, the `*.removed` ones, `folders`, `placePrefs`,
   `categories`, `rules`, `attention`, `usage`, `arrange`. The client applies them exactly as it applies live frames.
-- `inbox`: triaged, on the list or above (not silent, not below the list), last 7 days, changed since (at most 300,
-  which is the inbox's own size).
+- `inbox` carries changed messages that belong in the current chat inbox. `inboxRemoved` gives just the IDs of
+  changed messages that have left it. If more than 490 candidates changed, `inboxReplace: true` makes `inbox`
+  the complete selection, even when empty.
 - `timelines`: for each one the client holds, the messages after its newest, and the ones it holds (between `oldest`
   and `newest`) that changed since its `seq`. The optional IDs break ties in the same order as history pages
   (docs/chats.md, “The cursor”), including both edges of a window around a jump. When there are more than
@@ -65,6 +66,22 @@ journal, as after restoring an older database) or:
   name, and the messages their replies quote.
 
 Without `since`, only the timelines: that is how a conversation kept in the snapshot catches up when it is opened.
+
+### Keeping the chat inbox in sync
+
+`GET /api/inbox`, live events and catch-up share three limits. Alerts and Conversations share the newest 150
+places for the last seven days. The list keeps the 300 most important messages in that time. Below the list keeps
+the 40 most important from the last two days. A score of zero beats an absent score. Ties go to the newest message,
+then the lowest message ID. A message exactly on the time boundary still qualifies.
+
+The device keeps the best candidates in each group as messages arrive or change. It checks the next expiry even
+on a quiet socket or while offline with a saved preview. If a full group shrinks or its last place falls in rank,
+an unseen message could qualify. The device then fetches one fresh inbox page when connected. After the first
+screen appears it also fills in the snapshot's 100-message preview unless the hub sent a complete replacement.
+Live changes apply over an outstanding page.
+An initial message without a decision cannot withdraw an alert that the page already includes.
+A replacement or a new bootstrap discards any outstanding response. If the request fails, the next inbox change
+or reconnect can fill the gap.
 
 ### On the socket
 
@@ -423,7 +440,7 @@ the delta. That over-counts: on the real hub, backfilled messages are not journa
 | 8 h | 258 conversations, 8,415 messages | 114 KB | 542 KB | 83 ms | 122 (2 timelines replaced), 300 |
 | 24 h | 423 conversations, 32,992 messages | 142 KB | 668 KB | 311 ms | 125 (2 replaced), 300 |
 
-Against 809 KB every time before. Most of a longer delta is the inbox list, which is capped at its own size.
+Against 809 KB every time before. These measurements predate the three separate limits for the chat inbox.
 
 In headless Chromium at 4x CPU throttling against the copy: a full bootstrap took 385 ms from request to the data
 being applied, 231 ms of it parsing and applying (and then the whole app rendered again); a resume after a 3.6 s drop

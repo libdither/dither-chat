@@ -353,7 +353,7 @@ describe('syncSchemaColumns and centralized hub.sqlite DDL', () => {
 test('historical markers retain their order, values and one-time effects across a reopen', () => {
   const keys = migrations.flatMap((step) => step.marker ? [step.marker] : []);
   expect(keys).toEqual([
-    'stars_cleared', 'tiers_at', 'name_source_set', 'nicknames_by_account', 'person_faces', 'self_person_face',
+    'stars_cleared', 'tiers_at', 'list_times', 'name_source_set', 'nicknames_by_account', 'person_faces', 'self_person_face',
     'seen_via_gone', 'gone_self_released', 'bands_without_next', 'spans_without_messages', 'origin_tracked_since', 'last_message_non_deleted',
   ]);
   const dir = mkdtempSync(join(tmpdir(), 'migration-markers-'));

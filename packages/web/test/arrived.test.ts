@@ -143,12 +143,12 @@ test('a start from the hub shows none of it', () => {
 
 test('copies that pushed messages off a full inbox put them back when they go', () => {
   db.conversations.set('cnv_a', conv('cnv_a', 1000));
-  const full = Array.from({ length: 300 }, (_, i) => msg(`m_in${i}`, 900 - i, { triage: { decision: 'push' } as any }));
+  const full = Array.from({ length: 150 }, (_, i) => msg(`m_in${i}`, 900 - i, { triage: { decision: 'push' } as any }));
   inbox.value = full;
   openArrived(true);
   addArrived([pushed(msg('m_1', 1100), 1, 1), pushed(msg('m_2', 1200), 2, 2)]);
-  expect(inbox.value.length).toBe(300);
-  expect(inbox.value.some((m) => m.id === 'm_in299')).toBe(false);
+  expect(inbox.value.length).toBe(150);
+  expect(inbox.value.some((m) => m.id === 'm_in149')).toBe(false);
   dropArrived();
   expect(inbox.value.map((m) => m.id)).toEqual(full.map((m) => m.id));
 });

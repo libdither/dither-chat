@@ -554,13 +554,13 @@ CREATE TABLE IF NOT EXISTS triage (
   marked_at   INTEGER,
   loud        REAL,                          -- its loudness on the one scale, 0 to 100 (loudness.ts), deciding or in shadow
   loud_view   TEXT,                          -- JSON { band, live, parts, reasons, why, moment }: what the loudness was worked out from
-  message_ts  INTEGER                        -- the message's ts, kept with the decision (setTriage) for triage_notified
+  message_ts  INTEGER                        -- the message's ts, kept with the decision (setTriage) for both inbox indexes
 );
 CREATE INDEX IF NOT EXISTS triage_created ON triage(created_at);
 -- The inbox's picks by tier, best first (store.ts inboxQueries).
-CREATE INDEX IF NOT EXISTS triage_tier_score ON triage(decision, score);
+CREATE INDEX IF NOT EXISTS triage_tier_score ON triage(decision, score DESC, message_ts DESC, message_id);
 -- Alerts and Conversations newest first: the inbox's notified pick walks it and stops at its limit.
-CREATE INDEX IF NOT EXISTS triage_notified ON triage(message_ts) WHERE decision IN ('push', 'quiet');
+CREATE INDEX IF NOT EXISTS triage_notified ON triage(message_ts DESC, message_id) WHERE decision IN ('push', 'quiet');
 -- 14-day notified/digest rescore lookup (attention.ts rescoreAllSteps): covering index avoids table heap & old rows.
 CREATE INDEX IF NOT EXISTS triage_notified_created ON triage(decision, created_at, message_id) WHERE decision IN ('push', 'quiet', 'digest');
 CREATE INDEX IF NOT EXISTS triage_feedback ON triage(feedback_at) WHERE feedback IS NOT NULL;

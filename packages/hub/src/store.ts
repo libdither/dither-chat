@@ -1066,6 +1066,9 @@ export class Store {
   inbox(sinceTs: number, now = Date.now()): P.InboxPage {
     return msgsMod.inbox(this, sinceTs, now);
   }
+  inboxMessages(sinceTs: number, now: number, changed?: ReadonlyMap<string, P.TriageDecision | null>) {
+    return msgsMod.inboxMessages(this, sinceTs, now, changed);
+  }
   static inboxQueries(sinceTs: number, now = Date.now()) {
     return msgsMod.inboxQueries(sinceTs, now);
   }

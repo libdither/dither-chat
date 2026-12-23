@@ -20,6 +20,9 @@ export function prepareSchema(host: MigrationHost, schema: string) {
   const added = syncSchemaColumns(db, schema);
   // Older hubs indexed only time within a chat. Rebuild once to seek across ties in either direction.
   if (db.query("PRAGMA index_info('message_conv_ts')").all().length === 2) db.exec('DROP INDEX message_conv_ts');
+  // Each inbox pick now breaks ties by message id without sorting even a large batch of equal scores.
+  if (db.query("PRAGMA index_info('triage_tier_score')").all().length === 2) db.exec('DROP INDEX triage_tier_score');
+  if (db.query("PRAGMA index_info('triage_notified')").all().length === 1) db.exec('DROP INDEX triage_notified');
   db.exec(schema);
   return { db, host, reactionsBefore, oldTriage, oldLog, hadAddRequestSeen, added, repairedConvs: [] as string[] };
 }
@@ -45,6 +48,10 @@ export const migrations: readonly Migration[] = [
   { name: 'clear stars', marker: 'stars_cleared', timestamp: true, run: ({ db }) => clearStars(db) },
   { name: 'to tiers', marker: 'tiers_at', timestamp: true, run: ({ db }) => toTiers(db) },
   { name: 'notified times', run: ({ db }) => notifiedTimes(db) },
+  { name: 'list times', marker: 'list_times', timestamp: true, run: ({ db }) => {
+    db.exec(`UPDATE triage SET message_ts = (SELECT ts FROM message WHERE id = triage.message_id)
+             WHERE decision IN ('digest', 'drop') AND message_ts IS NULL`);
+  } },
   { name: 'source names', marker: 'name_source_set', timestamp: true, run: ({ db }) => sourceNames(db) },
   { name: 'nicknames to accounts', marker: 'nicknames_by_account', timestamp: true, run: ({ host }) => nicknamesToAccounts(host) },
   { name: 'faces', marker: 'person_faces', timestamp: true, run: ({ host }) => facesOnce(host) },

@@ -7,6 +7,7 @@
  * behind (more new messages than a page, or older than the journal) gets the newest page to replace what it holds.
  */
 import type * as P from '@dither-chat/protocol';
+import { INBOX_DAYS, INBOX_LIMITS } from '@dither-chat/protocol';
 import type { Attention } from './attention.ts';
 import type { ChangeRow } from './journal.ts';
 import type { Store } from './store.ts';
@@ -22,9 +23,7 @@ type Row = Record<string, any>;
 const PAGE = 60;
 /** Timelines a client may ask about at once. */
 const MAX_TIMELINES = 100;
-/** The inbox's own limits (Store.inbox). */
-const INBOX_DAYS = 7;
-const INBOX_MAX = 300;
+const INBOX_MAX = INBOX_LIMITS.notified + INBOX_LIMITS.digest + INBOX_LIMITS.drop;
 
 interface SyncContext {
   store: Store;
@@ -52,14 +51,21 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     out.accountsManager = store.accountsManager;
     // Your most used reactions change only with reactions, which change messages.
     if (store.one('SELECT 1 FROM sync_change WHERE kind = ? AND seq > ? LIMIT 1', 'message', req.since)) out.reactionUsage = store.reactionUsage();
-    const inboxRows = store.raw(
-      `SELECT m.* FROM sync_change c JOIN message m ON m.id = c.id JOIN triage t ON t.message_id = m.id
-       WHERE c.kind = 'message' AND c.seq > ? AND t.decision != 'silent' AND t.decision != 'drop' AND m.ts >= ? ORDER BY m.ts DESC LIMIT ?`,
-      req.since,
-      now - INBOX_DAYS * 86_400_000,
-      INBOX_MAX,
+    // A truncated list of changes could omit a removal or a higher ranked item. Bound the work by
+    // switching to the same complete selection as /api/inbox once a patch would exceed a full window.
+    const changes = store.raw<{ id: string; decision: P.TriageDecision | null }>(
+      `SELECT c.id, t.decision FROM sync_change c
+       LEFT JOIN message m ON m.id = c.id LEFT JOIN triage t ON t.message_id = c.id
+       WHERE c.kind = 'message' AND c.seq > ? AND (t.message_id IS NOT NULL OR m.id IS NULL OR m.deleted = 1)
+       LIMIT ?`, req.since, INBOX_MAX + 1,
     );
-    out.inbox = store.messageViews(inboxRows);
+    const changed = changes.length <= INBOX_MAX ? new Map(changes.map((c) => [c.id, c.decision])) : undefined;
+    out.inbox = store.inboxMessages(now - INBOX_DAYS * 86_400_000, now, changed);
+    if (!changed) out.inboxReplace = true;
+    else {
+      for (const m of out.inbox) changed.delete(m.id);
+      if (changed.size) out.inboxRemoved = [...changed.keys()];
+    }
     msgs.push(...out.inbox);
   }
 

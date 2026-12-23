@@ -52,10 +52,9 @@ describe('the inbox query', () => {
     for (const q of Store.inboxQueries(since, now)) {
       const plan = (store.db.query('EXPLAIN QUERY PLAN ' + q.sql).all(q.since, q.limit) as { detail: string }[]).map((r) => r.detail);
       expect(plan.some((d) => /^SCAN (m|t)\b/.test(d))).toBe(false);
-      // Triage first by tier and importance (alerts and Conversations by their messages' time), or messages first by
-      // time: never a sort of everything in the window.
-      expect(plan[0]).toMatch(q.pick === 'notified' ? /^SEARCH t USING INDEX triage_notified \(message_ts>\?\)/ : q.sql.includes('FROM triage t') ? /USING INDEX triage_tier_score/ : /USING INDEX message_ts/);
-      if (q.sql.includes('ORDER BY m.ts DESC') && q.sql.includes('FROM message m')) expect(plan.some((d) => d.includes('TEMP B-TREE'))).toBe(false);
+      // Both scored and unscored ties come straight from the index in their final order.
+      expect(plan[0]).toMatch(q.pick === 'notified' ? /^SEARCH t USING INDEX triage_notified \(message_ts>\?\)/ : /^SEARCH t USING COVERING INDEX triage_tier_score/);
+      expect(plan.some((d) => d.includes('TEMP B-TREE'))).toBe(false);
     }
   });
 
@@ -63,7 +62,7 @@ describe('the inbox query', () => {
     // The tier as decided: a vote from before the tiers no longer moves a row between the picks.
     const at = `t.decision`;
     const pick = (where: string, limit: number, order: string, s = since) =>
-      store.db.query(`SELECT m.id, m.ts FROM triage t JOIN message m ON m.id = t.message_id WHERE m.ts >= ? AND m.deleted = 0 AND t.decision != 'silent' AND ${where} ORDER BY ${order} LIMIT ${limit}`).all(s) as { id: string; ts: number }[];
+      store.db.query(`SELECT m.id, m.ts FROM triage t JOIN message m ON m.id = t.message_id WHERE m.ts >= ? AND m.deleted = 0 AND t.decision != 'silent' AND ${where} ORDER BY ${order}, m.id LIMIT ${limit}`).all(s) as { id: string; ts: number }[];
     const ids = (rows: { id: string; ts: number }[]) => rows.map((r) => r.id).sort();
     const want = [...pick(`${at} IN ('push', 'quiet')`, 150, 'm.ts DESC'), ...pick(`${at} = 'digest'`, 300, 't.score DESC, m.ts DESC'), ...pick(`${at} = 'drop'`, 40, 't.score DESC, m.ts DESC', Math.max(since, now - 2 * 86_400_000))];
     const got = store.inbox(since, now).items.map((i) => ({ id: i.message.id, ts: i.message.ts }));
@@ -81,8 +80,7 @@ describe('the inbox query', () => {
 
   test('no pick sorts what it finds: alerts and Conversations neither, though they are kept for good', () => {
     // Sorting the week took 1.5 s on the live hub; sorting every alert and Conversation ever (pruneTriage keeps them)
-    // took 0.3 s there by 2026-11 and grew without end. Counted, not timed: no plan sorts all it finds (ties of the
-    // same importance are put in time order, a few at a time, as they come).
+    // took 0.3 s there by 2026-11 and grew without end. Counted by the query plans, independent of machine speed.
     for (const q of Store.inboxQueries(since, now)) {
       const plan = (store.db.query('EXPLAIN QUERY PLAN ' + q.sql).all(q.since, q.limit) as { detail: string }[]).map((r) => r.detail);
       expect([q.pick, plan.filter((d) => d === 'USE TEMP B-TREE FOR ORDER BY')]).toEqual([q.pick, []]);
@@ -101,11 +99,11 @@ describe("alerts and Conversations keep their message's time", () => {
       store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c1', shape: 'channel', name: 'general' } });
       const now = Date.now();
       // A day ahead of the hub's clock: a sender's clock wrong, or a test's. The pick goes by the message's time.
-      const ts = { a: now + 86_400_000, b: now - 3_600_000, c: now - 7_200_000 };
+      const ts = { a: now + 86_400_000, b: now - 3_600_000, c: now - 7_200_000, d: now - 8_000_000, e: now - 9_000_000 };
       for (const [id, t] of Object.entries(ts)) store.ingest(acc, { t: 'message', message: { nativeId: id, conversation: 'c1', author: 'ann', ts: t, body: 'hi' }, live: true });
       const mid = (n: string) => store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', n)!.id;
       const kept = (n: string) => store.one<{ message_ts: number | null }>('SELECT message_ts FROM triage WHERE message_id = ?', mid(n))!.message_ts;
-      const decide = (n: string, decision: 'push' | 'quiet' | 'digest') => store.setTriage(mid(n), { decision, score: null, reasons: [], decidedBy: 'rules', probs: null });
+      const decide = (n: string, decision: 'push' | 'quiet' | 'digest' | 'drop') => store.setTriage(mid(n), { decision, score: null, reasons: [], decidedBy: 'rules', probs: null });
       decide('a', 'push');
       decide('b', 'digest');
       expect([kept('a'), kept('b')]).toEqual([ts.a, ts.b]);
@@ -113,11 +111,22 @@ describe("alerts and Conversations keep their message's time", () => {
       expect(kept('b')).toBe(ts.b);
       // Decided before triage kept the time: the next start fills it in.
       decide('c', 'quiet');
-      store.db.query('UPDATE triage SET message_ts = NULL').run();
+      decide('d', 'digest');
+      decide('e', 'drop');
+      store.db.exec(`
+        UPDATE triage SET message_ts = NULL;
+        DELETE FROM meta WHERE key = 'list_times';
+        DROP INDEX triage_notified;
+        CREATE INDEX triage_notified ON triage(message_ts) WHERE decision IN ('push', 'quiet');
+        DROP INDEX triage_tier_score;
+        CREATE INDEX triage_tier_score ON triage(decision, score);
+      `);
       store.db.close();
       store = new Store(path, () => null);
-      expect([kept('a'), kept('b'), kept('c')]).toEqual([ts.a, ts.b, ts.c]);
-      expect(store.inbox(now - 7 * 86_400_000, now).items.map((i) => i.message.id)).toEqual([mid('a'), mid('b'), mid('c')]);
+      expect([kept('a'), kept('b'), kept('c'), kept('d'), kept('e')]).toEqual([ts.a, ts.b, ts.c, ts.d, ts.e]);
+      expect(store.raw("PRAGMA index_info('triage_notified')")).toHaveLength(2);
+      expect(store.raw("PRAGMA index_info('triage_tier_score')")).toHaveLength(4);
+      expect(store.inbox(now - 7 * 86_400_000, now).items.map((i) => i.message.id)).toEqual([mid('a'), mid('b'), mid('c'), mid('d'), mid('e')]);
       store.db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });

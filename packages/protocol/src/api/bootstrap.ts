@@ -149,8 +149,12 @@ export type SyncResponse =
       /** As in the bootstrap; null: this hub runs its own accounts. */
       accountsManager?: AccountsManagerView | null;
       reactionUsage?: ReactionUsage[];
-      /** Messages the inbox lists that arrived or changed since. */
+      /** Changed inbox candidates, including items below the list. */
       inbox?: MessageView[];
+      /** Withdrawn candidates. Their contents need not travel to the device. */
+      inboxRemoved?: HubId[];
+      /** A large catch-up sends the complete, bounded inbox instead of a patch. */
+      inboxReplace?: boolean;
       timelines: SyncTimeline[];
       /** Authors, reactors and mentions in the messages above. */
       identities: IdentityView[];

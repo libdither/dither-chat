@@ -7,18 +7,23 @@
  * one, and neither does a vote from before the tiers.
  */
 import type * as P from '@dither-chat/protocol';
+import { BELOW_DAYS, INBOX_DAYS, INBOX_LIMITS } from '@dither-chat/protocol';
 
-/** Alerts, Conversations and the list cover the last week, as the hub's inbox does. */
-const BOARD_DAYS = 7;
-/** Below the list covers the last two days (the hub sends those only), the most important first. */
-export const BELOW_DAYS = 2;
-export const BELOW_SHOWN = 40;
+export { BELOW_DAYS };
+export const BELOW_SHOWN = INBOX_LIMITS.drop;
+
+type Ranked = { id: string; ts: number; triage?: P.TriageView | null };
+
+/** Match the hub's SQLite order, including unscored items after every scored one. */
+export const newest = (a: Ranked, b: Ranked) => b.ts - a.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+export const byImportance = (a: Ranked, b: Ranked) => (b.triage?.score ?? -Infinity) - (a.triage?.score ?? -Infinity) || newest(a, b);
+export const expiresAt = (m: Ranked) => m.ts + (m.triage?.decision === 'drop' ? BELOW_DAYS : INBOX_DAYS) * 86_400_000 + 1;
 
 /** A chat message, or a mail message triage decided on (slice 9): both are listed by the same tiers. */
 export type BoardItem = P.MessageView | P.MailTriageItem;
 export const isMailItem = (m: BoardItem): m is P.MailTriageItem => (m as P.MailTriageItem).kind === 'mail';
 
-export interface Board<T extends { id: string; ts: number; triage?: P.TriageView | null } = BoardItem> {
+export interface Board<T extends Ranked = BoardItem> {
   alerts: T[];
   conversations: T[];
   list: T[];
@@ -28,25 +33,16 @@ export interface Board<T extends { id: string; ts: number; triage?: P.TriageView
   conversationsUnread: number;
 }
 
-export function triageBoard<T extends { id: string; ts: number; triage?: P.TriageView | null }>(items: T[], o: { now: number; shown: (m: T) => boolean; unread: (m: T) => boolean }): Board<T> {
-  const week = o.now - BOARD_DAYS * 86_400_000;
-  const recent = items.filter((m) => m.triage && m.triage.decision !== 'silent' && m.ts > week && o.shown(m));
+export function triageBoard<T extends Ranked>(items: T[], o: { now: number; shown: (m: T) => boolean; unread: (m: T) => boolean }): Board<T> {
+  const recent = items.filter((m) => m.triage && m.triage.decision !== 'silent' && expiresAt(m) > o.now && o.shown(m));
   const at = (d: P.TriageDecision) => recent.filter((m) => m.triage!.decision === d);
-  // Two that came at once keep one order, whichever of them the hub sent last: a mark must not make a line jump.
-  const newest = (a: T, b: T) => b.ts - a.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-  // The most important first, as the model sees it; then the newest.
-  const byImportance = (a: T, b: T) => (b.triage!.score ?? 0) - (a.triage!.score ?? 0) || newest(a, b);
   const alerts = at('push').sort(newest);
   const conversations = at('quiet').sort(newest);
-  const twoDays = o.now - BELOW_DAYS * 86_400_000;
   return {
     alerts,
     conversations,
     list: at('digest').sort(byImportance),
-    below: at('drop')
-      .filter((m) => m.ts > twoDays)
-      .sort(byImportance)
-      .slice(0, BELOW_SHOWN),
+    below: at('drop').sort(byImportance).slice(0, BELOW_SHOWN),
     alertsUnread: alerts.filter(o.unread).length,
     conversationsUnread: conversations.filter(o.unread).length,
   };

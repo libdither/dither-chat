@@ -7,7 +7,7 @@
  * and snapshot module state between tests, restores overridden globals, and clears timers/intervals
  * captured during setup and each test.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { effect } from '@preact/signals';
 import { IDBFactory } from 'fake-indexeddb';
 import type * as P from '@dither-chat/protocol';
@@ -592,6 +592,278 @@ test('a resync after Forget drops older messages, quoted copies and saved pages 
   // A read from storage that finished after the reset cannot put the previous page back on screen.
   pages.adopt([{ schema: pages.schema, key: saved.key, text: JSON.stringify(saved) }]);
   expect(cachedTimeline(saved.key)).toBeUndefined();
+});
+
+const ranked = (id: string, decision: P.TriageDecision, score: number, ts = Date.now()) =>
+  makeMsg(id, 'cnv_1', 'idn_alice', id, ts, { triage: { decision, score, reasons: [], decidedBy: 'rules', feedback: null } });
+const messageEvent = (message: P.MessageView): P.ClientEvent => ({ t: 'message', message, live: true, identities: [] });
+const inboxResponse = (ms: P.MessageView[]) => Response.json({ items: ms.map((message) => ({ message, conversationId: message.conversationId })), identities: [] });
+
+const inboxSync = (inbox: P.MessageView[], events: P.ClientEvent[] = [], inboxReplace = true) =>
+  ({ sync: state.db.sync!, boot: 'test', events, inbox, inboxReplace, identities: [], timelines: [], quoted: [] });
+
+test('the first live frame cannot withdraw a decision already in the pending page', async () => {
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  const { inboxBadge } = await import('../src/model/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const alert = ranked('decision', 'push', 1);
+  const answer = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? answer.promise : null;
+  const loading = loadChatInbox();
+  state.applyEvents([messageEvent(makeMsg(alert.id, alert.conversationId, alert.authorId!, alert.body, alert.ts))]);
+  answer.resolve(inboxResponse([alert]));
+  await loading;
+  expect(inboxBadge()).toBe(1);
+  state.applyEvents([messageEvent(alert)]);
+  expect(state.inbox.value).toEqual([alert]);
+});
+
+test('removing then rejoining a room during a refresh keeps only the new messages', async () => {
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const answer = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? answer.promise : null;
+  const loading = loadChatInbox();
+  const old = ranked('old', 'quiet', 1);
+  const fresh = ranked('fresh', 'push', 1);
+  state.applyEvents([messageEvent(old), { t: 'conversation.removed', id: old.conversationId }]);
+  state.applyEvents([{ t: 'conversation', conversation: makeConv(fresh.conversationId) }, messageEvent(fresh)]);
+  answer.resolve(inboxResponse([old, ranked('also-old', 'drop', 0)]));
+  await loading;
+  expect(state.inbox.value).toEqual([fresh]);
+});
+
+for (const replace of [true, false]) {
+  test(`resume applies a removal with the ${replace ? 'complete inbox' : 'new top item'} without fetching an intermediate page`, async () => {
+    const { applySync } = await import('../src/client/sync.ts');
+    const { apiHooks } = await import('../src/api.ts');
+    state.applyBootstrap(makeBootstrap(10));
+    const now = Date.now();
+    const rest = Array.from({ length: 39 }, (_, i) => ranked('other-' + i, 'drop', 0.5, now - i));
+    const old = { ...ranked('old', 'drop', 0), conversationId: 'cnv_old' };
+    const top = ranked('top', 'drop', 1);
+    if (!replace) applySync(inboxSync([old, ...rest]));
+    const reads: string[] = [];
+    const record = (path: string) => reads.push(path);
+    apiHooks.add(record);
+    try {
+      applySync(inboxSync(replace ? [top, ...rest] : [top], [{ t: 'conversation.removed', id: old.conversationId }], replace));
+      await Promise.resolve();
+      expect(reads).not.toContain('/api/inbox');
+      expect(state.inbox.value).toHaveLength(40);
+      expect(state.inbox.value).toContain(top);
+      expect(state.inbox.value).not.toContain(old);
+    } finally {
+      apiHooks.delete(record);
+    }
+  });
+}
+
+test('a full page already expired on a fast device does not loop back to the hub', async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  const { apiHooks } = await import('../src/api.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const now = Date.now();
+  const ms = Array.from({ length: 40 }, (_, i) => ranked('early-' + i, 'drop', 1, i ? now : now - 2 * 86_400_000 - 1));
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse(ms) : null;
+  const reads: string[] = [];
+  const record = (path: string) => reads.push(path);
+  apiHooks.add(record);
+  try {
+    await loadChatInbox();
+    expect(state.inbox.value).toHaveLength(39);
+    applySync(inboxSync(ms));
+    await Promise.resolve();
+    expect(reads.filter((p) => p === '/api/inbox')).toHaveLength(1);
+    expect(state.inbox.value).toHaveLength(39);
+  } finally {
+    apiHooks.delete(record);
+  }
+});
+
+test('a score-only change refills a full group, with live edits and removals winning over a delayed page', async () => {
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  const { board, inboxBadge } = await import('../src/model/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const now = Date.now();
+  const below = Array.from({ length: 41 }, (_, i) => ranked('below-' + i, 'drop', (41 - i) / 41, now - i));
+  const alert = ranked('alert', 'push', 1, now);
+  const stale = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let reads = 0;
+  hub!.routeHandler = (_, path) => {
+    if (path !== '/api/inbox') return null;
+    if (++reads === 1) return inboxResponse([alert, ...below.slice(0, 40)]);
+    started.resolve();
+    return stale.promise;
+  };
+  await loadChatInbox();
+  expect(inboxBadge()).toBe(1);
+  expect(board().below).toHaveLength(40);
+  state.applyEvents([messageEvent(ranked('below-0', 'drop', 0, now))]);
+  await started.promise;
+  const quiet = ranked('new', 'quiet', 0, now);
+  state.applyEvents([messageEvent({ ...alert, deleted: true }), messageEvent(quiet), messageEvent(ranked('new', 'push', 1, now))]);
+  expect(state.inbox.value.find((m) => m.id === 'alert')).toBeUndefined();
+  stale.resolve(inboxResponse([alert, ...below.slice(1)]));
+  await waitUntil(() => state.inbox.value.some((m) => m.id === 'below-40'));
+  expect(reads).toBe(2);
+  expect(board().alerts.map((m) => m.id)).toEqual(['new']);
+  expect(board().below.map((m) => m.id)).toEqual(below.slice(1).map((m) => m.id));
+  expect(inboxBadge()).toBe(1);
+  state.applyEvents([messageEvent(ranked('new', 'silent', 0, now))]);
+  expect(inboxBadge()).toBe(0);
+  state.applyEvents([messageEvent(quiet), { t: 'message.deleted', id: quiet.id, conversationId: quiet.conversationId }]);
+  expect(board().conversations).toHaveLength(0);
+});
+
+// Drive exactly the armed expiry, including detection of a timer cancelled by a reset.
+function inboxClock() {
+  const now = Date.UTC(2026, 9, 1);
+  const delay = 12_345;
+  const schedule = globalThis.setTimeout;
+  const timers = new Map<ReturnType<typeof setTimeout>, () => void>();
+  setSystemTime(now);
+  globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+    const id = schedule(fn, ms);
+    if (ms === delay) timers.set(id, fn);
+    return id;
+  }) as typeof setTimeout;
+  return {
+    now,
+    due: (days: number) => now - days * 86_400_000 + delay - 1,
+    expire() {
+      const active = [...timers].filter(([id]) => trackedTimeouts.has(id));
+      expect(active).toHaveLength(1);
+      setSystemTime(now + delay);
+      active[0][1]();
+    },
+    [Symbol.dispose]() {
+      globalThis.setTimeout = schedule;
+      setSystemTime();
+    },
+  };
+}
+
+for (const offline of [true, false]) {
+  test(`a restored alert expires ${offline ? 'offline' : 'when a same-epoch refresh fails'}`, async () => {
+    const { restore } = await import('../src/snapshot.ts');
+    const { loadChatInbox } = await import('../src/client/inbox.ts');
+    const { inboxBadge } = await import('../src/model/inbox.ts');
+    const { apiHooks } = await import('../src/api.ts');
+    using clock = inboxClock();
+    const alert = ranked('saved', 'push', 1, clock.due(7));
+    const snapshot = {
+      schema: 'v1', savedAt: clock.now, bootstrap: JSON.stringify(makeBootstrap(10)),
+      rest: JSON.stringify({ inbox: [alert], identities: [], quoted: [] }),
+    };
+    const reads: string[] = [];
+    const record = (path: string) => reads.push(path);
+    apiHooks.add(record);
+    try {
+      expect(restore(snapshot, state.applyBootstrap, () => {})).toBe(true);
+      if (!offline) {
+        state.applyBootstrap(makeBootstrap(11));
+        hub!.routeHandler = (_, path) => path === '/api/inbox' ? new Response(null, { status: 503 }) : null;
+        await loadChatInbox();
+        hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse([ranked('newer', 'digest', 1)]) : null;
+      }
+      expect(inboxBadge()).toBe(1);
+      clock.expire();
+      expect(inboxBadge()).toBe(0);
+      await Promise.resolve();
+      if (offline) expect(reads).not.toContain('/api/inbox');
+      else await waitUntil(() => state.inbox.value[0]?.id === 'newer');
+    } finally {
+      apiHooks.delete(record);
+    }
+  });
+}
+
+test('without another frame the next expiry updates the badge and fetches the next ranked item', async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { board, inboxBadge } = await import('../src/model/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  using clock = inboxClock();
+  const alert = ranked('alert', 'push', 1, clock.due(7));
+  const top = ranked('top', 'drop', 1, clock.due(2));
+  const rest = Array.from({ length: 40 }, (_, i) => ranked('recent-' + i, 'drop', 0.1, clock.now - i));
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse(rest) : null;
+  applySync(inboxSync([alert, top, ...rest.slice(0, 39)]));
+  expect(inboxBadge()).toBe(1);
+  expect(board().below[0].id).toBe('top');
+  clock.expire();
+  expect(inboxBadge()).toBe(0);
+  await waitUntil(() => state.inbox.value.some((m) => m.id === 'recent-39'));
+  expect(board().below.map((m) => m.id)).toEqual(rest.map((m) => m.id));
+});
+
+test('same-epoch bootstrap with a failed page keeps expiry active and repairs the preview on expiry', async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  using clock = inboxClock();
+  const alert = ranked('expiring', 'push', 1, clock.due(7));
+  const fresh = ranked('fresh', 'quiet', 0, clock.now);
+  applySync(inboxSync([alert]));
+  state.applyBootstrap(makeBootstrap(11));
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? new Response(null, { status: 503 }) : null;
+  await loadChatInbox();
+  expect(state.inbox.value).toEqual([alert]);
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse([fresh]) : null;
+  clock.expire();
+  expect(state.inbox.value).toEqual([]);
+  await waitUntil(() => state.inbox.value[0]?.id === fresh.id);
+});
+
+test('a failed inbox fetch leaves the preview intact and the next resume repairs it', async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const preview = ranked('preview', 'quiet', 0);
+  state.inbox.value = [preview];
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? new Response(null, { status: 503 }) : null;
+  await loadChatInbox();
+  expect(state.inbox.value).toEqual([preview]);
+  const fresh = ranked('fresh', 'push', 1);
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse([fresh]) : null;
+  applySync(inboxSync([], [], false));
+  await waitUntil(() => state.inbox.value[0]?.id === fresh.id);
+  expect(state.inbox.value).toEqual([fresh]);
+});
+
+test('resume repairs a truncated snapshot, and a newer replacement wins over an earlier refill', async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const now = Date.now();
+  const items = Array.from({ length: 110 }, (_, i) => ranked('saved-' + i, 'quiet', 1, now - i));
+  state.inbox.value = items.slice(0, 100);
+  const next = inboxSync([], [], false);
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? inboxResponse(items) : null;
+  applySync(next);
+  await waitUntil(() => state.inbox.value.length === 110);
+  const stale = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? stale.promise : null;
+  const loading = loadChatInbox();
+  applySync({ ...next, inboxReplace: true });
+  stale.resolve(inboxResponse(items));
+  await loading;
+  expect(state.inbox.value).toEqual([]);
+});
+
+test('a late inbox response from a previous journal cannot put erased messages back', async () => {
+  const { loadChatInbox } = await import('../src/client/inbox.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const old = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/inbox' ? old.promise : null;
+  const loading = loadChatInbox();
+  await hub!.waitReq((r) => r.path === '/api/inbox');
+  state.applyBootstrap(makeBootstrap(11, 'reset'));
+  old.resolve(inboxResponse([ranked('old', 'push', 1)]));
+  await loading;
+  expect(state.inbox.value).toEqual([]);
 });
 
 test('applyEvents isolates scoped signals: usage stays off rev, conv/rule updates stay scoped, and removals evict', () => {

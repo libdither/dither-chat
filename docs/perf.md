@@ -473,6 +473,9 @@ What made the difference:
   them): 50 ms on the perf world and 250 to 370 ms on a copy of the live hub by 2026-11-24, growing. Their decisions
   now keep the message's time (`triage.message_ts`), and a partial index on it (`triage_notified`) lets that pick
   stop at its limit too: 2.5 ms and 4 ms, the whole inbox 93 to 41 ms on the perf world.
+  Both indexes now include time and message ID so ties come back in the same order on every device without a
+  separate sort. The page and the journal use the same queries to select IDs. A small delta loads message bodies
+  only for changed IDs that made the cut.
 
 ## Scoped renders and a window
 
