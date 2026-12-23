@@ -174,8 +174,9 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   about pages. The page and inbox can be saved at different times. Reconnect asks from the earlier of the
   page's journal position and the one used for the inbox, including an early socket's request. This covers
   every purge the inbox can replay. After a history load the client checks the expanded range. It also checks
-  a page opened during reconnect if a replayed purge touched it. Until the hub answers for the same page,
-  the client keeps the earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
+  a page opened during reconnect if a replayed purge touched it. Even before the first page arrives, the
+  rejoined room identifies its channel stream or person chat. Until the hub answers for the same page, the
+  client keeps the earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
   message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
   stays pending until the next journal position covers it. Edits, moves and purges share that position so a

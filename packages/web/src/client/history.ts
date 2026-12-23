@@ -121,13 +121,13 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   if (!events.some((e) => e.t === 'conversation.removed')) return;
   const removed = new Removed();
   const gone = removed.rooms;
-  const back = new Set<string>();
+  const back = new Map<string, P.ConversationView>();
   for (const ev of events) {
     if (ev.t === 'conversation.removed') {
       gone.add(ev.id);
       back.delete(ev.id);
     }
-    if (ev.t === 'conversation' && gone.has(ev.conversation.id)) back.add(ev.conversation.id);
+    if (ev.t === 'conversation' && gone.has(ev.conversation.id)) back.set(ev.conversation.id, ev.conversation);
   }
   forgetRooms(gone);
   const purge = { at, removed };
@@ -140,15 +140,24 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   }
   // A move may also have arrived in another page's reply. Collect the full
   // set before filtering any surviving pages, including their activity rows.
-  if (readers.size) for (const [key, t] of timelines) {
+  const needIds = readers.size || [...timelines.values()].some((t) => t.elsewhere?.length);
+  if (needIds) for (const [key, t] of timelines) {
     if (key.startsWith('c:') && !gone.has(key.slice(2))) continue;
     for (const m of t.messages) if (gone.has(m.conversationId)) removed.ids.add(m.id);
   }
   for (const [id, m] of quoted.peekEntries()) if (gone.has(m.conversationId)) {
-    if (readers.size) removed.ids.add(id);
+    if (needIds) removed.ids.add(id);
     quoted.delete(id);
   }
   const affected = new Map<Timeline, Timeline>();
+  // An initial load can still be waiting for its first row and room list.
+  // The rejoined room already tells us which shared page must check again.
+  for (const room of back.values()) {
+    const key = room.shape === 'thread' && room.parentId ? 'k:' + room.parentId
+      : room.shape === 'direct' && room.peerPersonId ? 'p:' + room.peerPersonId : undefined;
+    const t = key && timelines.get(key);
+    if (t) affected.set(t, t);
+  }
   for (const [key, t] of timelines) {
     const id = key.slice(2);
     const single = key.startsWith('c:');

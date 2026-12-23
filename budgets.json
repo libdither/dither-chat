@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 695040, "reason": "Sync: cover replayed purges from the earlier page or inbox position and track moves into closed rooms during reads" },
-    "startup.gzip": { "budget": 225728, "reason": "Sync: cover replayed purges from the earlier page or inbox position and track moves into closed rooms during reads" },
+    "startup.bytes": { "budget": 695296, "reason": "Sync: reconcile purges with initial and saved page loads and track moves to closed rooms" },
+    "startup.gzip": { "budget": 225792, "reason": "Sync: reconcile purges with initial and saved page loads and track moves to closed rooms" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2280448, "reason": "Sync: keep fresh history across purges, late cache reads and moves into closed rooms" },
+    "total.gzip": { "budget": 2280576, "reason": "Sync: preserve fresh history through purges during cache reads, channel and person page loads, and message moves" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
