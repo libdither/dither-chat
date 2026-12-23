@@ -116,7 +116,7 @@ function toRequestView(db: Database, r: Row, has: (kind: string, id: string) => 
   };
 }
 
-export function requestViews(store: Store): P.RequestView[] {
+export function requestViews(store: Pick<Store, 'db'>): P.RequestView[] {
   const db = store.db;
   const rows = db.query('SELECT r.*, a.network, a.self_identity FROM add_request r JOIN account a ON a.id = r.account_id WHERE r.resolved_at IS NULL ORDER BY r.ts DESC').all() as Row[];
   const has = (kind: string, id: string) => !!db.query(`SELECT 1 FROM ${kind === 'space' ? 'space' : 'conversation'} WHERE id = ?`).get(id);
@@ -154,8 +154,7 @@ function requestHistory(store: Store, opts: { before?: number | null; limit?: nu
 function requestsChanged(store: Store, held: Iterable<string>, accountId: string, people: Iterable<string>) {
   for (const id of held) if (store.db.query('SELECT 1 FROM conversation WHERE id = ?').get(id)) store.dirty.conversations.add(id);
   dmsChanged(store, accountId, people);
-  store.dirty.extra = store.dirty.extra.filter((e) => e.t !== 'requests');
-  store.dirty.extra.push({ t: 'requests', requests: requestViews(store) });
+  store.dirty.requests = true;
 }
 
 /** Who asked this account to be friends or to follow it, for the DMs that show it. */

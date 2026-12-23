@@ -1,7 +1,7 @@
 /** Triage pending/pruning queue, bootstrap assembly and dirty flush. */
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
-import { pendingLinks } from '../add.ts';
+import { pendingLinks, requestViews } from '../add.ts';
 import { postAuthors } from '../feed.ts';
 import type { TableRow } from './rows.generated.ts';
 import { query, edgeView } from './shared.ts';
@@ -232,6 +232,8 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     }
   }
   out.push(...d.removed, ...d.extra);
+  // A roster chunk can roll back at commit. Derive approvers once from the rows that survived.
+  if (d.requests) out.push({ t: 'requests', requests: requestViews(host) });
   if (presence) out.push(presence);
   host.dirty.accounts.clear();
   host.dirty.identities.clear();
@@ -240,6 +242,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
   host.dirty.conversations.clear();
   host.dirty.messages.clear();
   host.dirty.sends = false;
+  host.dirty.requests = false;
   host.dirty.removed = [];
   host.dirty.extra = [];
   return out;

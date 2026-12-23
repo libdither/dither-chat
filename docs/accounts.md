@@ -105,9 +105,9 @@ and events the database was locked for wait to be tried again (`packages/hub/src
 The next start applies that file before any adapter or the manager can send anything, so each account's carried-over
 events go in before its newer ones, and removes the file once they are in. The log says how many events were applied
 at the stop and how many were carried over. An event that is lost anyway (the file could not be written, a line of it
-could not be read) is logged as lost, with counts, and reported to `traces/errors.ndjson`. Events the database stays
-locked for are no longer dropped after a minute either: they are kept and tried every 30 s, and saved to the same file
-meanwhile, so a crash does not lose them.
+could not be read) is logged as lost, with counts, and reported to `traces/errors.ndjson`. After 60 blocked retries
+the hub saves the queue to the same file and retries that account every 30 s. A failure midway through a large
+roster counts even if the first chunk succeeded. Other accounts keep their own retry schedules.
 
 An account that becomes remote while the manager already has it online is also restarted once, for the same reason:
 its snapshot went by before the hub could see it.

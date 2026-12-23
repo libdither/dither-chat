@@ -13,8 +13,9 @@ import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
+import { ROSTER_STEP, type RosterProgress } from './store/members.ts';
 import { callId } from './callstate.ts';
-import { realClock, type Clock } from './clock.ts';
+import { realClock, unref, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
 import { sliced, type SliceOptions } from './slices.ts';
 import { timedWrite } from './stalls.ts';
@@ -120,7 +121,8 @@ const SETTLE_TRIES = 5;
  */
 export const PENDING_EVENTS = 'pending-events.ndjson';
 
-type Batch = { account: string; events: P.AdapterEvent[] };
+type Batch = { account: string; events: P.AdapterEvent[]; roster?: RosterProgress };
+const largeRoster = (e: P.AdapterEvent) => e?.t === 'members' && e.source === 'roster' && Array.isArray(e.members) && e.members.length > ROSTER_STEP;
 
 /** `n events (message×3, reaction)`: a count and its kinds, for the log. */
 function summary(batches: Batch[]): string {
@@ -435,9 +437,8 @@ export class Supervisor implements AdapterSupervisor {
   }
 
   /** Events held after the database was locked, by account, with all that came after them for that account. */
-  private held = new Map<string, P.AdapterEvent[]>();
-  private heldTries = 0;
-  private heldTimer: ReturnType<typeof setTimeout> | null = null;
+  private held = new Map<string, { events: P.AdapterEvent[]; timer: unknown }>();
+  private heldTries = new Map<string, number>();
 
   /** Batches not applied yet, in the order they came: a long one, and whatever came behind it. */
   private inbox: Batch[] = [];
@@ -472,11 +473,11 @@ export class Supervisor implements AdapterSupervisor {
   private enqueue(accountId: string, events: P.AdapterEvent[], tell: boolean) {
     const waiting = this.held.get(accountId);
     if (waiting) {
-      waiting.push(...events);
+      for (const ev of events) waiting.events.push(ev);
       if (tell) this.tell((w) => w.queued(accountId, events));
       return;
     }
-    if (!this.inbox.length && events.length <= EVENTS_STEP) return this.applyNow(accountId, events);
+    if (!this.inbox.length && events.length <= EVENTS_STEP && !events.some(largeRoster)) return this.applyNow(accountId, events);
     this.inbox.push({ account: accountId, events: [...events] });
     if (tell) this.tell((w) => w.queued(accountId, events));
     this.work();
@@ -544,21 +545,22 @@ export class Supervisor implements AdapterSupervisor {
     }
   }
 
-  /** The inbox's next slice, in one transaction; how many events it took (0: it only moved a batch behind held ones). */
+  /** One transaction. A large roster stays ahead of later events until its final commit. */
   private step(): number {
     const b = this.inbox[0];
-    // Its account is held for a locked database: this waits behind what is held.
-    const waiting = this.held.get(b.account);
-    if (waiting) {
-      waiting.push(...b.events);
-      this.inbox.shift();
-      return 0;
-    }
-    // Weight large member-roster events so a 10k-member server does not run 32x2000 upserts in one blocking transaction.
     let take = 0;
     let weight = 0;
+    let roster = b.roster;
     while (take < b.events.length && take < EVENTS_STEP) {
       const ev = b.events[take]!;
+      if (largeRoster(ev)) {
+        if (!take) {
+          roster ??= { offset: 0, at: Date.now(), present: new Set() };
+          take = 1;
+        }
+        break;
+      }
+      // Weight member events so that many medium-sized lists cannot share one blocking transaction.
       const cost = ev.t === 'members' ? Math.max(1, Math.ceil((ev.members?.length ?? 0) / 8)) : 1;
       if (take > 0 && weight + cost > EVENTS_STEP) break;
       weight += cost;
@@ -566,12 +568,15 @@ export class Supervisor implements AdapterSupervisor {
     }
     const part = b.events.splice(0, take);
     if (!b.events.length) this.inbox.shift();
-    this.applyNow(b.account, part);
+    // Retain the original event, never a suffix claiming to be a complete roster. Progress is local to
+    // this attempt and is discarded on a lock or shutdown.
+    if (this.applyNow(b.account, part, roster)) this.inbox.unshift({ account: b.account, events: part, roster });
     return part.length;
   }
 
-  /** These events in one transaction; from the first the database was locked for, held. Never throws. */
-  private applyNow(accountId: string, events: P.AdapterEvent[]) {
+  /** One transaction. Hold from the first locked event. True only if another roster chunk is needed. */
+  private applyNow(accountId: string, events: P.AdapterEvent[], roster?: RosterProgress) {
+    let more = false;
     let busyAt = -1;
     let why = 'the database is locked';
     const fresh: string[] = [];
@@ -582,9 +587,9 @@ export class Supervisor implements AdapterSupervisor {
         this.store.db
           .transaction(() => {
             for (let i = 0; i < events.length; i++) {
-              let r: { held: string } | { fresh: string[] } | void;
+              let r: { held: string } | { fresh: string[] } | { more: true } | void;
               try {
-                r = this.handle(accountId, events[i]);
+                r = this.handle(accountId, events[i], roster);
               } catch (e) {
                 console.error(`[${accountId}] ${events[i].t} failed:`, e);
                 jobFailed('adapter event', e, { account: accountId, event: events[i].t });
@@ -597,6 +602,7 @@ export class Supervisor implements AdapterSupervisor {
                 return;
               }
               if (r && 'fresh' in r) fresh.push(...r.fresh);
+              if (r && 'more' in r) more = true;
             }
           })
           .immediate(),
@@ -610,6 +616,9 @@ export class Supervisor implements AdapterSupervisor {
         console.error(`[${accountId}] applying ${events.length} events failed:`, e);
       }
     }
+    if (busyAt < 0 && more) return true;
+    if (busyAt < 0) this.heldTries.delete(accountId);
+    else this.hold(accountId, events.slice(busyAt), why);
     const applied = busyAt < 0 ? events.length : busyAt;
     // Only notify onFresh once the transaction has committed, so a rollback never starts triage on uncommitted ids,
     // and before onApplied / barriers so listeners see both committed rows and fresh notifications.
@@ -631,52 +640,55 @@ export class Supervisor implements AdapterSupervisor {
           this.barriers.delete(e.id);
         }
       }
-    if (busyAt < 0) return;
-    // After anything already held for it (none: a held account's events wait in `held` and never reach here).
-    const held = events.slice(busyAt);
-    this.held.set(accountId, [...(this.held.get(accountId) ?? []), ...held]);
+  }
+
+  private hold(accountId: string, held: P.AdapterEvent[], why: string) {
+    // Move the whole tail now. Otherwise a new arrival or a barrier during the yield could pass it.
+    for (const b of this.inbox) if (b.account === accountId) for (const ev of b.events) held.push(ev);
+    this.inbox = this.inbox.filter((b) => b.account !== accountId);
+    // Count failures when they happen. A retry can yield across several successful chunks before it fails.
+    const tries = this.heldTries.get(accountId) ?? 0;
+    this.heldTries.set(accountId, tries + 1);
+    const timer = this.clock.setTimeout(() => this.retryAccount(accountId), tries >= HELD_TRIES ? HELD_SLOW_MS : HELD_RETRY_MS);
+    unref(timer);
+    this.held.set(accountId, { events: held, timer });
     this.tell((w) => w.queued(accountId, held));
     console.warn(`[${accountId}] ${why}: ${held.length} events wait to be applied again`);
     reportError({ source: 'job', where: 'adapter events', name: 'SQLiteError', message: `${why}: events wait to be applied again`, extra: { account: accountId, events: held.length } });
-    this.heldTimer ??= setTimeout(() => this.retryHeld(), HELD_RETRY_MS);
-    (this.heldTimer as { unref?: () => void }).unref?.();
+
+    if (tries >= HELD_TRIES) {
+      const left = this.queued();
+      if (tries === HELD_TRIES) {
+        console.error(`adapter events: the database stayed locked for ${HELD_TRIES} tries: ${summary(left)} kept, tried again every ${HELD_SLOW_MS / 1000} s, and saved to ${PENDING_EVENTS}`);
+        reportError({ source: 'job', where: 'adapter events', name: 'SQLiteError', message: 'the database stayed locked: events kept and saved for the next start', extra: { events: count(left) } });
+      }
+      this.savePending(left);
+    }
   }
 
   /** Held events back to the front of the inbox, each account's before what it has queued there. */
   private requeueHeld() {
-    const held = [...this.held].map(([account, events]) => ({ account, events }));
+    const held = [...this.held].map(([account, { events, timer }]) => {
+      this.clock.clearTimeout(timer);
+      return { account, events };
+    });
     this.held.clear();
     this.inbox.unshift(...held);
   }
 
-  /**
-   * The held events, again (a timer's, or a test's). After HELD_TRIES in a row the database is taken to be stuck: they
-   * are said loudly, written to PENDING_EVENTS so that a crash cannot lose them, kept, and tried every HELD_SLOW_MS.
-   */
+  /** A repeatedly blocked roster backs off independently of every other account. */
+  private retryAccount(id: string) {
+    const waiting = this.held.get(id);
+    if (!waiting) return;
+    this.clock.clearTimeout(waiting.timer);
+    this.held.delete(id);
+    this.enqueue(id, waiting.events, true);
+    this.tidyPending();
+  }
+
+  /** Try all held accounts immediately (a test's). */
   retryHeld() {
-    if (this.heldTimer) clearTimeout(this.heldTimer);
-    this.heldTimer = null;
-    const held = [...this.held];
-    this.held.clear();
-    for (const [id, evs] of held) {
-      // What came for the account while it was held and is still queued comes after it.
-      for (const b of this.inbox) if (b.account === id) evs.push(...b.events.splice(0));
-      this.inbox = this.inbox.filter((b) => b.events.length);
-      this.enqueue(id, evs, true);
-    }
-    if (!this.held.size) {
-      this.heldTries = 0;
-      return this.tidyPending();
-    }
-    if (++this.heldTries < HELD_TRIES) return;
-    const left = this.queued();
-    console.error(`adapter events: the database stayed locked for ${HELD_TRIES} tries: ${summary(left)} kept, tried again every ${HELD_SLOW_MS / 1000} s, and saved to ${PENDING_EVENTS}`);
-    reportError({ source: 'job', where: 'adapter events', name: 'SQLiteError', message: 'the database stayed locked: events kept and saved for the next start', extra: { events: count(left) } });
-    this.savePending(left);
-    this.heldTries = 0;
-    if (this.heldTimer) clearTimeout(this.heldTimer);
-    this.heldTimer = setTimeout(() => this.retryHeld(), HELD_SLOW_MS);
-    (this.heldTimer as { unref?: () => void }).unref?.();
+    for (const id of [...this.held.keys()]) this.retryAccount(id);
   }
 
   /** Events queued to be applied, held ones included (a test waits for 0). */
@@ -687,14 +699,14 @@ export class Supervisor implements AdapterSupervisor {
   /** Events waiting for the database (a test's). */
   get heldEvents(): number {
     let n = 0;
-    for (const evs of this.held.values()) n += evs.length;
+    for (const { events } of this.held.values()) n += events.length;
     return n;
   }
 
   /** What is held and queued, as batches in the order they go in: each account's held events before its queued ones. */
   private queued(): Batch[] {
     const out: Batch[] = [];
-    for (const [account, events] of this.held) if (events.length) out.push({ account, events: [...events] });
+    for (const [account, { events }] of this.held) if (events.length) out.push({ account, events: [...events] });
     for (const b of this.inbox) if (b.events.length) out.push({ account: b.account, events: [...b.events] });
     return out;
   }
@@ -762,8 +774,6 @@ export class Supervisor implements AdapterSupervisor {
    * written to PENDING_EVENTS, for the next start to apply first (`resume`). Said in the log, with counts, either way.
    */
   settle(untilMs: number, now: () => number = Date.now): { applied: number; carried: number; lost: number } {
-    if (this.heldTimer) clearTimeout(this.heldTimer);
-    this.heldTimer = null;
     const queued = this.backlog;
     let applied = 0;
     try {
@@ -773,6 +783,7 @@ export class Supervisor implements AdapterSupervisor {
       console.error('adapter events: applying what was queued at the stop failed', e);
       jobFailed('adapter events: stop', e);
     }
+    for (const { timer } of this.held.values()) this.clock.clearTimeout(timer);
     const left = this.queued();
     if (!left.length) {
       if (queued) console.log(`adapter events: applied the ${applied} queued at the stop`);
@@ -828,15 +839,11 @@ export class Supervisor implements AdapterSupervisor {
     this.savePending(left);
     console.warn(`adapter events: ${applied} carried over are in; ${summary(left)} still wait, in front of anything newer for their accounts`);
     if (this.inbox.length) this.work();
-    if (this.held.size) {
-      this.heldTimer ??= setTimeout(() => this.retryHeld(), HELD_RETRY_MS);
-      (this.heldTimer as { unref?: () => void }).unref?.();
-    }
     return n;
   }
 
   /** One event. `held`: the database could not take it for now (locked, disk full) and nothing of it was applied. `fresh`: new live message ids to pass to onFresh once committed. */
-  private handle(accountId: string, ev: P.AdapterEvent): { held: string } | { fresh: string[] } | void {
+  private handle(accountId: string, ev: P.AdapterEvent, roster?: RosterProgress): { held: string } | { fresh: string[] } | { more: true } | void {
     // A barrier (`settled`): passed once its transaction commits, in applyNow.
     if ((ev as { t: string }).t === BARRIER) return;
     if (ev.t === 'reply') {
@@ -866,8 +873,10 @@ export class Supervisor implements AdapterSupervisor {
     if (!acc) return;
     let fresh: string[];
     try {
-      // One transaction: on a throw, nothing of the event is in.
-      fresh = this.store.ingest(acc, ev, this.carriedMessages.has(ev));
+      // A throw rolls back this event or roster chunk. A held roster restarts from its first member.
+      const before = roster?.offset;
+      fresh = this.store.ingest(acc, ev, this.carriedMessages.has(ev), roster);
+      if (roster && roster.offset !== before) return { more: true };
     } catch (e) {
       const held = heldFor(e);
       if (held) return { held };

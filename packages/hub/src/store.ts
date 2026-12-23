@@ -18,7 +18,7 @@ import { Journal } from './journal.ts';
 import { TypingRelay, typingTtl } from './typing.ts';
 import { PresenceNow } from './presence.ts';
 import { stepTimer } from './startup.ts';
-import { ingestRelationships, ingestRequests, requestViews } from './add.ts';
+import { ingestRelationships, ingestRequests } from './add.ts';
 import { accountSelfView, ingestSelf } from './accountself.ts';
 import { isFreshLive, lateNews } from './latenews.ts';
 import { ingestCallEvent } from './callstate.ts';
@@ -384,7 +384,7 @@ export class Store {
   // ------------------------------------------------------------ ingest
 
   /** Apply one adapter event. Returns new live message ids for the post-commit callback. */
-  ingest(acc: AccountRow, ev: P.AdapterEvent, recovered = false): string[] {
+  ingest(acc: AccountRow, ev: P.AdapterEvent, recovered = false, roster?: membersMod.RosterProgress): string[] {
     const fresh: string[] = [];
     this.db
       .transaction(() => {
@@ -499,19 +499,13 @@ export class Store {
             break;
           case 'roles': {
             const target = membersMod.ingestRoles(this, acc, ev);
-            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) {
-              this.dirty.extra = this.dirty.extra.filter((e) => e.t !== 'requests');
-              this.dirty.extra.push({ t: 'requests', requests: requestViews(this) });
-            }
+            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) this.dirty.requests = true;
             break;
           }
           case 'members': {
-            const target = membersMod.ingestMembers(this, acc, ev);
+            const target = membersMod.ingestMembers(this, acc, ev, roster);
             this.graphSeq++;
-            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) {
-              this.dirty.extra = this.dirty.extra.filter((e) => e.t !== 'requests');
-              this.dirty.extra.push({ t: 'requests', requests: requestViews(this) });
-            }
+            if (target && membersMod.hasOpenJoinRequests(this.db, target.kind, target.id)) this.dirty.requests = true;
             break;
           }
           case 'reactionsCleared': {
