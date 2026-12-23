@@ -1,5 +1,5 @@
 import type * as P from '@dither-chat/protocol';
-import { untracked } from '@preact/signals';
+import { computed, untracked } from '@preact/signals';
 import { POST_NETWORKS } from '@dither-chat/protocol';
 import { db, isSelfIdentity, pref } from '../state.ts';
 import { mailRev } from '../versions.ts';
@@ -10,11 +10,18 @@ import { authorName, identityName, netName } from './identity.ts';
 
 // ------------------------------------------------------------------ visibility
 
+// Ranking the inbox reads unread counts for email routes. Only a change in account membership
+// can change their visibility. Thread updates must not subscribe the whole list to mail.
+const mailAccountIds = computed(() => {
+  mailRev.value;
+  return JSON.stringify([...db.mail.accounts.keys()].sort());
+});
+
 /** A hub is either a demo world or a real one (never both), so every account it knows is shown. */
 export function visibleAccount(id: string) {
   // A mail account is an account too: its email routes and threads are chats (mail/chats.ts).
   if (db.accounts.peekHas(id)) return true;
-  mailRev.value;
+  mailAccountIds.value;
   return db.mail.accounts.has(id);
 }
 export function visibleConv(c: P.ConversationView) {
