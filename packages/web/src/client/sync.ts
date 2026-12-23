@@ -524,18 +524,18 @@ export async function loadInbox() {
 
 /** Retire purged history before installing the current pages, then reconcile the inbox and metadata. */
 export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?: ReturnType<typeof timelineResume>) {
-  const rejoined = retireRooms(r.events);
-  resume?.apply(r, rejoined);
-  const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
-  applySyncTo(db, { ...r, events: [], identities: [] });
-  // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
-  // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
-  if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider)
-    changed('meta', undefined, { identities: db.selfPersonId !== was.self });
-  if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
-  if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
-  absorbIdentities(r.identities);
   batch(() => {
+    const rejoined = retireRooms(r.events, r.sync.seq);
+    resume?.apply(r, rejoined);
+    const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
+    applySyncTo(db, { ...r, events: [], identities: [] });
+    // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
+    // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
+    if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider)
+      changed('meta', undefined, { identities: db.selfPersonId !== was.self });
+    if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
+    if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
+    absorbIdentities(r.identities);
     applyEventsBatch(r.events);
     resumeInbox(r);
   });

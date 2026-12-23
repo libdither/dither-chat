@@ -66,18 +66,13 @@ export interface LiveTimeline {
   sync?: P.SyncPosition;
 }
 
-function roomsOf(page: KeptPage): string[] {
+// Quotes and activity elsewhere can reference rooms outside the page's own messages.
+export function roomsOf(page: KeptPage): string[] {
   const ids = new Set(page.conversationIds);
   for (const m of page.messages) ids.add(m.conversationId);
   for (const q of page.quoted ?? []) ids.add(q.conversationId);
   for (const e of page.elsewhere ?? []) ids.add(e.place);
   return [...ids];
-}
-
-/** A page can include a room without being keyed by it, even just in a quote or an elsewhere row. */
-export function includesRoom(t: LiveTimeline & { quoted?: P.MessageView[] }, gone: Set<string>) {
-  return t.conversationIds?.some((id) => gone.has(id)) || t.messages.some((m) => gone.has(m.conversationId)) ||
-    t.elsewhere?.some((e) => gone.has(e.place)) || t.quoted?.some((m) => gone.has(m.conversationId));
 }
 
 /** The newest messages, with the people and quoted messages they name. */
@@ -140,8 +135,13 @@ export class PageCache {
   /** Stored page count and total serialized UTF-8 bytes (for Settings → Storage). */
   stats(): { count: number; chars: number } {
     let chars = 0;
-    for (const sz of this.stored.values()) if (Number.isFinite(sz)) chars += sz;
-    return { count: this.stored.size, chars };
+    let count = 0;
+    for (const sz of this.stored.values()) {
+      if (!Number.isFinite(sz)) continue;
+      count++;
+      chars += sz;
+    }
+    return { count, chars };
   }
 
   /** Clear in-memory bookkeeping after wiping the `pages` store. */
@@ -281,7 +281,7 @@ export class PageCache {
       } else if (this.loose.has(key)) text = this.loose.get(key)!;
       // Nothing to keep for it: not in memory and never stored (one opened and left before it loaded).
       const size = text !== null ? recordBytes(text, made?.rooms) : this.stored.get(key);
-      if (size === undefined) continue;
+      if (size === undefined || !Number.isFinite(size)) continue;
       if (n + 1 > maxPages || chars + size > maxChars) continue;
       n++;
       chars += size;

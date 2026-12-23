@@ -134,6 +134,17 @@ test('a conversation or person gone from the hub takes its page along', () => {
   expect(w.index.at.map(([key]) => key)).toEqual(['c:b']);
 });
 
+test('a malformed unread page is discarded on purge even with an unlimited byte budget', () => {
+  const c = new PageCache('s1');
+  c.adopt([{ schema: 's1', key: 'c:broken', text: '{' }]);
+  c.forgetRooms(new Set(['old']));
+  expect(c.stats()).toEqual({ count: 0, chars: 0 });
+  c.touch('c:broken');
+  const w = c.save({ live: () => undefined, exists: () => true, identities: new Map(), quoted: new Map(), maxChars: Infinity });
+  expect(w.del).toEqual(['c:broken']);
+  expect(w.index.at).toEqual([]);
+});
+
 test('purging a room drops dependent records even after take or a re-open before save', () => {
   const k = cache();
   const quoted = new Map([['target', msg('target', 1, { conversationId: 'old' })]]);

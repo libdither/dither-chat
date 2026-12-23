@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import type { KeptPage } from '../keptpages.ts';
-import { pageRead, readKept, stripRooms } from './history.ts';
+import { pageRead, readKept, readSync, reconcileRooms, stripRooms } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -609,22 +609,23 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   const generation = pageGeneration;
   const cursor = t.from;
   const body = { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest;
-  const { page: r, gone } = await pageRead(api<P.SyncResponse>('/api/sync', { body }).catch((e) =>
-    e instanceof TypeError ? 'failed' as const : 'refused' as const));
+  const result = await readSync(api<P.SyncResponse>('/api/sync', { body })).catch((e) =>
+    e instanceof TypeError ? 'failed' as const : 'refused' as const);
   if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
   if (syncing.get(t)?.changes !== changes) return 'failed';
-  if (typeof r === 'string') return r;
+  if (typeof result === 'string') return result;
+  const { page: r, gone } = result;
   if (r.full) return 'refused';
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
   absorbQuotes(r.quoted, true, gone);
-  stripRooms(tl, gone);
+  reconcileRooms(t, tl, result);
   // A delta leaves newer socket messages in place. A replacement gets them back after
   // installing its new window. Neither can bring back a message that moved out meanwhile.
   for (const [id, { seq, message }] of changes) {
-    // A purge may have withdrawn an edit after it arrived. A post-rejoin copy is still held.
-    if (seq <= r.sync.seq || (message && gone.has(message.conversationId) && !t.messages.includes(message))) changes.delete(id);
+    // Rejoined rooms were reconciled from the live page above, including any withdrawn edits.
+    if (seq <= r.sync.seq || (message && gone.has(message.conversationId))) changes.delete(id);
   }
   if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
   applyTimeline(t, tl);

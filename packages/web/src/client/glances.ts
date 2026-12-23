@@ -1,7 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon } from '../snapshot.ts';
-import { pageRead, readKept, stripRooms } from './history.ts';
+import { readKept, readSync, reconcileRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
 import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
@@ -66,10 +66,11 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       if (generation !== pageGeneration) return;
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
-      const { page: r, gone } = await pageRead(api<P.SyncResponse>('/api/sync?ahead=1', {
+      const result = await readSync(api<P.SyncResponse>('/api/sync?ahead=1', {
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
       }));
       if (generation !== pageGeneration) return;
+      const { page: r, gone } = result;
       if (r.full) {
         // Detach every refused page before releasing opens waiting on this batch. An open can
         // then take over a later key while the first fallback request is still in flight.
@@ -86,7 +87,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         for (const a of active) {
           const tl = byKey.get(a.key);
           if (tl && timelines.get(a.key) === a.t) {
-            stripRooms(tl, gone);
+            reconcileRooms(a.t, tl, result);
             applyTimelineDelta(a.t, tl);
             stripArrived(a.t);
             if (a.t.from === a.from) a.t.from = undefined;

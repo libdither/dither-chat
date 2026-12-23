@@ -36,8 +36,8 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 693248, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },
-    "startup.gzip": { "budget": 225024, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },
+    "startup.bytes": { "budget": 693568, "reason": "Sync: retire purged history from live and saved pages and reconcile replies from before and after rejoining" },
+    "startup.gzip": { "budget": 225152, "reason": "Sync: retire purged history from live and saved pages and reconcile replies from before and after rejoining" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "total.gzip": { "budget": 2279680, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },

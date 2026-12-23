@@ -512,8 +512,10 @@ may still show its old copy.
   and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that
   room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one
   removal batch can check the cache without parsing every page. Older records build that list at their first
-  removal. Reads in progress exclude the removed history even if the room has
-  returned by the time they finish. A removed person loses their saved page. Every save drops the pages of
+  removal. Direct chats also drop activity from removed groups. A sync reply that predates a purge loses
+  the old rows. If it predates the rejoin, the live page supplies the new messages and room membership.
+  Replies that already cover both changes keep their full contents. Reads without a journal position
+  exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
   conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.
 - Before 2026-11-11 the snapshot's rest held the 12 most recently opened timelines. A build with the page store
   reads those once as kept pages and writes them as records; an older build cannot open the database (version 2) and
