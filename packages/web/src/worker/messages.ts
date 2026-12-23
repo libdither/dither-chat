@@ -10,6 +10,7 @@ export interface NotificationPayload {
   title?: string;
   body?: string;
   conversationId?: string;
+  call?: { id: string; tag?: string; canAnswer?: boolean; canDecline?: boolean };
   tapMessageId?: string;
   inbox?: boolean;
   icon?: string;

@@ -27,7 +27,6 @@ declare global {
 interface Push extends NotificationPayload {
   level?: string;
   tier?: 'push' | 'quiet' | 'digest';
-  call?: { id: string; tag?: string; canAnswer?: boolean; canDecline?: boolean };
   lines?: { body: string; author: string; ts?: number }[];
   count?: number;
   test?: boolean;
