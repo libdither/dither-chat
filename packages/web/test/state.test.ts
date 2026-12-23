@@ -2013,8 +2013,15 @@ test('a same-epoch reset discards in-flight prefetch and older scrollback from a
   ahead.resolve(Response.json({ sync: state.db.sync, events: [], timelines: [{ key: 'c:first', messages: [old] }], identities: [], quoted: [old] }));
   await Promise.all([refresh, batch]);
   expect(state.timelines.get(key)?.messages).toEqual([]);
-  expect(state.timelines.get('c:first')?.messages).toEqual([]);
+  expect(state.timelines.has('c:first')).toBe(false);
+  expect(state.timelines.has('c:second')).toBe(false);
   expect(state.quoted.has(old.id)).toBe(false);
+  // The unanswered page from the old generation must still fetch on open.
+  hub!.routeHandler = (_, path) => path === '/api/conversations/first/messages'
+    ? Response.json({ messages: [{ ...head, conversationId: 'first' }], identities: [], hasMore: false }) : null;
+  await state.loadTimeline('c:first');
+  expect(state.timelines.get('c:first')?.messages).toEqual([{ ...head, conversationId: 'first' }]);
+  await waitUntil(() => !waits.value.has('c:first'));
 });
 
 test('normal same-epoch refresh keeps older history and unopened saved pages', async () => {
@@ -2628,6 +2635,165 @@ test('showsHere suppresses notify events for messages already read in local stat
   expect(state.showsHere({ ...base, ts: 2000 })).toBe(false);
   expect(state.showsHere({ ...base, ts: 2500 })).toBe(true);
   expect(state.showsHere({ ...base, ts: 1500, keep: true })).toBe(true);
+});
+
+for (const failure of ['unavailable', 'omitted']) {
+  for (const timing of ['during', 'after']) {
+    test(`opening a person chat ${timing} an ${failure} prefetch asks for the missing first page once`, async () => {
+      state.connect();
+      await waitUntil(() => state.loaded.value && state.connected.value);
+      const key = 'p:per_alice';
+      const path = '/api/chats/person:per_alice/messages';
+      const messages = [head, makeMsg('second', 'other', 'peer', 'second route', 3000)];
+      const delayed = Promise.withResolvers<Response>();
+      hub!.routeHandler = (_, url) => {
+        if (url === '/api/sync') return delayed.promise;
+        if (url === path) return Response.json({ messages, identities: [], hasMore: false, conversationIds: ['cnv_1', 'other'] });
+        return null;
+      };
+      const batch = state.glanceBatch([key, 'p:empty']);
+      await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+      const open = timing === 'during' ? state.loadTimeline(key) : undefined;
+      delayed.resolve(failure === 'unavailable' ? new Response('unavailable', { status: 503 }) : Response.json({
+        sync: state.db.sync, events: [], identities: [], quoted: [],
+        timelines: [{ key: 'p:empty', replace: true, messages: [] }],
+      }));
+      await batch;
+      await (open ?? state.loadTimeline(key));
+      expect(state.timelines.get(key)?.messages).toEqual(messages);
+      expect(state.timelines.get(key)?.glance).not.toBe(true);
+      expect(state.timelines.get(key)?.loading).toBe(false);
+      if (failure === 'omitted') {
+        await state.loadTimeline('p:empty');
+        expect(state.timelines.get('p:empty')).toMatchObject({ messages: [], glance: false });
+      } else expect(state.timelines.has('p:empty')).toBe(false);
+      expect(hub!.requests.filter((r) => r.path.startsWith('/api/chats/') || r.path.startsWith('/api/sync')).map((r) => r.path))
+        .toEqual(['/api/sync?ahead=1', path + '?limit=60']);
+    });
+  }
+}
+
+test('a missed batch preserves the saved cursor and quote but asks for the whole page behind a lone live arrival', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const saved = keepBeforeGap('p:per_alice');
+  const cold = 'c:other';
+  const first = makeMsg('first', 'other', 'peer', 'earlier', 1000);
+  const live = makeMsg('live', 'other', 'peer', 'latest', 2000);
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const batch = state.glanceBatch([saved.key, cold]);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  state.applyEvents([messageEvent(live)]);
+  delayed.resolve(Response.json({ sync: state.db.sync, events: [], identities: [], quoted: [], timelines: [] }));
+  await batch;
+  expect(state.timelines.get(saved.key)).toMatchObject({ messages: saved.messages, from: saved.sync, loading: false });
+  expect(state.quoted.peek('quote')).toEqual(saved.quoted[0]);
+  expect(state.timelines.get(cold)?.messages).toEqual([live]);
+  const asks: [string, number][] = [];
+  hub!.routeHandler = null;
+  hub!.syncHandler = (req) => {
+    const timelines = req.timelines?.map(({ key, seq }) => {
+      asks.push([key, seq]);
+      return { key, replace: seq < 0, messages: seq < 0 ? [first, live] : [head] };
+    });
+    return Response.json({ sync: state.db.sync, events: [], identities: [], quoted: [], timelines });
+  };
+  await state.loadTimeline(saved.key);
+  await state.loadTimeline(cold);
+  expect(asks).toEqual([[saved.key, saved.sync.seq], [cold, -1]]);
+  expect(state.timelines.get(saved.key)?.messages).toEqual([...saved.messages, head]);
+  expect(state.timelines.get(cold)?.messages).toEqual([first, live]);
+  await waitUntil(() => !waits.value.has(cold));
+});
+
+test('a failed preview keeps the full-page request when an overlapping reconnect finishes later', async () => {
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const batch = state.glanceBatch([key, 'c:other']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  const sync = state.db.sync!;
+  const resume = timelineResume(sync);
+  const live = makeMsg('latest', 'cnv_1', 'peer', 'live', 3000);
+  state.applyEvents([messageEvent(live)]);
+  delayed.resolve(new Response('unavailable', { status: 503 }));
+  await batch;
+  const asked = Promise.withResolvers<number>();
+  hub!.routeHandler = null;
+  hub!.syncHandler = (req) => {
+    const seq = req.timelines!.find((t) => t.key === key)!.seq;
+    asked.resolve(seq);
+    return Response.json({ sync, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: true, messages: [head, live] }] });
+  };
+  resume.apply({ sync, boot: 'boot-1', events: [], identities: [], quoted: [], timelines: [] });
+  expect(await asked.promise).toBe(-1);
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return state.timelines.get(key)?.messages.length === 2;
+  });
+  expect(state.timelines.get(key)?.messages).toEqual([head, live]);
+});
+
+test('a late failed preview cannot remove the page that replaced it', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const batch = state.glanceBatch([key, 'c:other']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  const current = { key, messages: [head], loading: false, fetchedAt: 1, hasMore: false };
+  state.timelines.set(key, current);
+  delayed.resolve(new Response('unavailable', { status: 503 }));
+  await batch;
+  expect(state.timelines.get(key)).toBe(current);
+  expect(current.fetchedAt).toBe(1);
+  expect(state.timelines.has('c:other')).toBe(false);
+});
+
+test('opening a legacy saved preview after an omitted answer replaces the saved window', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'p:per_alice';
+  const old = makeMsg('old', 'cnv_1', 'peer', 'saved', 1000);
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify({ key, messages: [old], identities: [], quoted: [] }) }]);
+  await state.glanceBatch([key, 'c:other']);
+  expect(state.timelines.get(key)?.messages).toEqual([old]);
+  expect(state.timelines.get(key)?.fetchedAt).toBeUndefined();
+  const asks: number[] = [];
+  hub!.syncHandler = (req) => {
+    const seq = req.timelines![0]!.seq;
+    asks.push(seq);
+    return Response.json({
+      sync: state.db.sync, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: seq < 0, messages: [head] }],
+    });
+  };
+  await state.loadTimeline(key);
+  expect(asks).toEqual([-1]);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+  expect(state.timelines.get(key)?.fetchedAt).toBeDefined();
+});
+
+test('a failed single preview can be opened even when the page has no journal cursor', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:mth_mail';
+  const path = '/api/mail/chats/mth_mail/messages';
+  const message = makeMsg('fresh', 'mth_mail', 'peer', 'new mail', 3000, { network: 'email' });
+  let reads = 0;
+  hub!.routeHandler = (_, url) => url !== path ? null : ++reads === 1
+    ? new Response('unavailable', { status: 503 })
+    : Response.json({ messages: [message], identities: [], hasMore: false });
+  await state.glanceBatch([key]);
+  await state.loadTimeline(key);
+  expect(reads).toBe(2);
+  expect(state.timelines.get(key)?.messages).toEqual([message]);
 });
 
 test('the lazy batch prefetch uses the active socket and fills both pages in the browser store', async () => {
