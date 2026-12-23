@@ -165,8 +165,12 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   that happens in between is missed, and the bootstrap no longer waits for the script, the snapshot read and a second
   handshake. The app reads that answer as its own; a snapshot found after all, or the socket replaced before the
   answer was read, gives it up.
-- **Timelines**: held ones are caught up in the same request (beside the socket's answer, in a request of their own); a kept page ([below](#kept-pages)) catches up from its
-  own position when opened. A pull to refresh still reloads everything.
+- **Timelines**: the client asks about up to 100 held pages per request, starting with the ones on screen.
+  The first batch travels with the inbox request or alongside the socket's answer. Further batches ask only
+  about pages. A page keeps its own journal position until the hub answers for that same copy. If the client is
+  paging through history during a reconnect, it checks the expanded range once the load finishes. An unanswered
+  page keeps its earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
+  A pull to refresh still reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a

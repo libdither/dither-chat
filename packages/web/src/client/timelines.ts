@@ -12,6 +12,7 @@ import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unre
 import { withMailMarks } from '../mail/feedback.ts';
 import { holdsMail, isMailPlace, mailPageUrl } from '../mail/chats.ts';
 import { sized } from '../perf.ts';
+import { visibleTimelines } from './banners.ts';
 import { ws, isNavOffline, everConnected, openedAt, socketOpen, syncSettled, nudge } from './connection.ts';
 
 /** Change every copy of a message the client holds. */
@@ -121,6 +122,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
         void latest(t, id);
       }
     }
+    if (!o.glance && t.from && !byPages(key)) await catchUp(key);
     return;
   }
   let stale: Set<P.MessageView> | null = null;
@@ -210,7 +212,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       if (page.conversationIds) t.conversationIds = page.conversationIds;
     }
     // Keep the saved cursor across a failed fallback fetch. Only a successful answer covers the page.
-    if (!older) t.from = undefined;
+    if (!older && t.from === from) t.from = undefined;
     return got;
   };
   try {
@@ -320,6 +322,7 @@ export async function loadNewer(key: string) {
   const last = t?.messages.at(-1);
   if (!t?.detached || t.loading || !last) return;
   t.loading = true;
+  const over = underWay.begin(key);
   const id = key.slice(2);
   try {
     const page = await api<P.MessagePage>(`/api/conversations/${id}/messages?after=${messageCursor(last)}&limit=60`);
@@ -329,6 +332,7 @@ export async function loadNewer(key: string) {
     t.detached = page.hasMore;
   } finally {
     t.loading = false;
+    over();
     timelineChanged(key);
   }
 }
@@ -440,6 +444,20 @@ function retryKept(t: Timeline, withdraw?: () => void, wait = 2000) {
   }, wait);
 }
 
+/** A request for older or newer history doesn't cover the rest of the page. Ask once its edges are known. */
+async function resumeAfterLoad(t: Timeline) {
+  const from = t.from;
+  while (timelines.get(t.key) === t && t.from === from) {
+    if (!t.loading) {
+      if (await resumePage(t) === 'failed') retryKept(t);
+      return;
+    }
+    const done = underWay.whenDone(t.key);
+    if (!done) return;
+    await done;
+  }
+}
+
 /** A saved page has its own cursor until either a retry or a normal catch-up succeeds. */
 async function resumePage(t: Timeline, withdraw?: () => void) {
   const from = t.from;
@@ -448,6 +466,7 @@ async function resumePage(t: Timeline, withdraw?: () => void) {
   if (timelines.get(t.key) !== t || t.from !== from) return;
   if (result === 'ok' && from) {
     t.from = undefined;
+    t.fetchedAt = Date.now();
     persistSoon();
   } else if (result === 'refused') {
     withdraw?.();
@@ -482,18 +501,56 @@ export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest
   };
 }
 
-/** What a sync answer says about timelines: new and changed messages, or a fresh page where the held one was too far behind. */
-export function applyTimelines(r: Extract<P.SyncResponse, { sync: unknown }>) {
-  absorbIdentities(r.identities);
-  absorbQuotes(r.quoted, true);
-  for (const tl of r.timelines) {
-    const t = timelines.get(tl.key);
-    if (t) {
-      applyTimelineDelta(t, tl);
-      timelineChanged(t.key);
+/**
+ * Capture the pages a reconnect can vouch for. Until a page gets its own answer, a newer inbox
+ * position says nothing about edits in that page. Keep its old cursor for the next open or save.
+ */
+export function timelineResume(pos: P.SyncPosition) {
+  const generation = pageGeneration;
+  const pending = new Map<string, { t: Timeline; from: P.SyncPosition; loading: boolean }>();
+  const reset: Timeline[] = [];
+  const visible = visibleTimelines();
+  const first: P.SyncTimelineRequest[] = [];
+  const rest: P.SyncTimelineRequest[] = [];
+  for (const t of timelines.values()) {
+    // The journal has no mail-only messages. Mixed person timelines still need ordinary chat deltas.
+    if (!(t.fetchedAt || t.from) || (t.key.startsWith('c:') && byPages(t.key))) continue;
+    const from = t.from ?? pos;
+    if (from.v !== pos.v || from.epoch !== pos.epoch) {
+      reset.push(t);
+      continue;
     }
-    removeMoved(tl);
+    pending.set(t.key, { t, from, loading: t.loading });
+    if (t.loading) continue;
+    (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
   }
+  function apply(r: Extract<P.SyncResponse, { sync: unknown }>) {
+    if (generation !== pageGeneration) return;
+    absorbQuotes(r.quoted, true);
+    const now = Date.now();
+    for (const tl of r.timelines) {
+      const page = pending.get(tl.key);
+      if (!page || page.loading || page.t.loading || timelines.get(tl.key) !== page.t) continue;
+      applyTimeline(page.t, tl);
+      page.t.from = undefined;
+      page.t.fetchedAt = now;
+      pending.delete(tl.key);
+    }
+    for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
+    for (const { t, from, loading } of pending.values()) {
+      if (timelines.get(t.key) !== t) continue;
+      // Distinct even when the position hasn't moved: a request already in flight can't retire this cursor.
+      t.from = { ...from };
+      if (loading || t.loading) void resumeAfterLoad(t);
+    }
+  }
+  return { requests: first.concat(rest), apply };
+}
+
+function applyTimeline(t: Timeline, tl: P.SyncTimeline) {
+  applyTimelineDelta(t, tl);
+  timelineChanged(t.key);
+  removeMoved(tl);
 }
 
 /** A topic move can affect other open pages, including ones outside this batch. */
@@ -510,15 +567,23 @@ export function removeMoved(tl: P.SyncTimeline) {
 async function syncTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition): Promise<'ok' | 'refused' | 'failed'> {
   if (v !== SYNC_VERSION) return 'refused';
   const generation = pageGeneration;
+  const cursor = t.from;
   let r: P.SyncResponse;
   try {
     r = await api<P.SyncResponse>('/api/sync', { body: { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest });
   } catch (e) {
     return e instanceof TypeError ? 'failed' : 'refused';
   }
-  if (generation !== pageGeneration || timelines.get(t.key) !== t || (db.sync && epoch !== db.sync.epoch)) return 'failed';
+  if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
   if (r.full) return 'refused';
-  applyTimelines(r);
+  // Single-page requests don't hold socket frames. A late replacement could undo an edit or
+  // deletion already applied live. Keep the old cursor so the next delta covers both changes.
+  if (cursor && db.sync && r.sync.seq < db.sync.seq) return 'failed';
+  const tl = r.timelines.find((answer) => answer.key === t.key);
+  if (!tl) return 'failed';
+  absorbIdentities(r.identities);
+  absorbQuotes(r.quoted, true);
+  applyTimeline(t, tl);
   return 'ok';
 }
 

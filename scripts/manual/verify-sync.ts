@@ -68,7 +68,9 @@ const wake = () => page.eval(`window.dispatchEvent(new Event('online')), documen
 
 // ------------------------------------------------------------------ first start, from the hub
 
-await page.goto(`${base}/#/inbox/c/${conv.id}`);
+// Only the rooms opened below should be in memory. A speculative mixed chat can fetch its
+// mail page on reconnect, and can already have saved the pages the offline test is about to open.
+await page.goto(`${base}/?ahead=0#/inbox/c/${conv.id}`);
 await page.until(`performance.getEntriesByName('dither:fresh').length > 0 && !!document.querySelector('.timeline-scroll .msg')`, 15000);
 check('a first start loads from the hub', since(0, /\/api\/bootstrap/).length === 1);
 

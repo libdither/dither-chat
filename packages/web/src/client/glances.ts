@@ -32,7 +32,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
   const syncPos = db.sync;
   if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) return fallback([...chatKeys, ...fallbackKeys]);
   const withdrawals: (() => void)[] = [];
-  const active: { key: string; t: Timeline; over: () => void; req: P.SyncTimelineRequest }[] = [];
+  const active: { key: string; t: Timeline; from?: P.SyncPosition; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
     let c = cachedTimeline(key);
@@ -56,7 +56,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     const over = underWay.begin(key);
     const canDelta = !!c?.sync && t.messages.length > 0 && c.sync.v === SYNC_VERSION && c.sync.epoch === syncPos.epoch;
     const req: P.SyncTimelineRequest = canDelta ? timelineRequest(t, c!.sync!.seq) : { key, seq: -1, newest: 0, oldest: 0 };
-    active.push({ key, t, over, req });
+    active.push({ key, t, from: t.from, over, req });
   }
   if (active.length) {
     try {
@@ -83,10 +83,10 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);
-          if (tl) {
+          if (tl && timelines.get(a.key) === a.t) {
             applyTimelineDelta(a.t, tl);
             stripArrived(a.t);
-            a.t.from = undefined;
+            if (a.t.from === a.from) a.t.from = undefined;
             if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
             removeMoved(tl);
           }

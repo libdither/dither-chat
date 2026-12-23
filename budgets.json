@@ -36,8 +36,8 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 689034, "reason": "Inbox: rank each group independently, expire messages and replay live changes over a pending refresh" },
-    "startup.gzip": { "budget": 223424, "reason": "Sync: discard stale timeline responses and protect concurrent opens when a journal resume is refused" },
+    "startup.bytes": { "budget": 690058, "reason": "Sync: batch held timelines on reconnect and preserve unanswered page cursors across overlapping loads" },
+    "startup.gzip": { "budget": 223936, "reason": "Sync: batch held timelines on reconnect and preserve unanswered page cursors across overlapping loads" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "total.gzip": { "budget": 2278528, "reason": "Mail: open inline pictures full screen and handle linked pictures on long-press in both mail views" },

@@ -7,7 +7,7 @@
  * behind (more new messages than a page, or older than the journal) gets the newest page to replace what it holds.
  */
 import type * as P from '@dither-chat/protocol';
-import { INBOX_DAYS, INBOX_LIMITS } from '@dither-chat/protocol';
+import { INBOX_DAYS, INBOX_LIMITS, MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import type { Attention } from './attention.ts';
 import type { ChangeRow } from './journal.ts';
 import type { Store } from './store.ts';
@@ -21,8 +21,6 @@ import { newestMessages } from './store/shared.ts';
 type Row = Record<string, any>;
 
 const PAGE = 60;
-/** Timelines a client may ask about at once. */
-const MAX_TIMELINES = 100;
 const INBOX_MAX = INBOX_LIMITS.notified + INBOX_LIMITS.digest + INBOX_LIMITS.drop;
 
 interface SyncContext {
@@ -69,7 +67,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     msgs.push(...out.inbox);
   }
 
-  for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_TIMELINES)) {
+  for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_SYNC_TIMELINES)) {
     if (typeof t?.key !== 'string' || !/^[cpk]:[\w-]+$/.test(t.key)) continue;
     const tl = timeline(store, t);
     out.timelines.push(tl);

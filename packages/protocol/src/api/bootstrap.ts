@@ -72,6 +72,9 @@ export interface Bootstrap {
 /** Bumped when a journal from an older hub cannot be read the same way: a client from another version starts over. */
 export const SYNC_VERSION = 1;
 
+/** Most timelines the hub answers in one sync request. */
+export const MAX_SYNC_TIMELINES = 100;
+
 /** A place in the hub's change journal. `epoch` changes when the journal starts over, which makes every older position void. */
 export interface SyncPosition {
   v: number;

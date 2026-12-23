@@ -20,7 +20,7 @@ export interface Timeline extends TimelineCopy {
   prefetch?: boolean;
   /** When its first page was asked of the hub. A reconnect catches up the ones that have it. */
   fetchedAt?: number;
-  /** A copy kept on this device: the journal position it is current to, until the hub has caught it up. */
+  /** Last proven position of a saved or skipped page. Only a matching answer lets it follow db.sync again. */
   from?: P.SyncPosition;
   /** Loaded for a glance (Catch up's cards) from what the hub stored: opening it asks the network, as a first open does. */
   glance?: boolean;
