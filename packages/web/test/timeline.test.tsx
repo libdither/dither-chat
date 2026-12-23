@@ -10,15 +10,10 @@ import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { connected, db, deletingIds, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
+import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 const marked: string[] = [];
-const glances: string[][] = [];
-mock.module('../src/state.ts', () => ({
-  ...stateMock(),
-  markRead: (id: string) => marked.push(id),
-  glanceBatch: async (keys: readonly string[]) => { glances.push([...keys]); },
-}));
+mock.module('../src/state.ts', () => ({ ...stateMock(), markRead: (id: string) => marked.push(id) }));
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
@@ -91,7 +86,6 @@ function makeMsg(id: string, authorId: string, body: string, ts: number, extra: 
 beforeEach(() => {
   dom = createDom();
   marked.length = 0;
-  glances.length = 0;
   resetStateMock();
   seedTimelineWorld();
 });

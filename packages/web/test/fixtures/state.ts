@@ -63,6 +63,8 @@ export const navigated: Route[] = [];
 export const toasted: { title: string; body: string; kind?: string; actionLabel?: string; action?: () => void }[] = [];
 /** Timeline keys requested via loadTimeline() in tests. */
 export const loadedTimelines: string[] = [];
+/** Timeline keys requested together by each background preview. */
+export const glances: string[][] = [];
 
 export const timelines = new Map<string, Timeline>();
 export const quoted = new Map<string, P.MessageView>();
@@ -116,6 +118,7 @@ export function resetStateMock() {
   navigated.length = 0;
   toasted.length = 0;
   loadedTimelines.length = 0;
+  glances.length = 0;
   timelines.clear();
   quoted.clear();
   pending.value = [];
@@ -224,6 +227,9 @@ export const stateMock = () => ({
   openHooks,
   loadTimeline: async (key: string) => {
     loadedTimelines.push(key);
+  },
+  glanceBatch: async (keys: readonly string[]) => {
+    glances.push([...keys]);
   },
   jumpTo: async () => {},
   jumpInChat: async () => false,
