@@ -119,7 +119,9 @@ export class SendQueue {
   /** The send_queue_settled trigger replaces settled payloads with their final answers in the same write. */
   prune(now = this.clock.now(), keepMs = PRUNE_KEEP_MS): number {
     const cutoff = now - keepMs;
-    return this.db.query(`DELETE FROM send_queue WHERE state IN ('sent', 'cancelled') AND updated_at < ?`).run(cutoff).changes;
+    this.db.query(`DELETE FROM send_queue WHERE state IN ('sent', 'cancelled') AND updated_at < ?`).run(cutoff);
+    // SQLite counts only the deleted rows here. Some Bun versions include the trigger's receipt inserts in .changes.
+    return this.store.one<{ n: number }>('SELECT changes() AS n')!.n;
   }
 
   /** Picks up what waits: queued rows go, countdowns carry on. */
