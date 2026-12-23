@@ -1292,14 +1292,16 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   // Two accounts: the wheels over a mail list pick whose mail it shows, and their menu says what the rows' dots are.
   await layersSettled();
   await page.eval(`location.hash = ${JSON.stringify(inList('v:all:*'))}`);
-  await page.until(`!!document.querySelector('.sidebar .scope-wheel') && [...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 15000);
+  const wheels = '.sidebar .scope-wheels .scope-wheel.kit-trigger';
+  await page.until(`!!document.querySelector('${wheels}') && [...document.querySelectorAll('.sidebar .mail-row[data-thread]')].some((r) => r.textContent.includes('Found your scarf'))`, 15000);
   const press = onPhone ? tap : click;
   const bar = await chipRows();
   check(`${tag}: the mail lists are one row of chips`, bar.rows === 1, bar);
   // Two platforms (plain email and Proton): clicking the scope wheel opens its stationary popup to pick a platform.
-  const wheel = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .scope-wheels .scope-wheel')].map((r) => r.textContent.trim()).join(' › ')`);
+  // The picker also holds a hidden copy of every option to measure its width. Read only the rendered labels.
+  const wheel = () => page.eval<string>(`[...document.querySelectorAll('${wheels}')].map((r) => r.innerText.trim()).join(' › ')`);
   const pickScopeOption = async (label: string) => {
-    await press(await at('.sidebar .scope-wheel'));
+    await press(await at(wheels));
     await page.until(`document.querySelectorAll('.kit-wheel-pop .kit-opt').length >= 2`, 5000);
     await page.eval(`(() => { const o = [...document.querySelectorAll('.kit-wheel-pop .kit-opt')].find((el) => el.textContent.trim() === ${JSON.stringify(label)}); if (!o) throw new Error('missing scope option: ' + ${JSON.stringify(label)}); o.click(); })()`);
     await page.until(`!document.querySelector('.kit-wheel-pop')`, 5000);
@@ -1307,7 +1309,7 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   // All mail spans both accounts, so its account wheel shows too; a platform with one account needs none.
   check(`${tag}: the wheels say All mail, All accounts`, (await wheel()) === 'All mail › All accounts', await wheel());
   await pickScopeOption('Email');
-  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`);
+  await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.email'))})`, 5000);
   check(`${tag}: picking Email switches to that platform`, (await wheel()) === 'Email', await wheel());
   await pickScopeOption('Proton');
   await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:k.proton'))})`, 5000);
@@ -1315,11 +1317,11 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   check(`${tag}: and Proton, whose mail only shows`, (await wheel()) === 'Proton' && !(await rows()).some((r) => r.includes('Dinner')), await wheel());
   await shot(`mail-${onPhone ? 'phone' : 'desktop'}-${themeName}-one-account`);
   await pickScopeOption('All mail');
-  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
+  await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`, 5000);
   check(`${tag}: and back to All mail`, (await wheel()) === 'All mail › All accounts', await wheel());
 
   // A right-click (a long press on a phone) opens the account menu, which says what the rows' dots are.
-  await openMenuOn('.sidebar .scope-wheel');
+  await openMenuOn(wheels);
   await page.until(`!!document.querySelector('.cm, .cm-sheet')`, 5000);
   const menu = await page.eval<{ text: string; dots: string[] }>(
     `(() => { const m = document.querySelector('.cm-sheet') ?? document.querySelector('.cm'); return { text: m.textContent, dots: [...m.querySelectorAll('.cm-dot')].map((d) => getComputedStyle(d).backgroundColor) }; })()`,
@@ -1335,9 +1337,9 @@ async function headerless(themeName: string, onPhone: boolean, first: boolean) {
   await press(await menuItem('zyan@proton.example'));
   await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent(`v:all:${PROTON}`))})`, 5000);
   check(`${tag}: picking an account there shows its platform on the wheel`, (await wheel()) === 'Proton', await wheel());
-  await openMenuOn('.sidebar .scope-wheel');
+  await openMenuOn(wheels);
   await press(await menuItem('All accounts'));
-  await holds(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`);
+  await page.until(`location.hash.includes(${JSON.stringify(encodeURIComponent('v:all:*'))})`, 5000);
   check(`${tag}: and All accounts again`, (await wheel()) === 'All mail › All accounts', await wheel());
 }
 
