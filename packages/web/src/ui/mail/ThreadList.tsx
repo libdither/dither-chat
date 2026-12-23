@@ -5,7 +5,7 @@
  * the sync is going.
  */
 import { parseMailList } from '@dither-chat/protocol';
-import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { useVirtualList } from '../virtual.ts';
 import { loadList } from '../../mail/api.ts';
 import { inboxSnap } from '../../inbox.ts';
@@ -123,7 +123,8 @@ export function ThreadList({ list, active }: { list: string; active?: string }) 
     ));
   const listRef = useRef<HTMLDivElement>(null);
   const scrollerRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
+  // A cached list can already be virtual on mount. Bind the scroller before useVirtualList's layout effect.
+  useLayoutEffect(() => {
     scrollerRef.current = (listRef.current?.closest('.side-scroll') as HTMLElement | null) ?? listRef.current;
   }, []);
   const rowKeys = useMemo(() => rows.map((r, i) => (r && typeof r === 'object' && 'key' in r && r.key != null ? String(r.key) : String(i))), [rows]);

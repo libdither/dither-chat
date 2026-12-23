@@ -24,6 +24,8 @@ const { chooseThread, needsRecipients, openSubject, packDraft, readBox, replyOf,
 const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
+const { mergePage } = await import('../src/mail/model.ts');
+const { ThreadList } = await import('../src/ui/mail/ThreadList.tsx');
 const { MailFiles } = await import('../src/ui/mail/MailFiles.tsx');
 const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
 const {
@@ -161,6 +163,31 @@ afterEach(async () => {
   mailChanged();
   flush();
   await dom.cleanup();
+});
+
+test('reopening a cached mail list mounts the threads at the new scroll position', async () => {
+  for (const account of db.mail.accounts.values()) account.sync = { phase: 'idle', synced: 0, oldest: null };
+  const list = 'v:all:*';
+  const base = db.mail.threads.get('mth_1')!;
+  const threads = Array.from({ length: 120 }, (_, i) => ({ ...base, id: `mth_row_${i}`, lastAt: base.lastAt - i }));
+  mergePage(db.mail, list, { threads, next: null, complete: true, pending: false }, false);
+  const view = () => (
+    <div class="side-scroll">
+      <ThreadList list={list} />
+    </div>
+  );
+  await dom.mount(view());
+  await dom.rerender(null);
+  await dom.rerender(view());
+  const scroller = dom.container.querySelector<HTMLElement>('.side-scroll')!;
+  const row = (i: number) => scroller.querySelector(`[data-thread="mth_row_${i}"]`);
+  expect(row(0)).not.toBeNull();
+  expect(row(80)).toBeNull();
+  scroller.scrollTop = 80 * 68;
+  scroller.dispatchEvent(new Event('scroll'));
+  await dom.flush();
+  expect(row(80)).not.toBeNull();
+  expect(row(0)).toBeNull();
 });
 
 test('MailWords renders formatted blocks, empty state, signature fold, long Show all toggle, and deferred preview', async () => {
