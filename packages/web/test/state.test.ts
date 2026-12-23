@@ -1176,6 +1176,64 @@ test('catching up a saved timeline retires its cursor only after success', async
 const removeRoom = { t: 'conversation.removed', id: 'cnv_1' } as const;
 const rejoinRoom = { t: 'conversation', conversation: makeConv('cnv_1') } as const;
 
+for (const late of ['page', 'refusal']) {
+  test(`one reconnect request takes over an interrupted prefetch batch despite a late ${late}`, async () => {
+    state.connect();
+    const socket = await hub!.waitWs();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const saved = keepBeforeGap();
+    const cold = 'c:other';
+    const other = makeMsg('other', 'other', 'peer', 'fresh', 2000);
+    const old = { ...other, body: 'obsolete' };
+    const newest = makeMsg('live', 'other', 'peer', 'arrived during prefetch', 3000);
+    const started = Promise.withResolvers<AbortSignal | null | undefined>();
+    const delayed = Promise.withResolvers<Response>();
+    const fetch = globalThis.fetch;
+    // The network has delivered the response but the page has yet to consume it.
+    // Aborting the request alone cannot recall the result.
+    globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
+      if (input !== '/api/sync?ahead=1') return fetch(input, init);
+      started.resolve(init?.signal);
+      return delayed.promise;
+    }) as typeof fetch;
+    const asks: P.SyncRequest[] = [];
+    hub!.syncHandler = (req) => {
+      asks.push(req);
+      return Response.json({
+        sync: { ...state.db.sync, seq: 13 }, events: [removeRoom, rejoinRoom], identities: [], quoted: [other],
+        timelines: req.timelines?.map(({ key }) => ({ key, replace: true, messages: key === cold ? [other, newest] : [head] })),
+      });
+    };
+    const batch = state.glanceBatch([saved.key, cold]);
+    const signal = await started.promise;
+    try {
+      state.applyEvents([messageEvent(newest)]);
+      expect(state.timelines.get(cold)?.messages).toEqual([newest]);
+      hub!.allowWs = false;
+      socket.close();
+      await waitUntil(() => !state.connected.value);
+      hub!.allowWs = true;
+      await reconnectFrom(10);
+      expect(asks.map((req) => req.timelines?.map(({ key, seq }) => [key, seq]))).toEqual([[[saved.key, 3], [cold, -1]]]);
+      expect(signal?.aborted).toBe(true);
+      expect(state.timelines.get(cold)).toMatchObject({ loading: false, messages: [other, newest] });
+      await state.loadTimeline(cold);
+      await waitUntil(() => !waits.value.has(cold));
+    } finally {
+      globalThis.fetch = fetch;
+      delayed.resolve(late === 'refusal' ? journalGap() : Response.json({
+        sync: { ...state.db.sync, seq: 10 }, events: [], identities: [], quoted: [old],
+        timelines: [{ key: cold, replace: true, messages: [old] }, { key: saved.key, replace: true, messages: saved.messages }],
+      }));
+      await batch;
+    }
+    expect(state.timelines.get(cold)).toMatchObject({ loading: false, glance: false, messages: [other, newest] });
+    expect(state.timelines.get(saved.key)?.messages).toEqual([head]);
+    expect(state.quoted.get(other.id)).toEqual(other);
+    expect(asks.length).toBe(1);
+  });
+}
+
 for (const mode of ['direct', 'person', 'stream', 'socket'] as const) {
   test(`reconnect covers a purge even when the saved page is ahead of the inbox (${mode})`, async () => {
     const b = makeBootstrap(10);

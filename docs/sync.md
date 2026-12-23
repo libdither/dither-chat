@@ -171,7 +171,10 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   answer was read, gives it up.
 - **Timelines**: the client asks about up to 100 held pages per request, starting with the ones on screen.
   The first batch travels with the inbox request or alongside the socket's answer. Further batches ask only
-  about pages. The page and inbox can be saved at different times. Reconnect asks from the earlier of the
+  about pages. When the socket goes away, the client cancels its pending batch prefetch and includes those
+  pages in the reconnect request. Saved pages keep their cursors. A page with no saved copy asks for its
+  first page even if a live message has already arrived. A late prefetch answer cannot replace either copy.
+  The page and inbox can be saved at different times. Reconnect asks from the earlier of the
   page's journal position and the one used for the inbox, including an early socket's request. This covers
   every purge the inbox can replay. After a history load the client checks the expanded range. It also checks
   a page opened during reconnect if a replayed purge touched it. Even before the first page arrives, the
