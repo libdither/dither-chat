@@ -233,19 +233,27 @@ Either way the hub runs the same code the manager did: an account the hub runs i
 Run `bun scripts/accounts-sync.ts [--check] [--json] [path]`. The default path is `../dither-accounts`.
 Use `bun run accounts:check` for a read-only comparison or add `--json` for the complete report.
 
-- `checkAccounts` compares `packages/protocol` here with `packages/chat-protocol` there. The JSON report includes
-  `protocol.manifest`, a sorted list of paths and SHA-256 digests for `package.json` and the files under `src/`.
-  Both manifests are built in memory. Hidden files and dependency directories are excluded. Missing or changed files
-  appear in `protocol.different`, and files only in the destination appear in `protocol.extra`.
-- When the sibling provides `packages/interfaces/src/mail.ts`, its exported interfaces and type aliases supply
-  `src/mail-iface.ts` here. The TypeScript parser excludes runtime builders. A missing `MailAddress` or a removed
-  declaration still used by the local copy stops the sync for review.
-- Without `--check`, `syncAccounts` refreshes the mail types first, copies changed protocol files to the sibling,
-  then checks the result. It leaves extra files alone. The JSON report also lists `copied` and `mailUpdated`.
-- Both modes report differences between each upstream extractor and the corresponding `packages/adapter-*` fallback.
-  Adapter differences are advisory. Neither mode changes adapters.
-- Check mode exits 1 on protocol or mail drift, including extra files, and 0 on compatibility. A missing sibling
-  package or invalid input exits 2.
+Each project maintains its own protocol package. Port changes to the adapter wire by hand in both projects.
+The manager's link handles restarts, questions and answers, and its extractors use exports that chat does
+not provide. Replacing the manager's package with chat's would break those imports and the restart handshake.
+
+- The script type-checks both packages' public entry points with the proposed mail declarations in memory.
+  Their protocol versions must agree. The manager must accept chat's commands and chat must accept the
+  manager's events. A hello may advertise additional capabilities, which the hub reads as strings. This
+  checks TypeScript contracts. Still test both implementations and their consumers when changing the wire.
+- Only the two generated `src/mail-iface.ts` files can change. Their source is the exported interfaces and
+  type aliases in the manager's `packages/interfaces/src/mail.ts`. Keep each file's header. A missing
+  `MailAddress`, a removed type from either copy or a failed contract check stops the update before writing.
+  The writer replaces changed files by rename and checks the result. Rerun after an interruption to finish
+  updating both copies. A missing package or damaged export must be repaired in its own project.
+- In JSON, `issues` lists contract problems, `mailDiffers` flags stale declarations in either package, and
+  `compatible` requires both checks to pass. Write mode also reports `mailUpdated` for chat and `copied` for
+  the manager. Both modes exit 0 on compatibility, 1 for unresolved differences and 2 for invalid input or
+  a failed operation. Use `--help` for usage. Unknown flags and extra paths stop before any writes.
+- Source inventories are advisory. `protocol.manifest` lists chat's package metadata and source paths with
+  SHA-256 digests. `protocol.different` lists changed or chat-only paths and `protocol.extra` lists paths
+  only in the manager. The `adapters` report compares each extractor to its local fallback. Neither mode
+  writes adapters, package manifests or transport code.
 
 Every hello carries `PROTOCOL_VERSION` (protocol adapter.ts; the shared client adds it). An adapter that names
 another version gets an attention on its account saying which side to update; one from before versions is taken as

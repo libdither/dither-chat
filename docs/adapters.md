@@ -12,15 +12,12 @@ Chat adapters speak the hub's JSON-over-WebSocket protocol (`packages/protocol/s
 - **`packages/adapter-*` in this repo are self-contained copies** (`adapter-discord`, `adapter-matrix`,
   `adapter-signal`, `adapter-whatsapp`) so `dither-chat` builds, typechecks, and tests standalone without requiring
   `dither-accounts` on disk.
-- **Protocol is owned here** (`packages/protocol`) and synced into `dither-accounts` via `bun scripts/accounts-sync.ts`
-  (`bun run accounts:check` reports drift between both repos).
-  - **Intentional `adapter-client.ts` divergence:** `dither-accounts`'s manager-side `packages/chat-protocol/src/adapter-client.ts`
-    wires manager outliving/handover helpers (`outlive.ts`: `managerHandshake` for `manager-going` / `holding` / `resumed`,
-    `exitWhenManagerGone`, `recordExitCode`), and manager-managed links also exchange manager-only frames such as
-    `{ t: 'manager-going' }` and `{ t: 'answer', aid, ok, result | error }`. Do **not** blindly overwrite `dither-accounts`'s
-    `adapter-client.ts` with `scripts/accounts-sync.ts` without preserving that manager handshake wiring and intercepting
-    manager-only frames (`manager-going` and `{ t: 'answer', aid }`) before passing commands to `validateHubCommand` (which
-    validates hub `AdapterCommand` frames only, where `answer` is the chat request-answer command `{ t: 'answer', id, request, answer }`).
+- **Each project maintains its protocol package.** Port wire changes to both. `bun run accounts:check` checks
+  the two public interfaces. [Protocol sync](accounts.md#keeping-the-two-in-step) writes only generated mail types.
+  The manager owns its package exports, including `/article` for feed extractors and `/outlive` for the restart
+  handshake. Its `/client` handles `manager-going`, `holding` and `resumed` and routes a manager reply
+  `{ t: 'answer', aid, ... }` to the pending question. A chat command `{ t: 'answer', id, request, answer }`
+  still goes to the adapter. Keep manager frames separate from `validateHubCommand`.
 - **Network-only extractors** (`telegram`, `gmessages`, `messenger`, `instagram`, `x`, `t3`) live only in
   `dither-accounts`; the hub knows their network metadata and wire protocol without keeping duplicate code here.
 
