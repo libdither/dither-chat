@@ -122,8 +122,8 @@ export type ClientEvent =
   | { t: 'mail.threads'; threads: MailThreadView[]; removed: HubId[] }
   /** A person's email routes that changed (mail as chats): new mail, a read, a merge. `removed`: ids that went. */
   | { t: 'mail.chats'; chats: MailChatView[]; removed: string[] }
-  /** A rung chosen for a place in a view, or taken back (`rung` null). */
-  | { t: 'rung'; view: string; place: string; rung: PlaceRungView['rung'] | null }
+  /** A rung chosen for a place in a view, or taken back (`rung` null). Older hubs omit the time of the choice. */
+  | { t: 'rung'; view: string; place: string; rung: PlaceRungView['rung'] | null; setAt?: number }
   /** Lists the page holds that the hub changed without sending each thread: fetch them again when shown (slice 2). `w:*` names every list of mail with someone. */
   | { t: 'mail.lists'; stale: string[] }
   /** An account's sync, as it goes. Of the moment: not journaled (slice 2). */

@@ -24,7 +24,7 @@ import { ActivityStore } from '../src/activity.ts';
 import { Attention } from '../src/attention.ts';
 import { BootstrapThread } from '../src/bootstrap-thread.ts';
 import { chatElsewhere } from '../src/elsewhere.ts';
-import { Journal } from '../src/journal.ts';
+import { changesOf, Journal } from '../src/journal.ts';
 import { mailAttention } from '../src/mail/attention.ts';
 import { mailElsewhere, personPage } from '../src/mail/chatpage.ts';
 import { FakeMailBackend } from '../src/mail/fake.ts';
@@ -162,7 +162,7 @@ describe('hub load & query-plan gate', () => {
     }
   });
 
-  test('MailPlaces.touched() never rescans allChats() on flushes after priming', async () => {
+  test('mail flush and reconnect use only the affected routes after priming', async () => {
     const { store } = makeStore('mail-places');
     const fake = new FakeMailBackend();
     const accId = 'acc_loadMail01';
@@ -212,7 +212,7 @@ describe('hub load & query-plan gate', () => {
 
     const seededTid = store.one<{ id: string }>(`SELECT id FROM mail_thread WHERE subject = 'Project note'`)!.id;
 
-    // Prime once via boot() (as HubServer bootstrap does), then verify 100 touched() flushes invoke allChats() 0 times.
+    // A bootstrap returns every route. Subsequent flushes and a resume must stay scoped.
     expect(places.boot().chats!.length).toBeGreaterThanOrEqual(1);
     let allChatsCalls = 0;
     const origAllChats = places.allChats.bind(places);
@@ -225,6 +225,18 @@ describe('hub load & query-plan gate', () => {
       const evs = places.touched([seededTid]);
       expect(evs.length).toBeGreaterThanOrEqual(1);
     }
+    const pos = store.journal.position();
+    const live = places.touched([seededTid]);
+    store.journal.record(changesOf(live));
+    const { result, queries } = capturePlans(store.db, () =>
+      syncResponse({ store, mail: hub, usage: new UsageStore(store.db), boot: 'test' }, { ...pos, since: pos.seq }),
+    );
+    if (result.full) throw new Error(result.reason);
+    expect(result.events.filter((e) => e.t === 'mail.chats')).toEqual(live);
+    const route = queries.find((q) => q.sql.includes('JOIN mail_party q'))!;
+    expect(route).toBeDefined();
+    expect(route.plan).toContainEqual(expect.stringMatching(/SEARCH q USING INDEX .*\(address=\?\)/));
+    expect(route.plan).toContainEqual(expect.stringMatching(/SEARCH p USING INDEX mail_party_thread/));
     expect(allChatsCalls).toBe(0);
     people.stop();
   });

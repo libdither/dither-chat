@@ -366,7 +366,7 @@ const mailStale = new Set<string>();
 let mailStaleTimer: ReturnType<typeof setTimeout> | undefined;
 export function mailMoved(keys: string[]) {
   const affected = new Set(keys);
-  // A reconnect replays mail.threads without mail.chats. Include open email filters even
+  // Older hubs replay mail.threads without mail.chats. Include open email filters even
   // for a new thread that wasn't in the route's list before the disconnect.
   for (const key of timelines.keys()) {
     if (!key.startsWith('c:email:')) continue;

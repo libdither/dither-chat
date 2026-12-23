@@ -15,7 +15,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
-import { SYNC_VERSION } from '@dither-chat/protocol';
+import { rungKey, SYNC_VERSION } from '@dither-chat/protocol';
 
 /** Positions older than this, or behind this many changed objects, start over. */
 const KEEP_MS = 14 * 86_400_000;
@@ -36,9 +36,6 @@ export interface ChangeRow {
   conv: string | null;
   removed: number;
 }
-
-/** Lists the client holds whole. Their journal id is '*'. */
-const LISTS: Partial<Record<P.ClientEvent['t'], string>> = { folders: 'folders', placePrefs: 'placePrefs', categories: 'categories', rules: 'rules', devices: 'devices', arrange: 'arrange', 'mail.access': 'mailAccess', requests: 'requests', sends: 'sends' };
 
 /** What a broadcast changed, in journal terms. Typing, notifications and progress are of the moment and not kept. */
 export function changesOf(events: P.ClientEvent[]): Change[] {
@@ -97,6 +94,13 @@ export function changesOf(events: P.ClientEvent[]): Change[] {
         for (const t of e.threads) out.push({ kind: 'mailThread', id: t.id });
         for (const id of e.removed) out.push({ kind: 'mailThread', id, removed: true });
         break;
+      case 'mail.chats':
+        for (const c of e.chats) out.push({ kind: 'mailChat', id: c.id });
+        for (const id of e.removed) out.push({ kind: 'mailChat', id, removed: true });
+        break;
+      case 'rung':
+        out.push({ kind: 'rung', id: rungKey(e), removed: e.rung === null });
+        break;
       // Lists the hub changed without sending their threads (mail/backfill.ts).
       case 'mail.lists':
         for (const k of e.stale) out.push({ kind: 'mailList', id: k });
@@ -111,10 +115,49 @@ export function changesOf(events: P.ClientEvent[]): Change[] {
         for (const u of e.places) out.push({ kind: 'usage', id: `${u.kind}:${u.id}` });
         for (const u of e.removed) out.push({ kind: 'usage', id: `${u.kind}:${u.id}`, removed: true });
         break;
-      default: {
-        const list = LISTS[e.t];
-        if (list) out.push({ kind: list, id: '*' });
-      }
+      // Whole lists, each with one journal row.
+      case 'folders':
+      case 'placePrefs':
+      case 'categories':
+      case 'rules':
+      case 'devices':
+      case 'arrange':
+      case 'requests':
+      case 'sends':
+      case 'mail.access':
+        out.push({ kind: e.t === 'mail.access' ? 'mailAccess' : e.t, id: '*' });
+        break;
+      // Supplied separately on catch-up, at socket open or by the view's own fetch.
+      case 'accountsManager':
+      case 'mail.outbox':
+      case 'approvalChange':
+      case 'calls':
+      case 'voice':
+      case 'activities':
+      case 'plans':
+      case 'calendar':
+      case 'retention':
+      case 'scheduled':
+        break;
+      // Live signals and connection control. Never replay these as changes.
+      case 'notify':
+      case 'typing':
+      case 'sent':
+      case 'uploadTransform':
+      case 'cleared':
+      case 'matches':
+      case 'triagePolicy':
+      case 'readProgress':
+      case 'mail.progress':
+      case 'sync':
+      case 'interaction':
+      case 'appModal':
+      case 'stopping':
+      case 'webBuild':
+      case 'resync':
+        break;
+      default:
+        e satisfies never; // New events must choose how a reconnect recovers them.
     }
   }
   return out;

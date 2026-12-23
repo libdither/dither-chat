@@ -15,6 +15,7 @@ import type { UsageStore } from './usage.ts';
 import type { Devices } from './devices.ts';
 import type { MailHub } from './mail/index.ts';
 import type { SendQueue } from './sendqueue.ts';
+import { rungChanges } from './rungs.ts';
 import { requestViews } from './add.ts';
 import { newestMessages } from './store/shared.ts';
 
@@ -215,11 +216,12 @@ function changedSince(ctx: SyncContext, rows: ChangeRow[]): P.ClientEvent[] {
     }
   }
   if (list('arrange')) out.push({ t: 'arrange', arrange: usage.arrange() });
+  if (list('rung')) for (const e of rungChanges(store.db, of('rung'))) out.push(e);
   if (ctx.mail) out.push(...mailSince(ctx.mail, of, list));
   return out;
 }
 
-/** Mail's part (docs/mail.md): access, accounts, mailboxes and threads, read as they are now. */
+/** Mail's part (docs/mail.md): access, accounts, mailboxes, threads and routes, read as they are now. */
 function mailSince(mail: MailHub, of: (kind: string) => string[], list: (kind: string) => boolean): P.ClientEvent[] {
   const out: P.ClientEvent[] = [];
   const st = mail.store;
@@ -239,6 +241,7 @@ function mailSince(mail: MailHub, of: (kind: string) => string[], list: (kind: s
     const have = new Set(threads.map((t) => t.id));
     out.push({ t: 'mail.threads', threads, removed: ids.filter((id) => !have.has(id)) });
   }
+  if (mail.chats && list('mailChat')) out.push(mail.chats.changed(of('mailChat')));
   const stale = of('mailList');
   if (stale.length) out.push({ t: 'mail.lists', stale });
   out.push(...gone);

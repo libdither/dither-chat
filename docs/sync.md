@@ -19,7 +19,12 @@ objects that changed, not with the number of changes.
   dot, docs/profile.md), `about` (`targetKind:targetId` when saved profile/place About info changes, docs/profile.md),
   and the lists kept whole, under id
   `*`: `folders`, `placePrefs`, `categories`, `rules`, `arrange`, and `attention:*` / `usage:*` for "all of them".
-  Typing, notifications (and `cleared`, which closes them) and mark-all-read progress are of the moment and not kept.
+  The switch in `changesOf` covers every client event. A new event must specify a journal key, a separate
+  refresh path or live delivery only. Typing, notifications and mark-all-read progress are live only.
+- Mail journals account, mailbox, thread and stale-list changes. Each email route has its own `mailChat` row.
+  A `rung` row names one view and place, encoded as a JSON pair so neither ID needs a reserved separator.
+  Both keys survive removal until the journal prunes them. Reconnect reads the current routes and choices
+  for those keys and sends explicit removals for missing ones.
 - A room's removal has its own `purged` row. Rejoining reuses the conversation ID, so a later `conversation`
   update must leave that row intact. Live and resumed clients receive the removal before the new view of the
   same ID, including when both changes share a frame. A timeline spanning the room gets a fresh page if its
@@ -58,7 +63,8 @@ the journal, or changes still waiting for the journal. A successful response car
 
 - `events`: the live socket's own events for everything changed after `since`, read as it is now: `account`,
   `identity`, `person`, `space` (with its edges), `conversation`, the `*.removed` ones, `folders`, `placePrefs`,
-  `categories`, `rules`, `attention`, `usage`, `arrange`. The client applies them exactly as it applies live frames.
+  `categories`, `rules`, `attention`, `usage`, `arrange`, mail events including `mail.chats`, and `rung`.
+  The client applies them exactly as it applies live frames.
 - `inbox` carries changed messages that belong in the current chat inbox. `inboxRemoved` gives just the IDs of
   changed messages that have left it. If more than 490 candidates changed, `inboxReplace: true` makes `inbox`
   the complete selection, even when empty.

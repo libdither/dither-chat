@@ -932,6 +932,9 @@ export function linkIsAddress(href: string, text: string): boolean {
 export type Rung = 'hidden' | 'closed' | 'open';
 export const RUNGS: readonly Rung[] = ['hidden', 'closed', 'open'];
 
+/** Both ids can contain separators. The journal and the client key a choice by the same pair. */
+export const rungKey = ({ view, place }: Pick<PlaceRungView, 'view' | 'place'>) => JSON.stringify([view, place]);
+
 /**
  * A mail message drawn as a chat message (`MessageView.mail`): what a chat message has no field for. The message's id
  * is the mail's own (`mml_`), and `conversationId` is the chat place it is shown in: `email:<account>:<address>` in a

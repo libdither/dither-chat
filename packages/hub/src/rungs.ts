@@ -6,7 +6,7 @@
  * For now the one view that uses them is a person's chat, and the one kind of place a mail thread with others in it.
  */
 import type { Database } from 'bun:sqlite';
-import { RUNGS, type PlaceRungView, type Rung } from '@dither-chat/protocol';
+import { RUNGS, type ClientEvent, type PlaceRungView, type Rung } from '@dither-chat/protocol';
 
 /** How long a message to you can still await you: a week. */
 export const AWAITS_MS = 7 * 24 * 3_600_000;
@@ -43,12 +43,27 @@ export function placeRungs(db: Database, view?: string): PlaceRungView[] {
   return rows.filter((r) => isRung(r.rung)).map((r) => ({ view: r.view_id, place: r.place_id, rung: r.rung as Rung, setAt: r.set_at }));
 }
 
+type RungEvent = Extract<ClientEvent, { t: 'rung' }>;
+
+/** One primary-key lookup per changed pair, including choices that no longer have a row. */
+export function rungChanges(db: Database, keys: string[]): RungEvent[] {
+  const get = db.query('SELECT rung, set_at FROM place_rung WHERE view_id = ? AND place_id = ?');
+  return keys.map((key) => {
+    const [view, place] = JSON.parse(key) as [string, string];
+    const row = get.get(view, place) as Row | null;
+    return row && isRung(row.rung)
+      ? { t: 'rung', view, place, rung: row.rung, setAt: row.set_at }
+      : { t: 'rung', view, place, rung: null };
+  });
+}
+
 /** Choose how a place shows in a view, or (null) take the choice back. */
-export function setPlaceRung(db: Database, view: string, place: string, rung: Rung | null, now = Date.now()) {
+export function setPlaceRung(db: Database, view: string, place: string, rung: Rung | null, now = Date.now()): RungEvent {
   if (rung === null) db.query('DELETE FROM place_rung WHERE view_id = ? AND place_id = ?').run(view, place);
   else
     db.query(
       `INSERT INTO place_rung (view_id, place_id, rung, set_at) VALUES (?, ?, ?, ?)
        ON CONFLICT (view_id, place_id) DO UPDATE SET rung = excluded.rung, set_at = excluded.set_at`,
     ).run(view, place, rung, now);
+  return { t: 'rung', view, place, rung, ...(rung && { setAt: now }) };
 }
