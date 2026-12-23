@@ -299,6 +299,43 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
     expect(dom.container.querySelector('button.send-btn')?.getAttribute('aria-label')).toBe('Send');
   });
 
+  for (const key of ['Enter', 'Escape']) {
+    test(`typing immediately after ${key} ends an edit keeps the new message`, async () => {
+      const draft = key === 'Escape' ? 'Existing draft' : '';
+      if (draft) localStorage.setItem('dither-chat:draft:cnv_1', draft);
+      editing.value = makeMsg('m_2', 'idn_self', 'Original body');
+      await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />);
+      const ta = dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+      const input = (text: string) => {
+        ta.value = text;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+      input('Corrected body');
+      await dom.flush();
+
+      // Type once the normal composer is back, before the next frame runs passive effects.
+      const banner = dom.container.querySelector('.composer-edit')!;
+      const closed = new Promise<void>((resolve) => {
+        const observer = new MutationObserver(() => {
+          if (banner.isConnected) return;
+          observer.disconnect();
+          resolve();
+        });
+        observer.observe(dom.container, { childList: true, subtree: true });
+      });
+      fireKey(ta, key);
+      await closed;
+      expect(ta.value).toBe(draft);
+      input('Follow-up message');
+      await dom.flush();
+      expect(ta.value).toBe('Follow-up message');
+      fireKey(ta, 'Enter');
+      await dom.flush();
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(send).toHaveBeenCalledWith('cnv_1', 'Follow-up message', expect.anything());
+    });
+  }
+
   test('dirty-edit Undo checks live route.value: restores in place on same route, navigates back after leaving/unmounting', async () => {
     const mMine = makeMsg('m_2', 'idn_self', 'Original body');
     timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mMine], hasMore: false, loading: false });

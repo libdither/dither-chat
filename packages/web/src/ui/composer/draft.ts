@@ -235,6 +235,8 @@ export function useComposerDraft({
     const m = edit;
     const drafted = textNow.current;
     if (m) editDrafts.delete(m.id);
+    // We restore the draft here. A second restore after paint could overwrite the next input.
+    editShown.current = null;
     editing.value = null;
     flushDraft();
     setTextBoth(readBox(place).text);
