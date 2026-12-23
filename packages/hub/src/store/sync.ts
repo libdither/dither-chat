@@ -17,13 +17,8 @@ type SyncHost = Pick<Store,
 
 // ------------------------------------------------------------ triage queue & pruning
 
-export function pendTriage(host: SyncHost, ids: readonly string[], at = Date.now()): void {
-  const q = host.db.query('INSERT OR IGNORE INTO triage_pending (message_id, at) VALUES (?, ?)');
-  host.db
-    .transaction(() => {
-      for (const id of ids) q.run(id, at);
-    })
-    .immediate();
+export function pendTriage(host: SyncHost, id: string, at: number): void {
+  host.db.query('INSERT INTO triage_pending (message_id, at) VALUES (?, ?)').run(id, at);
 }
 
 export function triageDone(host: SyncHost, id: string): void {

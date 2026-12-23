@@ -46,7 +46,7 @@ With no sink set (tests, scripts, `DITHER_TRACE=0`) a span is a function call: n
 | `adapter events` | remote.ts, each batch from the manager | `account`, `events`, `kinds` (`message×3,typing`) |
 | `adapter event <t>` | supervisor.ts, each event from a local adapter | `account` |
 | `command <op>` | remote.ts (through the manager) and supervisor.ts (local) | `account`, `op`, `via` |
-| `triage` | main.ts, each message decided | `decision`, `unjudged` |
+| `triage` | runtime/notifications.ts, each attempt | `outcome` (decided, ignored, deleted, expired, already decided, superseded, stopped, failed or delivery failed), plus `decision` and `unjudged` after a commit |
 | `flush` | server.ts, when it had events to send | `events` |
 | a sliced job (`embeddings refit`, `activity features` inside a `triage`) | slices.ts `sliced` | `slices`, `busyMs` (the slices' time on the thread in all) |
 | `dropped target` | store.ts through dropped.ts: an event for a message the hub does not hold (below) | `network`, `account`, `kind`, `count` |

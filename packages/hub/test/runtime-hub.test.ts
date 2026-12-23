@@ -94,3 +94,38 @@ test('a fresh private hub finishes its initial backup and closes the journal bef
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+test('startup recovers a committed message even if the adapter never woke triage', async () => {
+  const { parseHubConfig } = await import('../src/runtime/config.ts');
+  const { createHub } = await import('../src/runtime/create-hub.ts');
+  const { Store } = await import('../src/store.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'recover-hub-'));
+  try {
+    const config = parseHubConfig(['--data', dir, '--host', '127.0.0.1', '--port', '0', '--web', join(dir, 'web')], {
+      DITHER_CALENDAR_URL: 'off', DITHER_ALERT_MODEL: 'off', DITHER_SORT_MODEL: 'off', DITHER_CATEGORY_MODEL: 'keyword', DITHER_TRACE: '0',
+    });
+    const s = new Store(join(dir, 'hub.sqlite'), () => null);
+    let id: string;
+    try {
+      const account = s.createAccount({ network: 'discord', label: 'Example', color: '#000', adapter: 'demo' });
+      s.updateAccount(account.id, { enabled: 0 });
+      s.ingest(account, { t: 'conversation', conversation: { nativeId: 'room', name: 'Room', shape: 'group' } });
+      const ts = Date.now();
+      [id] = s.ingest(account, { t: 'message', live: true, message: { nativeId: 'pending', conversation: 'room', author: 'peer', body: 'Example', ts } });
+      expect(s.takePendingTriage(0)).toContain(id);
+    } finally {
+      s.db.close();
+    }
+    const restarted = await createHub(config);
+    await restarted.stop(); // Shutdown waits for the queue that startup scheduled.
+    const check = new Store(join(dir, 'hub.sqlite'), () => null);
+    try {
+      expect(check.one('SELECT 1 FROM triage WHERE message_id = ?', id)).not.toBeNull();
+      expect(check.takePendingTriage(0)).not.toContain(id);
+    } finally {
+      check.db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

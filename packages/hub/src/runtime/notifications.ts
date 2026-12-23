@@ -43,51 +43,108 @@ export function createNotifications({ store, activity, attention, devices, deliv
   // New requests from someone you know notify once (docs/add.md "Requests").
   const requestNotices = new RequestNotifier(store);
 
-  // Triage runs serially so notifications keep message order. Each message waits in triage_pending until it is decided,
-  // so one a crash or restart caught in the queue is decided at the next start (below, after the server starts).
+  // Adapter callbacks only wake the queue. Start with every pending row, including arrivals before listen succeeded.
+  const MAX_WAIT_MS = 30 * 60_000;
+  let running = false;
   let queue = Promise.resolve();
+  function start() {
+    if (running) return;
+    const ids = store.takePendingTriage(Date.now() - MAX_WAIT_MS);
+    running = true;
+    triageLater(ids);
+  }
+  function stop() {
+    running = false;
+  }
   function triageLater(ids: string[]) {
-    const now = Date.now();
-    const fresh = ids.filter((id) => isFreshLive(store.one<TableRow<'message', 'ts'>>('SELECT ts FROM message WHERE id = ?', id)?.ts, now));
-    if (!fresh.length) return;
-    store.pendTriage(fresh);
-    queue = queue.then(() => triageNow(fresh)).catch((e) => {
+    if (!running || !ids.length) return;
+    // onFresh includes stale live events. Never submit them to the model, even for content features.
+    const queued = ids.filter((id) => store.one('SELECT 1 FROM triage_pending WHERE message_id = ?', id));
+    if (!queued.length) return;
+    queue = queue.then(() => triageNow(queued)).catch((e) => {
       console.error('triage queue', e);
       jobFailed('triage queue', e);
     });
   }
   async function triageNow(ids: string[]) {
     await store.callSetup.wait();
+    if (!running) return;
     // The new messages' content features, if jev answers quickly; else triage goes on without them (embeddings.ts
     // stops waiting for a minute after jev was slow, so a hung jev cannot hold notifications up).
-    await embeddings?.prepare(ids, 800).catch(() => {});
+    if (embeddings) {
+      // Work can become ineligible while queued or across a restart. Still visit each id below to retire it.
+      const ready = ids.filter((id) => lookup(id)?.eligible);
+      if (ready.length) await embeddings.prepare(ready, 800).catch(() => {});
+    }
     for (const id of ids) {
       // Give pending socket events a turn even when a whole batch hits warm caches.
       await new Promise<void>((resolve) => setImmediate(resolve));
       await store.callSetup.wait();
+      if (!running) return;
       await span('triage', {}, (sp) => triageOne(id, sp));
     }
   }
+
+  function fresh(at: number, ts: number) {
+    const now = Date.now();
+    return at >= now - MAX_WAIT_MS && isFreshLive(ts, now);
+  }
+
+  function lookup(id: string) {
+    const row = store.one<{ at: number; conversation_id: string; ts: number; deleted: number; decided: number }>(
+      `SELECT p.at, m.conversation_id, m.ts, m.deleted, t.message_id IS NOT NULL AS decided
+       FROM triage_pending p JOIN message m ON m.id = p.message_id LEFT JOIN triage t ON t.message_id = m.id
+       WHERE p.message_id = ?`, id,
+    );
+    if (!row) return;
+    return { ...row, eligible: !row.deleted && !row.decided && fresh(row.at, row.ts) };
+  }
+
+  // Check both before asking the model and inside the write transaction. A replay of a decided message
+  // (even an old database with both rows) must never deliver the alert again.
+  function pending(id: string, sp: Span, started?: number) {
+    const row = lookup(id);
+    if (!row || (started !== undefined && row.at !== started)) {
+      sp.set({ outcome: 'superseded' });
+      return;
+    }
+    if (!row.eligible) {
+      store.triageDone(id);
+      sp.set({ outcome: row.deleted ? 'deleted' : row.decided ? 'already decided' : 'expired' });
+      return;
+    }
+    return row;
+  }
+
   async function triageOne(id: string, sp: Span) {
-    let done = false;
+    let committed = false;
     try {
+      const work = pending(id, sp);
+      if (!work) return;
       const d = await triage.decide(id);
-      if (!d) return;
-      sp.set({ decision: d.decision, unjudged: !!d.unjudged });
-      // The message may have gone while it was decided (a leave, a deleted account).
-      const conversationId = store.one<TableRow<'message', 'conversation_id'>>('SELECT conversation_id FROM message WHERE id = ?', id)?.conversation_id;
-      if (!conversationId) return;
-      // What the decision writes, in one commit rather than four: each commit waits for the disk, and on a busy
-      // machine that wait holds the hub.
-      timedWrite('triage decision', () =>
+      if (!running) {
+        sp.set({ outcome: 'stopped' });
+        return;
+      }
+      // An exception leaves the original pending row (and its age) intact for the next start.
+      const conversationId = timedWrite('triage decision', () =>
         store.db.transaction(() => {
+          const row = pending(id, sp, work.at);
+          if (!row) return;
+          store.triageDone(id);
+          if (!d) {
+            sp.set({ outcome: 'ignored' });
+            return;
+          }
           store.setTriage(id, d, d.facts);
           if (d.features) activity.keepInputs(id, d.features);
           attention.triaged(id, d);
-          store.triageDone(id);
-        })(),
+          return row.conversation_id;
+        }).immediate(),
       );
-      done = true;
+      if (!d || !conversationId) return;
+      committed = true;
+      sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.unjudged });
       store.dirty.messages.set(id, true);
       // Sound and Show reach the devices; Inbox and Unread stay in the app.
       const sent =
@@ -95,35 +152,58 @@ export function createNotifications({ store, activity, attention, devices, deliv
           ? deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) })
           : false;
       if (d.decision === 'push' && sent) lastSoundAt = Date.now();
-      // The local model was too slow: the message went out silent, and is read again once it has had time.
-      if (d.unjudged) timers.after(() => void judgeLate(id), LATE_JUDGE_MS);
+      // Only a silent first pass can escalate. A desktop toast is already an alert.
+      if (d.unjudged && !d.deskToast && d.decision !== 'push') scheduleLate(id, work.at);
     } catch (e) {
       console.error('triage failed', id, e);
-      jobFailed('triage', e);
+      jobFailed(committed ? 'triage delivery' : 'triage', e, { messageId: id });
+      sp.set({ outcome: committed ? 'delivery failed' : 'failed' });
       sp.fail(e);
-    } finally {
-      if (!done) store.triageDone(id);
     }
   }
 
   /** How long after a decision the local model could not read in time it is asked again. */
   const LATE_JUDGE_MS = 20_000;
+  function scheduleLate(id: string, at: number) {
+    // A desktop escalation still stores 'quiet'. Claim the one check before yielding to the model.
+    let started = false;
+    timers.after(() => {
+      if (started) return;
+      started = true;
+      return judgeLate(id, at);
+    }, LATE_JUDGE_MS);
+  }
+
   /** A message the local model was too slow for, read again: if it is an alert after all, it goes out as one. */
-  async function judgeLate(id: string) {
+  async function judgeLate(id: string, at: number) {
+    const eligible = () => {
+      if (!running) return;
+      const m = store.one<TableRow<'message', 'conversation_id' | 'ts'>>(
+        `SELECT m.conversation_id, m.ts FROM message m JOIN triage t ON t.message_id = m.id
+         WHERE m.id = ? AND m.deleted = 0 AND t.decision NOT IN ('push', 'silent')`, id,
+      );
+      return m && fresh(at, m.ts) ? m.conversation_id : undefined;
+    };
     try {
       await store.callSetup.wait();
-      const was = store.one<TableRow<'triage', 'decision'>>('SELECT decision FROM triage WHERE message_id = ?', id)?.decision;
-      const conversationId = store.one<TableRow<'message', 'conversation_id'>>('SELECT conversation_id FROM message WHERE id = ?', id)?.conversation_id;
-      if (!conversationId || was === 'push' || was === 'silent') return;
+      if (!eligible()) return;
       const d = await triage.decide(id);
-      if (!d || d.unjudged || (d.decision !== 'push' && !d.deskToast)) return;
-      store.setTriage(id, d, d.facts);
+      if (!running || !d || d.unjudged || (d.decision !== 'push' && !(d.decision === 'quiet' && d.deskToast))) return;
+      const conversationId = timedWrite('late triage decision', () =>
+        store.db.transaction(() => {
+          const cid = eligible();
+          if (!cid) return;
+          store.setTriage(id, d, d.facts);
+          attention.triaged(id, d);
+          return cid;
+        }).immediate(),
+      );
+      if (!conversationId) return;
       store.dirty.messages.set(id, true);
-      attention.triaged(id, d);
-      deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision as 'push' | 'quiet', d.score, d.deskToast ? { deskToast: true } : {});
+      deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, d.deskToast ? { deskToast: true } : {});
     } catch (e) {
       console.error('late alert check failed', id, e);
-      jobFailed('late alert check', e);
+      jobFailed('late alert check', e, { messageId: id });
     }
   }
 
@@ -218,5 +298,5 @@ export function createNotifications({ store, activity, attention, devices, deliv
     notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS });
   }
 
-  return { connect, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };
+  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };
 }

@@ -89,8 +89,6 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   // SQLite's checkpoints on a thread of their own, not inside whichever commit of the hub's comes next (checkpoint.ts).
   const checkpoints = startCheckpointer(store.db, join(dataDir, 'hub.sqlite'));
   rollback.defer(() => checkpoints.stop());
-  // What the last run left undecided, before this run's adapters add their own (decided once the server is up).
-  const leftover = store.takePendingTriage(Date.now() - 30 * 60_000);
   // The activity log (docs/activity.md). DITHER_ACTIVITY_FEATURES=1 lets triage see what it says, as reasons only.
   const activity = new ActivityStore(store, { featuresInTriage: config.activityFeatures });
   activity.prune(Date.now(), true);
@@ -440,7 +438,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   sup.startAll();
   if (demoRuntime && store.accounts().some((a) => a.demo)) demoRuntime.applyDemoOverlay(store);
   startup.mark('adapters');
-  rollback.defer(() => { stopping = true; });
+  rollback.defer(() => { stopping = true; notifications.stop(); });
   server.start();
   startup.mark('http listen');
   // How long the stop before this one took to come back to here: the usual time a stopping hub tells the pages (restarts.ts).
@@ -505,12 +503,8 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   });
   startup.mark('attention');
   if (store.journal.started === 'unclean') console.log('sync: the hub did not stop cleanly last time; clients start over with a full bootstrap');
-  // Messages a crash or restart left undecided (taken before any adapter started): those from the last half hour still
-  // get their notification.
-  if (leftover.length) {
-    console.log(`triage: deciding ${leftover.length} messages left over from before this start`);
-    triageLater(leftover);
-  }
+  // Includes arrivals during startup. No notification work runs if opening the listener failed.
+  notifications.start();
   // New servers and renamed channels turn up whenever an adapter says so; unchanged places cost a hash.
   void categorizer.refresh();
   timers.every(() => void span('categories', {}, () => categorizer.refresh()), 5 * 60_000);
@@ -543,6 +537,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
       await Promise.race([notifications.pending(), new Promise((r) => { deadline = setTimeout(r, 5_000); })]);
     } finally {
       clearTimeout(deadline);
+      notifications.stop();
     }
     const copying = backup.stop();
     const closingCheckpointer = checkpoints.stop();
