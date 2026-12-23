@@ -112,8 +112,6 @@ const normEmoji = (s: string) => s.replace(/\ufe0f/g, '').trim();
 export class SendLater {
   private clock: Clock;
   private timer: Timer | null = null;
-  /** Ids going out now: a tick, an event hook, and a "Send now" never send one twice. */
-  private going = new Set<string>();
 
   constructor(
     private store: Store,
@@ -230,7 +228,7 @@ export class SendLater {
     const r = this.row(id);
     if (!r) throw refuse('no such message', 404);
     if (r.state === 'sent' || r.state === 'done') throw refuse('That was finished already', 409);
-    if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
+    if (r.state === 'sending') throw refuse('It is being sent now', 409);
     const now = this.clock.now();
 
     const body = patch.body === undefined ? r.body : String(patch.body);
@@ -331,7 +329,7 @@ export class SendLater {
   cancel(id: string) {
     const r = this.row(id);
     if (!r) throw refuse('no such message', 404);
-    if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
+    if (r.state === 'sending') throw refuse('It is being sent now', 409);
     this.store.db.query('DELETE FROM send_later WHERE id = ?').run(id);
     if (r.state !== 'sent' && r.state !== 'done') this.dropFilesIfUnused(JSON.parse(r.attachments));
     this.changed();
@@ -342,11 +340,19 @@ export class SendLater {
     const r = this.row(id);
     if (!r) throw refuse('no such message', 404);
     if (r.state === 'sent' || r.state === 'done') throw refuse('That was sent already', 409);
-    if (r.state === 'sending' || this.going.has(id)) throw refuse('It is being sent now', 409);
+    if (r.state === 'sending') throw refuse('It is being sent now', 409);
     const trigger = triggerOf(r);
     const replyOverride = trigger.kind === 'message' && trigger.replyToTrigger && r.trigger_msg_id ? (r.trigger_msg_id as string) : undefined;
-    await this.fire(r, true, { manual: true, replyToOverride: replyOverride });
+    await this.fire(r, { manual: true, replyToOverride: replyOverride });
     return this.get(id)!;
+  }
+
+  /** A previous send can yield to edits, cancellation or another worker. Only carry IDs across that wait. */
+  private *waiting(candidates: { id: string }[]) {
+    for (const { id } of candidates) {
+      const r = this.row(id);
+      if (r?.state === 'waiting') yield r;
+    }
   }
 
   /**
@@ -355,23 +361,24 @@ export class SendLater {
    * - Auto-stops `noReply` / `noSelfMessage` rules whose `onMiss` is `'stop'` as soon as a matching message lands.
    */
   async onMessage(msg: Pick<P.MessageView, 'id' | 'conversationId' | 'authorId' | 'ts' | 'body'>) {
-    const rows = this.store.db
-      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND conversation_id = ? ORDER BY created_at`)
-      .all(msg.conversationId) as Row[];
-    if (!rows.length) return;
-    const now = this.clock.now();
+    const candidates = this.store.db
+      .query(`SELECT id FROM send_later WHERE state = 'waiting' AND conversation_id = ? ORDER BY created_at`)
+      .all(msg.conversationId) as { id: string }[];
+    if (!candidates.length) return;
+    const receivedAt = this.clock.now();
     const fromSelf = this.store.isSelf(msg.authorId);
     const isBot = msg.authorId ? this.isBot(msg.authorId) : false;
     let changed = false;
 
-    for (const r of rows) {
-      if (this.going.has(r.id)) continue;
+    for (const r of this.waiting(candidates)) {
+      const now = this.clock.now();
       if (this.expireIfPast(r, now)) {
         changed = true;
         continue;
       }
       const armedAt = armedOf(r);
-      if (msg.ts <= armedAt) continue;
+      // A remote timestamp ahead of our clock must not trigger a rule rearmed during a previous send.
+      if (msg.ts <= armedAt || armedAt > receivedAt) continue;
       if (r.message_id && msg.id === r.message_id) continue;
       const trigger = triggerOf(r);
       const conditions = conditionsOf(r);
@@ -387,10 +394,10 @@ export class SendLater {
 
       if (trigger.kind === 'message') {
         if (fromSelf || isBot) continue;
-        if (now < r.due_at) continue;
+        if (receivedAt < r.due_at) continue;
         if (!this.matchesMessageTrigger(trigger, msg)) continue;
         const cooldown = trigger.cooldownMs ?? SEND_LATER_COOLDOWN_DEFAULT_MS;
-        if (r.last_sent_at && now - r.last_sent_at < cooldown) continue;
+        if (r.last_sent_at && receivedAt - r.last_sent_at < cooldown) continue;
         const cond = this.checkConditions(r, conditions, now);
         if (!cond.ok) {
           if (this.handleConditionMiss(r, conditions, cond, now)) changed = true;
@@ -412,8 +419,7 @@ export class SendLater {
           }
           continue;
         }
-        await this.fire(r, false, { replyToOverride: trigger.replyToTrigger ? msg.id : undefined });
-        changed = true;
+        if (await this.fire(r, { replyToOverride: trigger.replyToTrigger ? msg.id : undefined })) changed = true;
         continue;
       }
 
@@ -443,7 +449,6 @@ export class SendLater {
     const isBot = ev.authorId ? this.isBot(ev.authorId) : false;
     let changed = false;
     for (const r of rows) {
-      if (this.going.has(r.id)) continue;
       if (this.expireIfPast(r, now)) {
         changed = true;
         continue;
@@ -477,18 +482,19 @@ export class SendLater {
     }
     const anyOnline = updatedOnline.size > 0;
     if (!anyOnline && updatedOffline.size === 0) return;
-    const rows = this.store.db
+    const candidates = this.store.db
       .query(
         anyOnline
-          ? `SELECT * FROM send_later WHERE state = 'waiting' AND (trigger_json LIKE '%"online"%' OR conditions_json LIKE '%"online"%' OR stop_on_json LIKE '%"presence"%') ORDER BY due_at`
-          : `SELECT * FROM send_later WHERE state = 'waiting' AND stop_on_json LIKE '%"presence"%' ORDER BY due_at`,
+          ? `SELECT id FROM send_later WHERE state = 'waiting' AND (trigger_json LIKE '%"online"%' OR conditions_json LIKE '%"online"%' OR stop_on_json LIKE '%"presence"%') ORDER BY due_at`
+          : `SELECT id FROM send_later WHERE state = 'waiting' AND stop_on_json LIKE '%"presence"%' ORDER BY due_at`,
       )
-      .all() as Row[];
-    if (!rows.length) return;
-    const now = this.clock.now();
+      .all() as { id: string }[];
+    if (!candidates.length) return;
+    const receivedAt = this.clock.now();
     let changed = false;
-    for (const r of rows) {
-      if (this.going.has(r.id)) continue;
+    for (const r of this.waiting(candidates)) {
+      if (armedOf(r) > receivedAt) continue;
+      const now = this.clock.now();
       if (this.expireIfPast(r, now)) {
         changed = true;
         continue;
@@ -499,7 +505,7 @@ export class SendLater {
         changed = true;
         continue;
       }
-      if (anyOnline && r.due_at <= now && (await this.evaluateRow(r, now))) changed = true;
+      if (anyOnline && r.due_at <= receivedAt && (await this.evaluateRow(r, now))) changed = true;
     }
     if (changed) this.changed();
   }
@@ -508,12 +514,11 @@ export class SendLater {
   async tick() {
     const now = this.clock.now();
     const due = this.store.db
-      .query(`SELECT * FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json LIKE '%"calendar"%') ORDER BY due_at`)
-      .all(now, now) as Row[];
+      .query(`SELECT id FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json LIKE '%"calendar"%') ORDER BY due_at`)
+      .all(now, now) as { id: string }[];
     let changed = false;
-    for (const r of due) {
-      if (this.going.has(r.id)) continue;
-      if (await this.evaluateRow(r, now)) changed = true;
+    for (const r of this.waiting(due)) {
+      if (await this.evaluateRow(r, this.clock.now())) changed = true;
     }
     if (changed) this.changed();
   }
@@ -596,8 +601,7 @@ export class SendLater {
       return false;
     }
 
-    await this.fire(r, false);
-    return true;
+    return this.fire(r);
   }
 
   private expireIfPast(r: Row, now: number): boolean {
@@ -685,10 +689,18 @@ export class SendLater {
     this.dropFilesIfUnused(JSON.parse(r.attachments));
   }
 
-  private async fire(r: Row, announce = true, opts: { manual?: boolean; replyToOverride?: string } = {}) {
-    this.going.add(r.id);
-    this.setState(r.id, 'sending', null);
-    if (announce) this.changed();
+  private async fire(r: Row, opts: { manual?: boolean; replyToOverride?: string } = {}): Promise<boolean> {
+    // The hub is the single writer. From reading this row through evaluation and claim there is no await.
+    // All paths, including Send now on a held or paused row, must claim the same occurrence before dispatch.
+    const claimed = this.store.db
+      .query(`UPDATE send_later SET state = 'sending', note = NULL
+              WHERE id = ? AND state = ? AND sent_count = ? AND due_at = ? AND armed_at IS ?`)
+      .run(r.id, opts.manual ? r.state : 'waiting', r.sent_count, r.due_at, r.armed_at).changes;
+    if (!claimed) {
+      if (opts.manual) throw refuse('This schedule changed before it could be sent', 409);
+      return false;
+    }
+    if (opts.manual) this.changed();
     const repeat = repeatOf(r);
     const prevCount = (r.sent_count as number) ?? 0;
     const willContinue = !!repeat && !(repeat.maxSends && prevCount + 1 >= repeat.maxSends);
@@ -767,9 +779,9 @@ export class SendLater {
     } catch (e) {
       this.setState(r.id, 'failed', `The send failed: ${(e as Error).message}. It may have been sent: look before sending it again.`);
     } finally {
-      this.going.delete(r.id);
       this.changed();
     }
+    return true;
   }
 
   // ------------------------------------------------------------------ condition & trigger helpers

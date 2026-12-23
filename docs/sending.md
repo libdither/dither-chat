@@ -115,10 +115,14 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
     to `expiresAt` or the late window).
   - **Ask me before sending** (`confirm: true`): when the trigger and conditions fire, the rule moves to `held` and
     notifies your devices (`onSendHeld`) instead of sending automatically, waiting for your manual Send now or Cancel.
-- It waits in `send_later` (made and upgraded idempotently by `sendlater.ts`, no migration number). Every 10 seconds the
+- It waits in `send_later`. Every 10 seconds the
   hub checks due/expiring rules, and live messages, reactions, and presence updates from `HubServer.flush` / `store` wake
   `onMessage`, `onReaction`, and `onPresence` immediately. Every send goes through the ordinary send (`sendOnce`) with
   all its refusals, under its per-occurrence `clientId`, so a retry never sends it twice.
+- Until a send starts, you can cancel, pause or edit it, even while an earlier network call is pending.
+  The hub loads each schedule again when its turn comes and checks the current rules and time. Automatic
+  sends and **Send now** must both mark the occurrence as sending before calling the network. While it
+  is sending, edits, cancellation and a second **Send now** return 409.
 - **Its account not connected**: it stays waiting and says so ("Waiting for Discord · main to connect"), and goes once
   the account is back. A schedule keeps the account chosen when you created it. If that account has left the
   conversation at dispatch, the send fails. Create a new schedule to send from a different account.
