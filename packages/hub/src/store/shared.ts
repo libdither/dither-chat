@@ -102,6 +102,7 @@ export class Dirty {
   /** live message id -> true; backfill only dirties the conversation */
   messages = new Map<string, boolean>();
   sends = false;
+  requests = false;
   removed: P.ClientEvent[] = [];
   extra: P.ClientEvent[] = [];
   get empty() {
@@ -113,6 +114,7 @@ export class Dirty {
       !this.conversations.size &&
       !this.messages.size &&
       !this.sends &&
+      !this.requests &&
       !this.removed.length &&
       !this.extra.length
     );

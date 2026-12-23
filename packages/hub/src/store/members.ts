@@ -25,8 +25,16 @@ const VALID_CAPS = new Set<string>(MEMBER_CAPABILITIES);
 const ADMIN_CAPS = new Set<string>(['owner', 'admin', 'approveJoins']);
 const MAX_ROLES = 500;
 const MAX_SEEN_BATCH = 500;
-const MAX_ROSTER_BATCH = 2000;
+const MAX_ABOUT_MEMBERS = 2000;
 const MAX_OTHER_APPROVERS = 20;
+export const ROSTER_STEP = 2000;
+
+/** One adapter event, across commits. Only its last chunk can establish absence. */
+export interface RosterProgress {
+  at: number;
+  offset: number;
+  present: Set<string>;
+}
 
 type PlaceKind = 'space' | 'conversation';
 interface PlaceTarget {
@@ -111,14 +119,18 @@ export function ingestRoles(host: MembersHost, acc: AccountRow, ev: Extract<P.Ad
  * - `source === 'seen' | 'walk'`: gated by `recordsMembers()` (except `'walk'`), written to both `place_member`
  *   and legacy `membership` / `member_coverage` for spaces.
  */
-export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>): PlaceTarget | null {
+export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>, progress?: RosterProgress): PlaceTarget | null {
   const isRoster = ev.source === 'roster';
+  if (!isRoster) progress = undefined;
   if (!isRoster && !host.recordsMembers() && ev.source !== 'walk') return null;
   const t = resolveTarget(host, acc, ev.target, ev.space);
   if (!t) return null;
-  const at = finiteInt(ev.ts) ?? Date.now();
-  const limit = isRoster ? MAX_ROSTER_BATCH : MAX_SEEN_BATCH;
-  const batch = Array.isArray(ev.members) ? ev.members.slice(0, limit) : [];
+  const at = finiteInt(ev.ts) ?? progress?.at ?? Date.now();
+  const members = Array.isArray(ev.members) ? ev.members : [];
+  const start = progress?.offset ?? 0;
+  // Direct Store callers already have one transaction. The adapter queue bounds each turn of a large roster.
+  const batch = progress ? members.slice(start, start + ROSTER_STEP) : isRoster ? members : members.slice(0, MAX_SEEN_BATCH);
+  const more = isRoster && start + batch.length < members.length;
 
   const putPlace = host.db.query(
     `INSERT INTO place_member (
@@ -157,7 +169,7 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
       )
     : null;
 
-  const presentIds = new Set<string>();
+  const presentIds = progress?.present ?? new Set<string>();
   const source: 'roster' | 'seen' | 'walk' = isRoster ? 'roster' : ev.source === 'walk' ? 'walk' : 'seen';
   for (const m of batch) {
     if (!m || typeof m.who !== 'string' || !m.who) continue;
@@ -227,24 +239,43 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
     }
   }
 
-  // Incremental removals.
-  if (Array.isArray(ev.removed) && ev.removed.length) {
+  // Explicit removals do not depend on coverage. Apply them once, after all the upserts.
+  if (!more && Array.isArray(ev.removed) && ev.removed.length) {
     const del = host.db.query('DELETE FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
     const delLegacy = mirrorLegacy ? host.db.query('DELETE FROM membership WHERE space_id = ? AND identity_id = ?') : null;
     for (const nativeId of ev.removed) {
       if (typeof nativeId !== 'string' || !nativeId) continue;
       const iid = hubId('idn', acc.network, nativeId);
+      presentIds.delete(iid);
       del.run(t.kind, t.id, iid);
       delLegacy?.run(t.id, iid);
     }
   }
 
+  // A roster with skipped, duplicate or contradictory entries cannot establish absence. An admins-only
+  // list may legitimately be shorter than the network total. Ordinary deltas leave prior coverage alone.
+  const total = isRoster && !Number.isSafeInteger(ev.total) ? null : nonNegInt(ev.total);
+  let complete: number | null = null;
+  let adminsKnown: number | null = null;
+  if (isRoster) {
+    const full = ev.complete === true;
+    const badTotal = ev.total !== undefined && (total === null || (full ? total !== presentIds.size : total < presentIds.size));
+    const invalid = more || !Array.isArray(ev.members) || presentIds.size !== members.length || badTotal ||
+      (ev.complete !== undefined && typeof ev.complete !== 'boolean') ||
+      (ev.adminsComplete !== undefined && typeof ev.adminsComplete !== 'boolean') ||
+      (full && ev.adminsComplete === false);
+    if (invalid || ev.complete !== undefined || ev.adminsComplete !== undefined) {
+      complete = !invalid && full ? 1 : 0;
+      adminsKnown = !invalid && (full || ev.adminsComplete === true) ? 1 : 0;
+    }
+  }
+
   // Full roster reconciliation: remove members no longer present.
-  if (isRoster && ev.complete === true) {
+  if (complete) {
     const existing = query<TableRow<'place_member', 'identity_id'>>(host.db, 'SELECT identity_id FROM place_member WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id);
     const del = host.db.query('DELETE FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
     for (const row of existing) if (!presentIds.has(row.identity_id)) del.run(t.kind, t.id, row.identity_id);
-  } else if (isRoster && ev.adminsComplete === true) {
+  } else if (adminsKnown) {
     // Partial roster containing all admins (e.g. Telegram supergroup admin list): strip stale admin caps from anyone absent.
     const existing = query<TableRow<'place_member', 'identity_id' | 'capabilities'>>(host.db, 'SELECT identity_id, capabilities FROM place_member WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(t.kind, t.id);
     const upd = host.db.query('UPDATE place_member SET capabilities = ? WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
@@ -256,10 +287,7 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
     }
   }
 
-  const total = nonNegInt(ev.total);
   const online = nonNegInt(ev.online);
-  const complete = isRoster && ev.complete === true ? 1 : null;
-  const adminsKnown = isRoster && (ev.adminsComplete === true || ev.complete === true) ? 1 : null;
   if (total !== null || online !== null || complete !== null || adminsKnown !== null) {
     host.db
       .query(
@@ -282,6 +310,7 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
       )
       .run(t.id, total, online, at);
   }
+  if (progress && more) progress.offset += batch.length;
   return t;
 }
 
@@ -318,7 +347,7 @@ export function ingestAboutMembers(host: MembersHost, acc: AccountRow, placeKind
        last_seen       = MAX(last_seen, excluded.last_seen),
        account_id      = excluded.account_id`,
   );
-  for (const m of members.list.slice(0, MAX_ROSTER_BATCH)) {
+  for (const m of members.list.slice(0, MAX_ABOUT_MEMBERS)) {
     if (!m || typeof m.id !== 'string' || !m.id) continue;
     const iid = host.ensureIdentity(acc, m.id);
     const roleIds = Array.isArray(m.mod?.roles) ? JSON.stringify(cleanStrings(m.mod.roles) ?? []) : null;

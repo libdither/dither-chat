@@ -527,9 +527,12 @@ describe('what review found', () => {
       c.tick();
       expect(JSON.parse((store.one<any>(`SELECT value FROM meta WHERE key = 'catchup:backlog'`)!).value).accounts).toEqual({ [acc.id]: NOW + 1 });
     } finally {
-      [console.warn, console.error] = quiet;
+      try {
+        sup.settle(0);
+      } finally {
+        [console.warn, console.error] = quiet;
+      }
       other.close();
-      clearTimeout((sup as any).heldTimer);
       store.db.close();
       rmSync(dir, { recursive: true, force: true });
     }
@@ -882,9 +885,12 @@ describe('one hole per trouble, and asking', () => {
       expect<boolean | null>(passed).toBe(true);
       expect(count(store, hub('d1'))).toBe(held + 3);
     } finally {
-      [console.warn, console.error] = quiet;
+      try {
+        sup.settle(0);
+      } finally {
+        [console.warn, console.error] = quiet;
+      }
       other.close();
-      clearTimeout((sup as any).heldTimer);
       store.db.close();
       rmSync(dir, { recursive: true, force: true });
     }

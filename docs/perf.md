@@ -899,9 +899,10 @@ The profile, by hold:
   connection before the last checkpoint and before a caller can remove the data directory.
 - **Long batches** from the manager were applied one event at a time, each in its own transaction, all at once: 2.5 s
   for the 1,340 and 2.7 s for the snapshot. `Supervisor.apply` now applies a batch of more than 32 events, or one
-  queued behind others, 32 at a time. Each slice is one transaction, with a turn of the event loop between. Small
-  batches go in at once, as before, but in one transaction. Same events, same order. An account held for a locked
-  database (#124) keeps its queued batches behind what it holds.
+  queued behind others, up to 32 at a time. It yields to the event loop between slices. Small batches go in at once
+  in one transaction, except when they include a roster over 2,000 members. That event stays queued across
+  transactions of up to 2,000 incoming members each. Only the final transaction reconciles missing members and
+  completes the event. An account held for a locked database (#124) keeps its queued batches behind what it holds.
 - **Upkeep at 60 s** (and every six hours) listed and stat'ed the media cache's 78,882 names, then checked every
   `.mime` again: 3 s on the live hub. It is now a generator, 512 names a slice (`pruneMediaCacheSteps`), and the same
   files go.
