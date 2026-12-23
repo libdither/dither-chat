@@ -93,13 +93,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     );
     for (const { id } of targets) if (!have.has(id)) want.add(id);
   }
-  if (want.size) {
-    out.quoted = store.messageViews(store.raw('SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))', JSON.stringify([...want])));
-    if (out.quoted.length < want.size) {
-      for (const m of out.quoted) want.delete(m.id);
-      out.removedQuotes = [...want];
-    }
-  }
+  if (want.size) Object.assign(out, store.quoteTargets(want));
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);
   return out;
 }

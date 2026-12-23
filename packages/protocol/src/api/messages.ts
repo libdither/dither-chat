@@ -355,6 +355,11 @@ export interface MessageContext extends MessagePage {
 }
 
 export interface MessagePage {
+  /** Chat journal position at the read. Orders shared quotes without advancing the inbox. */
+  seq?: number;
+  /** Targets outside the page, and IDs with no remaining message row. */
+  quoted?: MessageView[];
+  removedQuotes?: HubId[];
   messages: MessageView[];
   identities: IdentityView[];
   hasMore: boolean;

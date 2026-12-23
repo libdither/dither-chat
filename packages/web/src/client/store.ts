@@ -22,6 +22,8 @@ export interface Timeline extends TimelineCopy {
   fetchedAt?: number;
   /** Last proven position of a saved or skipped page. Only a matching answer lets it follow db.sync again. */
   from?: P.SyncPosition;
+  /** A refused saved page releases its quotes, whichever request or retry got the refusal. */
+  withdrawQuotes?: () => void;
   /** Loaded for a glance (Catch up's cards) from what the hub stored: opening it asks the network, as a first open does. */
   glance?: boolean;
   /** Hydrated from the device's kept-page cache during a glance before its first real open (so open attribution stays `kept`). */

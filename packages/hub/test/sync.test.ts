@@ -1053,6 +1053,8 @@ test('held replies refresh only changed external quotes, once across pages, even
   hub.flush();
   const removed = await ask(edited.sync.seq);
   expect(removed.quoted).toMatchObject([{ id, deleted: true }]);
+  const page = await get<P.MessagePage>(`/api/conversations/${cnv(d1, room)}/messages?limit=1`);
+  expect(page).toMatchObject({ seq: removed.sync.seq, quoted: [{ id, deleted: true }] });
   expect(store.messageView(msg(d1, reply))!.replyToId).toBe(id);
 
   // No row remains for an undone import. Absence is authoritative even without a journal row.
@@ -1074,4 +1076,6 @@ test('a new reply reports its missing target even when no page requested that qu
   expect(r.timelines[0]?.messages).toMatchObject([{ id: msg(d1, reply), replyToId: id }]);
   expect(r.removedQuotes).toEqual([id]);
   expect(r.quoted).toEqual([]);
+  const page = await get<P.MessagePage>(`/api/conversations/${cnv(d1, room)}/stream?limit=1`);
+  expect(page).toMatchObject({ seq: r.sync.seq, removedQuotes: [id] });
 });

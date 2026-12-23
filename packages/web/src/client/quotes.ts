@@ -12,7 +12,7 @@ type Read = Awaited<ReturnType<typeof readMessages>>;
 
 /** The hub sends a target once, sometimes as an ordinary inbox or timeline row.
  * Collect dependencies across the whole reconnect before applying its first batch. */
-export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.MessageView[] }))[], options: {
+export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
   requests?: P.SyncTimelineRequest[];
   read?: Read;
   quiet?: boolean;
@@ -27,7 +27,9 @@ export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.Me
 
   let redraw = false;
   for (const r of answers) {
-    const at = 'sync' in r ? r.sync : read?.started ?? { seq: -1 };
+    // The preview and kept pages may have advanced beyond the last bootstrap.
+    // Only older hubs lack the journal position of a chat page.
+    const at = 'sync' in r ? r.sync : { seq: r.seq ?? read?.started?.seq ?? -1 };
     const take = (id: string, m?: P.MessageView) => {
       const live = read?.live.get(id);
       // A purge already retired earlier live changes. Its exclusions apply
@@ -37,10 +39,10 @@ export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.Me
       if (quoted.apply(id, live?.message ?? m, live?.at ?? at) && notify) redraw = true;
     };
     for (const m of r.quoted ?? []) take(m.id, m);
-    if ('sync' in r) {
-      for (const page of rows(r)) for (const m of page) if (needed.has(m.id) || quoted.known(m.id)) take(m.id, m);
-      for (const id of r.removedQuotes ?? []) take(id);
+    for (const page of 'sync' in r ? rows(r) : [r.messages]) {
+      for (const m of page) if (needed.has(m.id) || quoted.known(m.id)) take(m.id, m);
     }
+    for (const id of r.removedQuotes ?? []) take(id);
   }
   if (redraw) timelineChanged();
 }
@@ -48,7 +50,7 @@ export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.Me
 // Refusing one page must not withdraw another page's quote. Saved copies
 // share a count across upgrades. A live copy has its own object and is never
 // withdrawn, even if the refusal arrives after the update.
-type SavedQuote = { copy: P.MessageView; pages: number };
+type SavedQuote = { copy: P.MessageView; pages: number; absentAt?: number };
 const saved = new WeakMap<P.MessageView, SavedQuote>();
 
 export function showKept(c: KeptPage) {
@@ -63,9 +65,13 @@ export function showKept(c: KeptPage) {
     let entry = current && saved.get(current);
     const known = quoted.known(m.id);
     if (!known || at.seq > (quoted.sequence(m.id) ?? Infinity)) {
-      entry ??= { copy: m, pages: 0 };
-      entry.copy = m;
-      saved.set(m, entry);
+      // A quote already held by the inbox or a network page stays independent
+      // of saved pages. If the last copy was withdrawn, keep that boundary.
+      if (!current) entry = { copy: m, pages: 0, absentAt: quoted.sequence(m.id) };
+      if (entry) {
+        entry.copy = m;
+        saved.set(m, entry);
+      }
       quoted.apply(m.id, m, at);
       redraw ||= known;
     }
@@ -77,10 +83,11 @@ export function showKept(c: KeptPage) {
   if (redraw) timelineChanged();
   return () => {
     let removed = false;
-    for (const entry of supplied) {
-      const { copy } = entry;
+    for (const entry of supplied.splice(0)) {
+      const { copy, absentAt } = entry;
       if (--entry.pages || quoted.peek(copy.id) !== copy) continue;
       quoted.delete(copy.id);
+      if (absentAt !== undefined) quoted.apply(copy.id, undefined, { seq: absentAt });
       removed = true;
     }
     if (removed) timelineChanged();

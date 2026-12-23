@@ -9,7 +9,7 @@ import { api } from '../api.ts';
 import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
 import { link, socketOpen } from './connection.ts';
 import { absorbQuotes, showKept } from './quotes.ts';
-import { byPages, loadTimeline, removeMoved, timelineRequest, underWay } from './timelines.ts';
+import { byPages, confirmPage, loadTimeline, removeMoved, timelineRequest, underWay } from './timelines.ts';
 
 /**
  * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
@@ -33,7 +33,6 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
   }
   const syncPos = db.sync;
   if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) return fallback([...chatKeys, ...fallbackKeys]);
-  const withdrawals: (() => void)[] = [];
   const active: { key: string; t: Timeline; from?: P.SyncPosition; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
@@ -42,7 +41,6 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     if (c === null) continue;
     if (generation !== pageGeneration) break;
     if (timelines.has(key)) continue;
-    if (c) withdrawals.push(showKept(c));
     const t: Timeline = {
       key,
       messages: c?.messages ?? [],
@@ -54,6 +52,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       conversationIds: c?.conversationIds,
       from: c?.sync,
     };
+    if (c) t.withdrawQuotes = showKept(c);
     timelines.set(key, t);
     arrivedInto(t);
     const over = underWay.begin(key);
@@ -103,7 +102,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
           timelines.delete(key);
           fallbackKeys.push(key);
         }
-        for (const withdraw of withdrawals) withdraw();
+        for (const { t } of active) t.withdrawQuotes?.();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
         absorbQuotes([r], { requests, read: result, quiet: true });
@@ -114,7 +113,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
             reconcileRooms(a.t, tl, result);
             applyTimelineDelta(a.t, tl);
             stripArrived(a.t);
-            if (a.t.from === a.from) a.t.from = undefined;
+            if (a.t.from === a.from) confirmPage(a.t);
             if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
             removeMoved(tl);
           }

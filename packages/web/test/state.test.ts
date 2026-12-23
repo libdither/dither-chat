@@ -1956,7 +1956,7 @@ test('a saved page resolved just before a same-epoch reset cannot be adopted aft
   }
 });
 
-test('a refused retry withdraws a saved quote and replaces the page', async () => {
+test.each(['scheduled', 'manual'])('a refused %s retry withdraws a saved quote and replaces the page', async (retry) => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
   const { key, sync } = keepBeforeGap();
@@ -1983,6 +1983,10 @@ test('a refused retry withdraws a saved quote and replaces the page', async () =
   expect(retries).toHaveLength(1);
   hub!.syncHandler = journalGap;
   hub!.routeHandler = (_method, path) => path === messagePath ? headPage() : null;
+  if (retry === 'manual') {
+    const { catchUp } = await import('../src/client/timelines.ts');
+    await catchUp(key);
+  }
   await retries[0]!();
   expect(state.quoted.has('quote')).toBe(false);
   expect(state.timelines.get(key)?.messages).toEqual([head]);
@@ -3524,8 +3528,13 @@ for (const order of ['older first', 'newer first', 'older refused', 'same positi
     });
     const { openAppDb, PAGES_STORE } = await import('../src/idb.ts');
     const db = await openAppDb();
-    const store = db.transaction(PAGES_STORE, 'readwrite').objectStore(PAGES_STORE);
+    const tx = db.transaction(PAGES_STORE, 'readwrite');
+    const store = tx.objectStore(PAGES_STORE);
     for (const record of records) store.put(record, record.key);
+    await new Promise<void>((resolve, reject) => {
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+    });
     const answer = Promise.withResolvers<Response>();
     const delta = { key: newer, replace: false, messages: [] };
     const base = { sync: state.db.sync, events: [], identities: [], quoted: [] };
@@ -3572,8 +3581,11 @@ test('saved pages only upgrade older quotes in a separately saved inbox preview'
   expect(restore(snapshot, state.applyBootstrap, () => {})).toBe(true);
   const updated = { ...older, body: 'newer copy' };
   const page = { key: 'c:cnv_1', messages: inbox, identities: [], sync: { ...state.db.sync!, seq: 10 } };
-  showKept({ ...page, quoted: [updated, { ...head, id: newer.id }] });
+  const withdraw = showKept({ ...page, quoted: [updated, { ...head, id: newer.id }] });
   expect(state.quoted.peek(older.id)).toEqual(updated);
+  withdraw();
+  expect(state.quoted.peek(older.id)).toEqual(updated);
+  expect(state.quoted.sequence(older.id)).toBe(10);
   expect(state.quoted.peek(newer.id)).toEqual(newer);
 });
 
@@ -3614,8 +3626,48 @@ for (const firstSeq of [3, 10, 12]) {
     const first = supply('c:first', firstSeq);
     const second = supply('c:second', 10);
     second();
+    second(); // The same page can fall back again after the socket opens.
     expect(state.quoted.peek(head.id)).toEqual(head);
     first();
     expect(state.quoted.has(head.id)).toBe(false);
   });
 }
+
+for (const source of ['quote', 'row', 'missing', 'later sync']) {
+  test(`a fresh page orders a shared target against previews ahead of the bootstrap (${source})`, async () => {
+    state.connect();
+    await waitUntil(() => state.connected.value && state.loaded.value);
+    expect(state.db.sync?.seq).toBe(10);
+    const q = { ...head, id: 'target' };
+    state.quoted.apply(q.id, q, { seq: 15 });
+    const removed = { ...q, body: '', deleted: true };
+    const reply = { ...head, replyToId: q.id };
+    const answer = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, path) => path === messagePath ? answer.promise : null;
+    const loading = state.loadTimeline('c:cnv_1', false, { glance: true });
+    await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+    const later = { ...q, body: 'after rejoining' };
+    if (source === 'later sync') state.quoted.apply(q.id, later, { seq: 20 });
+    const contents = source === 'row' ? { messages: [removed, reply] }
+      : source === 'missing' ? { messages: [reply], removedQuotes: [q.id] }
+      : { messages: [reply], quoted: [removed] };
+    answer.resolve(Response.json({ ...contents, identities: [], hasMore: false, seq: 18 }));
+    await loading;
+    expect(state.quoted.peek(q.id)).toEqual(source === 'later sync' ? later : source === 'missing' ? undefined : removed);
+    expect(state.quoted.sequence(q.id)).toBe(source === 'later sync' ? 20 : 18);
+    expect(state.db.sync?.seq).toBe(10);
+  });
+}
+
+test('refusing a saved upgrade preserves an earlier withdrawal against stale pages', async () => {
+  const { showKept } = await import('../src/client/quotes.ts');
+  state.applyBootstrap(makeBootstrap(12));
+  state.quoted.apply(head.id, undefined, { seq: 8 });
+  const saved = { key: 'c:reply', messages: [], identities: [], quoted: [head], sync: state.db.sync! };
+  const withdraw = showKept(saved);
+  expect(state.quoted.peek(head.id)).toBe(head);
+  withdraw();
+  showKept({ ...saved, sync: { ...saved.sync, seq: 6 } });
+  expect(state.quoted.has(head.id)).toBe(false);
+  expect(state.quoted.sequence(head.id)).toBe(8);
+});

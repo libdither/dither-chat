@@ -79,7 +79,9 @@ the journal, or changes still waiting for the journal. A successful response car
   oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
   change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
   the message, the client uses that copy. A replacement uses the replies in its new window.
-  Each batch keeps its own position. A delayed page cannot undo a more recent live change to a shared quote.
+  Each batch keeps its own position. Ordinary chat pages also return the journal `seq` at the read, with
+  `quoted` and `removedQuotes` for targets outside the page. This lets a fresh page update a preview saved
+  ahead of the bootstrap without advancing the inbox cursor or undoing a newer change to the same quote.
   A room purge withdraws the old copy at the purge position. A later message can fill that quote again,
   and replaying the purge leaves any newer copy from a reconnect batch intact.
 
@@ -529,7 +531,8 @@ may still show its old copy.
   first, the client hands out each page at most once and ignores late copies of purged pages. It parses the text
   only when the page opens and adds its authors and quotes to the client's state. Where pages share
   a quote, the newest saved copy wins regardless of opening order. Refusing one page leaves the quote
-  available to other pages that supplied it. The inbox preview saves each quote's
+  available to other pages that supplied it and to the inbox. A retry can release a saved page's
+  copy only once. The inbox preview saves each quote's
   journal position because it can be written separately from both the bootstrap and the pages.
 - **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams
   and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that

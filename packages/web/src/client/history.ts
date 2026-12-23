@@ -76,13 +76,13 @@ export async function pageRead<T>(request: Promise<T>, position?: (page: T) => n
 
 /** An initial page may be the first time we learn that a live message was a
  * quote. Keep its newer copy even if the quote cache was empty during the frame. */
-export async function readMessages<T extends P.SyncResponse | (P.MessagePage & { quoted?: P.MessageView[] })>(request: Promise<T>) {
+export async function readMessages<T extends P.SyncResponse | P.MessagePage>(request: Promise<T>) {
   const before = nextRead;
   const started = db.sync;
   const live = new Map<string, Live>();
   const result = await pageRead(request, (r) => {
     if ('full' in r && r.full) return -1;
-    const seq = 'sync' in r ? r.sync.seq : -1;
+    const seq = 'sync' in r ? r.sync.seq : r.seq ?? -1;
     if (!destinations.size) return seq;
     const remember = (id: string) => {
       const d = destinations.get(id);
@@ -92,8 +92,8 @@ export async function readMessages<T extends P.SyncResponse | (P.MessagePage & {
     if ('sync' in r) {
       for (const m of r.inbox ?? []) remember(m.id);
       for (const tl of r.timelines) for (const m of tl.messages) remember(m.id);
-      for (const id of r.removedQuotes ?? []) remember(id);
-    }
+    } else for (const m of r.messages) remember(m.id);
+    for (const id of r.removedQuotes ?? []) remember(id);
     return seq;
   });
   return { ...result, live, started };

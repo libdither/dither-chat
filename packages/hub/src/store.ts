@@ -995,6 +995,9 @@ export class Store {
   reactionUsage(): P.ReactionUsage[] {
     return msgsMod.reactionUsage(this);
   }
+  quoteTargets(ids: ReadonlySet<string>) {
+    return msgsMod.quoteTargets(this, ids);
+  }
   messageViews(rows: Row[]): P.MessageView[] {
     return msgsMod.messageViews(this, rows);
   }
