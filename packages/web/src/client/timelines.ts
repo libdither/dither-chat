@@ -1,6 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
-import { cachedTimeline, cachedTimelineAsync, pagesReady, persistSoon, touchTimeline } from '../snapshot.ts';
+import { cachedTimeline, cachedTimelineAsync, pageGeneration, pagesReady, persistSoon, touchTimeline } from '../snapshot.ts';
+import type { KeptPage } from '../keptpages.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -76,6 +77,28 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
   return fillTimeline(key, older, o);
 }
 
+/** New quotes render with their page. A delta can supply missing quotes to rows already on screen. */
+export function absorbQuotes(messages: P.MessageView[] = [], delta = false) {
+  if (!messages.length) return;
+  let redraw = delta;
+  for (const m of messages) {
+    if (quoted.has(m.id)) redraw = true;
+    quoted.set(m.id, m);
+  }
+  if (redraw) timelineChanged();
+}
+
+/** A saved quote can be shared with other timelines. Withdraw only the cached copy we supplied. */
+export function showKept(c: KeptPage) {
+  absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
+  const quotes = c.quoted ?? [];
+  for (const m of quotes) if (!quoted.has(m.id)) quoted.set(m.id, m);
+  return () => {
+    for (const m of quotes) if (quoted.get(m.id) === m) quoted.delete(m.id);
+    if (quotes.length) timelineChanged();
+  };
+}
+
 async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }): Promise<void> {
   let t = timelines.get(key);
   if (t?.loading) {
@@ -95,39 +118,36 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       touchTimeline(key);
       if (kind === 'c' && !mail) {
         waitOn(key, 'network', { network: db.conversations.get(id)?.network, steps: ['network'] });
-        void fromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
+        void latest(t, id);
       }
     }
     return;
   }
-  let stale: Set<string> | null = null;
+  let stale: Set<P.MessageView> | null = null;
+  let withdraw: (() => void) | undefined;
   if (!t) {
     // What this device kept from last time shows at once; the hub brings it up to date. Who wrote it and what it
     // quotes come along where the client holds no copies of its own, without moving `metaRev`: only this timeline
     // shows them, and it draws again below.
     let c = cachedTimeline(key);
     if (!c && !pagesReady()) {
+      const generation = pageGeneration;
       c = await cachedTimelineAsync(key);
-      // Another call may have created the timeline while we awaited single-key IDB lookup.
-      t = timelines.get(key);
-      if (t) {
-        if (t.loading || !older) return;
-      }
+      if (generation !== pageGeneration) c = undefined;
+      // Another load won the storage race. Join it so a real open still promotes a preview.
+      if (timelines.has(key)) return loadTimeline(key, older, o);
     }
-    if (!t) {
-      stale = c ? new Set(c.messages.map((m) => m.id)) : null;
-      if (c) {
-        absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
-        for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
-      }
-      t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
-      timelines.set(key, t);
-      // What pushes brought since, while the hub has not answered (arrived.ts).
-      arrivedInto(t);
-      if (!o.glance && !older) servedFrom(key, c ? 'kept' : 'hub');
-      if (o.glance) t.glance = true;
-      else touchTimeline(key);
+    if (c) {
+      stale = new Set(c.messages);
+      withdraw = showKept(c);
     }
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
+    timelines.set(key, t);
+    // What pushes brought since, while the hub has not answered (arrived.ts).
+    arrivedInto(t);
+    if (!o.glance && !older) servedFrom(key, c ? 'kept' : 'hub');
+    if (o.glance) t.glance = true;
+    else touchTimeline(key);
   }
   if (older && !t.hasMore) return;
   const silentPrefetch = older && !!o.prefetch;
@@ -138,16 +158,17 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   // Opening it, step by step, for the bar over the message box (waits.ts): the hub, then the network's latest where
   // the hub asks it. A look ahead (a glance) or older messages are not an open.
   const opening = !older && !o.glance;
+  const room = kind === 'c' && !mail;
   // The network's step ends on its own, after this open's page is shown.
   let behind = false;
   let finished = false;
   // Opening on an already-open page whose socket is reconnecting online: fetch over HTTP in parallel with the
   // socket instead of serializing behind the handshake, then let resync/catchUp close any gap once the socket opens.
-  const parallelHttp = !older && opening && everConnected && !isNavOffline() && !unreachable.peek();
+  const parallelHttp = opening && everConnected && !isNavOffline() && !unreachable.peek();
   const hadSocket = ws?.readyState === WebSocket.OPEN;
-  let needPostSocketCatchUp = false;
+  let beforeSocket = parallelHttp && !hadSocket;
   if (opening) {
-    const network = kind === 'c' && !mail ? db.conversations.get(id)?.network : kind === 'k' && ownMessages(id) ? db.conversations.get(id)?.network : undefined;
+    const network = room || (kind === 'k' && ownMessages(id)) ? db.conversations.get(id)?.network : undefined;
     const linked = hadSocket || parallelHttp;
     waitOn(key, linked ? 'hub' : 'link', { network, steps: [...(linked ? [] : ['link' as const]), 'hub', ...(network ? ['network' as const] : [])] });
   }
@@ -155,35 +176,31 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   // Even one conversation can have more than a page of messages with the same time.
   const oldest = older ? firstHeld(t.messages) : undefined;
   const before = oldest && (t.before ?? messageCursor(oldest));
-  const fetchOnce = async (): Promise<{ status: 'ok' | 'failed'; got: number }> => {
+  // A full bootstrap can replace this timeline while either the HTTP request or the socket is pending.
+  const current = () => timelines.get(key) === t;
+  const fetchOnce = async (): Promise<number | null> => {
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
     // The hub's sync of timelines knows chat only: one with mail or their groups is asked for again.
-    const caught = !older && !!from && t.messages.length > 0 && !byPages(key) ? await syncTimelines([t], () => from) : 'refused';
-    if (caught === 'failed') return { status: 'failed', got: t.messages.length };
-    if (!older) t.from = undefined;
+    const delta = !older && !!from && t.messages.length > 0 && !byPages(key);
+    const caught = delta ? await syncTimeline(t, from) : 'refused';
+    if (caught === 'failed' || !current()) return null;
     let got = t.messages.length;
     if (caught === 'refused') {
+      if (delta) withdraw?.();
       const request = api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
       const page = await (mail || kind === 'p' ? withMailMarks(request) : request);
-      if (timelines.get(key) !== t) return { status: 'failed', got: 0 };
+      if (!current()) return null;
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
-      if (page.quoted?.length) {
-        let updated = false;
-        for (const m of page.quoted) {
-          if (quoted.has(m.id)) updated = true;
-          quoted.set(m.id, m);
-        }
-        if (updated) timelineChanged();
-      }
+      absorbQuotes(page.quoted);
       const first = page.messages[0];
       if (stale) {
-        // Kept messages the hub no longer has in this range were deleted meanwhile.
-        const gotIds = new Set(page.messages.map((m) => m.id));
-        t.messages = t.messages.filter((m) => !stale!.has(m.id) || gotIds.has(m.id) || (page.hasMore && (!first || messageOrder(m, first) < 0)));
+        // Keep live arrivals. A refused delta invalidates the entire saved page. Other page loads
+        // replace just the returned range. mergeMessages puts the hub's current copies back below.
+        t.messages = t.messages.filter((m) => !stale!.has(m) || (!delta && page.hasMore && (!first || messageOrder(m, first) < 0)));
       }
       mergeMessages(t.messages, page.messages);
       if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
@@ -192,64 +209,59 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       got = page.messages.length;
       if (page.conversationIds) t.conversationIds = page.conversationIds;
     }
-    return { status: 'ok', got };
+    // Keep the saved cursor across a failed fallback fetch. Only a successful answer covers the page.
+    if (!older) t.from = undefined;
+    return got;
   };
   try {
     // After the socket (unless fetching in parallel while reconnecting), so nothing falls between page and live events.
     if (!older) {
       if (!connected.peek()) nudge('action');
       if (!parallelHttp) await socketOpen();
+      if (!current()) return;
       if (opening) waitOn(key, 'hub');
       t.fetchedAt = Date.now();
     }
-    let result: { status: 'ok' | 'failed'; got: number };
+    let got: number | null = null;
     try {
-      result = await fetchOnce();
+      got = await fetchOnce();
     } catch (e) {
-      if (!(parallelHttp && !hadSocket && e instanceof TypeError)) throw e;
-      result = { status: 'failed', got: t.messages.length };
+      if (!beforeSocket || !(e instanceof TypeError)) throw e;
     }
-    if (result.status === 'failed' && parallelHttp && !hadSocket) {
-      // Hub unreachable while disconnected: fall back to waiting on socketOpen(), then load once connected.
-      if (opening) waitOn(key, 'link');
+    if (!current()) return;
+    if (beforeSocket && got === null) {
+      // HTTP couldn't reach the hub. Wait for this socket before asking for the page again.
+      beforeSocket = false;
+      waitOn(key, 'link');
       await socketOpen();
-      if (opening) waitOn(key, 'hub');
+      if (!current()) return;
+      waitOn(key, 'hub');
       t.fetchedAt = Date.now();
-      result = await fetchOnce();
-    } else if (result.status === 'ok' && parallelHttp && !hadSocket) {
-      needPostSocketCatchUp = true;
+      got = await fetchOnce();
+      if (!current()) return;
     }
     // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
     // own when the socket outlived the blip.
-    if (result.status === 'failed') return void retryKept(key);
-    const got = result.got;
+    if (got === null) return void retryKept(t, withdraw);
     // The hub's page came: pushes' copies left here while it loaded go, if the hub has caught up (arrived.ts).
     stripArrived(t);
-    if (mail) {
-      // Mail has no network to ask for more: the hub holds it, or asks its server itself.
-    } else if (kind === 'c' && older) {
-      // Stored messages ran out, which is not the start of the conversation: Discord and Matrix can backfill.
-      if (!t.hasMore) t.hasMore = await fromNetwork(t, id, firstHeld(t.messages));
-    } else if (kind === 'c') {
-      // Large Discord servers push live messages only for channels open in the client, so what is stored may be
-      // stale: ask for the latest on open. Show what we have meanwhile, unless that is nothing. A glance asks only
-      // when nothing is stored.
-      if (opening) waitOn(key, 'network');
-      if (got && t.glance) t.hasMore = true;
-      else if (got) {
-        t.hasMore = true;
-        behind = true;
-        void fromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
-      } else t.hasMore = await fromNetwork(t, id);
-    } else if (kind === 'k' && ownMessages(id)) {
-      // A Matrix room's stream: the room's own latest from the network, as the room alone asks (above), then the
-      // stream's own page again, so what is held stays one unbroken span of every thread. Its threads' come with the
-      // room's sync; a Zulip channel has none of its own.
-      if (older && !t.hasMore) t.hasMore = await fromNetwork(t, id, firstHeld(t.messages));
-      else if (opening) {
-        waitOn(key, 'network');
-        behind = true;
-        void fromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
+    // Ask the network only for a room or for the room's own messages in a stream. Mail pages
+    // already go through the mail server. A stream fetch also re-reads its threads (fromNetwork).
+    if (room || (kind === 'k' && ownMessages(id))) {
+      if (older) {
+        if (!t.hasMore) t.hasMore = await fromNetwork(t, id, firstHeld(t.messages));
+      } else {
+        // Large servers may only push new messages for open rooms. Show the stored page while we
+        // check for newer messages. A glance asks only when the hub has nothing for the room.
+        if (opening) waitOn(key, 'network');
+        if (room && !got) t.hasMore = await fromNetwork(t, id);
+        else {
+          if (room) t.hasMore = true;
+          if (opening) {
+            behind = true;
+            void latest(t, id);
+          }
+        }
       }
     }
     finished = true;
@@ -257,7 +269,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // The page did not come (the network, most likely): the timeline keeps what it shows and catches up later.
     console.warn('timeline not loaded', key, e);
   } finally {
-    if (opening && !behind) waitDone(key, finished);
+    if (opening && !behind && current()) waitDone(key, finished);
     t.loading = false;
     t.prefetch = false;
     over();
@@ -265,11 +277,11 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // Kept pages store only the newest messages, so paging older history needs no snapshot write mid-scroll.
     if (!older) persistSoon();
     // Fetched over HTTP before the socket finished opening: if resync() did not already cover it, catch up once live.
-    if (finished && needPostSocketCatchUp) {
+    if (finished && beforeSocket) {
       void socketOpen()
         .then(syncSettled)
         .then(() => {
-          if (timelines.get(key) !== t) return;
+          if (!current()) return;
           if (mail) mailMoved([key]);
           else if (!t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
         });
@@ -282,6 +294,13 @@ const ownMessages = (id: string) => {
   const c = db.conversations.get(id);
   return !!c && c.variant !== 'forum' && c.variant !== 'media';
 };
+
+async function latest(t: Timeline, id: string) {
+  await fromNetwork(t, id);
+  if (timelines.get(t.key) !== t) return;
+  waitDone(t.key);
+  timelineChanged(t.key);
+}
 
 /** Ask the network for the room's history, then page the hub's conversation or stream from the exact boundary. */
 async function fromNetwork(t: Timeline, id: string, before?: P.MessageView): Promise<boolean> {
@@ -322,7 +341,7 @@ export function toLatest(key: string) {
 
 /**
  * A timeline whose pages carry mail, which the hub's sync of timelines does not. Non-mail DMs keep their `elsewhere`
- * rows in keptpages.ts so relaunches catch up through syncTimelines without a redundant full-page re-render.
+ * rows in keptpages.ts so relaunches catch up through syncTimeline without a redundant full-page re-render.
  */
 export function byPages(key: string): boolean {
   return holdsMail(key);
@@ -393,15 +412,19 @@ export function mailMoved(keys: string[]) {
 
 /** Keep older history only while the same journal still vouches for it. */
 export function reload(key: string, reset = false) {
-  const epoch = db.sync?.epoch;
+  const generation = pageGeneration;
   const t = timelines.get(key);
   if (!t) return Promise.resolve();
   timelines.delete(key);
   // A glance stays one: only opening it asks the network.
   return loadTimeline(key, false, { glance: t.glance }).then(() => {
     const fresh = timelines.get(key);
-    if (fresh && !reset && epoch === db.sync?.epoch) for (const m of t.messages) if (!isArrivedCopy(m) && !fresh.messages.some((x) => x.id === m.id)) upsertInto(fresh.messages, m);
-    timelineChanged(key);
+    if (fresh && !reset && generation === pageGeneration) {
+      const history = t.messages.filter((m) => !isArrivedCopy(m));
+      mergeMessages(history, fresh.messages);
+      fresh.messages = history;
+      timelineChanged(key);
+    }
   });
 }
 
@@ -409,33 +432,39 @@ export function reload(key: string, reset = false) {
  * A kept copy whose catch-up got no answer (fillTimeline), tried again a few times, waiting longer each time,
  * unless a reconnect's sync caught it up first (that clears `from`). Where the hub cannot say, it loads afresh.
  */
-function retryKept(key: string, wait = 2000) {
+function retryKept(t: Timeline, withdraw?: () => void, wait = 2000) {
   setTimeout(async () => {
-    const t = timelines.get(key);
-    const from = t?.from;
-    if (!t || !from || t.loading) return;
-    const r = await syncTimelines([t], () => from);
-    if (r === 'ok') {
-      if (t.from === from) t.from = undefined;
-      timelineChanged(key);
-      persistSoon();
-    } else if (r === 'refused') {
-      timelines.delete(key);
-      void loadTimeline(key);
-    } else if (wait < 30_000) retryKept(key, wait * 2);
+    if (timelines.get(t.key) !== t || !t.from || t.loading) return;
+    const result = await resumePage(t, withdraw);
+    if (result === 'failed' && wait < 30_000) retryKept(t, withdraw, wait * 2);
   }, wait);
+}
+
+/** A saved page has its own cursor until either a retry or a normal catch-up succeeds. */
+async function resumePage(t: Timeline, withdraw?: () => void) {
+  const from = t.from;
+  const pos = from ?? db.sync;
+  const result = pos ? await syncTimeline(t, pos) : 'refused';
+  if (timelines.get(t.key) !== t || t.from !== from) return;
+  if (result === 'ok' && from) {
+    t.from = undefined;
+    persistSoon();
+  } else if (result === 'refused') {
+    withdraw?.();
+    await reload(t.key, true);
+  }
+  return result;
 }
 
 const catching = new Set<string>();
 /** A timeline missed something (a message stored without a live event): ask for what is newer than it holds. */
 export async function catchUp(key: string) {
   const t = timelines.get(key);
-  const pos = db.sync;
   if (!t || catching.has(key)) return;
   catching.add(key);
   try {
     if (byPages(key)) await refreshMail(key);
-    else if (!pos || (await syncTimelines([t], () => pos)) === 'refused') await reload(key);
+    else await resumePage(t);
   } finally {
     catching.delete(key);
     timelineChanged(key);
@@ -456,41 +485,40 @@ export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest
 /** What a sync answer says about timelines: new and changed messages, or a fresh page where the held one was too far behind. */
 export function applyTimelines(r: Extract<P.SyncResponse, { sync: unknown }>) {
   absorbIdentities(r.identities);
-  r.quoted.forEach((m) => quoted.set(m.id, m));
-  if (r.quoted.length) timelineChanged();
+  absorbQuotes(r.quoted, true);
   for (const tl of r.timelines) {
     const t = timelines.get(tl.key);
     if (t) {
       applyTimelineDelta(t, tl);
       timelineChanged(t.key);
     }
-    // One that moved here while away goes from the timeline that held it before.
-    if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
+    removeMoved(tl);
+  }
+}
+
+/** A topic move can affect other open pages, including ones outside this batch. */
+export function removeMoved(tl: P.SyncTimeline) {
+  if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
+    for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
   }
 }
 
 /**
- * Bring timelines up to date from the journal position each is current to. 'refused' when the hub cannot say
- * (another epoch, too old, an old hub): the caller loads them afresh. 'failed' when there was no answer.
+ * A single saved or open page. A refusal needs a new page. A failed request keeps the saved position.
+ * A replacement owns its own catch-up, even when both pages belong to the same journal epoch.
  */
-async function syncTimelines(list: Timeline[], posOf: (t: Timeline) => P.SyncPosition): Promise<'ok' | 'refused' | 'failed'> {
-  const byEpoch = new Map<string, Timeline[]>();
-  for (const t of list) {
-    const p = posOf(t);
-    if (p.v !== SYNC_VERSION) return 'refused';
-    (byEpoch.get(p.epoch) ?? byEpoch.set(p.epoch, []).get(p.epoch)!).push(t);
+async function syncTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition): Promise<'ok' | 'refused' | 'failed'> {
+  if (v !== SYNC_VERSION) return 'refused';
+  const generation = pageGeneration;
+  let r: P.SyncResponse;
+  try {
+    r = await api<P.SyncResponse>('/api/sync', { body: { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest });
+  } catch (e) {
+    return e instanceof TypeError ? 'failed' : 'refused';
   }
-  for (const [epoch, ts] of byEpoch) {
-    let r: P.SyncResponse;
-    try {
-      r = await api<P.SyncResponse>('/api/sync', { body: { v: SYNC_VERSION, epoch, timelines: ts.map((t) => timelineRequest(t, posOf(t).seq)) } satisfies P.SyncRequest });
-    } catch (e) {
-      return e instanceof TypeError ? 'failed' : 'refused';
-    }
-    if (db.sync && epoch !== db.sync.epoch) return 'failed';
-    if (r.full) return 'refused';
-    applyTimelines(r);
-  }
+  if (generation !== pageGeneration || timelines.get(t.key) !== t || (db.sync && epoch !== db.sync.epoch)) return 'failed';
+  if (r.full) return 'refused';
+  applyTimelines(r);
   return 'ok';
 }
 

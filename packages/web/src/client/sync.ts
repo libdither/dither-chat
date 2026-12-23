@@ -51,13 +51,12 @@ function rebuildSelfAccounts() {
   selfAccountByIdentity = m;
 }
 
-/** Returns whether the new journal invalidates the device's older timeline pages. */
-export function applyBootstrap(b: P.Bootstrap) {
-  return batch(() => applyBootstrapBatch(b));
+/** A refused resume or a new journal invalidates the device's older timeline pages. */
+export function applyBootstrap(b: P.Bootstrap, refused = false) {
+  return batch(() => applyBootstrapBatch(b, refused || (!!db.sync && !!b.sync && db.sync.epoch !== b.sync.epoch)));
 }
 
-function applyBootstrapBatch(b: P.Bootstrap) {
-  const reset = !!db.sync && !!b.sync && db.sync.epoch !== b.sync.epoch;
+function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
     void dropPages();
     quoted.clear();

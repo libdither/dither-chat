@@ -261,8 +261,8 @@ function forgetRemoved() {
 
 /** Whether all kept pages from IndexedDB have been adopted into `pages`. */
 let pagesHydrated = false;
-// Reads begun before a clear may finish afterwards, even for older pages without a sync position.
-let pageGeneration = 0;
+/** Discard storage and network reads begun before a reset, even if the journal epoch stayed the same. */
+export let pageGeneration = 0;
 let pagesHydratePromise: Promise<void> | null = null;
 /** Keys already taken or read individually before the background `PAGES.getAll()` finishes. */
 const earlyTakenPages = new Set<string>();

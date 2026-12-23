@@ -1,13 +1,13 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
-import { cachedTimeline, cachedTimelineAsync, pagesReady, persistSoon } from '../snapshot.ts';
+import { cachedTimeline, cachedTimelineAsync, pageGeneration, pagesReady, persistSoon } from '../snapshot.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, leaveOtherTimelines, streamChannelOf } from '../syncmodel.ts';
+import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
-import { absorbIdentities, db, quoted, timelines, type Timeline } from '../store.ts';
+import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
 import { socketOpen } from './connection.ts';
-import { byPages, loadTimeline, timelineRequest, underWay } from './timelines.ts';
+import { absorbQuotes, byPages, loadTimeline, removeMoved, showKept, timelineRequest, underWay } from './timelines.ts';
 
 /**
  * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
@@ -22,22 +22,24 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     if (byPages(key)) fallbackKeys.push(key);
     else chatKeys.push(key);
   }
-  const syncPos = db.sync;
-  if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) {
-    for (const k of [...chatKeys, ...fallbackKeys]) await loadTimeline(k, false, { glance: true }).catch(() => {});
-    return;
+  const generation = pageGeneration;
+  async function fallback(keys: string[]) {
+    for (const k of keys) {
+      if (generation !== pageGeneration) return;
+      if (!timelines.has(k)) await loadTimeline(k, false, { glance: true }).catch(() => {});
+    }
   }
+  const syncPos = db.sync;
+  if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) return fallback([...chatKeys, ...fallbackKeys]);
+  const withdrawals: (() => void)[] = [];
   const active: { key: string; t: Timeline; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
     let c = cachedTimeline(key);
     if (!c && !pagesReady()) c = await cachedTimelineAsync(key);
-    if (db.sync?.epoch !== syncPos.epoch) break;
+    if (generation !== pageGeneration) break;
     if (timelines.has(key)) continue;
-    if (c) {
-      absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
-      for (const m of c.quoted ?? []) if (!quoted.has(m.id)) quoted.set(m.id, m);
-    }
+    if (c) withdrawals.push(showKept(c));
     const t: Timeline = {
       key,
       messages: c?.messages ?? [],
@@ -57,28 +59,27 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     active.push({ key, t, over, req });
   }
   if (active.length) {
-    let refused = false;
     try {
       await socketOpen();
-      if (db.sync?.epoch !== syncPos.epoch) return;
+      if (generation !== pageGeneration) return;
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
       const r = await api<P.SyncResponse>('/api/sync?ahead=1', {
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
       });
-      if (db.sync?.epoch !== syncPos.epoch) return;
+      if (generation !== pageGeneration) return;
       if (r.full) {
-        refused = true;
+        // Detach every refused page before releasing opens waiting on this batch. An open can
+        // then take over a later key while the first fallback request is still in flight.
+        for (const { key, t } of active) {
+          if (timelines.get(key) !== t) continue;
+          timelines.delete(key);
+          fallbackKeys.push(key);
+        }
+        for (const withdraw of withdrawals) withdraw();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
-        if (r.quoted.length) {
-          let updated = false;
-          for (const m of r.quoted) {
-            if (quoted.has(m.id)) updated = true;
-            quoted.set(m.id, m);
-          }
-          if (updated) timelineChanged();
-        }
+        absorbQuotes(r.quoted);
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);
@@ -87,9 +88,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
             stripArrived(a.t);
             a.t.from = undefined;
             if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
-            if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
-              for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
-            }
+            removeMoved(tl);
           }
         }
       }
@@ -103,13 +102,6 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       }
       persistSoon();
     }
-    if (refused) {
-      for (const a of active) {
-        if (timelines.get(a.key) !== a.t) continue;
-        timelines.delete(a.key);
-        await loadTimeline(a.key, false, { glance: true }).catch(() => {});
-      }
-    }
   }
-  for (const k of fallbackKeys) await loadTimeline(k, false, { glance: true }).catch(() => {});
+  return fallback(fallbackKeys);
 }

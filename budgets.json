@@ -37,7 +37,7 @@
   },
   "web": {
     "startup.bytes": { "budget": 689034, "reason": "Inbox: rank each group independently, expire messages and replay live changes over a pending refresh" },
-    "startup.gzip": { "budget": 223296, "reason": "Inbox: rank each group independently, expire messages and replay live changes over a pending refresh" },
+    "startup.gzip": { "budget": 223424, "reason": "Sync: discard stale timeline responses and protect concurrent opens when a journal resume is refused" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "total.gzip": { "budget": 2276992, "reason": "Inbox: rank each group independently, expire messages and replay live changes over a pending refresh" },
