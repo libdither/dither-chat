@@ -112,8 +112,10 @@ release they started in until their own code changes (dither-accounts docs/super
    the "Deployed" notice says how many (normal urgency), and later crashes reach you through the manager's own
    notices. For the hub, the accounts it restarts after gaps (one per kind at a time; its `/api/health`
    `gapRestarts`) are waited for the same way.
-7. If a check fails, `current` goes back to `previous` and the service restarts on it. The commit is marked failed and
-   never tried again; the next commit that passes CI is.
+7. If a check fails, `current` goes back to `previous` and the service restarts on it. The deployer records the end
+   of the hub log before restarting the hub so it can see a new `startup: ready` line even if the hub starts before
+   the restart command returns. The rollback notice names the restored release if its checks pass and warns that the
+   service may be down if they fail. The deployer skips the failed commit and tries the next one that passes CI.
 
 **Time.** The unit kills a run after `TimeoutStartSec` (40 minutes, below). A run therefore keeps to 32 minutes
 (`plan.ts` `RUN_BUDGET_MS`), every wait in a check ending by its deadline: a forward check must be done 12 minutes
