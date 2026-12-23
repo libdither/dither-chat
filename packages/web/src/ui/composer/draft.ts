@@ -101,6 +101,7 @@ export function useComposerDraft({
     if (ta.current && ta.current.value !== v) ta.current.value = v;
     setText(v);
   };
+  const editShown = useRef<string | null>(null);
   const edit = editing.value?.conversationId === convId ? editing.value : null;
   // A half-written message waits for you in its own conversation. An edit of another one ends; an edit of this one
   // stays: Edit on a page that is not the message's own (a person's page, a folder) opens the message's chat, and its
@@ -111,6 +112,7 @@ export function useComposerDraft({
     // An empty box can already have a private recipient picked before a trip to another chat.
     if (isMailThread(place) && (draft || !replyOf(place)?.only)) setTarget(place, target);
     if (isEmailRoute(place) && draft) setTarget(place, target);
+    editShown.current = null;
     setTextBoth(draft);
     if (editing.value?.conversationId !== convId) editing.value = null;
     // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
@@ -124,10 +126,9 @@ export function useComposerDraft({
     }
     return composerDone;
   }, [draftKey]);
-  // The edit whose words the box holds. Those words are never sent as a new message: an edit that ends other than by
-  // Send or Esc (the box moved to another thread, the edit dropped) puts the draft back.
-  const editShown = useRef<string | null>(null);
-  useEffect(() => {
+  // Change the text with the edit controls. Even before paint, Enter must act on the right words.
+  // An interrupted edit (e.g. picking another thread in a stream) also restores the saved draft.
+  useLayoutEffect(() => {
     if (edit) {
       flushDraft();
       // An edit the hub refused comes back with what you wrote.
@@ -139,14 +140,14 @@ export function useComposerDraft({
       if (el) {
         el.focus();
         requestAnimationFrame(() => {
-          if (ta.current === el) el.setSelectionRange(el.value.length, el.value.length);
+          if (ta.current === el && editShown.current === edit.id) el.setSelectionRange(el.value.length, el.value.length);
         });
       }
     } else if (editShown.current) {
       editShown.current = null;
       setTextBoth(readBox(place).text);
     }
-  }, [edit]);
+  }, [edit, draftKey]);
   // Undo belongs to this empty box. Retire it when the user moves on, even if the next draft is empty too.
   const clearToast = useRef<number | null>(null);
   const dismissClear = () => {
@@ -235,7 +236,7 @@ export function useComposerDraft({
     const m = edit;
     const drafted = textNow.current;
     if (m) editDrafts.delete(m.id);
-    // We restore the draft here. A second restore after paint could overwrite the next input.
+    // Restore once here. The interrupted-edit fallback no longer owns the box.
     editShown.current = null;
     editing.value = null;
     flushDraft();
