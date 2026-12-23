@@ -88,9 +88,10 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       signal.addEventListener('abort', finish, { once: true });
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
+      const requests = active.map((a) => a.req);
       const result = await readMessages(api<P.SyncResponse>('/api/sync?ahead=1', {
         signal,
-        body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
+        body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: requests } satisfies P.SyncRequest,
       }));
       if (generation !== pageGeneration || signal.aborted) return;
       const { page: r } = result;
@@ -105,7 +106,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         for (const withdraw of withdrawals) withdraw();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
-        absorbQuotes(r, result);
+        absorbQuotes([r], { requests, read: result, quiet: true });
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);

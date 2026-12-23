@@ -1,13 +1,12 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
-import { externalQuoteIds } from '../keptpages.ts';
 import { absorbQuotes, showKept } from './quotes.ts';
 import { pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, externalQuoteIds, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -175,7 +174,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
-      absorbQuotes(page, result);
+      absorbQuotes([page], { read: result, quiet: true });
       reconcileRooms(t, page, result);
       const first = page.messages[0];
       if (stale) {
@@ -517,6 +516,7 @@ export function timelineResume(pos: P.SyncPosition) {
   }
   // Side requests can see a newer journal position than the inbox. Keep each
   // batch intact until the entire reconnect succeeds.
+  const requests = first.concat(rest);
   const batches: Extract<P.SyncResponse, { sync: unknown }>[] = [];
   function apply(r: Extract<P.SyncResponse, { sync: unknown }>, affected?: Map<Timeline, Timeline>) {
     if (generation !== pageGeneration) return;
@@ -526,8 +526,9 @@ export function timelineResume(pos: P.SyncPosition) {
       if (pending.get(t.key)?.t !== original) capture(t, true);
     }
     const now = Date.now();
-    for (const answer of [r, ...batches]) {
-      absorbQuotes(answer);
+    const answers = [r, ...batches];
+    absorbQuotes(answers, { requests });
+    for (const answer of answers) {
       for (const tl of answer.timelines) {
         const page = pending.get(tl.key);
         if (!page || page.deferred || page.t.loading) continue;
@@ -552,7 +553,7 @@ export function timelineResume(pos: P.SyncPosition) {
       if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
     }
   }
-  return { requests: first.concat(rest), batches, apply };
+  return { requests, batches, apply };
 }
 
 function applyTimeline(t: Timeline, tl: P.SyncTimeline) {
@@ -614,7 +615,7 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
-  absorbQuotes(r, result);
+  absorbQuotes([r], { read: result, requests: body.timelines });
   // A move supersedes the old copy even if its destination was subsequently purged.
   // Filter the answer first, then recover rejoined rooms only from the live page.
   for (const [id, { at }] of changes) if (at.seq <= r.sync.seq) changes.delete(id);

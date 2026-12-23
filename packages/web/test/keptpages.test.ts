@@ -255,3 +255,17 @@ test('a quote inside the loaded window but outside the saved tail travels with i
   t.messages = [first, ...t.messages.slice(1)];
   expect(saved()).toEqual([first]);
 });
+
+test('a move and insertion between saves can resolve a missing quote without growing the timeline', async () => {
+  const { leaveOtherTimelines, upsertInto } = await import('../src/syncmodel.ts');
+  const t = { ...tl('a', MAX_PAGE_MESSAGES + 1), key: 'c:c' };
+  const target = msg('target', 0);
+  t.messages.at(-1)!.replyToId = target.id;
+  const text = () => JSON.parse(pageText(t.key, t, new Map(), new Map())).quoted;
+  expect(text()).toEqual([]);
+  const before = t.messages.length;
+  expect(leaveOtherTimelines([t], { ...t.messages[0], conversationId: 'other' })).toEqual([t.key]);
+  upsertInto(t.messages, target);
+  expect(t.messages).toHaveLength(before);
+  expect(text()).toEqual([target]);
+});

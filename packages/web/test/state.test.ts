@@ -3299,11 +3299,14 @@ test('a kept reply checks each external quote once, even when no reply changed',
   pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
   const removed = { ...q, body: '', deleted: true };
   let asked: P.SyncTimelineRequest | undefined;
+  let before: P.MessageView | undefined;
   hub!.syncHandler = (req) => {
+    before = state.quoted.peek(absent.id);
     asked = req.timelines?.[0];
     return Response.json({ sync: state.db.sync, events: [], identities: [], timelines: [{ key, replace: false, messages: [] }], quoted: [removed], removedQuotes: [absent.id] });
   };
   await state.loadTimeline(key, false, { glance: true });
+  expect(before).toEqual(absent);
   expect(asked).toMatchObject({ seq: 3, quoteIds: [q.id, absent.id] });
   expect(state.timelines.get(key)?.messages).toEqual(messages);
   expect(state.quoted.get(q.id)).toEqual(removed);
@@ -3336,5 +3339,90 @@ for (const mode of ['single', 'batch', 'first page']) {
     }));
     await pending;
     expect(state.quoted.get(q.id)).toEqual(removed);
+  });
+}
+
+test('a cold batch shares targets across timelines without redrawing unrelated timelines', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const target = { ...head, id: 'shared-target', conversationId: 'other' };
+  const separate = { ...target, id: 'separate' };
+  const reply = { ...head, replyToId: target.id };
+  const second = { ...head, id: 'second', replyToId: separate.id };
+  hub!.syncHandler = () => Response.json({
+    sync: state.db.sync, events: [], identities: [], quoted: [separate],
+    timelines: [
+      { key: 'c:cnv_1', replace: true, messages: [reply, second] },
+      { key: 'c:other', replace: true, messages: [target] },
+    ],
+  });
+  flush();
+  const other = state.timelineRev('c:unrelated');
+  const before = other.value;
+  await state.glanceBatch(['c:cnv_1', 'c:other']);
+  flush();
+  expect(other.value).toBe(before);
+  expect(state.quoted.get(separate.id)).toEqual(separate);
+  expect(state.quoted.get(target.id)).toEqual(target);
+  expect(state.quoted.has(second.id)).toBe(false);
+});
+
+test('an unchanged reply recovers its target from a rejoined room in another timeline', async () => {
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  const { applySync } = await import('../src/client/sync.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:reply';
+  const reply = { ...head, conversationId: 'reply', id: 'reply', replyToId: head.id };
+  state.timelines.set(key, { key, messages: [reply], fetchedAt: 1, hasMore: false, loading: false });
+  state.timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [head], fetchedAt: 1, hasMore: false, loading: false });
+  state.quoted.set(head.id, head);
+  const fresh = { ...head, body: 'after rejoin' };
+  const resume = timelineResume(state.db.sync!);
+  applySync({
+    sync: { ...state.db.sync!, seq: 12 }, boot: 'test', events: [removeRoom, rejoinRoom], identities: [], quoted: [],
+    timelines: [{ key, replace: false, messages: [] }, { key: 'c:cnv_1', replace: true, messages: [fresh] }],
+  }, resume);
+  expect(state.quoted.get(head.id)).toEqual(fresh);
+});
+
+test('inbox targets cover new replies and can return after withdrawal, even with no cached copy', async () => {
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:reply';
+  const pos = state.db.sync!;
+  const reply = { ...head, conversationId: 'reply', id: 'reply', replyToId: head.id };
+  state.timelines.set(key, { key, messages: [], fetchedAt: 1, hasMore: false, loading: false });
+  const base = { boot: 'test', identities: [], quoted: [], events: [], timelines: [] };
+  timelineResume(pos).apply({ ...base, sync: pos, inbox: [head], timelines: [{ key, messages: [reply], replace: true }] });
+  expect(state.quoted.get(head.id)).toEqual(head);
+  timelineResume(pos).apply({ ...base, sync: { ...pos, seq: 11 }, removedQuotes: [head.id] });
+  expect(state.quoted.has(head.id)).toBe(false);
+  const back = { ...head, body: 'back' };
+  timelineResume(pos).apply({ ...base, sync: { ...pos, seq: 12 }, inbox: [back] });
+  expect(state.quoted.get(head.id)).toEqual(back);
+  state.patchMessage(head.id, (m) => ({ ...m, body: 'local update' }));
+  timelineResume(pos).apply({ ...base, sync: { ...pos, seq: 11 }, quoted: [head] });
+  expect(state.quoted.get(head.id)?.body).toBe('local update');
+});
+
+for (const inline of [false, true]) {
+  test(`a late page uses a live post-rejoin quote instead of its old target (inline=${inline})`, async () => {
+    state.connect();
+    await waitUntil(() => state.connected.value && state.loaded.value);
+    const answer = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, path) => path === '/api/sync' ? answer.promise : null;
+    const key = 'c:reply';
+    const loading = state.glanceBatch([key, 'c:cnv_1']);
+    await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+    const fresh = { ...head, body: 'new incarnation' };
+    state.applyEvents([removeRoom, rejoinRoom, { t: 'sync', seq: 12 }]);
+    state.applyEvents([messageEvent(fresh), { t: 'sync', seq: 13 }]);
+    const reply = { ...head, conversationId: 'reply', id: 'reply', replyToId: head.id };
+    answer.resolve(Response.json({
+      sync: { ...state.db.sync, seq: 10 }, identities: [], events: [], quoted: inline ? [] : [head],
+      timelines: [{ key, messages: [reply], replace: true }, { key: 'c:cnv_1', messages: inline ? [head] : [], replace: true }],
+    }));
+    await loading;
+    expect(state.quoted.get(head.id)).toEqual(fresh);
   });
 }

@@ -525,6 +525,33 @@ export function streamChannelOf(db: Pick<Db, 'conversations'>, convId: string): 
   return c.shape === 'thread' && c.parentId ? c.parentId : c.id;
 }
 
+/** One dependency per target, except where the page already carries the message. */
+export function externalQuoteIds(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
+  const ids = new Set<string>();
+  for (const m of messages) if (m.replyToId && !skip?.(m)) ids.add(m.replyToId);
+  if (ids.size) for (const m of messages) if (!skip?.(m)) ids.delete(m.id);
+  return ids;
+}
+
+// A message trimmed off the saved tail may be a quote. Remember just those
+// slots on this array so a quiet save never rescans a long scrollback.
+const quoteSources = new WeakMap<P.MessageView[], { length: number; slots: Map<string, number> }>();
+
+export function quoteSlots(all: P.MessageView[], ids: Set<string>) {
+  if (!ids.size) return;
+  const prev = quoteSources.get(all);
+  if (prev && prev.length === all.length && prev.slots.size === ids.size &&
+      [...prev.slots].every(([id, i]) => ids.has(id) && (i === -1 || all[i]?.id === id))) return prev.slots;
+  const slots = new Map<string, number>();
+  for (let i = all.length - 1; slots.size < ids.size && i >= 0; i--) {
+    const id = all[i]!.id;
+    if (ids.has(id)) slots.set(id, i);
+  }
+  for (const id of ids) if (!slots.has(id)) slots.set(id, -1);
+  quoteSources.set(all, { length: all.length, slots });
+  return slots;
+}
+
 /**
  * A message now in `m.conversationId` goes from every other conversation's timeline (keys `c:<id>`) that holds it: it
  * moved (MessageFact.moved, a Zulip topic renamed or messages moved to another topic). A channel's stream (`k:<id>`)
@@ -547,6 +574,8 @@ export function leaveOtherTimelines(timelines: Iterable<{ key: string; messages:
       }
     }
     if (found < 0) continue;
+    // A later insert can restore the length and invalidate a cached miss.
+    quoteSources.delete(ms);
     ms.splice(found, 1);
     left.push(o.key);
   }

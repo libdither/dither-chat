@@ -81,6 +81,34 @@ export function spaceConvIdsInto(target: Pick<Db, 'children' | 'threads'>, space
   return walk(spaceId) ? out : null;
 }
 
+/** Quote positions belong to the ID, so a local edit keeps its position. A
+ * missing row keeps just its position until it reappears or the store resets. */
+class Quotes extends ObservableTable<string, P.MessageView> {
+  private positions = new Map<string, Pick<P.SyncPosition, 'seq'>>();
+
+  known(id: string) {
+    return this.peekHas(id) || this.positions.has(id);
+  }
+
+  apply(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
+    if ((this.positions.get(id)?.seq ?? -1) > at.seq || (!m && !this.known(id))) return false;
+    this.positions.set(id, at);
+    if (!m) return super.delete(id);
+    this.set(id, m);
+    return true;
+  }
+
+  override delete(id: string) {
+    this.positions.delete(id);
+    return super.delete(id);
+  }
+
+  override clear() {
+    this.positions.clear();
+    super.clear();
+  }
+}
+
 interface ClientOptions {
   storage?: Storage;
   prefs?: Partial<Prefs>;
@@ -105,7 +133,7 @@ export function createClientStore(options: ClientOptions = {}) {
 
   const timelines = new Map<string, Timeline>();
   /** Messages referenced by replies that are outside the loaded page. */
-  const quoted = new ObservableTable<string, P.MessageView>();
+  const quoted = new Quotes();
   const { accounts, identities, persons, spaces, conversations } = db;
   const tables = [accounts, identities, persons, spaces, conversations, quoted];
   const pruneTables = () => tables.forEach((table) => table.pruneSignals());

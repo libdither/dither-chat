@@ -48,6 +48,20 @@ test('clients own their data, collections, drafts, connection status and prefere
   expect(b.route.value).toEqual({ view: 'inbox' });
 });
 
+test('withdrawing a quote remembers its position only in the current store until reset', () => {
+  const a = createClientStore();
+  const b = createClientStore();
+  const m = { id: 'target' } as P.MessageView;
+  a.quoted.apply(m.id, m, { seq: 10 });
+  a.quoted.apply(m.id, undefined, { seq: 11 });
+  expect(a.quoted.has(m.id)).toBe(false);
+  expect(a.quoted.apply(m.id, m, { seq: 10 })).toBe(false);
+  expect(b.quoted.known(m.id)).toBe(false);
+  a.reset();
+  expect(a.quoted.known(m.id)).toBe(false);
+  expect(a.quoted.apply(m.id, m, { seq: 1 })).toBe(true);
+});
+
 test('bound mutations update only their own indexes, mail, rules and redraw counters', () => {
   const a = createClientStore();
   const b = createClientStore();

@@ -83,12 +83,17 @@ export async function readMessages<T extends P.SyncResponse | (P.MessagePage & {
   const result = await pageRead(request, (r) => {
     if ('full' in r && r.full) return -1;
     const seq = 'sync' in r ? r.sync.seq : -1;
+    if (!destinations.size) return seq;
     const remember = (id: string) => {
       const d = destinations.get(id);
       if (d && d.through > before && d.at.seq > seq) live.set(id, d);
     };
     for (const m of r.quoted ?? []) remember(m.id);
-    if ('removedQuotes' in r) for (const id of r.removedQuotes ?? []) remember(id);
+    if ('sync' in r) {
+      for (const m of r.inbox ?? []) remember(m.id);
+      for (const tl of r.timelines) for (const m of tl.messages) remember(m.id);
+      for (const id of r.removedQuotes ?? []) remember(id);
+    }
     return seq;
   });
   return { ...result, live, started };

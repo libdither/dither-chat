@@ -3,59 +3,43 @@
 import type * as P from '@dither-chat/protocol';
 import type { KeptPage } from '../keptpages.ts';
 import { absorbIdentities, quoted } from '../store.ts';
+import { externalQuoteIds } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
-import type { FramePosition, readMessages } from './history.ts';
-
-const positions = new WeakMap<P.MessageView, FramePosition>();
-// Only formerly held targets with no row at all. Normal deletions have a MessageView.
-const withdrawn = new Map<string, FramePosition>();
-
-export function clearQuotes() {
-  withdrawn.clear();
-  quoted.clear();
-}
-
-function position(id: string) {
-  const m = quoted.peek(id);
-  return (m ? positions.get(m) : withdrawn.get(id))?.seq ?? -1;
-}
-
-function put(m: P.MessageView, at: FramePosition) {
-  if (position(m.id) > at.seq) return false;
-  positions.set(m, at);
-  withdrawn.delete(m.id);
-  quoted.set(m.id, m);
-  return true;
-}
-
-export function liveQuote(m: P.MessageView, at: FramePosition) {
-  if ((quoted.peekHas(m.id) || withdrawn.has(m.id)) && put(m, at)) timelineChanged();
-}
+import type { readMessages } from './history.ts';
 
 type Answer = Extract<P.SyncResponse, { sync: unknown }>;
+type Read = Awaited<ReturnType<typeof readMessages>>;
 
-/** The hub sends each target once. It may already be travelling in the inbox or another timeline. */
-export function absorbQuotes(r: Answer | (P.MessagePage & { quoted?: P.MessageView[] }), read?: Awaited<ReturnType<typeof readMessages>>) {
-  const at = 'sync' in r ? r.sync : read?.started ?? { seq: -1 };
+/** The hub sends a target once, sometimes as an ordinary inbox or timeline row.
+ * Collect dependencies across the whole reconnect before applying its first batch. */
+export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.MessageView[] }))[], options: {
+  requests?: P.SyncTimelineRequest[];
+  read?: Read;
+  quiet?: boolean;
+} = {}) {
+  const { read, quiet } = options;
+  const needed = new Set<string>();
+  for (const req of options.requests ?? []) for (const id of req.quoteIds ?? []) needed.add(id);
+  const rows = (r: Answer) => [r.inbox ?? [], ...r.timelines.map((tl) => tl.messages)];
+  for (const r of answers) if ('sync' in r) {
+    for (const page of rows(r)) for (const id of externalQuoteIds(page)) needed.add(id);
+  }
+
   let redraw = false;
-  const take = (m: P.MessageView) => {
-    const live = read?.live.get(m.id);
-    const target = live?.message ?? m;
-    if (!read?.gone.has(target) && put(target, live?.at ?? at)) redraw = true;
-  };
-  for (const m of r.quoted ?? []) take(m);
-  if ('sync' in r) {
-    for (const m of r.inbox ?? []) if (quoted.peekHas(m.id)) take(m);
-    for (const tl of r.timelines) for (const m of tl.messages) if (quoted.peekHas(m.id)) take(m);
-    for (const id of r.removedQuotes ?? []) {
+  for (const r of answers) {
+    const at = 'sync' in r ? r.sync : read?.started ?? { seq: -1 };
+    const take = (id: string, m?: P.MessageView) => {
       const live = read?.live.get(id);
-      if (live) {
-        take(live.message);
-        continue;
-      }
-      if (position(id) > at.seq || !quoted.delete(id)) continue;
-      withdrawn.set(id, at);
-      redraw = true;
+      // A purge already retired earlier live changes. Its exclusions apply
+      // only to the response, never to a live copy from after the rejoin.
+      if (!live && m && read?.gone.has(m)) return;
+      const notify = !quiet || quoted.known(id);
+      if (quoted.apply(id, live?.message ?? m, live?.at ?? at) && notify) redraw = true;
+    };
+    for (const m of r.quoted ?? []) take(m.id, m);
+    if ('sync' in r) {
+      for (const page of rows(r)) for (const m of page) if (needed.has(m.id) || quoted.known(m.id)) take(m.id, m);
+      for (const id of r.removedQuotes ?? []) take(id);
     }
   }
   if (redraw) timelineChanged();
@@ -65,7 +49,7 @@ export function absorbQuotes(r: Answer | (P.MessagePage & { quoted?: P.MessageVi
 export function showKept(c: KeptPage) {
   absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
   const quotes = c.quoted ?? [];
-  for (const m of quotes) if (!quoted.peekHas(m.id) && !withdrawn.has(m.id)) put(m, c.sync ?? { seq: -1 });
+  for (const m of quotes) if (!quoted.known(m.id)) quoted.apply(m.id, m, c.sync ?? { seq: -1 });
   return () => {
     for (const m of quotes) if (quoted.peek(m.id) === m) quoted.delete(m.id);
     if (quotes.length) timelineChanged();

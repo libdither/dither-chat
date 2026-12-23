@@ -9,13 +9,12 @@ import { applyTyping } from '../typers.ts';
 import { applyPlanEvent, calendarFromBootstrap, loadPlans } from '../plans.ts';
 import { api } from '../api.ts';
 import { liveInbox, loadChatInbox, resumeInbox } from './inbox.ts';
-import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
+import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, quoted, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, type FramePosition } from './history.ts';
 import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
-import { clearQuotes, liveQuote } from './quotes.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -64,7 +63,7 @@ function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
     unnumbered = undefined;
     void dropPages();
-    clearQuotes();
+    quoted.clear();
     inbox.value = [];
     timelineChanged();
   }
@@ -444,7 +443,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        liveQuote(m, at);
+        if (quoted.known(m.id) && quoted.apply(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':

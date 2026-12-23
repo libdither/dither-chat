@@ -9,6 +9,7 @@
  * least recently used go first past MAX_PAGES or MAX_PAGES_CHARS. Nothing here is ever sent anywhere.
  */
 import type * as P from '@dither-chat/protocol';
+import { externalQuoteIds, quoteSlots } from './syncmodel.ts';
 
 /** Pages kept, most recently used first. 60 served 80% of a week's opens in a replay, 40 77.5%, 12 60.5% (docs/perf.md). */
 export const MAX_PAGES = 60;
@@ -85,37 +86,10 @@ function referencesRoom(r: PageRecord, gone: Set<string>): boolean {
   }
 }
 
-/** One dependency per target, except where the page already carries the message. */
-export function externalQuoteIds(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
-  const ids = new Set<string>();
-  for (const m of messages) if (m.replyToId && !skip?.(m)) ids.add(m.replyToId);
-  if (ids.size) for (const m of messages) if (!skip?.(m)) ids.delete(m.id);
-  return ids;
-}
-
-// A message trimmed off the saved tail may be a quote. Remember just those
-// slots on this array so a quiet save never rescans a long scrollback.
-const sources = new WeakMap<P.MessageView[], { length: number; slots: Map<string, number> }>();
-
-function quoteSlots(all: P.MessageView[], ids: Set<string>) {
-  if (!ids.size || all.length <= MAX_PAGE_MESSAGES) return;
-  const prev = sources.get(all);
-  if (prev && prev.length === all.length && prev.slots.size === ids.size &&
-      [...prev.slots].every(([id, i]) => ids.has(id) && (i === -1 || all[i]?.id === id))) return prev.slots;
-  const slots = new Map<string, number>();
-  for (let i = all.length - MAX_PAGE_MESSAGES - 1; slots.size < ids.size && i >= 0; i--) {
-    const id = all[i]!.id;
-    if (ids.has(id)) slots.set(id, i);
-  }
-  for (const id of ids) if (!slots.has(id)) slots.set(id, -1);
-  sources.set(all, { length: all.length, slots });
-  return slots;
-}
-
 function savedTail(t: LiveTimeline, cache: Map<string, P.MessageView>) {
   const messages = t.messages.slice(-MAX_PAGE_MESSAGES);
   const ids = externalQuoteIds(messages);
-  const slots = quoteSlots(t.messages, ids);
+  const slots = t.messages.length > messages.length ? quoteSlots(t.messages, ids) : undefined;
   const quoted: P.MessageView[] = [];
   for (const id of ids) {
     const i = slots?.get(id) ?? -1;
