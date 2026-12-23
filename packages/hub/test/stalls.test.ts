@@ -390,7 +390,7 @@ describe("a long batch of an adapter's events", () => {
       await sup.drained();
       expect(Math.max(...txs)).toBe(EVENTS_STEP);
       expect(txs.reduce((a, b) => a + b, 0)).toBe(N + 1);
-      expect(txs.length).toBe(Math.ceil(N / EVENTS_STEP) + 1);
+      expect(txs.length).toBe(Math.ceil((N + 1) / EVENTS_STEP));
       expect(slices.length).toBe(txs.length);
       const rows = store.db.query(`SELECT native_id FROM message WHERE native_id LIKE 'h%' OR native_id = 'after' ORDER BY rowid`).all() as { native_id: string }[];
       expect(rows.map((r) => r.native_id)).toEqual([...page.map((e) => (e as any).message.nativeId), 'after']);

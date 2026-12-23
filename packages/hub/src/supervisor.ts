@@ -13,7 +13,8 @@ import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
-import { ROSTER_STEP, type RosterProgress } from './store/members.ts';
+import type { RosterProgress } from './store/members.ts';
+import { AdapterQueue, EVENTS_STEP, fitsTurn, queuedCopy, type Batch } from './adapter-queue.ts';
 import { callId } from './callstate.ts';
 import { realClock, unref, type Clock } from './clock.ts';
 import { acquireLock, releaseLock } from './lock.ts';
@@ -104,8 +105,7 @@ function heldFor(e: unknown): string | null {
   if (code === 'SQLITE_FULL' || code === 'SQLITE_NOMEM' || code === 'SQLITE_CANTOPEN' || code.startsWith('SQLITE_IOERR')) return `the database could not be written (${(e as Error).message})`;
   return null;
 }
-/** Adapter events applied in one transaction, and between turns of the event loop when a batch is long. */
-export const EVENTS_STEP = 32;
+export { EVENTS_STEP };
 /** The hub's own marker among an account's events (`settled`): never an adapter's, and nothing to store. */
 const BARRIER = 'hub.settled';
 /** How long held events wait before they are tried again, and how many times in a row. */
@@ -120,9 +120,6 @@ const SETTLE_TRIES = 5;
  * `{"account": id, "events": [...]}`, in the order they go in.
  */
 export const PENDING_EVENTS = 'pending-events.ndjson';
-
-type Batch = { account: string; events: P.AdapterEvent[]; roster?: RosterProgress };
-const largeRoster = (e: P.AdapterEvent) => e?.t === 'members' && e.source === 'roster' && Array.isArray(e.members) && e.members.length > ROSTER_STEP;
 
 /** `n events (message×3, reaction)`: a count and its kinds, for the log. */
 function summary(batches: Batch[]): string {
@@ -440,8 +437,7 @@ export class Supervisor implements AdapterSupervisor {
   private held = new Map<string, { events: P.AdapterEvent[]; timer: unknown }>();
   private heldTries = new Map<string, number>();
 
-  /** Batches not applied yet, in the order they came: a long one, and whatever came behind it. */
-  private inbox: Batch[] = [];
+  private readonly inbox = new AdapterQueue((id) => this.store.account(id)?.network);
   private applying: Promise<void> | null = null;
   /** PENDING_EVENTS holds events still queued here: removed once nothing is (`tidyPending`). */
   private pendingOnDisk = false;
@@ -458,7 +454,8 @@ export class Supervisor implements AdapterSupervisor {
    * An account's events, from its socket, an in-process adapter, or (remote.ts) dither-accounts' manager, in order.
    * A few, with nothing waiting: applied now, in one transaction (one commit: on a busy disk each commit is most of
    * what an event costs). More (a history page, a snapshot, a member list: hundreds or thousands), or behind others:
-   * queued, and applied EVENTS_STEP at a time, each slice one transaction, with a turn of the event loop between.
+   * queued in order for each account. Rotate accounts after each transaction of up to EVENTS_STEP events.
+   * The worker yields to the event loop between slices, which may include several transactions.
    * One that fails is logged with its type and skipped; the rest go on. One the database was locked for (another
    * process held it past busy_timeout, store.ts), or whose commit failed (a full disk), is held with everything after
    * it, and tried again a second later. A stop applies what is still queued or held, and carries over to the next start
@@ -477,15 +474,14 @@ export class Supervisor implements AdapterSupervisor {
       if (tell) this.tell((w) => w.queued(accountId, events));
       return;
     }
-    if (!this.inbox.length && events.length <= EVENTS_STEP && !events.some(largeRoster)) return this.applyNow(accountId, events);
-    this.inbox.push({ account: accountId, events: [...events] });
+    if (!this.inbox.batches.size && fitsTurn(events)) return this.applyNow(accountId, events);
+    this.inbox.push({ account: accountId, events: queuedCopy(events) });
     if (tell) this.tell((w) => w.queued(accountId, events));
     this.work();
   }
 
-  /** Barriers waiting their turn (`settled`), by id. */
-  private barriers = new Map<number, () => void>();
-  private barrierSeq = 0;
+  /** Only this process's own marker can release a barrier, even on replay of an older pending file. */
+  private barriers = new Map<P.AdapterEvent, () => void>();
 
   /**
    * Once every event this account sent before now is applied (stored and committed) or lost: true; false if that
@@ -496,17 +492,17 @@ export class Supervisor implements AdapterSupervisor {
    */
   settled(accountId: string, timeoutMs = 120_000): Promise<boolean> {
     return new Promise((resolve) => {
-      const id = ++this.barrierSeq;
+      const marker = { t: BARRIER } as unknown as P.AdapterEvent;
       const timer = setTimeout(() => {
-        this.barriers.delete(id);
+        this.barriers.delete(marker);
         resolve(false);
       }, timeoutMs);
       (timer as { unref?: () => void }).unref?.();
-      this.barriers.set(id, () => {
+      this.barriers.set(marker, () => {
         clearTimeout(timer);
         resolve(true);
       });
-      this.enqueue(accountId, [{ t: BARRIER, id } as unknown as P.AdapterEvent], false);
+      this.enqueue(accountId, [marker], false);
     });
   }
 
@@ -522,60 +518,45 @@ export class Supervisor implements AdapterSupervisor {
 
   /** The queue's worker, in slices, if it is not running already. */
   private work() {
-    this.applying ??= sliced('adapter events: backlog', this.applySteps(), this.slices)
-      .catch((e) => (console.error('applying adapter events failed', e), jobFailed('adapter events: backlog', e)))
-      .finally(() => {
+    if (this.applying) return;
+    // The first slice runs synchronously. Publish the worker before a callback can submit more work.
+    const done = Promise.withResolvers<void>();
+    this.applying = done.promise;
+    sliced('adapter events: backlog', this.applySteps(), this.slices)
+      .then(() => true, (e) => {
+        console.error('applying adapter events failed', e);
+        jobFailed('adapter events: backlog', e);
+        return false;
+      })
+      .then((completed) => {
         this.applying = null;
         this.tidyPending();
         // A batch that came after the last slice looked and before this (the worker still counted as running): its
         // own run now, rather than waiting for the next event to start one.
-        if (this.inbox.length) this.work();
-      });
+        // On failure, keep the tail for the next arrival or shutdown. Never spin on the same fault.
+        if (completed && this.inbox.batches.size) this.work();
+      })
+      .then(done.resolve, done.reject);
   }
 
   /** Once what is queued is applied (held events aside): a test's wait. */
-  drained(): Promise<void> {
-    return this.applying ?? Promise.resolve();
+  async drained(): Promise<void> {
+    while (this.applying) await this.applying;
   }
 
   private *applySteps(): Generator<number, void> {
-    while (this.inbox.length) {
+    while (this.inbox.batches.size) {
       const n = this.step();
       if (n) yield n;
     }
   }
 
-  /** One transaction. A large roster stays ahead of later events until its final commit. */
   private step(): number {
-    const b = this.inbox[0];
-    let take = 0;
-    let weight = 0;
-    let roster = b.roster;
-    while (take < b.events.length && take < EVENTS_STEP) {
-      const ev = b.events[take]!;
-      if (largeRoster(ev)) {
-        if (!take) {
-          roster ??= { offset: 0, at: Date.now(), present: new Set() };
-          take = 1;
-        }
-        break;
-      }
-      // Weight member events so that many medium-sized lists cannot share one blocking transaction.
-      const cost = ev.t === 'members' ? Math.max(1, Math.ceil((ev.members?.length ?? 0) / 8)) : 1;
-      if (take > 0 && weight + cost > EVENTS_STEP) break;
-      weight += cost;
-      take++;
-    }
-    const part = b.events.splice(0, take);
-    if (!b.events.length) this.inbox.shift();
-    // Retain the original event, never a suffix claiming to be a complete roster. Progress is local to
-    // this attempt and is discarded on a lock or shutdown.
-    if (this.applyNow(b.account, part, roster)) this.inbox.unshift({ account: b.account, events: part, roster });
-    return part.length;
+    return this.inbox.step((account, events, roster) => this.applyNow(account, events, roster, true));
   }
 
   /** One transaction. Hold from the first locked event. True only if another roster chunk is needed. */
-  private applyNow(accountId: string, events: P.AdapterEvent[], roster?: RosterProgress) {
+  private applyNow(accountId: string, events: P.AdapterEvent[], roster?: RosterProgress, queued = false) {
     let more = false;
     let busyAt = -1;
     let why = 'the database is locked';
@@ -618,7 +599,7 @@ export class Supervisor implements AdapterSupervisor {
     }
     if (busyAt < 0 && more) return true;
     if (busyAt < 0) this.heldTries.delete(accountId);
-    else this.hold(accountId, events.slice(busyAt), why);
+    else this.hold(accountId, events.slice(busyAt), why, queued ? events.length : 0);
     const applied = busyAt < 0 ? events.length : busyAt;
     // Only notify onFresh once the transaction has committed, so a rollback never starts triage on uncommitted ids,
     // and before onApplied / barriers so listeners see both committed rows and fresh notifications.
@@ -630,22 +611,22 @@ export class Supervisor implements AdapterSupervisor {
         jobFailed('triage: start', e, { account: accountId });
       }
     }
-    this.onApplied?.(applied);
+    try {
+      this.onApplied?.(applied);
+    } catch (e) {
+      jobFailed('adapter events: commit observer', e);
+    }
     // Committed: the barriers among them are passed (one in a transaction that failed is held with it).
     if (this.barriers.size)
       for (let i = 0; i < applied; i++) {
-        const e = events[i] as { t: string; id?: unknown };
-        if (e.t === BARRIER && typeof e.id === 'number') {
-          this.barriers.get(e.id)?.();
-          this.barriers.delete(e.id);
-        }
+        const marker = events[i];
+        this.barriers.get(marker)?.();
+        this.barriers.delete(marker);
       }
   }
 
-  private hold(accountId: string, held: P.AdapterEvent[], why: string) {
-    // Move the whole tail now. Otherwise a new arrival or a barrier during the yield could pass it.
-    for (const b of this.inbox) if (b.account === accountId) for (const ev of b.events) held.push(ev);
-    this.inbox = this.inbox.filter((b) => b.account !== accountId);
+  private hold(accountId: string, held: P.AdapterEvent[], why: string, taken: number) {
+    this.inbox.hold(accountId, held, taken);
     // Count failures when they happen. A retry can yield across several successful chunks before it fails.
     const tries = this.heldTries.get(accountId) ?? 0;
     this.heldTries.set(accountId, tries + 1);
@@ -673,7 +654,7 @@ export class Supervisor implements AdapterSupervisor {
       return { account, events };
     });
     this.held.clear();
-    this.inbox.unshift(...held);
+    this.inbox.prepend(held);
   }
 
   /** A repeatedly blocked roster backs off independently of every other account. */
@@ -691,9 +672,11 @@ export class Supervisor implements AdapterSupervisor {
     for (const id of [...this.held.keys()]) this.retryAccount(id);
   }
 
-  /** Events queued to be applied, held ones included (a test waits for 0). */
+  /** Events still in the queue, including held events and the current turn until commit callbacks return. */
   get backlog(): number {
-    return this.inbox.reduce((n, b) => n + b.events.length, 0) + this.heldEvents;
+    let n = this.heldEvents;
+    for (const b of this.inbox.batches) n += b.events.length;
+    return n;
   }
 
   /** Events waiting for the database (a test's). */
@@ -707,7 +690,7 @@ export class Supervisor implements AdapterSupervisor {
   private queued(): Batch[] {
     const out: Batch[] = [];
     for (const [account, { events }] of this.held) if (events.length) out.push({ account, events: [...events] });
-    for (const b of this.inbox) if (b.events.length) out.push({ account: b.account, events: [...b.events] });
+    for (const b of this.inbox.batches) if (b.events.length) out.push({ account: b.account, events: [...b.events] });
     return out;
   }
 
@@ -758,7 +741,7 @@ export class Supervisor implements AdapterSupervisor {
     const before = this.backlog;
     let tries = 0;
     while (now() < untilMs) {
-      if (this.inbox.length) {
+      if (this.inbox.batches.size) {
         this.step();
         continue;
       }
@@ -825,7 +808,7 @@ export class Supervisor implements AdapterSupervisor {
       reportError({ source: 'job', where: 'adapter events', name: 'EventsLost', message: `carried-over adapter events could not be read: ${bad} lines not applied`, extra: { lines: bad } });
     }
     // Nothing is queued yet at a start; were it, the carried-over events still go first.
-    this.inbox.unshift(...batches);
+    this.inbox.prepend(batches);
     this.pendingOnDisk = true;
     const n = count(batches);
     console.log(`adapter events: applying ${summary(batches)} carried over from the last run`);
@@ -838,7 +821,7 @@ export class Supervisor implements AdapterSupervisor {
     }
     this.savePending(left);
     console.warn(`adapter events: ${applied} carried over are in; ${summary(left)} still wait, in front of anything newer for their accounts`);
-    if (this.inbox.length) this.work();
+    if (this.inbox.batches.size) this.work();
     return n;
   }
 
