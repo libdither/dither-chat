@@ -59,10 +59,14 @@ describe('one notification per conversation', () => {
     const t = Date.now();
     say('f1', 'fam', 'ann', t - 3000, 'old, before you wrote');
     say('f2', 'fam', 'me', t - 2500, 'my answer');
-    // A Signal reply ends the preview burst, but only a read clears the earlier unread count.
-    expect(store.one<{ unread: number }>('SELECT unread FROM vantage WHERE account_id = ? AND target_id = ?', sg.id, conv('fam'))?.unread).toBe(1);
-    store.ingest(sg, { t: 'read', conversation: 'fam', upToTs: t - 3000 });
+    store.ingest(sg, { t: 'message', live: true, message: {
+      nativeId: 'update', conversation: 'fam', author: 'me', ts: t - 2200, kind: 'system', body: 'Group updated',
+    } });
     say('f3', 'fam', 'ann', t - 2000, 'are you coming');
+    const beforeRead = delivery.gather(conv('fam'), msg('f3'))!;
+    expect(beforeRead.count).toBe(2);
+    expect(beforeRead.lines.map((l) => l.body)).toEqual(['old, before you wrote', 'are you coming']);
+    store.ingest(sg, { t: 'read', conversation: 'fam', upToTs: t - 3000 });
     say('f4', 'fam', 'bo', t - 1500, 'channel noise', 'drop');
     say('f5', 'fam', 'bo', t - 1000, 'leaving at 6');
     const a = delivery.plan(conv('fam'), msg('f3'), 'push', false, t - 2000)!;

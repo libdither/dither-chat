@@ -753,7 +753,7 @@ conversation's unread lines, so the notification grows instead of being replaced
   alert.
 - **What a push carries**, besides `title`, `body`, `icon` and the rest: `tier` (`push`, `quiet` or `digest`),
   `importance` (0 to 1, where known), `messageId` (so the row can be marked from where it shows), `lines` (the last
-  six messages from others since you last read the conversation or wrote there, on the list or above, oldest first
+  six messages from others since you last read the conversation or wrote there (Signal uses only the last read), on the list or above, oldest first
   and ending with this one; each `{ author, key, body, ts }`, where a body's mentions and channels read as names,
   `@Ann` and `#general`, never as their ids), `icons` (a picture per author `key`), `count` (unread
   from others), `conv` (`{ title, shape: 'direct' | 'group' | 'channel', icon }`, a channel's icon being its
@@ -1054,7 +1054,8 @@ arrives a little late.
 - **Read positions.** Each account has its own position in a conversation. A local read, a network receipt or
   your own message advances it through the given timestamp, including ties. Signal waits for a local read
   or a linked-device read sync because sending and automatic group updates attributed to you do not start
-  incoming disappearing-message timers. A partial read or an older message
+  incoming disappearing-message timers. A quick reply from a Signal notification leaves earlier messages
+  unread until you read them or mark the chat read. A partial read or an older message
   of yours arriving in history leaves later messages unread. The hub counts the other people's messages that
   account saw, excluding deleted messages and backup-only copies. Each account keeps its own mention flags.
   Older network copies use the shared flags as they stood before any new delivery changed them.

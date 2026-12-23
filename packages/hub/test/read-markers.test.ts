@@ -53,6 +53,8 @@ test('Signal waits for a local read or read sync before advancing past disappear
   expect(w.state()).toEqual(counts(10, 1));
   expect(w.store.markRead(signalRoom, 40)).toMatchObject([{ accountId: w.a.id, upTo: 'next' }]);
   expect(w.state()).toEqual(counts(40));
+  expect(w.store.markRead(signalRoom, { allAt: 60 })).toMatchObject([{ accountId: w.a.id, upTo: 'history' }]);
+  expect(w.state()).toEqual(counts(60));
 });
 
 test('partial reads and older self history keep later messages, mentions and group alerts', () => {
