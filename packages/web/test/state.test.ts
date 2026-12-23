@@ -2780,6 +2780,67 @@ test('opening a legacy saved preview after an omitted answer replaces the saved 
   expect(state.timelines.get(key)?.fetchedAt).toBeDefined();
 });
 
+for (const source of ['live', 'legacy', 'saved', 'overlap', 'pinned']) {
+  test(`a missed person preview still asks for both chat and mail after reconnect (${source})`, async () => {
+    const { timelineResume } = await import('../src/client/timelines.ts');
+    state.connect();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'p:per_alice';
+    const path = '/api/chats/person:per_alice/messages';
+    const id = 'email:account:peer';
+    state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mth_mail'] } as P.MailChatView);
+    const mail = makeMsg('mail', 'mth_mail', 'peer', 'saved mail', 1000, { network: 'email' });
+    const sync = state.db.sync!;
+    const saved = source === 'saved' || source === 'pinned' ? { ...sync, seq: 3 } : undefined;
+    const kept = source === 'legacy' || !!saved;
+    if (kept) {
+      const page = { key, messages: [mail], identities: [], quoted: [], sync: saved };
+      pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(page) }]);
+    }
+    const delayed = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, url) => url === path ? delayed.promise : null;
+    const batch = state.glanceBatch([key]);
+    await hub!.waitReq((r) => r.path === path + '?limit=60');
+    if (!kept) state.applyEvents([messageEvent(head)]);
+    const early = source === 'overlap' || source === 'pinned' ? timelineResume(sync) : undefined;
+    const answer = { sync, boot: 'boot-1', events: [], identities: [], quoted: [], timelines: [] };
+    if (source === 'pinned') early!.apply(answer);
+    delayed.resolve(new Response('unavailable', { status: 503 }));
+    await batch;
+    const resume = early ?? timelineResume(sync);
+    expect(resume.requests).toEqual([]);
+    if (source !== 'pinned') resume.apply(answer);
+    expect(state.timelines.get(key)?.from).toEqual(saved);
+    expect(state.timelines.get(key)?.messages).toEqual(kept ? [mail] : [head]);
+    hub!.routeHandler = (_, url) => url === path ? Response.json({ messages: [mail, head], identities: [], hasMore: false }) : null;
+    await state.loadTimeline(key);
+    expect(state.timelines.get(key)?.messages).toEqual([mail, head]);
+    expect(state.timelines.get(key)?.from).toBeUndefined();
+    expect(hub!.requests.filter((r) => r.path === path + '?limit=60')).toHaveLength(2);
+    expect(hub!.requests.some((r) => r.path === '/api/sync')).toBe(false);
+  });
+}
+
+test('a missed preview releases a temporary push once the overlay closes', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const ts = state.db.conversations.get('cnv_1')!.lastMessageAt! + 1;
+  const message = { ...head, id: 'temporary', ts };
+  reopenArrived();
+  addArrived([{ key: 'm:temporary', kind: 'message', conv: 'cnv_1', at: Date.now(), arrived: { message, lastMessage: null, lastMessageAt: ts, vantages: [] } }]);
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const batch = state.glanceBatch([key, 'c:other']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  dropArrived();
+  const pending = state.timelines.get(key)?.messages.some(isArrivedCopy);
+  delayed.resolve(new Response('unavailable', { status: 503 }));
+  await batch;
+  expect(pending).toBe(true);
+  expect(state.timelines.has(key)).toBe(false);
+});
+
 test('a failed single preview can be opened even when the page has no journal cursor', async () => {
   state.connect();
   await waitUntil(() => state.loaded.value && state.connected.value);

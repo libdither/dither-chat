@@ -79,15 +79,22 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
   return fillTimeline(key, older, o);
 }
 
+/** The journal can update the chat portion of a loaded person page, but
+ * a chat-only answer cannot complete a missing chat and mail preview. */
+function needsMailPage(t: Timeline) {
+  return (t.key.startsWith('c:') || (t.glance && !t.fetchedAt)) && byPages(t.key);
+}
+
 /** The request time matters to reconnect while a preview loads. After a miss
  * only the original saved cursor vouches for history. Keep live arrivals visible
  * but ask for the whole first page behind them on open or reconnect. */
 export function missedGlance(t: Timeline, saved?: P.SyncPosition) {
   if (timelines.get(t.key) !== t) return;
   t.fetchedAt = undefined;
+  stripArrived(t);
   if (saved) return;
   if (!t.messages.length) discardTimeline(t.key);
-  else if (db.sync) t.from = { ...db.sync, seq: -1 };
+  else t.from = db.sync && !needsMailPage(t) ? { ...db.sync, seq: -1 } : undefined;
 }
 
 async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }, pending?: Timeline): Promise<void> {
@@ -472,6 +479,7 @@ async function resumeAfterLoad(t: Timeline) {
 
 /** A saved page has its own cursor until either a retry or a normal catch-up succeeds. */
 async function resumePage(t: Timeline) {
+  if (needsMailPage(t)) return;
   const from = t.from;
   const pos = from ?? db.sync;
   const result = pos ? await syncTimeline(t, pos) : 'refused';
@@ -538,8 +546,7 @@ export function timelineResume(pos: P.SyncPosition) {
     if (!deferred) (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
   }
   for (const t of timelines.values()) {
-    // The journal has no mail-only messages. Mixed person timelines still need ordinary chat deltas.
-    if (!(t.fetchedAt || t.from) || (t.key.startsWith('c:') && byPages(t.key))) continue;
+    if (!(t.fetchedAt || t.from) || needsMailPage(t)) continue;
     capture(t, t.loading);
   }
   // Side requests can see a newer journal position than the inbox. Keep each
@@ -575,7 +582,7 @@ export function timelineResume(pos: P.SyncPosition) {
     for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
     for (const { t: original, from, deferred } of pending.values()) {
       const t = affected?.get(original) ?? original;
-      if (timelines.get(t.key) !== t) continue;
+      if (timelines.get(t.key) !== t || needsMailPage(t)) continue;
       // Give this sync its own cursor. A preview missed in the meantime can
       // have asked for a full first page even if the inbox is further ahead.
       t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
