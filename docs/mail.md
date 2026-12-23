@@ -777,7 +777,9 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   when it may notify; triage waits for it at most 5 s, then decides on what is there.
 - **One notification per thread** (`Notifier.mail` in `hub/src/notify.ts`, `delivery.ts`): the sender as the title,
   "subject — start of the text" as the body, the person's picture with the email mark, and the thread's unread lines,
-  the subject before the first. A list row is silent, goes only to phones, sorts by its importance, and is brought up
+  the subject before the first. A sign-in code or link gets just its own line. Older codes and links stay out of
+  later previews, even when they are still unread and still count toward the thread total.
+  A list row is silent, goes only to phones, sorts by its importance, and is brought up
   to date at most every ten minutes a thread; an alert sounds once a burst, as chat's. Reading the thread anywhere
   (here, in another mail app, or answering) takes it off the phones. Its conversation is the thread, which opens the
   reader beside the inbox (`#/inbox/c/<thread>`, as a mail row does) in the browser and in the Android app as they

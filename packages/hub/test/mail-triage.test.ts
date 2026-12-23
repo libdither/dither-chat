@@ -320,6 +320,54 @@ describe('sign-in codes', () => {
       expect([s, signInCode(s)]).toEqual([s, true]);
   });
 
+  test('a replacement shows only its own code, even with an expired code and an earlier delivered code unread', async () => {
+    const w = await world();
+    const old = '<expired@x>';
+    const first = '<fresh@x>';
+    const next = '<replacement@x>';
+    const now = Date.now();
+    const code = { from: [ACME], subject: 'Your verification code' };
+    expect(await w.arrive({ ...code, messageId: old, receivedAt: now - 16 * MIN, text: 'Enter 123123.' })).toMatchObject({ decision: 'push', delivered: 0 });
+    const thread = w.tid(old);
+    const replacement = { ...code, subject: 'Re: Your verification code', inReplyTo: old, references: [old] };
+    expect(await w.arrive({ ...replacement, messageId: first, receivedAt: now - MIN, text: 'Enter 456456.' })).toMatchObject({ delivered: 1 });
+    const fresh = w.delivery.plan(thread, w.mid(first), 'push', true, now)!;
+    expect(fresh.count).toBe(2);
+    expect(fresh.lines.map((l) => l.body)).toEqual(['Your verification code — Enter 456456.']);
+    expect(await w.arrive({ ...replacement, messageId: next, receivedAt: now, text: 'Enter 789789.' })).toMatchObject({ delivered: 1 });
+    const current = w.delivery.plan(thread, w.mid(next), 'push', true, now)!;
+    expect(current.count).toBe(3);
+    expect(current.lines).toEqual([{ author: 'Acme', key: current.sender.key, ts: now, body: 'Your verification code — Enter 789789.' }]);
+    expect(w.delivery.read()).toEqual([]);
+    w.hub.readHere([thread]);
+    expect(w.delivery.read().map((r) => r.id)).toEqual([thread]);
+  });
+
+  test('a sign-in link stands alone and stays out of later ordinary replies in the same thread', async () => {
+    const w = await world();
+    const now = Date.now();
+    await w.arrive({ messageId: '<help@x>', subject: 'Account help', receivedAt: now - 2 * MIN, text: 'Here is what to do.' });
+    const thread = w.tid('<help@x>');
+    const reply = { inReplyTo: '<help@x>', references: ['<help@x>'] };
+    await w.arrive({ ...reply, messageId: '<link@x>', subject: 'Your sign-in link', receivedAt: now - MIN, text: 'Open the app to continue.' });
+    expect(w.mt.gather(thread, w.mid('<link@x>'))?.lines.map((l) => l.body)).toEqual(['Your sign-in link — Open the app to continue.']);
+    await w.arrive({ ...reply, messageId: '<followup@x>', subject: 'Re: Account help', receivedAt: now, text: 'Did that work?' });
+    expect(w.mt.gather(thread, w.mid('<followup@x>'))?.lines.map((l) => l.body)).toEqual(['Account help — Here is what to do.', 'Did that work?']);
+  });
+
+  test('a group notification cannot inherit a code from the thread title when its own subject is empty', async () => {
+    const w = await world();
+    const to = [ME, JO];
+    const now = Date.now();
+    await w.arrive({ messageId: '<pin@x>', to, subject: '482913 is your PIN', text: 'Enter it in the app.', receivedAt: now - MIN });
+    const thread = w.tid('<pin@x>');
+    await w.arrive({ messageId: '<done@x>', to, subject: '', inReplyTo: '<pin@x>', references: ['<pin@x>'], text: 'All done.', receivedAt: now });
+    expect(w.hub.store.thread(thread)?.subject).toBe('482913 is your PIN');
+    const g = w.mt.gather(thread, w.mid('<done@x>'))!;
+    expect(g.conv).toMatchObject({ shape: 'group', title: '(no subject)' });
+    expect(g.lines.map((l) => l.body)).toEqual(['(no subject) — All done.']);
+  });
+
   test('a notifier skip leaves the alert unrung and the inbox unpinned', async () => {
     const w = await world();
     const hdr = '<watched@x>';

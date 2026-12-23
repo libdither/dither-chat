@@ -982,15 +982,23 @@ class MailTriage {
     if (!threadId.startsWith('mth_')) return null;
     const st = this.hub.store;
     const t = st.thread(threadId);
-    const m = st.one<Row>('SELECT received_at FROM mail_message WHERE id = ?', messageId);
+    const m = st.one<Row>('SELECT id, received_at, from_addr, from_name, subject, preview FROM mail_message WHERE id = ? AND thread_id = ? AND draft = 0', messageId, threadId);
     if (!t || !m) return null;
-    const rows = st.all<Row>(
-      `SELECT m.id, m.received_at, m.from_addr, m.from_name, m.subject, m.preview, m.addressed, m.seen, m.seen_local, tr.decision, tr.quiet
-       FROM mail_message m LEFT JOIN mail_triage tr ON tr.message_id = m.id
-       WHERE m.thread_id = ? AND m.draft = 0 AND m.received_at <= ? ORDER BY m.received_at DESC, m.id DESC LIMIT 40`,
-      threadId,
-      m.received_at,
-    );
+    // A replacement supersedes earlier codes, even when they arrived minutes apart and are all unread.
+    const currentSubject = bareSubject(m.subject);
+    const code = signInCode(currentSubject);
+    const rows = [m];
+    if (!code) {
+      const older = st.all<Row>(
+        `SELECT m.id, m.received_at, m.from_addr, m.from_name, m.subject, m.preview, m.addressed, m.seen, m.seen_local, tr.decision, tr.quiet
+         FROM mail_message m LEFT JOIN mail_triage tr ON tr.message_id = m.id
+         WHERE m.thread_id = ? AND m.draft = 0 AND m.received_at <= ? AND m.id != ? ORDER BY m.received_at DESC, m.id DESC LIMIT 39`,
+        threadId,
+        m.received_at,
+        messageId,
+      );
+      rows.push(...older);
+    }
     const lines: (Line & { subject: string })[] = [];
     const icons: Record<string, string> = {};
     let sender: Grouped['sender'] | null = null;
@@ -1002,9 +1010,10 @@ class MailTriage {
       // What was rated quietly (a sync found it) is never a line.
       if (!own && (r.quiet || !['push', 'quiet', 'digest'].includes(r.decision))) continue;
       if (lines.length >= MAIL_TRIAGE.lines && !own) continue;
+      const subject = bareSubject(r.subject);
+      if (!own && signInCode(subject)) continue;
       const w = this.who(lc(r.from_addr));
       const author = w.name ?? r.from_name ?? r.from_addr ?? 'Someone';
-      const subject = bareSubject(r.subject);
       lines.push({ author, key: w.key, body: (r.preview ?? '').trim().slice(0, 200) || subject, ts: r.received_at, subject });
       if (w.icon) icons[w.key] ??= w.icon;
       if (own) sender = { name: author, key: w.key, ...(icons[w.key] ? { icon: icons[w.key] } : {}) };
@@ -1016,9 +1025,12 @@ class MailTriage {
     const self = st.selfAddresses(t.account_id);
     const people = json<{ e: string }[]>(t.participants, []).filter((p) => p.e && !self.has(p.e)).length;
     const shape = people <= 1 ? 'direct' : 'group';
+    // A thread can inherit an older code in its title when the new mail has no subject.
+    const threadSubject = bareSubject(t.subject);
+    const groupTitle = code || signInCode(threadSubject) ? currentSubject : threadSubject;
     const g: Omit<Grouped, 'alert'> = {
       count: Math.max(t.unread ?? 0, others),
-      conv: { title: shape === 'direct' ? sender.name : bareSubject(t.subject), shape, ...(shape === 'direct' && sender.icon ? { icon: sender.icon } : {}) },
+      conv: { title: shape === 'direct' ? sender.name : groupTitle, shape, ...(shape === 'direct' && sender.icon ? { icon: sender.icon } : {}) },
       sender,
       lines: out,
       icons,
