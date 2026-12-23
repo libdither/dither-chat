@@ -983,11 +983,10 @@ which can be hours old, and the message showed only once the catch-up came back.
 
 New mail from people goes through the same importance model, with the same marks
 ([mail.md](mail.md#triage-and-notifications-slice-9)): its facts are chat's with network `email` and shape `mail`,
-and "Less like this" on someone's mail moves their chats once they are one person. Mail has no Conversation tier and
-nothing reads it for urgency: it is an alert only when its sender is set to Always alert, and otherwise a row on the
-list or below it, by importance. Importance starts at 0.8 for someone you correspond with who wrote to you or copied
-you in. Bulk mail is never triaged. Mail is on How it sorts with an envelope and notifies with one notification per
-thread; device rules hold it as they hold chat.
+and "Less like this" on someone's mail moves their chats once they are one person. The inbox also rates automated
+mail such as invitations. A fresh sign-in code can alert even from a bulk sender. A code or sign-in link appears
+only in its own notification, so a replacement never starts with an older code. Mail appears in How it sorts with
+an envelope and gets one notification per thread. Device rules apply as they do for chat.
 
 ## Notices
 
