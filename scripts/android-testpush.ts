@@ -10,6 +10,8 @@
  * servers would for a server on the owner's own network.
  */
 
+import type { ToWorker } from '../packages/web/src/worker/messages.ts';
+
 const PKG = 'org.libdither.chat.testpush';
 const RECEIVER = `${PKG}/.Distributor`;
 const REGISTER = 'org.unifiedpush.android.distributor.REGISTER';
@@ -71,4 +73,28 @@ export async function testPush(o: { adb: string[]; apk: string }) {
       await run('uninstall', PKG).catch(() => {});
     },
   };
+}
+
+/** Run in the installed desktop worker. The bundle keeps its functions private, so use the public events. */
+export function answerDesktopRing(conversationId: string, id: string): string {
+  const call = { id, tag: `call:${id}`, canAnswer: true };
+  const data = { t: 'notify', d: { title: 'Incoming call', conversationId, call } } satisfies ToWorker;
+  // In Chromium, getNotifications during showNotification can discard the ring (see verify-clear.ts).
+  // Wait for all work registered by each handler before proceeding to the next step.
+  return `(async () => {
+    const dispatch = async (event) => {
+      const pending = [];
+      Object.defineProperty(event, 'waitUntil', { value: p => pending.push(p) });
+      self.dispatchEvent(event);
+      if (!pending.length) throw new Error('Worker did not handle ' + event.type);
+      await Promise.all(pending);
+    };
+    const data = ${JSON.stringify(data)};
+    await dispatch(new ExtendableMessageEvent('message', { data }));
+    const { id, tag } = data.d.call;
+    const shown = await self.registration.getNotifications({ tag });
+    const notification = shown.find(n => n.data?.call === id && n.actions.some(a => a.action === 'answer'));
+    if (!notification) throw new Error('No Answer action for ' + tag);
+    await dispatch(new NotificationEvent('notificationclick', { notification, action: 'answer' }));
+  })()`;
 }
