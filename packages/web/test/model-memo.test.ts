@@ -6,11 +6,11 @@
 import { beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { changed, flush, placesRev } from '../src/versions.ts';
+import { changed, flush, mailChanged, placesRev } from '../src/versions.ts';
 import { db, resetDb, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { activityOfSpace, allCommunities, channelsUnder, convsUnder, effectiveLevel, firstChannel, railEntries, spaceUnread, totalUnread } = await import('../src/model.ts');
+const { activityOfSpace, allCommunities, channelsUnder, convsUnder, effectiveLevel, firstChannel, railEntries, spaceUnread, totalUnread, unreadOf } = await import('../src/model.ts');
 const { shelve } = await import('../src/quiet.ts');
 
 const acc = { id: 'acc', network: 'discord', label: 'me' } as unknown as P.AccountView;
@@ -186,6 +186,33 @@ test('building and updating cached views never subscribes the caller to individu
     db.conversations.set('a', conv('a', 500, 2, { spaceIds: ['s1'] }));
     expect(runs).toBe(2);
     expect(db.conversations.signalCount()).toBe(0);
+  } finally {
+    stop();
+  }
+});
+
+test('an email route follows account membership without redrawing for unrelated mail', () => {
+  const route = conv('route', 100, 0, {
+    network: 'email', shape: 'direct',
+    vantages: [{ accountId: 'mail', unread: 2, mentions: 0, lastReadTs: null }],
+  });
+  db.mail.accounts.set('mail', { id: 'mail' } as P.MailAccountView);
+  mailChanged();
+  flush();
+  const counts: number[] = [];
+  const stop = effect(() => {
+    counts.push(unreadOf(route).unread);
+  });
+  try {
+    mailChanged();
+    flush();
+    expect(counts).toEqual([2]);
+    // A different account can take its place in the same batch.
+    db.mail.accounts.delete('mail');
+    db.mail.accounts.set('other', { id: 'other' } as P.MailAccountView);
+    mailChanged();
+    flush();
+    expect(counts).toEqual([2, 0]);
   } finally {
     stop();
   }
