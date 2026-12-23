@@ -76,7 +76,7 @@ try {
       () => false,
     );
   async function mouse(type: string, x: number, y: number, button: 'left' | 'right' | 'none' = 'none') {
-    const buttons = type !== 'mousePressed' ? 0 : button === 'right' ? 2 : 1;
+    const buttons = type === 'mousePressed' ? { none: 0, left: 1, right: 2 }[button] : 0;
     await p.send('Input.dispatchMouseEvent', { type, x, y, button, buttons, clickCount: type === 'mouseMoved' ? 0 : 1 });
   }
   async function click(x: number, y: number, button: 'left' | 'right' = 'left') {
@@ -86,27 +86,36 @@ try {
   }
   type Box = { x: number; y: number; width: number; height: number };
   const box = (sel: string) => p.eval<Box | null>(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height }; })()`);
-  // More grows the palette before its ResizeObserver moves it back into the viewport. Wait for a
-  // steady point that actually hits the target, including after scrolling a menu entry into view.
+  // More grows the palette before its ResizeObserver moves it back into the viewport. A point
+  // inside a cropped screen must hit the canvas, even when the rest of the board is clear.
+  const targetPoint = (find: string, xFraction: number, yFraction: number) =>
+    p.eval<{ x: number; y: number } | string>(`(async () => {
+      const e = ${find};
+      if (!e) return 'missing target';
+      if (e.closest('.cm, .cm-sheet')) e.scrollIntoView({ block: 'nearest', behavior: 'instant' });
+      const point = () => {
+        const r = (e.closest('.sv-clip') ?? e).getBoundingClientRect();
+        return { x: r.x + r.width * ${xFraction}, y: r.y + r.height * ${yFraction} };
+      };
+      const at = point();
+      for (let i = 0; i < 3; i++) {
+        await new Promise(requestAnimationFrame);
+        const { x, y } = point();
+        if (x !== at.x || y !== at.y) return 'moving target';
+        const hit = document.elementFromPoint(x, y);
+        if (!hit) return 'outside the viewport';
+        if (!e.contains(hit)) return 'covered by ' + hit.tagName + '.' + [...hit.classList].join('.');
+      }
+      return at;
+    })()`);
   async function clickTarget(find: string, what: string, button: 'left' | 'right', xFraction = 0.5, yFraction = 0.5) {
-    const at = await until(`a steady, clickable ${what}`, () =>
-      p.eval<{ x: number; y: number } | null>(`(async () => {
-        const e = ${find};
-        if (!e) return null;
-        if (e.closest('.cm, .cm-sheet')) e.scrollIntoView({ block: 'nearest', behavior: 'instant' });
-        const point = () => {
-          const r = (e.closest('.sv-clip') ?? e).getBoundingClientRect();
-          return { x: r.x + r.width * ${xFraction}, y: r.y + r.height * ${yFraction} };
-        };
-        const at = point();
-        for (let i = 0; i < 3; i++) {
-          await new Promise(requestAnimationFrame);
-          const { x, y } = point();
-          if (x !== at.x || y !== at.y || !e.contains(document.elementFromPoint(x, y))) return null;
-        }
-        return at;
-      })()`),
-    );
+    let reason = '';
+    const at = await waitUntil(async () => {
+      const point = await targetPoint(find, xFraction, yFraction);
+      if (typeof point !== 'string') return point;
+      reason = point;
+      return null;
+    }, { what: `a steady, clickable ${what}`, describe: () => reason });
     await click(at.x, at.y, button);
   }
   const clickOn = (sel: string, button: 'left' | 'right' = 'left') => clickTarget(`document.querySelector(${JSON.stringify(sel)})`, sel, button);
@@ -132,6 +141,13 @@ try {
     await p.shot(join(shots, `${name}.png`));
     await p.eval(`document.querySelector('.toasts')?.style.removeProperty('display')`);
   };
+
+  // Open the page after both scheduled demo notices have been rated. Otherwise a banner can
+  // arrive between the final hit test and mouse-down and take the press (notices/fake.ts).
+  await until('the live demo notices to settle', async () => {
+    const { items } = await hub.json<P.NoticesPage>('/api/notices');
+    return ['stopped', 'assign'].every((reason) => items.some((n) => n.reason === reason && n.triage));
+  });
 
   // ---------------------------------------------------------------- show in the client: a message
   await p.size(1280, 800);
@@ -234,21 +250,22 @@ try {
   };
   // Aim within the visible crop, but require the canvas itself to receive the click. A notification
   // can cover a corner while the rest of the board is ready. Never repeat a click that turns a square.
+  const canvas = `document.querySelector('.sv-clip .sv-screen canvas')`;
   const clickScreen = async (what: string, x: number, y: number) => {
     await crop();
-    await clickTarget(`document.querySelector('.sv-clip .sv-screen canvas')`, what, 'left', x, y);
+    await clickTarget(canvas, what, 'left', x, y);
   };
   /** Click the middle of a square of the board on the page; the client must get a press in that square, at that point. */
   const press = async (col: number, row: number, rect: P.ScreenRect, what: string) => {
     const before = (await log(joined.id)).presses.length;
     await clickScreen(`square ${col},${row}`, (col + 0.5) / 8, (row + 0.5) / 5);
-    const l = await until(`the press on ${col},${row}`, async () => {
+    const l = await waitUntil(async () => {
       const now = await log(joined.id);
       return now.presses[before] ? now : null;
-    });
+    }, { what: `the press on ${col},${row}`, describe: async () => ({ before, count: (await log(joined.id)).presses.length }) });
     const got = l.presses[before];
     const want = { x: rect.x + ((col + 0.5) / 8) * rect.width, y: rect.y + ((row + 0.5) / 5) * rect.height };
-    check(got.cell === `${col},${row}` && near(got.x, want.x, 2) && near(got.y, want.y, 2) && l.presses.length === before + 1, what, { got, want });
+    check(got.cell === `${col},${row}` && near(got.x, want.x, 2) && near(got.y, want.y, 2) && l.presses.length === before + 1, what, { got, want, before, count: l.presses.length });
     return l;
   };
 
@@ -278,6 +295,16 @@ try {
   await cropIs(RECT, "the window shows only the app's part of the screen, as large as fits, never stretched");
   let l = await press(3, 2, RECT, 'a click in the middle of the board lands on that square');
   l = await press(0, 0, RECT, 'a click on the first square lands on it');
+  // A banner over just the last square must block that point until it clears.
+  await p.eval(`(() => {
+    const cover = document.createElement('div');
+    cover.className = 'test-cover';
+    cover.style.cssText = 'position:absolute;right:0;bottom:0;width:12.5%;height:20%';
+    document.querySelector('.sv-clip').append(cover);
+  })()`);
+  const corner = await targetPoint(canvas, 7.5 / 8, 4.5 / 5);
+  check(corner === 'covered by DIV.test-cover', 'the last square is obstructed', corner);
+  await p.eval(`document.querySelector('.sv-clip .test-cover').remove()`);
   l = await press(7, 4, RECT, 'a click on the last square lands on it');
   check(JSON.stringify(l.app?.marked) === JSON.stringify(['3,2', '0,0', '7,4']), 'the app has the three squares turned over', l.app?.marked);
   // The turned square comes back in the picture: the piece's colour at that square's middle, in the screen's own pixels.
