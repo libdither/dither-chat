@@ -15,6 +15,7 @@
  * A `hub` row behind a held or in-doubt one, or one waiting for its files, says so (`behind`): it waits for that one.
  */
 import type * as P from '@dither-chat/protocol';
+import { messageOrder } from './syncmodel.ts';
 
 /** A copy kept on this device (state.ts PendingSend), as far as showing it goes. */
 export interface DeviceCopy {
@@ -177,15 +178,16 @@ export function sendNote(s: ShownSend, hubNow: number): string {
   }
 }
 
-/**
- * The newest message you can see in a chat, as a send says it (`seenUpTo`): the newest by time across the timelines
- * shown that hold any message of the conversation (a person's chat spans several), or null when none is loaded.
- */
-export function seenUpTo(conversationId: string, timelines: Iterable<{ key: string; messages: { id: string; ts: number; conversationId: string }[] }>): P.SeenUpTo | null {
-  let best: { id: string; ts: number } | null = null;
+type SeenMessage = Pick<P.MessageView, 'id' | 'ts' | 'conversationId' | 'liveSeq'>;
+
+/** A merged chat can show several routes. Only the destination's last live arrival counts. */
+export function seenUpTo(conversationId: string, timelines: Iterable<{ key: string; messages: SeenMessage[] }>): P.SeenUpTo | null {
+  let best: SeenMessage | null = null;
   for (const t of timelines) {
-    if (t.key !== `c:${conversationId}` && !t.messages.some((m) => m.conversationId === conversationId)) continue;
-    for (const m of t.messages) if (!best || m.ts > best.ts) best = m;
+    for (const m of t.messages) {
+      if (m.conversationId !== conversationId) continue;
+      if (!best || ((m.liveSeq ?? 0) - (best.liveSeq ?? 0) || messageOrder(m, best)) > 0) best = m;
+    }
   }
   return best ? { id: best.id, ts: best.ts } : null;
 }

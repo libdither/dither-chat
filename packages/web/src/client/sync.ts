@@ -2,7 +2,7 @@ import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { dropPages } from '../snapshot.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, NOT_DB, sameJson, streamChannelOf, prefKey, upsertInto } from '../syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, NOT_DB, sameJson, streamChannelOf, prefKey, receiveMessage } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
 import { applyTyping } from '../typers.ts';
@@ -410,13 +410,13 @@ function applyEventsBatch(events: P.ClientEvent[]) {
         for (const k of leaveOtherTimelines(timelines.values(), m, ch)) timelineChanged(k);
         // A detached window only takes updates to what it holds: a new message would leave a silent gap.
         if (t && (!t.detached || held)) {
-          upsertInto(t.messages, m);
+          receiveMessage(t, m);
           timelineChanged(t.key);
         }
         // Its channel's stream, every thread's messages together (docs/threads.md "The channel stream").
         const kt = ch && timelines.get('k:' + ch);
         if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) {
-          upsertInto(kt.messages, m);
+          receiveMessage(kt, m);
           if (kt.conversationIds && !kt.conversationIds.includes(m.conversationId)) kt.conversationIds = [...kt.conversationIds, m.conversationId];
           timelineChanged(kt.key);
         }
@@ -424,7 +424,7 @@ function applyEventsBatch(events: P.ClientEvent[]) {
         if (conv?.shape === 'direct' && conv.peerPersonId) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) {
-            upsertInto(pt.messages, m);
+            receiveMessage(pt, m);
             timelineChanged(pt.key);
           }
         }

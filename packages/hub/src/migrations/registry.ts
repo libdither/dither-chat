@@ -18,6 +18,8 @@ export function prepareSchema(host: MigrationHost, schema: string) {
   const oldLog = setAside(db, 'change_log', 'actor_id', ['change_log_target']);
   const hadAddRequestSeen = !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'add_request_seen'`).get();
   const added = syncSchemaColumns(db, schema);
+  // Older hubs indexed only time within a chat. Rebuild once to seek across ties in either direction.
+  if (db.query("PRAGMA index_info('message_conv_ts')").all().length === 2) db.exec('DROP INDEX message_conv_ts');
   db.exec(schema);
   return { db, host, reactionsBefore, oldTriage, oldLog, hadAddRequestSeen, added, repairedConvs: [] as string[] };
 }

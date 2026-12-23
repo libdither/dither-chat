@@ -40,7 +40,7 @@ client from before it gets the whole list once.
 ## `POST /api/sync` (`packages/hub/src/sync.ts`)
 
 ```
-{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, oldest, newer?, conversationIds? }] }
+{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds? }] }
 ```
 
 The answer is either `{ full: true, reason }` (another version, another epoch, older than the floor, or ahead of the
@@ -52,7 +52,8 @@ journal, as after restoring an older database) or:
 - `inbox`: triaged, on the list or above (not silent, not below the list), last 7 days, changed since (at most 300,
   which is the inbox's own size).
 - `timelines`: for each one the client holds, the messages after its newest, and the ones it holds (between `oldest`
-  and `newest`) that changed since its `seq`: edits, deletions, reactions, triage, forwards. When there are more than
+  and `newest`) that changed since its `seq`. The optional IDs break ties in the same order as history pages
+  (docs/chats.md, “The cursor”), including both edges of a window around a jump. When there are more than
   a page (60) of new ones, when the timeline's `seq` is older than the floor, or when a person timeline now spans
   other conversations (people merged or split), or when a message moved out of it since (a Zulip topic renamed or
   moved: the journal keeps a `movedOut` row for the conversation it left), it gets `replace: true` and the newest page
@@ -271,13 +272,20 @@ a slow send) can land after what made it wrong.
 A queued row behind a held or in-doubt one, or one whose files are still coming, says "The hub has it · waiting on
 the message above"; the one waiting for its files says "The hub has it, and sends it once the files are in".
 
-**Held when the chat moved on.** The app sends `seenUpTo` (the id and time of the newest message the chat showed when
-Send was pressed) with each send; a reply from a notification sends the id of the message it answers, and the hub
-takes its time. At accept and again right before sending, the hub looks for messages in the chat after that one: newer
-by time, and stored after it (a demo world re-dated at start, or a message given a later time, is not news). Expected
-are only the messages this device's earlier sends in the queue became (by `messageId`, or by text for a row whose
-network named no message). Everything else counts: someone else's message, your own from another device or from the
-network's own app, and another dither-chat device's send through the hub. No grace time and no age rule. A send without
+**Held when the chat moved on.** Each conversation counts first live arrivals in the same transaction that
+stores the message. The app chooses the highest `liveSeq` it saw in the sending conversation, even in a merged
+chat. With only history it uses the newest message. It sends that message's ID and time as `seenUpTo`.
+The copy in a push also carries the arrival number, so a reply while reconnecting includes the message just
+seen. A notification reply gives only the ID. The hub saves the arrival position with the send, so a restart
+or the loss of the original message does not shift it.
+
+A later live arrival counts even if the clocks tie or run backwards. Backfill, edits, moves and repeat copies
+do not advance the counter. The hub checks at acceptance, when a queued send reaches the front and again after
+file and preview preparation. If the ID is on a different route or gone before submission, the hub uses
+the last known time if available. Time-only callers keep their strict time boundary. For messages written by
+older hubs, including during a rollback, the hub uses network time and insertion order while the anchor exists.
+It ignores echoes of this device's earlier sends, matched by `messageId` or by text if the network returned no ID.
+Messages from another device or the network's own app count, even your own. No grace time and no age rule. A send without
 `seenUpTo` is never held. A held send says "N new messages came in since you wrote this", those messages are marked
 with a bar at their side, and it has:
 

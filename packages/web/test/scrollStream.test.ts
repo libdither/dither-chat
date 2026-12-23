@@ -2,7 +2,7 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { countArrivedAfter, DRAW_RUNWAY_MIN, DropDepth, JUMP_SHOW_PX, jumpPillLabel, PREFETCH_BUFFER, PREFETCH_RUNWAY_MIN, ScrollStream, URGENT_PX, type ScrollSample } from '../src/scrollStream.ts';
-import { mergeMessages } from '../src/syncmodel.ts';
+import { mergeMessages, upsertInto } from '../src/syncmodel.ts';
 
 function sample(over: Partial<ScrollSample> = {}): ScrollSample {
   return {
@@ -175,4 +175,12 @@ test('DropDepth ignores non-file drags, avoids child-boundary flicker, and reset
   expect(d.enter(true)).toBe(true);
   expect(d.reset()).toBe(false);
   expect(d.depth).toBe(0);
+});
+
+test('an equal-time page and live changes use the hub id order and keep the final copy once', () => {
+  const list = [msg('msg_A', 100), msg('msg_a', 100)];
+  upsertInto(list, msg('msg_B', 100));
+  mergeMessages(list, [msg('msg_Z', 100), msg('msg_1', 100), msg('msg_a', 100), msg('msg_Z', 100, 'edited')]);
+  expect(list.map((m) => m.id)).toEqual(['msg_1', 'msg_A', 'msg_B', 'msg_Z', 'msg_a']);
+  expect(list[3].body).toBe('edited');
 });

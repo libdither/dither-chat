@@ -102,6 +102,9 @@ export interface SyncTimelineRequest {
   /** The newest and oldest message held. */
   newest: number;
   oldest: number;
+  /** Exact edges when several messages have the same time. Older clients send only times. */
+  newestId?: HubId;
+  oldestId?: HubId;
   /** False for a window around an old message: only changes inside it, nothing newer. */
   newer?: boolean;
   /**

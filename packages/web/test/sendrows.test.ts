@@ -108,8 +108,8 @@ test('refused: on the device (the hub said no before taking it) and in the hub (
 test('what you could see: the newest message across the timelines that show the chat', () => {
   const tl = (key: string, ms: [string, number, string][]) => ({ key, messages: ms.map(([id, ts, conversationId]) => ({ id, ts, conversationId })) });
   expect(seenUpTo('cnv_a', [tl('c:cnv_a', [['m1', 10, 'cnv_a'], ['m2', 20, 'cnv_a']])])).toEqual({ id: 'm2', ts: 20 });
-  // A person's chat over two routes: its newest, whichever route it came on.
-  expect(seenUpTo('cnv_a', [tl('p:ann', [['m1', 10, 'cnv_a'], ['m3', 30, 'cnv_b']])])).toEqual({ id: 'm3', ts: 30 });
+  // Another route in a merged chat has its own arrival order.
+  expect(seenUpTo('cnv_a', [tl('p:ann', [['m1', 10, 'cnv_a'], ['m3', 30, 'cnv_b']])])).toEqual({ id: 'm1', ts: 10 });
   expect(seenUpTo('cnv_a', [tl('c:cnv_b', [['m9', 90, 'cnv_b']])])).toBeNull();
   expect(seenUpTo('cnv_a', [tl('c:cnv_a', [])])).toBeNull();
 });
@@ -177,4 +177,22 @@ test('pendingActions omits Edit on file-only pending sends so attachments cannot
   expect(pendingActions(hubHeld)).toEqual(['send', 'cancel']);
   expect(pendingActions(hubUnsure)).toEqual(['send', 'discard']);
   expect(pendingActions(hubFailed)).toEqual(['send', 'discard']);
+});
+
+test('send from the last observed live arrival even with clock skew, ties and newer history', () => {
+  const messages = [
+    { id: 'a', ts: 100, liveSeq: 3 },
+    { id: 'b', ts: 100, liveSeq: 2 },
+    { id: 'c', ts: 200, liveSeq: 1 },
+    { id: 'd', ts: 300 },
+  ].map((m) => ({ ...m, conversationId: 'cnv_a' }));
+  expect(seenUpTo('cnv_a', [{ key: 'c:cnv_a', messages }])).toEqual({ id: 'a', ts: 100 });
+});
+
+test('tied history picks the same latest ID regardless of timeline iteration order', () => {
+  const a = { id: 'msg_A', ts: 100, conversationId: 'cnv_a' };
+  const b = { ...a, id: 'msg_B' };
+  const views = [{ key: 'c:cnv_a', messages: [a, b] }, { key: 'p:person', messages: [a] }];
+  expect(seenUpTo('cnv_a', views)).toEqual({ id: b.id, ts: b.ts });
+  expect(seenUpTo('cnv_a', views.reverse())).toEqual({ id: b.id, ts: b.ts });
 });

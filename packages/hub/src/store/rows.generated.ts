@@ -321,6 +321,7 @@ interface Tables {
     archived: number;
     last_message_id: string | null;
     last_message_at: number | null;
+    live_seq: number;
     updated_at: number;
   };
   custom_emoji: {
@@ -940,6 +941,8 @@ interface Tables {
     deleted: number;
     gone_how: string | null;
     gone_at: number | null;
+    arrival_seq: number | null;
+    arrived_live: number;
     imported: number;
     extra: string | null;
   };
@@ -1435,6 +1438,7 @@ interface Tables {
     mention_replied: number | null;
     seen_ts: number | null;
     seen_id: string | null;
+    seen_seq: number | null;
     pressed_at: number;
     state: string;
     sent_by: string | null;

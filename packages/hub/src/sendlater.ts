@@ -33,6 +33,7 @@ import { jobFailed } from './errors.ts';
 import { isFreshLive } from './latenews.ts';
 import type { Store } from './store.ts';
 import type { TableRow } from './store/rows.generated.ts';
+import { scanRows } from './store/shared.ts';
 
 type Row = Record<string, any>;
 type RuleMessage = Pick<P.MessageView, 'authorId' | 'body'> & { personId: string | null; isBot: number | null };
@@ -1047,11 +1048,13 @@ export class SendLater {
     // Walk the conversation/time index until the first match. Keep one row at a time and compile each regex once.
     const patterns = new Map<string, RegExp>();
     const body = msgStops.some((s) => s.kind === 'keyword') ? 'm.body' : "''";
-    const messages = this.store.db
-      .query(`SELECT m.author_id AS authorId, i.person_id AS personId, i.is_bot AS isBot, ${body} AS body
-              FROM message m LEFT JOIN identity i ON i.id = m.author_id
-              WHERE m.conversation_id = ? AND m.ts > ? AND m.id IS NOT ? ORDER BY m.ts DESC`)
-      .iterate(r.conversation_id, armedOf(r), r.message_id) as Iterable<RuleMessage>;
+    const messages = scanRows<RuleMessage>(
+      this.store.db,
+      `SELECT m.author_id AS authorId, i.person_id AS personId, i.is_bot AS isBot, ${body} AS body
+       FROM message m LEFT JOIN identity i ON i.id = m.author_id
+       WHERE m.conversation_id = ? AND m.ts > ? AND m.id IS NOT ? ORDER BY m.ts DESC`,
+      r.conversation_id, armedOf(r), r.message_id,
+    );
     for (const m of messages) {
       const hit = this.matchMessageStop(msgStops, m, this.store.isSelf(m.authorId), patterns);
       if (hit) return hit;

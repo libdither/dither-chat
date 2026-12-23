@@ -102,6 +102,7 @@ describe('hub schema migration convergence and integrity', () => {
         expect(missingTables).toEqual([]);
         const missingIndexes = freshIndexes.filter((i) => !indexes.includes(i));
         expect(missingIndexes).toEqual([]);
+        expect(store.raw<{ name: string }>("PRAGMA index_info('message_conv_ts')").map((c) => c.name)).toEqual(['conversation_id', 'ts', 'id']);
         const missingTriggers = freshTriggers.filter((tr) => !triggers.includes(tr));
         expect(missingTriggers).toEqual([]);
 

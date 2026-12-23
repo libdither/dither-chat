@@ -15,6 +15,7 @@ import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { cachedTimeline, dropPages, pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
+import { addArrived, dropArrived, isArrivedCopy, reopenArrived } from '../src/arrived.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
 import { dismissToastsWhere, toasts } from '../src/toasts.ts';
@@ -1138,3 +1139,79 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
   expect(state.notificationMessage.value).toBe('msg_toast');
 });
+
+test('a detached chat pages from both exact edges when timestamps tie', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const msg = (id: string) => makeMsg(id, 'cnv_1', 'peer', id, 1000);
+  state.timelines.set(key, { key, messages: [msg('b'), msg('c')], hasMore: true, loading: false, detached: true });
+  let older = true;
+  hub!.routeHandler = (_method, path) => {
+    if (path !== '/api/conversations/cnv_1/messages') return null;
+    return Response.json({ messages: [msg(older ? 'a' : 'd')], identities: [], hasMore: older });
+  };
+  await state.loadTimeline(key, true);
+  older = false;
+  await state.loadNewer(key);
+  expect(hub!.requests.filter((r) => r.path.startsWith('/api/conversations/cnv_1/messages?')).map((r) => r.path)).toEqual(['/api/conversations/cnv_1/messages?limit=60&before=1000:b', '/api/conversations/cnv_1/messages?after=1000:c&limit=60']);
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['a', 'b', 'c', 'd']);
+  expect(state.timelines.get(key)?.detached).toBe(false);
+});
+
+test('a live message sorting before a partially loaded page cannot skip the messages in between', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const msg = (id: string) => makeMsg(id, 'cnv_1', 'peer', id, 1000);
+  state.timelines.set(key, { key, messages: [msg('d'), msg('e')], hasMore: true, loading: false });
+  state.applyEvents([{ t: 'message', message: msg('a'), identities: [], live: true }]);
+  const pages = [[msg('c')], [msg('a'), msg('b')]];
+  hub!.routeHandler = (_method, path) => {
+    if (path !== '/api/conversations/cnv_1/messages') return null;
+    const messages = pages.shift()!;
+    return Response.json({ messages, identities: [], hasMore: pages.length > 0 });
+  };
+  await state.loadTimeline(key, true);
+  await state.loadTimeline(key, true);
+  const requests = hub!.requests.filter((r) => r.path.startsWith('/api/conversations/cnv_1/messages?'));
+  expect(requests.map((r) => r.path.split('before=')[1])).toEqual(['1000:d', '1000:c']);
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
+});
+
+for (const delta of [true, false]) {
+  test(`an earlier push cannot move the first page boundary during a ${delta ? 'delta' : 'fresh page'}`, async () => {
+    state.connect();
+    await hub!.waitWs(1);
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'c:cnv_1';
+    const ts = state.db.conversations.get('cnv_1')!.lastMessageAt!;
+    const msg = (id: string) => makeMsg(id, 'cnv_1', 'peer', id, ts);
+    const saved = { key, messages: [msg('d'), msg('z')], identities: [], quoted: [], sync: delta ? state.db.sync : undefined };
+    pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+    reopenArrived();
+    addArrived([{ key: 'm:a', kind: 'message', conv: 'cnv_1', at: Date.now(), arrived: { message: msg('a'), lastMessage: null, lastMessageAt: ts, vantages: [] } }]);
+    const response = Promise.withResolvers<Response>();
+    const path = '/api/conversations/cnv_1/messages';
+    hub!.routeHandler = (_, url) => url === (delta ? '/api/sync' : path) ? response.promise : null;
+    const opening = state.loadTimeline(key, false, { glance: true });
+    const request = await hub!.waitReq((r) => delta ? r.path === '/api/sync' : r.path.startsWith(path + '?'));
+    dropArrived();
+    const t = state.timelines.get(key)!;
+    expect(isArrivedCopy(t.messages[0]!)).toBe(true);
+    if (delta) {
+      expect((request.body as P.SyncRequest).timelines?.[0]?.oldestId).toBe('d');
+      response.resolve(Response.json({ sync: state.db.sync, timelines: [{ key, messages: [msg('a')] }], identities: [], quoted: [] }));
+    } else response.resolve(Response.json({ ...saved, hasMore: true }));
+    await opening;
+    expect(t.messages.map((m) => m.id)).toEqual(delta ? ['a', 'd', 'z'] : ['d', 'z']);
+    expect(t.before).toBe(delta ? ts + ':d' : undefined);
+    hub!.routeHandler = (_, url) => url === path ? Response.json({ messages: [msg('a'), msg('b'), msg('c')], identities: [], hasMore: false }) : null;
+    await state.loadTimeline(key, true);
+    expect(hub!.requests.some((r) => r.path === path + '?limit=60&before=' + ts + ':d')).toBe(true);
+    expect(t.messages.map((m) => m.id)).toEqual(['a', 'b', 'c', 'd', 'z']);
+    expect(t.before).toBeUndefined();
+  });
+}

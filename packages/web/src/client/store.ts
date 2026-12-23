@@ -2,7 +2,7 @@
 import { batch, signal } from '@preact/signals';
 import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import { diffRules, emptyDb, identityShown, prefKey, putIdentity, type Db } from '../syncmodel.ts';
+import { diffRules, emptyDb, identityShown, prefKey, putIdentity, type Db, type TimelineCopy } from '../syncmodel.ts';
 import { createVersions, type ScopedChanges } from '../versions.ts';
 import type { TypingState } from '../typers.ts';
 import type { Route } from '../routes.ts';
@@ -11,19 +11,13 @@ import type { LinkPhase } from '../reconnect.ts';
 import { ObservableTable } from './observable-table.ts';
 import { createPreferences } from './prefs.ts';
 
-export interface Timeline {
+export interface Timeline extends TimelineCopy {
   key: string;
-  messages: P.MessageView[];
-  hasMore: boolean;
   loading: boolean;
   /** The load under way is of older messages, above what is shown; otherwise it is the open, which the bar over the message box shows (waits.ts). */
   older?: boolean;
   /** The older-messages load under way is a silent background prefetch ahead of scroll: no top spinner unless the user reaches the top edge. */
   prefetch?: boolean;
-  /** person timelines: the direct conversations merged into it */
-  conversationIds?: string[];
-  /** Jumped to an old message: this window does not reach the latest ones. */
-  detached?: boolean;
   /** When its first page was asked of the hub. A reconnect catches up the ones that have it. */
   fetchedAt?: number;
   /** A copy kept on this device: the journal position it is current to, until the hub has caught it up. */

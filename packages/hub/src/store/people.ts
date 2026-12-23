@@ -711,7 +711,8 @@ export function profile(host: PeopleHost, ref: { personId?: string; identityId?:
   };
   // Their calls anywhere, plus incoming calls in their DMs. A call can be in both sets.
   const byAuthor = host.db.query("SELECT * FROM message WHERE author_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");
-  const byChat = host.db.query("SELECT * FROM message WHERE conversation_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");
+  // The general timeline index also matches this order, but would scan every message in a DM without calls.
+  const byChat = host.db.query("SELECT * FROM message INDEXED BY message_call_conv WHERE conversation_id = ? AND kind = 'call' AND deleted = 0 ORDER BY ts DESC, id DESC LIMIT 15");
   const directs = memberships.filter((c) => c.shape === 'direct').map((c) => c.id);
   const calls = [
     ...newestMessages(ids, 15, (id) => byAuthor.all(id) as Row[]),

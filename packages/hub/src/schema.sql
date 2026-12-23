@@ -144,6 +144,7 @@ CREATE TABLE IF NOT EXISTS conversation (
   archived        INTEGER NOT NULL DEFAULT 0,
   last_message_id TEXT,
   last_message_at INTEGER,
+  live_seq        INTEGER NOT NULL DEFAULT 0, -- first live arrivals in this conversation, independent of network time
   updated_at      INTEGER NOT NULL,
   UNIQUE (network, native_id)
 );
@@ -182,11 +183,14 @@ CREATE TABLE IF NOT EXISTS message (
   -- When gone, how and when (docs/history.md): 'deleted' or 'disappeared'; the body stays if the hub kept it.
   gone_how        TEXT,
   gone_at         INTEGER,
+  arrival_seq     INTEGER,                    -- live_seq at insertion, NULL for rows predating arrival tracking
+  arrived_live    INTEGER NOT NULL DEFAULT 0, -- history and moves remember the position without advancing it
   imported        INTEGER NOT NULL DEFAULT 0, -- inserted by a history import, not yet sent by the network (docs/import.md)
   extra           TEXT,
   UNIQUE (network, native_id)
 );
-CREATE INDEX IF NOT EXISTS message_conv_ts ON message(conversation_id, ts);
+CREATE INDEX IF NOT EXISTS message_conv_live ON message(conversation_id, arrival_seq) WHERE arrived_live = 1;
+CREATE INDEX IF NOT EXISTS message_conv_ts ON message(conversation_id, ts, id);
 -- The inbox, outcomes and embeddings read by time across conversations, and "what you wrote" by author.
 CREATE INDEX IF NOT EXISTS message_ts ON message(ts);
 CREATE INDEX IF NOT EXISTS message_author_ts ON message(author_id, ts);
@@ -1479,6 +1483,7 @@ CREATE TABLE IF NOT EXISTS send_queue (
   mention_replied INTEGER,                      -- 0: a reply without a ping; null: as the network does
   seen_ts         INTEGER,                      -- the newest message you could see when you pressed Send
   seen_id         TEXT,
+  seen_seq        INTEGER,                      -- arrival position, retained if the anchor later moves or disappears
   pressed_at      INTEGER NOT NULL,
   state           TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'held', 'unsure', 'failed', 'cancelled')),
   sent_by         TEXT,                         -- the account that sent it

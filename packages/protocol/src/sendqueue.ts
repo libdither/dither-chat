@@ -18,8 +18,8 @@ import type { CutQuality } from './jpegscans.ts';
 export type SendState = 'queued' | 'sending' | 'sent' | 'held' | 'unsure' | 'failed' | 'cancelled';
 
 /**
- * The newest message of the chat you could see when you pressed Send. A reply from a notification gives only the id of
- * the message it answers, and the hub takes its time.
+ * The latest live arrival you saw in the sending conversation, falling back to the newest history.
+ * The hub resolves the id to its arrival position. A notification reply supplies only that id.
  */
 export interface SeenUpTo {
   id?: string;

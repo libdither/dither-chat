@@ -447,11 +447,16 @@ export function applySyncTo(db: Db, r: Extract<P.SyncResponse, { sync: unknown }
 
 // ------------------------------------------------------------------ messages and usage
 
+/** The SQLite (ts, id) cursor order. Hub IDs are ASCII, so compare them without locale rules. */
+export function messageOrder(a: Pick<P.MessageView, 'ts' | 'id'>, b: Pick<P.MessageView, 'ts' | 'id'>) {
+  return a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
 /** Put a message in a list kept in time order, replacing an older copy of it. */
 export function upsertInto(list: P.MessageView[], m: P.MessageView) {
   const n = list.length;
   // Common case for live arrivals: strictly newer than the tail, cannot exist earlier in a time-sorted list.
-  if (n === 0 || m.ts > list[n - 1]!.ts) {
+  if (n === 0 || messageOrder(m, list[n - 1]!) > 0) {
     list.push(m);
     return;
   }
@@ -463,47 +468,34 @@ export function upsertInto(list: P.MessageView[], m: P.MessageView) {
     }
   }
   let j = n;
-  while (j > 0 && list[j - 1]!.ts > m.ts) j--;
+  while (j > 0 && messageOrder(list[j - 1]!, m) > 0) j--;
   list.splice(j, 0, m);
 }
 
 /**
- * Merge a page of messages into a time-ordered list in one pass (O(N + K) instead of K splices).
- * Keeps existing order on equal timestamps and replaces any existing message with the same id.
+ * Sort the incoming page, then merge it into a time-ordered list in one pass.
+ * Uses the same tie break as the hub, replacing any existing message with the same id.
  */
 export function mergeMessages(list: P.MessageView[], incoming: readonly P.MessageView[]) {
   if (!incoming.length) return;
   if (incoming.length === 1) return upsertInto(list, incoming[0]);
-  if (!list.length) {
-    list.push(...incoming);
-    return;
-  }
-  const byId = new Map<string, number>();
-  for (let i = 0; i < list.length; i++) byId.set(list[i].id, i);
-  const fresh: P.MessageView[] = [];
-  for (const m of incoming) {
-    const idx = byId.get(m.id);
-    if (idx !== undefined) list[idx] = m;
-    else {
-      byId.set(m.id, -1);
-      fresh.push(m);
+  // Only index the incoming page, even in a long scrollback. Its last copy of each ID wins.
+  const page = new Map<string, P.MessageView>();
+  for (const m of incoming) page.set(m.id, m);
+  for (let i = 0; i < list.length && page.size; i++) {
+    const m = page.get(list[i].id);
+    if (m) {
+      list[i] = m;
+      page.delete(m.id);
     }
   }
-  if (!fresh.length) return;
-  // Common case for scrolling up: every fresh message is strictly older than list[0] and already sorted.
-  let sorted = true;
-  for (let i = 1; i < fresh.length; i++) {
-    if (fresh[i].ts < fresh[i - 1].ts) {
-      sorted = false;
-      break;
-    }
-  }
-  if (!sorted) fresh.sort((a, b) => a.ts - b.ts);
-  if (fresh[fresh.length - 1].ts <= list[0].ts) {
+  if (!page.size) return;
+  const fresh = [...page.values()].sort(messageOrder);
+  if (!list.length || messageOrder(fresh[fresh.length - 1], list[0]) < 0) {
     list.unshift(...fresh);
     return;
   }
-  if (fresh[0].ts >= list[list.length - 1].ts) {
+  if (messageOrder(fresh[0], list[list.length - 1]) > 0) {
     list.push(...fresh);
     return;
   }
@@ -512,7 +504,7 @@ export function mergeMessages(list: P.MessageView[], incoming: readonly P.Messag
   let i = 0;
   let j = 0;
   while (i < list.length && j < fresh.length) {
-    if (list[i].ts <= fresh[j].ts) merged.push(list[i++]);
+    if (messageOrder(list[i], fresh[j]) < 0) merged.push(list[i++]);
     else merged.push(fresh[j++]);
   }
   while (i < list.length) merged.push(list[i++]);
@@ -561,9 +553,24 @@ export function leaveOtherTimelines(timelines: Iterable<{ key: string; messages:
 
 export interface TimelineCopy {
   messages: P.MessageView[];
+  /** A live update sorted before the start of a partial page. Keep paging from the known edge. */
+  before?: string;
   hasMore: boolean;
   detached?: boolean;
   conversationIds?: string[];
+}
+
+// A push can appear before the first real page while the hub is catching up.
+// Its presence says nothing about which messages in between have been loaded.
+export const pushCopies = new WeakSet<P.MessageView>();
+export const firstHeld = (messages: P.MessageView[]) => messages.find((m) => !pushCopies.has(m));
+
+export const messageCursor = (m: P.MessageView) => `${m.ts}:${encodeURIComponent(m.id)}`;
+
+export function receiveMessage(t: TimelineCopy, m: P.MessageView) {
+  const first = firstHeld(t.messages);
+  if (!t.before && t.hasMore && first && messageOrder(m, first) < 0) t.before = messageCursor(first);
+  upsertInto(t.messages, m);
 }
 
 /** What a sync answer says about one timeline: new and changed messages, or a fresh page to replace it. */
@@ -572,7 +579,8 @@ export function applyTimelineDelta(t: TimelineCopy, tl: P.SyncTimeline) {
     t.messages = [...tl.messages];
     t.hasMore = tl.hasMore ?? true;
     t.detached = false;
-  } else for (const m of tl.messages) upsertInto(t.messages, m);
+    t.before = undefined;
+  } else for (const m of tl.messages) receiveMessage(t, m);
   if (tl.conversationIds) t.conversationIds = tl.conversationIds;
 }
 

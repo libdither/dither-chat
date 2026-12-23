@@ -4,7 +4,7 @@ import { cachedTimeline, cachedTimelineAsync, pagesReady, persistSoon, touchTime
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, leaveOtherTimelines, mergeMessages, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -143,12 +143,11 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     waitOn(key, linked ? 'hub' : 'link', { network, steps: [...(linked ? [] : ['link' as const]), 'hub', ...(network ? ['network' as const] : [])] });
   }
   if (!silentPrefetch) timelineChanged(key);
-  // A person's timeline and a channel's stream span conversations, where two messages can share a time: their cursor
-  // names the message too.
-  const oldest = older ? t.messages[0] : undefined;
+  // Even one conversation can have more than a page of messages with the same time.
+  const oldest = older ? firstHeld(t.messages) : undefined;
   // Mail as chats (mail/chats.ts): an email route or a thread pages from the hub's mail, by time and id as a person's.
   const mail = kind === 'c' && isMailPlace(id);
-  const before = oldest ? (kind !== 'c' || mail ? `${oldest.ts}:${encodeURIComponent(oldest.id)}` : oldest.ts) : undefined;
+  const before = oldest && (t.before ?? messageCursor(oldest));
   const url = mail ? mailPageUrl(id) : kind === 'c' ? `/api/conversations/${id}/messages` : kind === 'k' ? `/api/conversations/${id}/stream` : `/api/chats/person:${id}/messages`;
   const fetchOnce = async (): Promise<{ status: 'ok' | 'failed'; got: number }> => {
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
@@ -173,15 +172,16 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
         }
         if (updated) timelineChanged();
       }
+      const first = page.messages[0];
       if (stale) {
         // Kept messages the hub no longer has in this range were deleted meanwhile.
         const gotIds = new Set(page.messages.map((m) => m.id));
-        const cutoff = page.hasMore ? (page.messages[0]?.ts ?? Infinity) : -Infinity;
-        t.messages = t.messages.filter((m) => !stale!.has(m.id) || gotIds.has(m.id) || m.ts < cutoff);
+        t.messages = t.messages.filter((m) => !stale!.has(m.id) || gotIds.has(m.id) || (page.hasMore && (!first || messageOrder(m, first) < 0)));
       }
       mergeMessages(t.messages, page.messages);
       if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
       t.hasMore = page.hasMore;
+      t.before = first && page.hasMore && messageOrder(firstHeld(t.messages)!, first) < 0 ? messageCursor(first) : undefined;
       got = page.messages.length;
       if (page.conversationIds) t.conversationIds = page.conversationIds;
     }
@@ -222,7 +222,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // Mail has no network to ask for more: the hub holds it, or asks its server itself.
     } else if (kind === 'c' && older) {
       // Stored messages ran out, which is not the start of the conversation: Discord and Matrix can backfill.
-      if (!t.hasMore) t.hasMore = await fromNetwork(t, id, t.messages[0]?.ts);
+      if (!t.hasMore) t.hasMore = await fromNetwork(t, id, firstHeld(t.messages));
     } else if (kind === 'c') {
       // Large Discord servers push live messages only for channels open in the client, so what is stored may be
       // stale: ask for the latest on open. Show what we have meanwhile, unless that is nothing. A glance asks only
@@ -238,11 +238,11 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // A Matrix room's stream: the room's own latest from the network, as the room alone asks (above), then the
       // stream's own page again, so what is held stays one unbroken span of every thread. Its threads' come with the
       // room's sync; a Zulip channel has none of its own.
-      if (older && !t.hasMore) t.hasMore = await streamFromNetwork(t, id, t.messages[0]);
+      if (older && !t.hasMore) t.hasMore = await fromNetwork(t, id, firstHeld(t.messages));
       else if (opening) {
         waitOn(key, 'network');
         behind = true;
-        void streamFromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
+        void fromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
       }
     }
     finished = true;
@@ -274,40 +274,30 @@ const ownMessages = (id: string) => {
   return !!c && c.variant !== 'forum' && c.variant !== 'media';
 };
 
-/** Ask the conversation's network for messages, then show what the hub stored. Returns whether there may be older ones. */
-async function fromNetwork(t: Timeline, conversationId: string, beforeTs?: number): Promise<boolean> {
-  const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${conversationId}/history`, { body: { beforeTs, limit: 50 } }).catch(() => null);
-  if (!r?.count) return false;
-  const page = await api<P.MessagePage>(`/api/conversations/${conversationId}/messages?limit=60${beforeTs ? `&before=${beforeTs}` : ''}`).catch(() => null);
-  if (page) absorbIdentities(page.identities, beforeTs !== undefined ? { quietUnasked: true } : undefined);
-  if (page?.messages.length) mergeMessages(t.messages, page.messages);
-  return !r.done;
-}
-
-/**
- * A stream's room asked of its network (`before`: the oldest held, for older ones), then the stream's page from there:
- * the room's page alone could reach further back than the threads' messages held. Whether there may be older ones.
- */
-async function streamFromNetwork(t: Timeline, channelId: string, before?: P.MessageView): Promise<boolean> {
-  const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${channelId}/history`, { body: { beforeTs: before?.ts, limit: 50 } }).catch(() => null);
-  if (!r?.count) return false;
-  const cursor = before ? `&before=${before.ts}:${encodeURIComponent(before.id)}` : '';
-  const page = await api<P.MessagePage>(`/api/conversations/${channelId}/stream?limit=60${cursor}`).catch(() => null);
-  if (page) absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
-  if (page?.messages.length) mergeMessages(t.messages, page.messages);
+/** Ask the network for the room's history, then page the hub's conversation or stream from the exact boundary. */
+async function fromNetwork(t: Timeline, id: string, before?: P.MessageView): Promise<boolean> {
+  const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${id}/history`, { body: { beforeTs: before?.ts, limit: 50 } }).catch(() => null);
+  if (!r?.count || timelines.get(t.key) !== t) return false;
+  const path = t.key.startsWith('k:') ? 'stream' : 'messages';
+  const page = await api<P.MessagePage>(`/api/conversations/${id}/${path}?limit=60${before ? `&before=${messageCursor(before)}` : ''}`).catch(() => null);
+  if (page && timelines.get(t.key) === t) {
+    absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
+    mergeMessages(t.messages, page.messages);
+  }
   return !r.done || !!page?.hasMore;
 }
 
 export async function loadNewer(key: string) {
   const t = timelines.get(key);
-  const lastTs = t?.messages[t.messages.length - 1]?.ts;
-  if (!t?.detached || t.loading || lastTs === undefined) return;
+  const last = t?.messages.at(-1);
+  if (!t?.detached || t.loading || !last) return;
   t.loading = true;
   const id = key.slice(2);
   try {
-    const page = await api<P.MessagePage>(`/api/conversations/${id}/messages?after=${lastTs}&limit=60`);
+    const page = await api<P.MessagePage>(`/api/conversations/${id}/messages?after=${messageCursor(last)}&limit=60`);
+    if (timelines.get(key) !== t) return;
     absorbIdentities(page.identities);
-    for (const m of page.messages) upsertInto(t.messages, m);
+    mergeMessages(t.messages, page.messages);
     t.detached = page.hasMore;
   } finally {
     t.loading = false;
@@ -420,12 +410,10 @@ export async function catchUp(key: string) {
 
 export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
   // A push's copy (arrived.ts) is not what the timeline holds: the hub is asked from the newest it sent.
-  const { newest, oldest } = heldEnds(t.messages);
   return {
     key: t.key,
     seq,
-    newest,
-    oldest,
+    ...heldEnds(t.messages),
     ...(t.detached ? { newer: false } : {}),
     ...(t.key.startsWith('p:') || t.key.startsWith('k:') ? { conversationIds: t.conversationIds ?? [] } : {}),
   };

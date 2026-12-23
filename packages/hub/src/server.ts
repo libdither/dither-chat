@@ -558,7 +558,7 @@ export class HubServer {
       },
     });
     this.queue = new SendQueue(store, {
-      send: (cid, b) => this.sendNow(cid, b),
+      send: (cid, b, hold) => this.sendNow(cid, b, hold),
       watched: (cid) => this.shown(cid),
       broadcast: (evs) => this.broadcast(evs),
       files: (ids) => this.uploads.names(ids),
@@ -1457,7 +1457,9 @@ export class HubServer {
     });
   }
 
-  private async sendNow(conversationId: string, b: SendBody): Promise<Response> {
+  private sendNow(conversationId: string, b: SendBody): Promise<Response>;
+  private sendNow(conversationId: string, b: SendBody, hold: () => boolean): Promise<Response | null>;
+  private async sendNow(conversationId: string, b: SendBody, hold?: () => boolean): Promise<Response | null> {
     const s = this.store;
     const ok = (x: unknown) => Response.json(x);
     const bad = (msg: string, status = 400) => Response.json({ error: msg }, { status });
@@ -1505,6 +1507,7 @@ export class HubServer {
       // Preparing files and link previews can yield while the sender leaves the chat.
       const blocked = this.sendRefusal(conversationId, accountId);
       if (blocked) return bad(blocked, 409);
+      if (hold?.()) return null;
       try {
         result = await this.sup.command(
           accountId,

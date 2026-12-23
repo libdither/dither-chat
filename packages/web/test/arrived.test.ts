@@ -3,6 +3,7 @@ import { beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, type ArrivedRecord } from '../src/arrived.ts';
 import { db, inbox, timelines } from '../src/store.ts';
+import { seenUpTo } from '../src/sendrows.ts';
 import { upsertInto } from '../src/syncmodel.ts';
 
 const msg = (id: string, ts: number, extra: Partial<P.MessageView> = {}): P.MessageView =>
@@ -96,7 +97,7 @@ test('laid over the snapshot, and taken away whole before the hub answers; the h
   expect(db.conversations.get('cnv_a')!.vantages[0].unread).toBe(2);
   expect(inbox.value.map((m) => m.id)).toEqual(['m_2', 'm_1']);
   // The hub is asked from what it sent, not from a copy.
-  expect(heldEnds(t.messages)).toEqual({ newest: 1000, oldest: 1000 });
+  expect(heldEnds(t.messages)).toEqual({ newest: 1000, newestId: kept.id, oldest: 1000, oldestId: kept.id });
   // The hub's own m_1 came first (a timeline's catch-up): it stays when the layer goes; the copy m_2 goes.
   const real = msg('m_1', 1100, { body: 'the hub’s' });
   upsertInto(t.messages, real);
@@ -219,4 +220,15 @@ test('reopenArrived re-enables push overlays after a disconnect and tracks activ
   expect(hasArrivedOverlay()).toBe(false);
   expect(t.messages.map((m) => m.id)).toEqual(['m_0']);
   expect(db.conversations.get('cnv_a')!.vantages[0].unread).toBe(0);
+});
+
+test('a reply while reconnecting includes a pushed live arrival tied with the kept page', () => {
+  db.conversations.set('cnv_a', conv('cnv_a', 1000, 0));
+  const kept = msg('z', 1000, { liveSeq: 40 });
+  const key = 'c:cnv_a';
+  timelines.set(key, { key, messages: [kept], hasMore: true, loading: false });
+  addArrived([pushed(msg('a', 1000, { liveSeq: 41 }), 1, 1)]);
+  openArrived(true);
+  expect(seenUpTo('cnv_a', timelines.values())).toEqual({ id: 'a', ts: 1000 });
+  expect(heldEnds(timelines.get(key)!.messages).newestId).toBe('z');
 });

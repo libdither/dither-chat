@@ -15,6 +15,7 @@
  * added field the code reads as optional anyway (docs/sync.md "The snapshot's version").
  */
 import type * as P from '@dither-chat/protocol';
+import { messageOrder } from './syncmodel.ts';
 import { hasArrivedOverlay } from './arrived.ts';
 import { afterContent } from './boot.ts';
 import { openAppDb, PAGES_STORE as PAGES, resetAppDbForTest, SNAPSHOT_STORE as STORE } from './idb.ts';
@@ -385,6 +386,8 @@ export function cachedTimeline(key: string): KeptPage | undefined {
     pages.forget(key);
     return undefined;
   }
+  // Older clients kept equal-time messages in insertion order.
+  page?.messages.sort(messageOrder);
   return page;
 }
 
