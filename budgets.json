@@ -40,7 +40,7 @@
     "startup.gzip": { "budget": 223424, "reason": "Sync: discard stale timeline responses and protect concurrent opens when a journal resume is refused" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2276992, "reason": "Inbox: rank each group independently, expire messages and replay live changes over a pending refresh" },
+    "total.gzip": { "budget": 2278528, "reason": "Mail: open inline pictures full screen and handle linked pictures on long-press in both mail views" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

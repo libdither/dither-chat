@@ -494,8 +494,8 @@ files made without the hub surviving a reload of the page (its draft does).
 - **Two more walls.** The frame is `sandbox="allow-same-origin"` with no `allow-scripts`, and the hub serves the HTML
   (`GET /api/mail/messages/:id/html`) with `sandbox allow-same-origin; default-src 'none'`, images only from this
   hub's mail routes and `data:`, `form-action 'none'`, `base-uri 'none'`, `frame-ancestors 'self'`, nosniff and no
-  referrer. `allow-same-origin` is there so the page can reach in: it sizes the frame, folds the quote, catches link
-  clicks and forwards touches. Opened in a tab on its own, the URL is still sandboxed by its CSP.
+  referrer. `allow-same-origin` lets the page size the frame, fold the quote, handle links and pictures, and forward
+  touches. Opened in a tab on its own, the URL is still sandboxed by its CSP.
 - **Quotes** (`blockquote type=cite`, Gmail's, Proton's, Yahoo's, Thunderbird's and Outlook's marks) fold behind ···
   when only more quotes follow them and something is left above.
 - **Links** open the way chat's do: the desktop helper, else a new tab (Android: the system browser). The frame never
@@ -538,6 +538,9 @@ files made without the hub surviving a reload of the page (its draft does).
   loaded ones; `hostsAll` every picture's) and their bytes, how many load when shown (`unknown`: loaded, but the hub
   has not fetched them yet; such an item has `cached: false` and no `size`), how many not loaded.
 - **`cid:` pictures** come from the message's own parts and always show.
+- **Full-screen pictures.** In the chat or in “Show as sent”, tap or click a picture to zoom in and swipe between
+  pictures already loaded in that email. If the picture is a link, a tap follows it. Long-press or right-click it
+  and choose **Open Image** to see the picture instead. The viewer leaves held pictures and folded quotes alone.
 - **Files** show under the message as chat's cards; pictures the HTML shows itself are not listed again. They come
   from the server with `mail.attachment` the first time they are opened, go into the media cache, and are looked at
   like chat files (`fileinfo.ts`), so a card says what a file really is; one that would run as a program says so.

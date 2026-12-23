@@ -24,6 +24,7 @@ const { mailPost } = await import('../src/ui/composer/mail.tsx');
 const { chooseThread, needsRecipients, openSubject, packDraft, readBox, replyOf, restoreMailReply, setTarget, subjectOf } = await import('../src/mail/threadReply.ts');
 const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
+const { viewer } = await import('../src/viewer.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
 const { mergePage } = await import('../src/mail/model.ts');
 const { tierHeading, TriageWhy } = await import('../src/ui/Marks.tsx');
@@ -153,6 +154,7 @@ afterEach(async () => {
   bodies.clear();
   details.clear();
   fileViewer.value = null;
+  viewer.value = null;
   resetStateMock();
   Object.assign(storeDb, emptyDb());
   storeTimelines.clear();
@@ -374,6 +376,38 @@ test('MailWords renders formatted blocks, empty state, signature fold, long Show
   lessBtn!.click();
   await dom.flush();
   expect(dom.container.querySelector('button[data-track="mail show all"]')?.textContent).toBe('Show all');
+});
+
+test('inline pictures open at the selected image, with only loaded pictures from that email', async () => {
+  const first = '/api/mail/messages/letter/cid/plan';
+  const second = '/api/mail/img/letter.photo.signature';
+  const m = makeMailMsg('letter', 'Pictures', {
+    blocks: [
+      { t: 'img', src: first, alt: 'Floor plan' },
+      { t: 'img', alt: 'Held' },
+      { t: 'img', src: '/api/mail/img/letter.pending.signature' },
+      { t: 'img', src: second, alt: 'Front', href: 'https://house.example/front' },
+    ],
+  });
+  await dom.mount(<><div class="msg"><MailWords m={m} /></div><div class="msg"><img class="mail-pic" src={first} /></div></>);
+  const [plan, , front, other] = dom.container.querySelectorAll<HTMLImageElement>('img.mail-pic');
+  for (const img of [plan, front, other]) {
+    for (const key of ['naturalWidth', 'naturalHeight', 'offsetWidth', 'offsetHeight']) Object.defineProperty(img, key, { value: 300 });
+  }
+  expect(dom.container.querySelector('.mail-pic.held')?.textContent).toContain('Held');
+  plan.closest('button')!.click();
+  expect(viewer.peek()?.images.map((img) => img.url)).toEqual([first, second]);
+  expect(viewer.peek()?.index).toBe(0);
+  viewer.value = null;
+  const link = front.closest('a')!;
+  expect(link.getAttribute('href')).toBe('https://house.example/front');
+  const menu = await mailLinkMenu(link, m.id, mailMessageMenu(m, () => {}));
+  expect(menu.items).toContainEqual(expect.objectContaining({ label: 'Open Link' }));
+  const open = menu.items.find((item) => 'label' in item && item.label === 'Open Image');
+  if (!open || !('run' in open)) throw new Error('missing picture action');
+  open.run!();
+  expect(viewer.peek()?.index).toBe(1);
+  expect(viewer.peek()?.images[1]).toMatchObject({ name: 'Front', url: second });
 });
 
 test('holding a mail link keeps the mail actions and the same destination warning as a click', async () => {

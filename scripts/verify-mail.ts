@@ -1758,8 +1758,8 @@ const FD = `[...document.querySelectorAll(${JSON.stringify(FRAME)})].pop().conte
  * ResizeObserver refitting after a scrollbar/image change, Capped toggling, or Timeline's stick observer) and
  * hit-testing confirms the exact coordinates land on the target rather than a toast, header, or shifted paragraph.
  */
-async function inFrame(sel: string): Promise<Pt> {
-  const find = `(() => { const f = [...document.querySelectorAll(${JSON.stringify(FRAME)})].pop(); const el = f?.contentDocument?.querySelector(${JSON.stringify(sel)}); return f && el ? { f, el } : null; })()`;
+async function inFrame(sel: string, frame: string): Promise<Pt> {
+  const find = `(() => { const f = document.querySelector(${JSON.stringify(frame)}); const el = f?.contentDocument?.querySelector(${JSON.stringify(sel)}); return f && el ? { f, el } : null; })()`;
   await holds(`!!${find}`);
   const r = await page.eval<Pt | { err: string }>(`new Promise((resolve) => {
     let prev = '';
@@ -1858,6 +1858,8 @@ async function htmlChecks() {
   const autumnCard = msg((await mailsOf(autumn.id))[0].id);
   const [plan] = (await mailsOf(garden.id)).filter((m) => m.addressed !== 'self');
   const planCard = msg(plan.id);
+  const autumnFrame = `${autumnCard} ${FRAME}`;
+  const planFrame = `${planCard} ${FRAME}`;
   // Every request the page makes from here on, and those the CSP stopped before they went.
   const asked = new Map<string, string>();
   const stopped = new Set<string>();
@@ -1865,6 +1867,17 @@ async function htmlChecks() {
   page.on('Network.loadingFailed', (p) => p.blockedReason && stopped.add(p.requestId));
   const opened = () => page.eval<[string, string, string][]>('window.__opened');
   const stubOpen = () => page.eval(`(() => { window.__opened = []; window.open = (u, t, f) => (window.__opened.push([String(u), t, f]), null); })()`);
+  const checkViewer = async (label: string, source: string, press: typeof tap) => {
+    await page.until(`(() => {
+      const v = document.querySelector('.viewer-dialog'), img = v?.querySelector('.viewer-img');
+      return img?.naturalWidth > 0 && img.src === ${source}.src && v.offsetWidth === innerWidth && v.offsetHeight === innerHeight
+        && !!v.querySelector('[aria-label="Zoom in"]:enabled');
+    })()`, 15000);
+    await press(await at('.viewer-dialog [aria-label="Zoom in"]'));
+    check(`${label} opens full screen and zooms`, await holds(`!!document.querySelector('.viewer-dialog[data-zoomed]')`));
+    await press(await at('.viewer-dialog [aria-label="Close"]'));
+    await page.until(`!document.querySelector('.viewer-dialog') && !history.state?.layer`);
+  };
 
   for (const themeName of ['dither-dark', 'dither-light']) {
     const tag = `html phone ${themeName}`;
@@ -1918,11 +1931,11 @@ async function htmlChecks() {
 
     // A link: through the app's opener; the frame stays where it is.
     const url = await page.eval<string>(`${FD}.URL`);
-    await tap(await inFrame('a[href="https://library.example/events"]'));
+    await tap(await inFrame('a[href="https://library.example/events"]', autumnFrame));
     check(`${tag}: a link opens through the app's opener`, await holds(`JSON.stringify(window.__opened) === ${JSON.stringify(JSON.stringify([['https://library.example/events', '_blank', 'noopener,noreferrer']]))}`), await opened());
     check(`${tag}: and the frame does not follow it`, (await page.eval<string>(`${FD}.URL`)) === url);
     // One whose text names another site: asked first, showing where it really goes.
-    await tap(await inFrame('a[href="https://library-events.example/rsvp"]'));
+    await tap(await inFrame('a[href="https://library-events.example/rsvp"]', autumnFrame));
     await page.until(`!!document.querySelector('.cm-sheet .mail-link-ask')`, 5000);
     check(`${tag}: a link whose text names another site asks first`, (await page.eval<string>(`document.querySelector('.mail-link-ask').textContent`)).includes('library-events.example') && (await opened()).length === 1);
     await tap(await menuItem('Open library-events.example'));
@@ -1931,7 +1944,7 @@ async function htmlChecks() {
     // Swipe back over the body (wait for the confirmation sheet's layer to close so Pager is not blocked).
     await holds(`!document.querySelector('.cm-sheet')`);
     await layersSettled();
-    const start = await inFrame('.dc-mail');
+    const start = await inFrame('.dc-mail', autumnFrame);
     await swipe(start, [370, start[1] + 4]);
     check(`${tag}: swiping back over the body goes back`, await holds(`!location.hash.includes('/c/') && ${inViewJs('.sidebar .mail-row')}`), await hash());
 
@@ -1942,6 +1955,11 @@ async function htmlChecks() {
     const cards = await page.eval<string[]>(`[...document.querySelectorAll(${JSON.stringify(`${planCard} .mail-files .att-file b`)})].map((b) => b.textContent)`);
     check(`${tag}: the files, but not the picture the mail shows itself`, cards.join() === 'seeds.txt,garden-plan.pdf', cards);
     if (first) {
+      const picture = `${planCard} img.mail-pic`;
+      const source = `document.querySelector(${JSON.stringify(picture)})`;
+      await page.until(`${source}?.naturalWidth === 300`);
+      await tap(await at(picture));
+      await checkViewer(`${tag}: the picture in the letter`, source, tap);
       await tap(await at(`${planCard} .mail-files .att-file`, `el => el.textContent.includes('seeds.txt')`));
       await page.until(`(document.querySelector('.fviewer')?.textContent ?? '').includes('San Marzano')`, 10000);
       check(`${tag}: a text file opens in the viewer`, true);
@@ -1956,12 +1974,16 @@ async function htmlChecks() {
     await asSent(planCard, tap);
     await page.until(`!!document.querySelector(${JSON.stringify(FRAME)})?.contentDocument?.querySelector('.dc-fold')`, 15000);
     check(`${tag}: the quote folds behind ···`, await page.eval<boolean>(`(() => { const d = ${FD}; return d.querySelector('.gmail_quote').classList.contains('dc-folded') && getComputedStyle(d.querySelector('.gmail_quote')).display === 'none'; })()`));
-    const foldAt = await inFrame('.dc-fold');
+    const foldAt = await inFrame('.dc-fold', planFrame);
     const h0 = await page.eval<number>(`document.querySelector(${JSON.stringify(FRAME)}).clientHeight`);
     await tap(foldAt);
     check(`${tag}: ··· shows it, and the frame grows`, await holds(`(() => { const d = ${FD}; return !d.querySelector('.dc-folded') && d.body.innerText.includes('tomatoes go') && document.querySelector(${JSON.stringify(FRAME)}).clientHeight > ${h0}; })()`));
     await page.until(`(() => { const i = ${FD}.querySelector('img[src*="/cid/"]'); return i && i.complete && i.naturalWidth === 300; })()`, 10000);
     check(`${tag}: a picture inside the mail (cid:) shows`, true);
+    if (first) {
+      await tap(await inFrame('img[src*="/cid/"]', planFrame));
+      await checkViewer(`${tag}: the same picture as sent`, `document.querySelector(${JSON.stringify(planFrame)}).contentDocument.querySelector('img[src*="/cid/"]')`, tap);
+    }
     await shot(`mail-html-${tag.replace(/ /g, '-')}-garden`);
     // And from outside the frame, over the message's head.
     await page.eval(`document.querySelector(${JSON.stringify(`${planCard} .msg-head`)})?.scrollIntoView({ block: 'center', behavior: 'instant' })`);
@@ -1970,6 +1992,23 @@ async function htmlChecks() {
     await swipe([Math.round(head.left + 60), head.y], [370, head.y + 4]);
     check(`${tag}: swiping back over the head goes back too`, await holds(`!location.hash.includes('/c/')`), await hash());
   }
+
+  // The picture's link still works. Holding the picture must never follow that link on release.
+  const sale = byTitle('winter sale');
+  const card = msg((await mailsOf(sale.id))[0].id);
+  await theme('dither-light', inList('v:updates:*', sale.id));
+  await asSent(card, tap);
+  await stubOpen();
+  const frame = `${card} ${FRAME}`;
+  const linked = 'a img[alt="Trail runner"]';
+  const source = `document.querySelector(${JSON.stringify(frame)}).contentDocument.querySelector('${linked}')`;
+  await page.until(`${source}?.naturalWidth > 0`);
+  await hold(await inFrame(linked, frame), '.cm-sheet button');
+  await tap(await menuItem('Open Image'));
+  await checkViewer('html phone: holding a linked picture', source, tap);
+  check('html phone: holding the picture did not open its link', !(await opened()).length);
+  await tap(await inFrame(linked, frame));
+  check('html phone: tapping the picture follows its link', await holds(`window.__opened.length === 1 && window.__opened[0][0] === ${source}.closest('a').href`));
 
   for (const themeName of ['dither-dark', 'dither-light']) {
     const tag = `html desktop ${themeName}`;
@@ -1980,9 +2019,11 @@ async function htmlChecks() {
     await stubOpen();
     const t = await page.eval<string>(`${FD}.querySelector('.dc-mail').style.transform`);
     check(`${tag}: a mail that fits is not scaled`, !t.includes('scale'), t);
-    await click(await inFrame('a[href="https://library.example/events"]'));
+    await click(await inFrame('img.hero', autumnFrame));
+    await checkViewer(`${tag}: the proxied picture`, `document.querySelector(${JSON.stringify(autumnFrame)}).contentDocument.querySelector('img.hero')`, click);
+    await click(await inFrame('a[href="https://library.example/events"]', autumnFrame));
     check(`${tag}: a click opens through the app's opener`, await holds(`window.__opened?.[0]?.[0] === 'https://library.example/events'`), await opened());
-    await click(await inFrame('a[href="https://library-events.example/rsvp"]'));
+    await click(await inFrame('a[href="https://library-events.example/rsvp"]', autumnFrame));
     await page.until(`!!document.querySelector('.cm-root .cm-item')`, 5000);
     check(`${tag}: a link whose text names another site asks first`, (await page.eval<string>(`document.querySelector('.cm-root').textContent`)).includes('goes to library-events.example') && (await opened()).length === 1);
     await page.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);

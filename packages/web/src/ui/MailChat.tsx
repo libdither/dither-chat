@@ -16,6 +16,7 @@ import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
 import { askLink, linkMismatch } from './mail/linkOut.tsx';
+import { pictureLabel, viewMailPicture } from './mail/pictures.ts';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, isSelfIdentity, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
@@ -254,13 +255,15 @@ function Picture({ b }: { b: Extract<P.MailBlock, { t: 'img' }> }) {
         <span>{b.alt || 'Picture'}</span>
       </button>
     );
-  const img = <img class="mail-pic" src={b.src} alt={b.alt ?? ''} title={b.alt} width={b.w} height={b.h} style={shape} loading="lazy" decoding="async" />;
+  const img = <img class="mail-pic" src={b.src} alt={b.alt ?? ''} width={b.w} height={b.h} style={shape} loading="lazy" decoding="async" />;
   return b.href ? (
     <a class="mail-pic-link" href={b.href} target="_blank" rel="noreferrer noopener" title={b.href}>
       {img}
     </a>
   ) : (
-    img
+    <button type="button" class="mail-pic-open" data-track="mail picture: open" title={b.alt || 'Open image'} aria-label={pictureLabel(b.alt)} onClick={(e) => viewMailPicture(e.currentTarget.querySelector('img')!)}>
+      {img}
+    </button>
   );
 }
 

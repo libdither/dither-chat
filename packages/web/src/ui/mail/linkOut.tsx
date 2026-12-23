@@ -8,6 +8,7 @@ import { mailFileSource } from '../../files.ts';
 import { bodies } from '../../mail/held.ts';
 import { attachmentMenuLazy, linkMenuLazy } from '../menusLazy.ts';
 import { copy, openMenu, withMessageActions, type MenuSpec } from '../menuState.tsx';
+import { viewMailPicture } from './pictures.ts';
 
 /** Opened as chat's links are: the desktop helper, else a new tab (Android: its browser). */
 export function openOut(url: string) {
@@ -48,6 +49,17 @@ export function askLink(url: URL, shown: string, at: { x: number; y: number }) {
   openMenu(at, mismatchMenu(url, shown));
 }
 
+/** A linked picture still follows its link on click. Its menu can open the picture itself in either mail view. */
+export async function mailLinkActions(link: HTMLAnchorElement, picture: HTMLImageElement | null): Promise<MenuSpec | null> {
+  const url = new URL(link.href);
+  const shown = linkMismatch(url, link.textContent ?? '');
+  const target: MenuSpec | null = link.getAttribute('href')?.startsWith('#')
+    ? { items: [{ label: 'Open Link', icon: 'link', run: () => link.click() }] }
+    : shown ? mismatchMenu(url, shown) : await linkMenuLazy(url.href, null);
+  if (target && picture) target.items.unshift({ label: 'Open Image', icon: 'image', hint: 'I', run: () => viewMailPicture(picture) });
+  return target;
+}
+
 /** A link or file in a letter keeps the mail's own reply and filing actions. */
 export async function mailLinkMenu(link: HTMLAnchorElement, messageId: string, message: MenuSpec): Promise<MenuSpec> {
   let target: MenuSpec | null;
@@ -58,9 +70,7 @@ export async function mailLinkMenu(link: HTMLAnchorElement, messageId: string, m
     if (!file) return message;
     target = await attachmentMenuLazy(file, null, files.filter((f) => f.kind === 'image'));
   } else {
-    const url = new URL(link.href);
-    const shown = linkMismatch(url, link.textContent ?? '');
-    target = shown ? mismatchMenu(url, shown) : await linkMenuLazy(url.href, null);
+    target = await mailLinkActions(link, link.querySelector('img.mail-pic'));
   }
   return target ? { ...target, items: withMessageActions(target.items, message.items) } : message;
 }
