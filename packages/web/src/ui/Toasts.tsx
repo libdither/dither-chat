@@ -48,6 +48,7 @@ function useFlick(id: number) {
       const ms = reducedMotion() ? 0 : 160;
       box.style.transition = `transform ${ms}ms, opacity ${ms}ms`;
       if (Math.abs(last) > 80 || Math.abs(v) > 0.5) {
+        pauseToast(id, 'leaving');
         box.style.transform = s.axis === 'x' ? `translateX(${Math.sign(last || v) * 420}px)` : 'translateY(-160px)';
         box.style.opacity = '0';
         setTimeout(() => dismissToast(id), ms);

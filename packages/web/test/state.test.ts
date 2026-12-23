@@ -18,6 +18,7 @@ import { emptyDb } from '../src/syncmodel.ts';
 import { addArrived, dropArrived, isArrivedCopy, reopenArrived } from '../src/arrived.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
+import { showTimeline } from '../src/client/banners.ts';
 import { dismissToastsWhere, toasts } from '../src/toasts.ts';
 
 type StateMod = typeof import('../src/state.ts');
@@ -1138,6 +1139,155 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   toast?.action?.();
   expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
   expect(state.notificationMessage.value).toBe('msg_toast');
+});
+
+test('mail updates replace one banner, and opening the thread or its person clears just that conversation', () => {
+  state.go({ view: 'inbox' });
+  const mail = (id: string, body: string, ts: number) => ({
+    t: 'notify' as const, title: 'Account', body, conversationId: id, mailThreadId: id, reasons: [], ts,
+  });
+  const bodies = () => toasts.value.map((t) => t.body);
+  state.applyEvents([mail('mth_1', 'First', 1), mail('mth_2', 'Separate', 1)]);
+  state.toast({ kind: 'info', conversationId: 'mth_1', title: 'Archived', body: 'Undo', actionLabel: 'Undo' });
+  state.applyEvents([
+    { ...mail('mth_1', 'Second', 2), alert: false },
+    { ...mail('mth_1', 'Newest', 3), alert: false },
+    mail('mth_1', 'Late', 2),
+    { ...mail('mth_1', 'Quiet', 4), level: 'quiet' },
+  ]);
+  expect(bodies()).toEqual(['Newest', 'Separate', 'Undo']);
+  state.go({ view: 'inbox', conv: 'mth_1' });
+  expect(bodies()).toEqual(['Separate', 'Undo']);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'one', threadIds: ['mth_2'] } as P.MailChatView);
+  state.go({ view: 'profile', person: 'one' });
+  expect(bodies()).toEqual(['Separate', 'Undo']);
+  state.go({ view: 'people', person: 'one' });
+  const close = showTimeline([id]);
+  try {
+    expect(bodies()).toEqual(['Undo']);
+  } finally {
+    close();
+  }
+});
+
+test('opening a combined chat clears just the routes shown, whichever address opened it', () => {
+  const email = 'email:account:peer';
+  state.db.mail.chats.set(email, { id: email, personId: 'one', threadIds: ['mth_1', 'mth_2'] } as P.MailChatView);
+  const dm = { ...makeConv('cnv_direct'), peerPersonId: 'one' };
+  state.db.conversations.set(dm.id, dm);
+  const notify = (id: string) => ({
+    t: 'notify' as const, title: 'New', body: id, conversationId: id, reasons: [],
+    mailThreadId: id.startsWith('mth_') ? id : undefined,
+  });
+  for (const conv of [email, dm.id, 'mth_1']) {
+    state.go({ view: 'inbox' });
+    state.applyEvents(['mth_1', 'mth_2', dm.id, 'cnv_elsewhere'].map(notify));
+    state.go({ view: 'inbox', conv });
+    const close = showTimeline([email, dm.id]);
+    try {
+      expect(toasts.value.map((t) => t.body)).toEqual(['cnv_elsewhere']);
+      state.applyEvents([notify('mth_2'), notify(dm.id)]);
+      expect(toasts.value.map((t) => t.body)).toEqual(['cnv_elsewhere']);
+      state.toast({ title: 'Undo', body: 'Here', chat: conv, actionLabel: 'Undo' });
+    } finally {
+      close();
+    }
+    state.go({ view: 'inbox' });
+    expect(toasts.value.map((t) => t.body)).toEqual(['cnv_elsewhere']);
+    dismissToastsWhere(() => true);
+  }
+});
+
+test('filtering a chat opened from a DM to email alone lets new DM alerts through', () => {
+  state.go({ view: 'inbox', conv: 'cnv_direct' });
+  const close = showTimeline(['email:account:peer']);
+  try {
+    state.applyEvents([{ t: 'notify', title: 'Message', body: 'DM', conversationId: 'cnv_direct', reasons: [] }]);
+    expect(toasts.value.map((t) => t.body)).toEqual(['DM']);
+  } finally {
+    close();
+  }
+});
+
+test('a child thread banner stays on a channel until the stream displays it', () => {
+  const parent = { ...makeConv('cnv_parent'), shape: 'channel' as const, peerPersonId: null };
+  const child = { ...makeConv('cnv_child'), shape: 'thread' as const, parentId: parent.id, peerPersonId: null };
+  state.db.conversations.set(parent.id, parent);
+  state.db.conversations.set(child.id, child);
+  state.go({ view: 'inbox' });
+  const alert = { t: 'notify' as const, title: 'Thread', body: 'New', reasons: [], conversationId: child.id };
+  state.applyEvents([alert]);
+  state.go({ view: 'inbox', conv: parent.id });
+  const own = showTimeline([parent.id]);
+  try {
+    expect(toasts.value).toHaveLength(1);
+  } finally {
+    own();
+  }
+  const stream = showTimeline([parent.id, child.id]);
+  try {
+    expect(toasts.value).toHaveLength(0);
+    state.applyEvents([alert]);
+    expect(toasts.value).toHaveLength(0);
+  } finally {
+    stream();
+  }
+});
+
+test('returning to the visible conversation removes its hidden-tab banner', () => {
+  const prev = Object.getOwnPropertyDescriptor(document, 'visibilityState');
+  try {
+    state.go({ view: 'inbox', conv: 'cnv_here' });
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    state.applyEvents(['cnv_here', 'cnv_elsewhere'].map((id) => ({ t: 'notify', title: 'Message', body: id, conversationId: id, reasons: [] })));
+    expect(toasts.value).toHaveLength(2);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(toasts.value.map((t) => t.body)).toEqual(['cnv_elsewhere']);
+  } finally {
+    if (prev) Object.defineProperty(document, 'visibilityState', prev);
+    else Reflect.deleteProperty(document, 'visibilityState');
+  }
+});
+
+test('overlapping Calendar chat reminders stay separate until that chat opens', () => {
+  state.go({ view: 'inbox' });
+  const base = { t: 'notify' as const, network: 'calendar' as const, conversationId: 'cnv_calendar', title: 'Meeting', reasons: [] };
+  state.applyEvents([{ ...base, messageId: 'msg_a', body: 'A' }, { ...base, messageId: 'msg_b', body: 'B' }]);
+  expect(toasts.value.map((t) => t.body)).toEqual(['A', 'B']);
+  state.go({ view: 'inbox', conv: 'cnv_calendar' });
+  expect(toasts.value).toHaveLength(0);
+});
+
+test('the updated banner opens the newest chat message and leaves held alerts and notices alone', () => {
+  state.go({ view: 'inbox' });
+  const base = { t: 'notify' as const, title: 'Chat', conversationId: 'cnv_1', reasons: [] };
+  state.applyEvents([
+    { ...base, body: 'Held', keep: true },
+    { ...base, body: 'First', messageId: 'msg_first' },
+    { ...base, body: 'Notice', noticeId: 'nt_1' },
+    { ...base, body: 'Approval', noticeId: 'nt_2', approvalChat: 'apv_chat:task' },
+    { ...base, body: 'Second', messageId: 'msg_second', alert: false },
+  ]);
+  expect(toasts.value.map((t) => t.body)).toEqual(['Held', 'Second', 'Notice', 'Approval']);
+  toasts.value[1].action!();
+  expect(state.notificationMessage.value).toBe('msg_second');
+  expect(toasts.value.map((t) => t.body)).toEqual(['Held', 'Notice', 'Approval']);
+});
+
+test('calendar reminders and untargeted alerts do not share a banner', () => {
+  state.go({ view: 'inbox' });
+  const base = { t: 'notify' as const, title: 'Reminder', reasons: [] };
+  const calendar = { open: 'today', eventKey: 'meeting', reminderId: 'first', meetingUrl: null };
+  state.applyEvents([
+    { ...base, body: 'Soon', conversationId: 'cnv_1', calendar },
+    { ...base, body: 'Now', conversationId: 'cnv_1', calendar: { ...calendar, reminderId: 'second' } },
+    { ...base, body: 'One' },
+    { ...base, body: 'Two' },
+  ]);
+  state.go({ view: 'inbox', conv: 'cnv_1' });
+  expect(toasts.value.map((t) => t.body)).toEqual(['Soon', 'Now', 'One', 'Two']);
 });
 
 test('a read thread updates held mail before a refresh, including messages outside the newest page', async () => {

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
+import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
 import { db, deletingIds, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
@@ -305,6 +306,24 @@ test('a thread can hold mail addressed by its person route, and a mixed chat use
   timelines.set('p:one', { key: 'p:one', messages, hasMore: false, loading: false });
   await dom.mount(<Timeline tkey="p:one" convIds={['cnv_1', route]} onReply={() => {}} />);
   expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-next');
+});
+
+test('filtering to email keeps a direct-message banner until the combined timeline opens', async () => {
+  const route = 'email:macc_1:peer';
+  storeDb.mail.chats.set(route, { id: route, threadIds: ['mth_1', 'mth_2'] } as P.MailChatView);
+  for (const key of ['c:' + route, 'p:one']) timelines.set(key, { key, messages: [], hasMore: false, loading: false });
+  try {
+    for (const id of ['mth_1', 'mth_2', 'cnv_1', 'cnv_other']) {
+      toast({ kind: 'notify', title: 'New', body: id, conversationId: id,
+        message: { conversationId: id, mailThreadId: id.startsWith('mth_') ? id : undefined } });
+    }
+    await dom.mount(<Timeline tkey={'c:' + route} convIds={[route]} onReply={() => {}} />);
+    expect(toasts.value.map((t) => t.body)).toEqual(['cnv_1', 'cnv_other']);
+    await dom.mount(<Timeline tkey="p:one" convIds={[route, 'cnv_1']} onReply={() => {}} />);
+    expect(toasts.value.map((t) => t.body)).toEqual(['cnv_other']);
+  } finally {
+    dismissToastsWhere(() => true);
+  }
 });
 
 test('a stream uses the read mark of each thread and breaks grouping at New', async () => {

@@ -6,6 +6,8 @@ export interface Toast {
   title: string;
   body: string;
   conversationId?: string;
+  /** Only a chat or email message shares a banner with updates to its conversation. */
+  message?: Pick<Extract<P.ClientEvent, { t: 'notify' }>, 'conversationId' | 'mailThreadId' | 'ts'>;
   reasons?: string[];
   kind?: 'notify' | 'error' | 'info';
   /** A notification's sender picture (a hub media path) and network. */
@@ -15,7 +17,7 @@ export interface Toast {
   action?: () => void;
   /** What the tap does, shown on the toast ("Undo"). */
   actionLabel?: string;
-  /** The chat it is about (`openChat()` when it was made): it goes when you leave that chat, its Undo with it. */
+  /** The conversation that was open when this toast was made. Leaving it closes the toast and its Undo. */
   chat?: string;
 }
 
@@ -57,6 +59,7 @@ export function createToastStore(clock: ToastClock = realClock) {
     if (!entry) return;
     if (entry.handle !== null) clock.clearTimeout(entry.handle);
     timers.delete(id);
+    return entry;
   };
 
   const dismissToast = (id: number) => {
@@ -67,10 +70,12 @@ export function createToastStore(clock: ToastClock = realClock) {
 
   const dismissToastsWhere = (pred: (t: Toast) => boolean) => {
     const list = toasts.peek();
-    const dropped = list.filter(pred);
-    if (!dropped.length) return;
-    for (const t of dropped) clearTimer(t.id);
-    toasts.value = list.filter((t) => !pred(t));
+    const kept = list.filter((t) => {
+      if (!pred(t)) return true;
+      clearTimer(t.id);
+      return false;
+    });
+    if (kept.length !== list.length) toasts.value = kept;
   };
 
   const armTimer = (id: number, entry: ToastTimer) => {
@@ -106,26 +111,33 @@ export function createToastStore(clock: ToastClock = realClock) {
   };
 
   const toast = (t: Omit<Toast, 'id'>, ms?: number): number => {
-    const id = ++seq;
     const fallback = t.kind === 'error' ? ERROR_TOAST_MS : DEFAULT_TOAST_MS;
     const duration = ms === undefined || Number.isNaN(ms) ? fallback : ms;
     const next = toasts.peek().slice();
-    while (next.length >= MAX_TOASTS) {
-      const idx = evictIndex(next);
-      const [dropped] = next.splice(idx, 1);
-      if (dropped) clearTimer(dropped.id);
-    }
-    next.push({ ...t, id });
-    toasts.value = next;
+    // Meeting reminders arrive as distinct messages in a single Calendar chat.
+    const target = t.network !== 'calendar' && t.message?.conversationId;
+    const index = target ? next.findIndex((x) => x.message?.conversationId === target) : -1;
+    const previous = next[index];
+    if (previous && (previous.message?.ts ?? -Infinity) > (t.message?.ts ?? Infinity)) return previous.id;
+
+    // Keep the same element under the pointer or keyboard focus, with a full countdown for the new text.
+    // A completed swipe has already hidden the element and scheduled dismissal by ID.
+    const timer = previous && clearTimer(previous.id);
+    const reuse = previous && !timer?.holds.has('leaving');
+    const id = reuse ? previous.id : ++seq;
+    const holds = (reuse && timer?.holds) || new Set<string>();
+    if (!previous && next.length >= MAX_TOASTS) clearTimer(next.splice(evictIndex(next), 1)[0]!.id);
+    next[previous ? index : next.length] = { ...t, id };
 
     const entry: ToastTimer = {
       remaining: Number.isFinite(duration) ? Math.max(0, duration) : Infinity,
       startedAt: null,
       handle: null,
-      holds: new Set(),
+      holds,
     };
     timers.set(id, entry);
-    armTimer(id, entry);
+    if (!holds.size) armTimer(id, entry);
+    toasts.value = next;
     return id;
   };
 
