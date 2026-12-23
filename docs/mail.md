@@ -792,8 +792,10 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   phone" works. "Mentions only" keeps mail with you in To or answering you.
 - **Unified Louder / Quieter marks and Why sheet.** Mail uses the same physical attention engine (`value.ts`) and two-way
   marks as chat and notices: Louder (`alert: true`) and Quieter (`alert: false` on alerts, `less: true` otherwise) work
-  on How it sorts, on notifications, and in the reader's Why sheet (`GET /api/messages/:id/loudness`,
-  `POST /api/loudness/answers`, or `POST /api/mail/triage/:id/vote { alert, less }`). Answers on a sender transfer
+  on How it sorts, on notifications and in the message menu. Right-click or long-press a rated email and choose
+  **Notification** to see why it received that rating and give feedback on that message. This works while the rest
+  of the thread loads (`GET /api/messages/:id/loudness`, `POST /api/loudness/answers`, or
+  `POST /api/mail/triage/:id/vote { alert, less }`). Answers on a sender transfer
   across email and chat once merged into one person, and across issues of a newsletter by sender address.
 - **Automated invites and regularly-read newsletters in the unified inbox.** Mail triage runs on both `personal` and
   non-junk `bulk` mail (automated notifications, invites, newsletters), using thread-level participant closeness across
@@ -1484,8 +1486,8 @@ is fetched by id, and the window stays "missed" until it is read.
   sweeps and prefetch timers and slice 8's background steps are there, so nothing touches the database after `stop()`.
 - **Tables**: a slice's own go in `hub/src/mail/schema-<name>.sql`, loaded after schema.sql.
 - **The page**: `web/src/ui/mail/slots.tsx` has `BODY_RENDERERS` (the first that answers draws a body; `TextBody` is
-  last), `MESSAGE_ACTIONS` (under a message), `THREAD_ACTIONS` (the reader's header or bottom bar) and `ROW_WRAPPERS`
-  (around each thread row: swipes). The queue's `gate` and `onStart` (`hub/src/mail/queue.ts`) take slice 2's budgets.
+  last), `THREAD_ACTIONS` (thread filing and replies) and `ROW_WRAPPERS` (swipes on a thread row). `mailMessageMenu`
+  in `web/src/ui/MailChat.tsx` builds the message menu. The queue's `gate` and `onStart` (`hub/src/mail/queue.ts`) take slice 2's budgets.
 - **The protocol**: `protocol/src/mail.ts` already has every view and event of the design's §5; fields a later slice
   fills say which.
 - **People** (slice 6): `mailPeople(hub)` (`hub/src/mail/people.ts`): `sender(address)` for classification and

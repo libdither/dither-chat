@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { answers, db, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
+import { answers, db, resetStateMock, selfIds, stateMock, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -197,6 +197,39 @@ test('the bell shows the delivery result and the original rating, even before lo
   await dom.rerender(<TriageWhy m={{ id: 'mml_legacy', triage }} />);
   expect(dom.container.querySelector('.menu-title')?.textContent).toContain('Rating · Sound');
   expect(dom.container.querySelector('.loud-head')).toBeNull();
+});
+
+test('a rated email has one Notification action even before its thread loads, and the mark goes to that message', async () => {
+  const m = makeMailMsg('mml_selected', 'Plans', { threadId: 'mth_outside' });
+  const notification = () => mailMessageMenu(m, () => {}).items.filter((e) => 'track' in e && e.track === 'mail: triage');
+  expect(notification()).toHaveLength(0);
+  m.triage = { decision: 'silent', score: null, decidedBy: 'rules', feedback: null, reasons: ['Selected email'] };
+  expect(notification()).toHaveLength(0);
+  for (const decision of ['drop', 'digest', 'quiet', 'push'] as const) {
+    m.triage = { ...m.triage, decision };
+    expect(notification()).toHaveLength(1);
+  }
+
+  const entry = notification()[0];
+  if (!('run' in entry) || !entry.run) throw new Error('Missing notification action');
+  expect(entry.label).toBe('Notification');
+  entry.run();
+  const row = contextMenu.value?.items[0];
+  if (row?.kind !== 'row') throw new Error('Missing notification details');
+  const sent: unknown[] = [];
+  answers.set('/api/messages/mml_selected/loudness', () => null);
+  answers.set('/api/loudness/answers', (o) => sent.push(o?.body));
+  await dom.mount(<>{row.render(closeMenu, true)}</>);
+  expect(dom.container.querySelector('.triage-pop li')?.textContent).toBe('Selected email');
+  expect(dom.container.querySelector('[data-mark="louder"]')).not.toBeNull();
+  dom.container.querySelector<HTMLButtonElement>('[data-mark="quieter"]')!.click();
+  await dom.flush();
+  expect(sent).toEqual([expect.objectContaining({ messageId: m.id, answer: 'quieter' })]);
+  expect(contextMenu.value).toBeNull();
+
+  selfIds.add('own');
+  m.authorId = 'own';
+  expect(notification()).toHaveLength(0);
 });
 
 test('reopening a cached mail list mounts the threads at the new scroll position', async () => {

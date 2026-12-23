@@ -18,7 +18,7 @@ import { Icon } from '../icons.tsx';
 import { ImageBanner } from './ImageBanner.tsx';
 import { Loading } from '../Loader.tsx';
 import { MailFiles } from './MailFiles.tsx';
-import { BODY_RENDERERS, MESSAGE_ACTIONS, THREAD_ACTIONS } from './slots.tsx';
+import { BODY_RENDERERS, THREAD_ACTIONS } from './slots.tsx';
 import { TextBody } from './TextBody.tsx';
 
 /** The mail view a chat message stands for, for the reader's renderers. */
@@ -190,20 +190,12 @@ export function threadFiling(threadId: string, long: boolean): MenuEntry[] {
   return out;
 }
 
-/**
- * A mail message's menu in a chat, past answering (MailChat.tsx mailMessageMenu has that): its tier, from the reader's
- * table, its thread's Archive and Star (threadFiling), and the thread's trash.
- */
+/** Thread filing actions for the message menu. Reply and notification details use the message directly. */
 export function mailMessageItems(m: P.MessageView): MenuEntry[] {
   const t = threadOf(m.mail!.threadId);
   if (!t) return [];
-  const message = asMailMessage(m);
   const account = db.mail.accounts.get(t.accountId);
-  const out: MenuEntry[] = MESSAGE_ACTIONS.filter((a) => !ANSWERS.has(a.id) && !STARS.has(a.id) && (a.show?.(message, t, account) ?? true)).map((a) => ({ label: a.label, icon: a.icon, track: `mail: ${a.id}`, run: () => a.run(message, t) }));
-  out.push(...threadFiling(t.id, true));
+  const out = threadFiling(t.id, true);
   for (const a of THREAD_ACTIONS) if (a.id === 'trash' && (a.show?.(t, account) ?? true)) out.push({ label: 'Move the thread to the trash', icon: a.icon, track: `mail thread: ${a.id}`, run: () => a.run(t) });
   return out;
 }
-const ANSWERS = new Set(['reply', 'replyAll', 'forward']);
-/** A message's own star: in a chat the thread is starred instead ("Star thread"), as one control. */
-const STARS = new Set(['star', 'unstar']);

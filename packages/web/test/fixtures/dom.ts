@@ -38,6 +38,7 @@ const WINDOW_KEYS = [
   'sessionStorage',
   'getComputedStyle',
   'DOMParser',
+  'DOMRect',
   'NodeFilter',
   'Range',
   'matchMedia',

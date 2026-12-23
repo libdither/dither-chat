@@ -161,16 +161,6 @@ export function star(threadIds: string[], flagged: boolean) {
   void send({ path: '/api/mail/flag', body: { threadIds: [...before.keys()], flagged, clientId: clientId() } }, before, flagged ? 'star it' : 'unstar it');
 }
 
-/** One message's star, in the reader. */
-export function starMessage(m: P.MailMessageView, flagged: boolean) {
-  const t = db.mail.threads.get(m.threadId);
-  const d = details.get(m.threadId);
-  if (d) details.set(m.threadId, { ...d, messages: d.messages.map((x) => (x.id === m.id ? { ...x, flags: { ...x.flags, flagged }, pending: true } : x)) });
-  const before = patch([m.threadId], (x) => ({ ...x, flagged: flagged || (d?.messages ?? []).some((y) => y.id !== m.id && y.flags.flagged) }));
-  if (!t) mailChanged();
-  void send({ path: '/api/mail/flag', body: { messageIds: [m.id], flagged, clientId: clientId() } }, before, flagged ? 'star it' : 'unstar it');
-}
-
 const MOVE_TEXT: Record<string, [string, string]> = {
   archive: ['Archived', 'archive it'],
   inbox: ['Moved to Inbox', 'move it to Inbox'],

@@ -8,6 +8,7 @@ import { isTier, oldVote } from '../marks.ts';
 import { answer, rateDecision, saidOf } from '../loudness.ts';
 import { WhyLoudLazy } from './LoudnessLazy.tsx';
 import type { Markable } from '../triage.ts';
+import type { MenuSpec } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 
 export const TIER_ICON: Record<P.NotifyTier, string> = { push: 'bell', quiet: 'groups', digest: 'layers', drop: 'chevronDown' };
@@ -84,6 +85,10 @@ export function MarkToggles({ m, small, onDone }: { m: Markable; small?: boolean
       </button>
     </span>
   );
+}
+
+export function notificationMenu(m: Markable, marks = true): MenuSpec {
+  return { label: 'Notification', items: [{ kind: 'row', render: (close) => <TriageWhy m={m} marks={marks} onDone={close} /> }] };
 }
 
 /**
