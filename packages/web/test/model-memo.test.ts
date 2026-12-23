@@ -3,14 +3,15 @@
  * (`changed('meta')`), not for a message or a read (`changed('list')`); what changes with those is up to date either way.
  * The places, their counts and order are not worked out again for identities, the inbox or the devices list.
  */
-import { beforeEach, expect, mock, test } from 'bun:test';
+import { beforeEach, expect, mock, setSystemTime, test } from 'bun:test';
 import { effect, signal } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
-import { changed } from '../src/versions.ts';
+import { changed, flush, placesRev } from '../src/versions.ts';
 import { db, resetDb, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 const { activityOfSpace, allCommunities, channelsUnder, convsUnder, effectiveLevel, firstChannel, railEntries, spaceUnread, totalUnread } = await import('../src/model.ts');
+const { shelve } = await import('../src/quiet.ts');
 
 const acc = { id: 'acc', network: 'discord', label: 'me' } as unknown as P.AccountView;
 const space = (id: string, name: string): P.SpaceView => ({ id, network: 'discord', nativeId: id, kind: 'community', name, topic: null, icon: null, accountIds: ['acc'], nativeMute: null });
@@ -187,5 +188,55 @@ test('building and updating cached views never subscribes the caller to individu
     expect(db.conversations.signalCount()).toBe(0);
   } finally {
     stop();
+  }
+});
+
+test('a quiet shelf cache miss at the next minute does not subscribe the rail to individual places', () => {
+  const keys = ['space:s1', 'conversation:a', 'space:s2'];
+  const keyOf = (key: string) => key;
+  const render = signal(0);
+  const now = Date.UTC(2026, 0, 1);
+  let stop: (() => void) | undefined;
+  let runs = 0;
+  let frozen: string[] = [];
+  const expectNoRowSubscriptions = () => {
+    expect(db.spaces.signalCount()).toBe(0);
+    expect(db.conversations.signalCount()).toBe(0);
+  };
+  try {
+    setSystemTime(new Date(now));
+    flush();
+    stop = effect(() => {
+      render.value;
+      placesRev.value;
+      runs++;
+      frozen = shelve(keys, keyOf).frozen;
+    });
+    expectNoRowSubscriptions();
+    render.value++; // Warm cache, as on returning to the inbox.
+    expectNoRowSubscriptions();
+    setSystemTime(new Date(now + 60_000));
+    render.value++;
+    expectNoRowSubscriptions();
+    expect(frozen).toEqual([]);
+
+    const archive = { accountId: 'acc', at: now, reason: 'left' } as const;
+    db.spaces.set('s1', { ...space('s1', 'One'), frozen: archive });
+    db.conversations.set('a', conv('a', 100, 0, { frozen: archive }));
+    expect(runs).toBe(3);
+    changed('meta');
+    flush();
+    expect(frozen).toEqual(['space:s1', 'conversation:a']);
+    expectNoRowSubscriptions();
+
+    db.spaces.set('s1', space('s1', 'One'));
+    db.conversations.set('a', conv('a', 100));
+    changed('meta');
+    flush();
+    expect(frozen).toEqual([]);
+    expectNoRowSubscriptions();
+  } finally {
+    setSystemTime();
+    stop?.();
   }
 });

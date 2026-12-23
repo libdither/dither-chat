@@ -19,8 +19,9 @@ export const quietShelfOn = () => arrange.value.quietShelf !== false;
 
 /** Whether a place key ("space:…" or "conversation:…") is a frozen archive. */
 function isFrozenKey(key: string): boolean {
-  if (key.startsWith('space:')) return !!db.spaces.get(key.slice('space:'.length))?.frozen;
-  if (key.startsWith('conversation:')) return !!db.conversations.get(key.slice('conversation:'.length))?.frozen;
+  // The shelf follows placesDataVersion. A cache miss must not give the caller extra per-key subscriptions.
+  if (key.startsWith('space:')) return !!db.spaces.peek(key.slice('space:'.length))?.frozen;
+  if (key.startsWith('conversation:')) return !!db.conversations.peek(key.slice('conversation:'.length))?.frozen;
   return false;
 }
 
