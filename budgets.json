@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 698112, "reason": "Sync: share quote targets and keep the surviving replies and saved cursor across a partial refresh" },
-    "startup.gzip": { "budget": 226816, "reason": "Sync: reconcile shared quotes at the journal position of each chat page, saved copy and inbox preview" },
+    "startup.bytes": { "budget": 698368, "reason": "Sync: recover a missing preview on open while keeping saved quotes and live arrivals" },
+    "startup.gzip": { "budget": 226944, "reason": "Sync: recover a missing preview on open while keeping saved quotes and live arrivals" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2281344, "reason": "Sync: refresh quotes outside saved pages and release provisional copies on replacement or eviction" },
+    "total.gzip": { "budget": 2281472, "reason": "Sync: recover missed previews, including combined chat and mail pages after reconnect" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

@@ -18,7 +18,7 @@ export interface Timeline extends TimelineCopy {
   older?: boolean;
   /** The older-messages load under way is a silent background prefetch ahead of scroll: no top spinner unless the user reaches the top edge. */
   prefetch?: boolean;
-  /** When its first page was asked of the hub. A reconnect catches up the ones that have it. */
+  /** When the first page was requested. Reconnect needs it during the load. A failed preview clears it. */
   fetchedAt?: number;
   /** Last proven position of a saved or skipped page. Only a matching answer lets it follow db.sync again. */
   from?: P.SyncPosition;

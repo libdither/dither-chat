@@ -8,7 +8,7 @@ import { api } from '../api.ts';
 import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
 import { link, socketOpen } from './connection.ts';
 import { absorbQuotes, showKept } from './quotes.ts';
-import { applyTimeline, byPages, confirmPage, loadTimeline, timelineRequest, underWay } from './timelines.ts';
+import { applyTimeline, byPages, confirmPage, loadTimeline, missedGlance, timelineRequest, underWay } from './timelines.ts';
 
 /**
  * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
@@ -32,7 +32,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
   }
   const syncPos = db.sync;
   if (!syncPos || syncPos.v !== SYNC_VERSION || chatKeys.length <= 1) return fallback([...chatKeys, ...fallbackKeys]);
-  const active: { key: string; t: Timeline; from?: P.SyncPosition; over: () => void; req: P.SyncTimelineRequest }[] = [];
+  const active: { key: string; t: Timeline; from?: P.SyncPosition; answered?: boolean; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
     const read = readKept(key);
@@ -70,7 +70,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         if (signal?.aborted) {
           const seq = Math.min(a.req.seq, a.t.from?.seq ?? syncPos.seq);
           a.t.from = { ...syncPos, seq };
-        }
+        } else if (!a.answered) missedGlance(a.t, a.from);
         a.t.loading = false;
         a.over();
         timelineChanged(a.key);
@@ -112,6 +112,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
             applyTimeline(a.t, tl, true);
             stripArrived(a.t);
             if (a.t.from === a.from) confirmPage(a.t);
+            a.answered = true;
             if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
           }
         }

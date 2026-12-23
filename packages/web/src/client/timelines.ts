@@ -79,6 +79,24 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
   return fillTimeline(key, older, o);
 }
 
+/** The journal can update the chat portion of a loaded person page, but
+ * a chat-only answer cannot complete a missing chat and mail preview. */
+function needsMailPage(t: Timeline) {
+  return (t.key.startsWith('c:') || (t.glance && !t.fetchedAt)) && byPages(t.key);
+}
+
+/** The request time matters to reconnect while a preview loads. After a miss
+ * only the original saved cursor vouches for history. Keep live arrivals visible
+ * but ask for the whole first page behind them on open or reconnect. */
+export function missedGlance(t: Timeline, saved?: P.SyncPosition) {
+  if (timelines.get(t.key) !== t) return;
+  t.fetchedAt = undefined;
+  stripArrived(t);
+  if (saved) return;
+  if (!t.messages.length) discardTimeline(t.key);
+  else t.from = db.sync && !needsMailPage(t) ? { ...db.sync, seq: -1 } : undefined;
+}
+
 async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }, pending?: Timeline): Promise<void> {
   let t = pending ? undefined : timelines.get(key);
   if (t?.loading) {
@@ -91,27 +109,30 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   }
   const { kind, id, mail, url } = timelineSource(key);
   if (t && !older) {
-    if (!o.glance) servedFrom(key, t.glance ? (t.kept ? 'kept' : 'glance') : 'memory');
-    if (t.glance && !o.glance) {
-      t.glance = false;
-      t.kept = false;
+    if (o.glance) return;
+    const missed = t.glance && !t.fetchedAt;
+    if (t.glance) {
+      servedFrom(key, t.kept ? 'kept' : missed ? 'hub' : 'glance');
+      t.glance = t.kept = false;
       touchTimeline(key);
-      if (kind === 'c' && !mail) {
+      if (!missed && kind === 'c' && !mail) {
         waitOn(key, 'network', { network: db.conversations.get(id)?.network, steps: ['network'] });
         void latest(t, id);
       }
+    } else servedFrom(key, 'memory');
+    if (!missed) {
+      if (t.from && !mail) await resumePage(t);
+      return;
     }
-    if (!o.glance && t.from && !mail) await resumePage(t);
-    return;
   }
-  let stale: Set<P.MessageView> | null = null;
   if (pending) {
-    // Recheck an unconfirmed saved window on refresh. Keep its cursor and
-    // quotes on failure, but detach any request still using the old object.
+    // Detach an in-flight request on refresh, keeping the saved cursor and quotes.
     t = { ...pending, messages: pending.messages.slice() };
-    stale = new Set(t.messages);
     timelines.set(key, t);
-  } else if (!t) {
+  }
+  // A missed preview can still hold a saved window or just live arrivals.
+  let stale = !older && t?.withdrawQuotes ? new Set(t.messages) : null;
+  if (!t) {
     // Show what this device kept at once. A newer quote here can also update another open page.
     const read = readKept(key);
     const c = read instanceof Promise ? await read : read;
@@ -143,6 +164,8 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   // The network's step ends on its own, after this open's page is shown.
   let behind = false;
   let finished = false;
+  const saved = t.from;
+  let got: number | null = null;
   // Opening on an already-open page whose socket is reconnecting online: fetch over HTTP in parallel with the
   // socket instead of serializing behind the handshake, then let resync/catchUp close any gap once the socket opens.
   const parallelHttp = opening && everConnected && !isNavOffline() && !unreachable.peek();
@@ -207,7 +230,6 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       if (opening) waitOn(key, 'hub');
       t.fetchedAt = Date.now();
     }
-    let got: number | null = null;
     try {
       got = await fetchOnce();
     } catch (e) {
@@ -254,6 +276,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // The page did not come (the network, most likely): the timeline keeps what it shows and catches up later.
     console.warn('timeline not loaded', key, e);
   } finally {
+    if (o.glance && !older && got === null) missedGlance(t, saved);
     if (opening && !behind && current()) waitDone(key, finished);
     t.loading = false;
     t.prefetch = false;
@@ -456,6 +479,7 @@ async function resumeAfterLoad(t: Timeline) {
 
 /** A saved page has its own cursor until either a retry or a normal catch-up succeeds. */
 async function resumePage(t: Timeline) {
+  if (needsMailPage(t)) return;
   const from = t.from;
   const pos = from ?? db.sync;
   const result = pos ? await syncTimeline(t, pos) : 'refused';
@@ -522,8 +546,7 @@ export function timelineResume(pos: P.SyncPosition) {
     if (!deferred) (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
   }
   for (const t of timelines.values()) {
-    // The journal has no mail-only messages. Mixed person timelines still need ordinary chat deltas.
-    if (!(t.fetchedAt || t.from) || (t.key.startsWith('c:') && byPages(t.key))) continue;
+    if (!(t.fetchedAt || t.from) || needsMailPage(t)) continue;
     capture(t, t.loading);
   }
   // Side requests can see a newer journal position than the inbox. Keep each
@@ -559,9 +582,10 @@ export function timelineResume(pos: P.SyncPosition) {
     for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
     for (const { t: original, from, deferred } of pending.values()) {
       const t = affected?.get(original) ?? original;
-      if (timelines.get(t.key) !== t) continue;
-      // Distinct even when the position hasn't moved: a request already in flight can't retire this cursor.
-      t.from = { ...from };
+      if (timelines.get(t.key) !== t || needsMailPage(t)) continue;
+      // Give this sync its own cursor. A preview missed in the meantime can
+      // have asked for a full first page even if the inbox is further ahead.
+      t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
       if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
     }
   }

@@ -191,6 +191,11 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   pages in the reconnect request. Each keeps the earlier cursor from the prefetch or an overlapping sync.
   If the first page never arrived, a live message alone cannot stand in for it. The reconnect asks for the
   whole page. A late prefetch answer cannot replace the result or start more requests.
+  A failed prefetch or a missing answer for one key leaves that chat available for a normal open.
+  The client drops an empty placeholder, keeps a saved page with its cursor and quotes, and requests
+  the whole page behind any live arrivals that came without history. An explicitly empty answer counts
+  as a successful fetch, so opening that preview does not repeat the page request. A missing preview
+  with both chat and mail needs the combined page on open. The chat journal alone cannot supply mail.
   The page and inbox can be saved at different times. Reconnect asks from the earlier of the
   page's journal position and the one used for the inbox, including an early socket's request. This covers
   every purge the inbox can replay. After a history load the client checks the expanded range. It also checks
