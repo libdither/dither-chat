@@ -4,7 +4,7 @@ import { timelines } from '../store.ts';
 import { isMailThread } from './chats.ts';
 
 /** Reply all is relative to a particular mail. A missing reference needs an explicit choice. */
-export interface ThreadReply {
+interface ThreadReply {
   messageId: string | null;
   only: P.MailAddressView | null;
 }
