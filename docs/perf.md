@@ -898,11 +898,15 @@ The profile, by hold:
   connection checkpoints again as SQLite would. At shutdown the hub waits for the worker to close its SQLite
   connection before the last checkpoint and before a caller can remove the data directory.
 - **Long batches** from the manager were applied one event at a time, each in its own transaction, all at once: 2.5 s
-  for the 1,340 and 2.7 s for the snapshot. `Supervisor.apply` now applies a batch of more than 32 events, or one
-  queued behind others, up to 32 at a time. It yields to the event loop between slices. Small batches go in at once
-  in one transaction, except when they include a roster over 2,000 members. That event stays queued across
-  transactions of up to 2,000 incoming members each. Only the final transaction reconciles missing members and
-  completes the event. An account held for a locked database (#124) keeps its queued batches behind what it holds.
+  for the 1,340 and 2.7 s for the snapshot. `Supervisor.apply` processes up to 32 events per transaction. It
+  rotates ready accounts after each transaction, filling a turn from multiple frames when an adapter sends one
+  event at a time. A slice can include several transactions before yielding to the event loop. In a test with a
+  3,200-event backlog and two other accounts joining after the first transaction, their unrelated events run at
+  positions 33 and 34. The duration of a turn still depends on the work and database locks.
+  Member lists count for one event per eight members. Each chunk of a roster over 2,000 members takes a
+  separate turn. Small batches that fit a turn go in immediately when nothing is queued. Within a queued batch
+  the hub collapses consecutive identical typing and presence refreshes, preserving transitions and timestamps.
+  An account held for a locked database (#124) keeps its queued batches behind what it holds.
 - **Upkeep at 60 s** (and every six hours) listed and stat'ed the media cache's 78,882 names, then checked every
   `.mime` again: 3 s on the live hub. It is now a generator, 512 names a slice (`pruneMediaCacheSteps`), and the same
   files go.

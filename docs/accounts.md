@@ -93,8 +93,13 @@ hub then restarts that adapter, whose fresh snapshot brings back its chats and t
 messages of that time: the hub catches up on them through the account's history ([catch-up.md](catch-up.md)).
 
 Once the manager has handed events over, it keeps no copy and never sends them again, so they are the hub's to keep.
-A big batch (a backlog after a gap, a history page) waits in the hub's memory while it is applied a slice at a time,
-and events the database was locked for wait to be tried again (`packages/hub/src/supervisor.ts`). A stop therefore:
+A big batch (a backlog after a gap, a history page) waits in memory while the hub takes turns between accounts.
+Each account keeps its own order, including the markers that tell a history fetch its events have committed.
+A marker carried over from another run cannot finish a new fetch. Among ready accounts, changes to the same
+message, roster or voice channel on the same network keep their arrival order. Replies wait for queued
+originals and read markers wait for the chat to exist. An unrelated chat can proceed between roster
+chunks while a second snapshot of the same place waits. When a database write is blocked, that account's
+remaining events wait together for another try (`packages/hub/src/supervisor.ts`). A stop therefore:
 
 1. closes the manager's client and stops the adapters it runs itself, so nothing new comes in;
 2. applies everything still queued or held, for up to a minute from the signal (the unit sets no `TimeoutStopSec`,
