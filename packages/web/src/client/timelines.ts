@@ -516,32 +516,39 @@ export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest
  */
 export function timelineResume(pos: P.SyncPosition) {
   const generation = pageGeneration;
-  const pending = new Map<string, { t: Timeline; from: P.SyncPosition; loading: boolean }>();
+  const pending = new Map<string, { t: Timeline; from: P.SyncPosition; deferred: boolean }>();
   const reset: Timeline[] = [];
   const visible = visibleTimelines();
   const first: P.SyncTimelineRequest[] = [];
   const rest: P.SyncTimelineRequest[] = [];
+  function capture(t: Timeline, deferred: boolean) {
+    const saved = t.from ?? pos;
+    if (saved.v !== pos.v || saved.epoch !== pos.epoch) return void reset.push(t);
+    // The inbox and pages are saved separately. The page must cover every purge
+    // replayed by the inbox, even when the page was saved more recently.
+    const from = saved.seq < pos.seq ? saved : pos;
+    pending.set(t.key, { t, from, deferred });
+    if (!deferred) (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
+  }
   for (const t of timelines.values()) {
     // The journal has no mail-only messages. Mixed person timelines still need ordinary chat deltas.
     if (!(t.fetchedAt || t.from) || (t.key.startsWith('c:') && byPages(t.key))) continue;
-    const from = t.from ?? pos;
-    if (from.v !== pos.v || from.epoch !== pos.epoch) {
-      reset.push(t);
-      continue;
-    }
-    pending.set(t.key, { t, from, loading: t.loading });
-    if (t.loading) continue;
-    (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
+    capture(t, t.loading);
   }
-  function apply(r: Extract<P.SyncResponse, { sync: unknown }>, rejoined?: Map<Timeline, Timeline>) {
+  function apply(r: Extract<P.SyncResponse, { sync: unknown }>, affected?: Map<Timeline, Timeline>) {
     if (generation !== pageGeneration) return;
+    // A page opened after the request can already contain post-rejoin rows. If
+    // the inbox purge removed them, ask for that page after the reconnect.
+    if (affected) for (const [original, t] of affected) {
+      if (pending.get(t.key)?.t !== original) capture(t, true);
+    }
     absorbQuotes(r.quoted, true);
     const now = Date.now();
     for (const tl of r.timelines) {
       const page = pending.get(tl.key);
-      if (!page || page.loading || page.t.loading) continue;
+      if (!page || page.deferred || page.t.loading) continue;
       // Only a full replacement covers the room that came back under the old ID.
-      if (tl.replace) page.t = rejoined?.get(page.t) ?? page.t;
+      if (tl.replace) page.t = affected?.get(page.t) ?? page.t;
       if (timelines.get(tl.key) !== page.t) continue;
       // A page already current before the drop has no saved cursor to invalidate.
       // Supersede any earlier request even when both cursors are undefined.
@@ -552,11 +559,12 @@ export function timelineResume(pos: P.SyncPosition) {
       pending.delete(tl.key);
     }
     for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
-    for (const { t, from, loading } of pending.values()) {
+    for (const { t: original, from, deferred } of pending.values()) {
+      const t = affected?.get(original) ?? original;
       if (timelines.get(t.key) !== t) continue;
       // Distinct even when the position hasn't moved: a request already in flight can't retire this cursor.
       t.from = { ...from };
-      if (loading || t.loading) void resumeAfterLoad(t);
+      if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
     }
   }
   return { requests: first.concat(rest), apply };

@@ -13,7 +13,7 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { retireRooms, type FramePosition } from './history.ts';
+import { noteDestination, retireRooms, type FramePosition } from './history.ts';
 import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
@@ -426,6 +426,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         break;
       case 'message': {
         const m = ev.message;
+        noteDestination(m);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
@@ -540,8 +541,8 @@ export async function loadInbox() {
 export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?: ReturnType<typeof timelineResume>) {
   batch(() => {
     const at = framePosition(r.sync);
-    const rejoined = retireRooms(r.events, at);
-    resume?.apply(r, rejoined);
+    const affected = retireRooms(r.events, at);
+    resume?.apply(r, affected);
     const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
     applySyncTo(db, { ...r, events: [], identities: [] });
     // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change

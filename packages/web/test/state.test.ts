@@ -1176,6 +1176,148 @@ test('catching up a saved timeline retires its cursor only after success', async
 const removeRoom = { t: 'conversation.removed', id: 'cnv_1' } as const;
 const rejoinRoom = { t: 'conversation', conversation: makeConv('cnv_1') } as const;
 
+for (const mode of ['direct', 'person', 'stream', 'socket'] as const) {
+  test(`reconnect covers a purge even when the saved page is ahead of the inbox (${mode})`, async () => {
+    const b = makeBootstrap(10);
+    const stream = mode === 'stream';
+    const room = stream ? { ...makeConv('cnv_1'), shape: 'thread' as const, parentId: 'channel' } : makeConv('cnv_1');
+    if (stream) b.conversations = [room, makeConv('channel')];
+    state.applyBootstrap(b);
+    const key = stream ? 'k:channel' : mode === 'direct' ? 'c:cnv_1' : 'p:per_alice';
+    const conversationIds = stream ? ['channel', room.id] : [room.id];
+    const from = { ...state.db.sync!, seq: 13 };
+    const fresh = { ...head, body: 'after rejoining' };
+    state.timelines.set(key, { key, from, messages: [fresh], conversationIds, loading: false, hasMore: false });
+    const events: P.ClientEvent[] = [removeRoom, { t: 'conversation', conversation: room }];
+    const sync = { ...from, seq: 14 };
+    const socket = mode === 'socket';
+    if (socket) hub!.resume = { sync, boot: 'test', events, timelines: [], identities: [], quoted: [] };
+    const cursors: number[] = [];
+    hub!.syncHandler = (req) => {
+      const timelines = (req.timelines ?? []).map(({ key, seq }) => {
+        cursors.push(seq);
+        // The purge was at 11. A page asking from 13 would get an empty delta.
+        const replace = seq < 11;
+        return { key, replace, messages: replace ? [fresh] : [], conversationIds };
+      });
+      return Response.json({ sync, events: socket ? [] : events, timelines, identities: [], quoted: [] });
+    };
+    if (socket) {
+      const { syncSettled } = await import('../src/client/connection.ts');
+      state.connect();
+      // The early socket asked from 10 before the newer snapshot finished loading.
+      state.applyBootstrap(makeBootstrap(13));
+      await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+      await syncSettled();
+    } else await reconnectFrom(10);
+    expect(state.timelines.get(key)?.messages).toEqual([fresh]);
+    expect(state.timelines.get(key)?.from).toBeUndefined();
+    expect(cursors).toEqual([10]);
+  });
+}
+
+for (const timing of ['before', 'during']) {
+  for (const key of ['c:cnv_1', 'k:channel']) {
+    test(`a page loading ${timing} reconnect recovers new history after a replayed purge (${key})`, async () => {
+      const b = makeBootstrap(10);
+      const room = { ...makeConv('cnv_1'), shape: 'thread' as const, parentId: 'channel' };
+      b.conversations = [room, makeConv('channel')];
+      state.applyBootstrap(b);
+      const path = key.startsWith('k:') ? '/api/conversations/channel/stream' : messagePath;
+      const sync = { ...state.db.sync!, seq: 13 };
+      const fresh = { messages: [head], conversationIds: ['channel', room.id], hasMore: true };
+      const initial = Promise.withResolvers<Response>();
+      const past = Promise.withResolvers<Response>();
+      const reply = Promise.withResolvers<Response>();
+      hub!.routeHandler = (_, p, body) => {
+        if (p === path) return timing === 'before' ? past.promise : Response.json({ ...fresh, identities: [] });
+        if (p !== '/api/sync') return null;
+        return (body as P.SyncRequest).since === undefined ? reply.promise : initial.promise;
+      };
+      let older: Promise<void> | undefined;
+      if (timing === 'before') {
+        state.timelines.set(key, { key, ...fresh, from: sync, loading: false });
+        older = state.loadTimeline(key, true);
+        await hub!.waitReq((r) => r.path.startsWith(path + '?') && r.path.includes('before='));
+      }
+      const reconnect = reconnectFrom(10);
+      await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).since === 10);
+      if (timing === 'during') await state.loadTimeline(key);
+      expect(state.timelines.get(key)?.messages).toEqual([head]);
+      initial.resolve(Response.json({ sync, events: [removeRoom, { t: 'conversation', conversation: room }], timelines: [], identities: [], quoted: [] }));
+      await reconnect;
+      expect(state.timelines.get(key)?.from?.seq).toBe(10);
+      if (older) {
+        past.resolve(Response.json({ messages: [], identities: [], hasMore: true }));
+        await older;
+      }
+      await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.seq === 10);
+      reply.resolve(Response.json({ sync, events: [], timelines: [{ key, replace: true, ...fresh }], identities: [], quoted: [] }));
+      await waitUntil(() => {
+        state.timelineRev(key).value;
+        return state.timelines.get(key)?.messages[0]?.id === head.id;
+      });
+      expect(state.timelines.get(key)?.from).toBeUndefined();
+    });
+  }
+}
+
+test('a live destination expires once every read that predates the move finishes', async () => {
+  const { pageRead } = await import('../src/client/history.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const early = Promise.withResolvers<void>();
+  const later = Promise.withResolvers<void>();
+  const first = pageRead(early.promise);
+  const moved = { ...head, conversationId: 'target' };
+  const old = { ...moved, id: 'old' };
+  state.applyEvents([messageEvent(moved), messageEvent(old), { t: 'sync', seq: 11 }]);
+  const second = pageRead(later.promise);
+  state.applyEvents([messageEvent(moved), { t: 'sync', seq: 12 }]);
+  early.resolve();
+  await first;
+  state.applyEvents([{ t: 'conversation.removed', id: 'target' }, { t: 'sync', seq: 13 }]);
+  later.resolve();
+  const { gone } = await second;
+  expect(gone.ids.has(old.id)).toBe(false);
+  expect(gone.ids.has(moved.id)).toBe(true);
+});
+
+for (const mode of ['reload', 'older', 'newer', 'jump', 'prefetch', 'moved again'] as const) {
+  test(`a purge sees moves to an unopened room during a pending read (${mode})`, async () => {
+    const { reload } = await import('../src/client/timelines.ts');
+    const b = makeBootstrap(10);
+    b.conversations.push(makeConv('target'));
+    hub!.bootstrapHandler = () => Response.json(b);
+    state.connect();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'c:cnv_1';
+    const other = { ...head, id: 'other', ts: head.ts + (mode === 'newer' ? -1 : 1) };
+    if (mode !== 'prefetch') state.timelines.set(key, {
+      key, messages: [mode === 'reload' ? head : other], loading: false, hasMore: true, detached: mode === 'newer',
+    });
+    const path = mode === 'prefetch' ? '/api/sync' : mode === 'jump' ? '/api/messages/head/context' : messagePath;
+    const delayed = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, p) => p === path ? delayed.promise : null;
+    const load = mode === 'reload' ? reload(key)
+      : mode === 'jump' ? state.jumpTo(head.conversationId, head.id)
+      : mode === 'prefetch' ? state.glanceBatch([key, 'c:unrelated'])
+      : mode === 'newer' ? state.loadNewer(key) : state.loadTimeline(key, true);
+    await hub!.waitReq((r) => r.path.split('?')[0] === path);
+    state.applyEvents([messageEvent({ ...head, conversationId: 'target' }), { t: 'sync', seq: 11 }]);
+    expect(state.timelines.has('c:target')).toBe(false);
+    expect(state.quoted.has(head.id)).toBe(false);
+    if (mode === 'moved again') state.applyEvents([messageEvent(head), { t: 'sync', seq: 12 }]);
+    state.applyEvents([{ t: 'conversation.removed', id: 'target' }, { t: 'sync', seq: 13 }]);
+    const messages = mode === 'reload' ? [] : [head];
+    delayed.resolve(Response.json(mode === 'prefetch' ? {
+      sync: { ...state.db.sync, seq: 10 }, events: [], identities: [], quoted: [], timelines: [{ key, replace: true, messages }],
+    } : { messages, identities: [], hasMore: true }));
+    await load;
+    const expected = mode === 'reload' || mode === 'prefetch' ? [] : mode === 'moved again' ? [head, other] : [other];
+    expect(state.timelines.get(key)?.messages).toEqual(expected);
+  });
+}
+
 test('a purge followed by rejoining while offline keeps only the new room and its fresh quotes', async () => {
   state.applyBootstrap(makeBootstrap(10));
   const key = 'c:cnv_1';

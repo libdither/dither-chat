@@ -171,9 +171,11 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   answer was read, gives it up.
 - **Timelines**: the client asks about up to 100 held pages per request, starting with the ones on screen.
   The first batch travels with the inbox request or alongside the socket's answer. Further batches ask only
-  about pages. A page keeps its own journal position until the hub answers for that same copy. If the client is
-  paging through history during a reconnect, it checks the expanded range once the load finishes. An unanswered
-  page keeps its earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
+  about pages. The page and inbox can be saved at different times. Reconnect asks from the earlier of the
+  page's journal position and the one used for the inbox, including an early socket's request. This covers
+  every purge the inbox can replay. After a history load the client checks the expanded range. It also checks
+  a page opened during reconnect if a replayed purge touched it. Until the hub answers for the same page,
+  the client keeps the earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
   message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
   stays pending until the next journal position covers it. Edits, moves and purges share that position so a
@@ -516,8 +518,9 @@ may still show its old copy.
   room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one
   removal batch can check the cache without parsing every page. Older records build that list at their first
   removal. Direct chats also drop activity from removed groups. A sync reply that predates a purge loses
-  the old rows. Pending reads share the IDs of messages and quotes removed from memory, so an older
-  reply cannot restore a message under its previous thread after a move. If the reply predates the rejoin,
+  the old rows. Pending reads share the IDs of removed messages and quotes. A live message's latest room
+  is remembered until the reads that predate it finish, even if that room is closed. An old reply therefore
+  cannot restore a message under its previous thread after a move. If the reply predates the rejoin,
   the live page supplies the new messages and room membership.
   Replies that already cover both changes keep their full contents. Reads without a journal position
   exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
