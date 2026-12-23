@@ -2,12 +2,13 @@ import { sendBlocker } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useLayoutEffect } from 'preact/hooks';
 import { isMailPlace, isMailThread } from '../../mail/chats.ts';
+import { needsRecipients, replyOf } from '../../mail/threadReply.ts';
 import { composerSender, sendingAccounts } from '../../model.ts';
 import { phone } from '../../phone.ts';
 import { heldRequest } from '../../requestsSummary.ts';
 import { db, mailRev, timelines, toast } from '../../state.ts';
 import { editMailFromChat, InPlaceComposerLazy, mailCompose, mailSlot, sendMailFromChat } from '../mail/lazy.tsx';
-import { answerEveryone, onlyOf, pickSubject, subjectOf } from '../MailChat.tsx';
+import { onlyOf, pickSubject, subjectOf } from '../MailChat.tsx';
 import { Composer } from './Composer.tsx';
 
 /** Why the composer cannot send here, or null. */
@@ -47,13 +48,15 @@ function mailFrom(place: string, tkey: string, reply: P.MessageView | null) {
 export function mailPost(place: string, tkey: string, reply: P.MessageView | null) {
   return async (body: string) => {
     const { pick, threadId, latest, one } = mailFrom(place, tkey, reply);
+    if (isMailThread(place) && (!replyOf(place) || needsRecipients(place, reply?.mail ? reply : latest))) {
+      toast({ kind: 'error', title: 'Review recipients', body: 'Choose who should receive this draft before sending.' });
+      return false;
+    }
     const r = await sendMailFromChat({ place, text: body, subject: reply ? null : pick.subject, threadId, replyTo: reply?.mail ? reply : null, latest, only: one ? [one] : null });
     if (!r.ok) toast({ kind: 'error', title: 'The mail did not go', body: r.error });
     else {
       // A new subject is one mail's: the next goes on with the thread it starts, which the pill then follows.
       if (pick.subject !== null && !reply) pickSubject(place, null);
-      // The recipient choice lasts for one mail too. The pill goes back to everyone.
-      if (one) answerEveryone(place);
     }
     return r.ok;
   };
