@@ -83,7 +83,7 @@ export function WhyLoud({ m, marks = true, onDone }: { m: { id: string; triage?:
       {v && (
         <>
           <div class="loud-head">
-            <b>{BAND_NAME[v.band]}</b>
+            <b>{m.triage?.delivered !== undefined && 'Rating · '}{BAND_NAME[v.band]}</b>
             <span class="loud-num">{v.value ? formatEstTime(v.value.estMin) : Math.round(v.loudness)}</span>
           </div>
           {v.value ? <PhysicalBalance val={v.value} /> : <LoudScale loudness={v.loudness} band={v.band} />}

@@ -8,7 +8,7 @@ import type { Facts } from '../src/learn.ts';
 import type { Participation } from '../src/loudness.ts';
 import { loudViewOf, Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
-import { endorsedMultiplier, inferAttentionPrice, scoreValue } from '../src/value.ts';
+import { endorsedMultiplier, inferAttentionPrice, scoreValue, valueReasons } from '../src/value.ts';
 
 function samplePriors() {
   const run: AttentionTimeRun = {
@@ -178,7 +178,10 @@ describe('value.ts physical interruption engine', () => {
     expect(scoreValue({ ...base, rule: 'list' }).band).toBe('inbox');
     expect(scoreValue({ ...base, silently: true }).band).toBe('show');
     expect(scoreValue({ ...base, priceCtx: { ...base.priceCtx, quietHours: true } }).band).toBe('show');
-    expect(scoreValue({ ...base, rule: 'always', priceCtx: { ...base.priceCtx, quietHours: true, desk: true } }).band).toBe('sound');
+    const forced = scoreValue({ ...base, rule: 'always', priceCtx: { ...base.priceCtx, quietHours: true, desk: true } });
+    expect(forced.band).toBe('sound');
+    expect(valueReasons({ ...forced, spoilageSoundMin: 0.5, interruptCostMin: 14.4 })[1]?.text).toMatch(/0\.5m vs .* cost ~14\.4m/);
+    expect(valueReasons({ ...forced, band: 'show', spoilageSoundMin: 3, interruptCostMin: 1 })[1]?.text).toMatch(/3\.0m vs .* cost ~1\.0m/);
   });
 
   test('triage records shadowVal in loud_view without altering client loudViewOf output', async () => {

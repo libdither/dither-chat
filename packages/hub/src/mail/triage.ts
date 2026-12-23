@@ -794,15 +794,14 @@ class MailTriage {
       let hold: string | null = null;
       if (quiet) {
         hold = QUIET_REASON;
-        outReasons.push(hold);
       } else if (level === 'push' || level === 'quiet') {
         if (m.seen || m.seen_local) hold = 'Already read: no notification';
         else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
         else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
         else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
         else if (!code && this.notifiedByNotices(m, subject, text, now)) hold = 'Already notified via Notices';
-        if (hold) outReasons.push(hold);
       }
+      if (hold) outReasons.unshift(hold);
       return {
         decision: level,
         level,
@@ -841,14 +840,13 @@ class MailTriage {
     if (quiet) {
       // Found by a sync: it decides the listing only.
       hold = QUIET_REASON;
-      reasons.push(hold);
     } else if (level === 'push' || level === 'digest') {
       if (m.seen || m.seen_local) hold = 'Already read: no notification';
       else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
       else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
       else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
-      if (hold) reasons.push(hold);
     }
+    if (hold) reasons.unshift(hold);
     return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud };
   }
 
@@ -1213,6 +1211,7 @@ function view(t: Row, tiersAt: number): P.TriageView {
   const loud = t.loud_view ? loudViewOf(t.loud_view) : null;
   return {
     decision: t.decision,
+    delivered: !!t.delivered,
     score: t.score ?? null,
     reasons: json<string[]>(t.reasons, []),
     decidedBy: t.decided_by,

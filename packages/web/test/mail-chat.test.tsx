@@ -25,6 +25,7 @@ const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
 const { mergePage } = await import('../src/mail/model.ts');
+const { tierHeading } = await import('../src/ui/Marks.tsx');
 const { ThreadList } = await import('../src/ui/mail/ThreadList.tsx');
 const { MailFiles } = await import('../src/ui/mail/MailFiles.tsx');
 const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
@@ -163,6 +164,15 @@ afterEach(async () => {
   mailChanged();
   flush();
   await dom.cleanup();
+});
+
+test('mail notification details distinguish the rating from what the hub sent', () => {
+  for (const decision of ['push', 'quiet', 'digest'] as const) {
+    expect(tierHeading({ decision, delivered: false })).toBe('No notification sent');
+  }
+  expect(tierHeading({ decision: 'push', delivered: true })).toBe('Alert sent');
+  expect(tierHeading({ decision: 'quiet', delivered: true })).toBe('Silent notification sent');
+  expect(tierHeading({ decision: 'push' })).not.toContain('notified you');
 });
 
 test('reopening a cached mail list mounts the threads at the new scroll position', async () => {

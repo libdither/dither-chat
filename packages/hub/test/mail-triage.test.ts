@@ -328,9 +328,21 @@ describe('sign-in codes', () => {
     const news = await w.arrive({ messageId: '<acme-news@x>', from: [ACME], subject: 'What is new at Acme' });
     expect(news).toMatchObject({ decision: 'drop', delivered: 0 });
     // A code that took a quarter of an hour to get here is no use: rated, nobody notified.
-    const late = await w.arrive({ messageId: '<code-late@x>', from: [ACME], subject: 'Your Acme login code', receivedAt: Date.now() - 20 * MIN });
+    const late = await w.arrive({ messageId: '<code-late@x>', from: [ACME], subject: 'Your Acme verification code', receivedAt: Date.now() - 20 * MIN });
     expect(late).toMatchObject({ decision: 'push', delivered: 0 });
-    expect(JSON.parse(late!.reasons)).toContain('A sign-in code that came in late: no notification');
+    expect(JSON.parse(late!.reasons)[0]).toBe('A sign-in code that came in late: no notification');
+    const attention = mailAttention(w.hub)!;
+    const now = Date.now();
+    const freshId = w.tid('<code-1@x>');
+    const lateId = w.tid('<code-late@x>');
+    const items = w.mt.items(0, now);
+    expect(items.find((i) => i.id === w.mid('<code-1@x>'))?.triage).toMatchObject({ decision: 'push', delivered: true });
+    expect(items.find((i) => i.id === w.mid('<code-late@x>'))?.triage).toMatchObject({ decision: 'push', delivered: false });
+    expect(attention.input(freshId, now)).toMatchObject({ alerted: true, importance: 1 });
+    expect(attention.input(lateId, now)).toMatchObject({ alerted: false, pinged: null, importance: null });
+    attention.rescore(now, true);
+    expect(attention.view(freshId)?.reasons.join(' ')).toContain('Alerted you');
+    expect(attention.view(lateId)?.reasons.join(' ')).not.toContain('sign-in code');
     // One that looks spoofed never alerts (silent show at most).
     const spoof = await w.arrive({ messageId: '<code-spoof@x>', from: [ACME], replyTo: [{ name: null, email: 'help@elsewhere.example' }], subject: 'Your Acme login code' });
     expect(spoof).toMatchObject({ level: 'quiet', delivered: 1 });
@@ -702,7 +714,12 @@ describe('unified physical mail triage', () => {
     expect(fresh).toMatchObject({ decision: 'digest', delivered: 0 });
     expect(loudViewOf(fresh!.loud_view)?.band).toBe('inbox');
     expect(w.sent).toHaveLength(0);
-    expect(w.mt.rated(w.tid('<sys-new@x>'))).toBe(true);
+    const id = w.tid('<sys-new@x>');
+    expect(w.mt.rated(id)).toBe(true);
+    const attention = mailAttention(w.hub)!;
+    attention.rescore(Date.now(), true);
+    expect(attention.view(id)?.needs).toBe(true);
+    expect(attention.input(id, Date.now())).toMatchObject({ alerted: false, pinged: null, importance: null });
   });
 
   test('keyword rules lift matching mail and cross-source dedup holds duplicate phone pushes', async () => {

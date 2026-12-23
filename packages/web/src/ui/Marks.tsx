@@ -15,10 +15,14 @@ export const DECISION_LEVEL = { push: 'Sound', quiet: 'Show silently', digest: '
 export const tierIcon = (d: P.TriageDecision) => (d === 'silent' ? 'bellOff' : TIER_ICON[d]);
 export const tierName = (d: P.TriageDecision) => (d === 'silent' ? 'Silent' : TIER_LABEL[d]);
 
-/** "Alert: it sounded because", "Conversation: a silent row of its own on your phone because", ... */
-export function tierHeading(d: P.TriageDecision): string {
+/** A notification rating cannot tell us whether a device made a sound. */
+export function tierHeading({ decision: d, delivered }: Pick<P.TriageView, 'decision' | 'delivered'>): string {
+  if (delivered !== undefined && (d === 'push' || d === 'quiet' || d === 'digest')) {
+    if (!delivered) return 'No notification sent';
+    return d === 'push' ? 'Alert sent' : 'Silent notification sent';
+  }
   return d === 'push'
-    ? 'Alert: this notified you, with sound, because'
+    ? 'Alert: rated for sound because'
     : d === 'quiet'
       ? 'Conversation: a silent row of its own on your phone because'
       : d === 'digest'
@@ -93,7 +97,7 @@ export function TriageWhy({ m, marks = true, onDone }: { m: Markable; marks?: bo
   const old = oldVote(t);
   return (
     <div class="triage-pop">
-      <div class="menu-title">{tierHeading(t.decision)}</div>
+      <div class="menu-title">{tierHeading(t)}</div>
       <ul>
         {t.reasons.map((r, i) => (
           <li key={i}>{r}</li>

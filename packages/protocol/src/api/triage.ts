@@ -10,6 +10,8 @@ export type BellAnswer = 'sooner' | 'could_wait' | 'louder' | 'quieter';
 
 export interface TriageView {
   decision: TriageDecision;
+  /** Mail records whether the hub sent a notification. A device may still silence it. */
+  delivered?: boolean;
   rating?: 'up' | 'down';
   /** Latest unscoped notification correction on this message, when set. */
   answer?: BellAnswer;
