@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import { absorbQuotes, showKept } from './quotes.ts';
-import { pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
+import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -79,8 +79,8 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
   return fillTimeline(key, older, o);
 }
 
-async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }): Promise<void> {
-  let t = timelines.get(key);
+async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }, pending?: Timeline): Promise<void> {
+  let t = pending ? undefined : timelines.get(key);
   if (t?.loading) {
     // User reached the top edge while a silent prefetch was already in flight: surface the loading indicator now.
     if (older && t.prefetch && !o.prefetch) {
@@ -105,7 +105,13 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     return;
   }
   let stale: Set<P.MessageView> | null = null;
-  if (!t) {
+  if (pending) {
+    // Recheck an unconfirmed saved window on refresh. Keep its cursor and
+    // quotes on failure, but detach any request still using the old object.
+    t = { ...pending, messages: pending.messages.slice() };
+    stale = new Set(t.messages);
+    timelines.set(key, t);
+  } else if (!t) {
     // Show what this device kept at once. A newer quote here can also update another open page.
     const read = readKept(key);
     const c = read instanceof Promise ? await read : read;
@@ -316,8 +322,7 @@ export async function loadNewer(key: string) {
 
 /** Back to the live end of a conversation. */
 export function toLatest(key: string) {
-  timelines.get(key)?.withdrawQuotes?.();
-  timelines.delete(key);
+  discardTimeline(key);
   return loadTimeline(key);
 }
 
@@ -398,8 +403,8 @@ export function reload(key: string, reset = false) {
   const generation = pageGeneration;
   const t = timelines.get(key);
   if (!t) return Promise.resolve();
-  timelines.delete(key);
-  if (reset) t.withdrawQuotes?.();
+  if (!reset && t.withdrawQuotes) return fillTimeline(key, false, { glance: t.glance }, t);
+  discardTimeline(key);
   // A glance stays one: only opening it asks the network.
   return pageRead(loadTimeline(key, false, { glance: t.glance })).then(({ gone }) => {
     const fresh = timelines.get(key);
@@ -415,6 +420,7 @@ export function reload(key: string, reset = false) {
 /** Once the hub confirms a page its quotes can no longer be withdrawn by a retry. */
 export function confirmPage(t: Timeline) {
   t.from = undefined;
+  t.withdrawQuotes?.(t.messages);
   t.withdrawQuotes = undefined;
 }
 
@@ -636,8 +642,7 @@ export function dropGlanceTimeline(key: string): boolean {
   const t = timelines.get(key);
   if (!t) return true;
   if (!t.glance || t.loading) return false;
-  timelines.delete(key);
-  t.withdrawQuotes?.();
+  discardTimeline(key);
   evictTimelineRev(key);
   return true;
 }

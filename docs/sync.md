@@ -532,7 +532,9 @@ may still show its old copy.
   only when the page opens and adds its authors and quotes to the client's state. Where pages share
   a quote, the newest saved copy wins regardless of opening order. A replacement verifies only the replies
   in the new window. Replacing, refusing or discarding an unconfirmed page releases its saved quotes once,
-  leaving copies supplied by the inbox or other pages intact. A page older than a known withdrawal cannot
+  leaving copies supplied by the inbox or other pages intact. When a fresh page covers only part of a saved
+  window, older replies still on screen keep their quotes. A refresh rechecks a pending page from its saved
+  position, so a failed request cannot silently confirm it. A page older than a known withdrawal cannot
   keep a quote alive. The inbox preview saves each quote's journal position because it can be written
   separately from both the bootstrap and the pages.
 - **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams

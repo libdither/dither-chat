@@ -82,11 +82,15 @@ export function showKept(c: KeptPage) {
     }
   }
   if (redraw) timelineChanged();
-  return () => {
+  return (retained?: P.MessageView[]) => {
+    // An ordinary page can replace only part of the saved window. Surviving
+    // replies now own their targets independently of any other pending pages.
+    const keep = retained && supplied.length ? externalQuoteIds(retained) : undefined;
     let removed = false;
     for (const entry of supplied.splice(0)) {
       const { copy, absentAt } = entry;
-      if (--entry.pages || quoted.peek(copy.id) !== copy) continue;
+      if (keep?.has(copy.id)) saved.delete(copy);
+      if (--entry.pages || saved.get(copy) !== entry || quoted.peek(copy.id) !== copy) continue;
       quoted.delete(copy.id);
       if (absentAt !== undefined) quoted.apply(copy.id, undefined, { seq: absentAt });
       removed = true;

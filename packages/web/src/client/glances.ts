@@ -1,7 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon } from '../snapshot.ts';
-import { readKept, readMessages, reconcileRooms } from './history.ts';
+import { discardTimeline, readKept, readMessages, reconcileRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
 import { timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
@@ -98,10 +98,9 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         // then take over a later key while the first fallback request is still in flight.
         for (const { key, t } of active) {
           if (timelines.get(key) !== t) continue;
-          timelines.delete(key);
+          discardTimeline(key);
           fallbackKeys.push(key);
         }
-        for (const { t } of active) t.withdrawQuotes?.();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
         absorbQuotes([r], { requests, read: result, quiet: true });

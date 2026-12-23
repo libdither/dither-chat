@@ -137,6 +137,14 @@ export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boole
   if (tl.conversationIds && fresh.length) tl.conversationIds = [...rooms];
 }
 
+/** A removed window gives up any saved quotes the hub has yet to confirm. */
+export function discardTimeline(key: string, replacement?: Timeline) {
+  const old = timelines.get(key);
+  if (replacement) timelines.set(key, replacement);
+  else timelines.delete(key);
+  old?.withdrawQuotes?.();
+}
+
 /** A space can take thousands of rooms with it. Process the whole frame as one batch. */
 export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   if (!events.some((e) => e.t === 'conversation.removed')) return;
@@ -192,13 +200,12 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     // Detach the object that existing requests belong to. If the same frame also
     // reintroduces the room, let its new messages and replacement page land on a new one.
     waitDone(key, false);
-    t.withdrawQuotes?.();
     if (back.has(id)) {
       const fresh: Timeline = { key, messages: [], loading: false, hasMore: true, glance: t.glance, fetchedAt: Date.now() };
-      timelines.set(key, fresh);
+      discardTimeline(key, fresh);
       affected.set(t, fresh);
       if (!t.glance) touchTimeline(key);
-    } else timelines.delete(key);
+    } else discardTimeline(key);
   }
   timelineChanged();
   return affected;
