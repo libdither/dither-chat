@@ -2,8 +2,8 @@ import type * as P from '@dither-chat/protocol';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { android } from '../../android.ts';
 import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
-import { convById, isMailThread, refill } from '../../mail/chats.ts';
-import { packDraft, readBox, replyOf, setThreadReply, threadBoxes, threadMessage } from '../../mail/threadReply.ts';
+import { convById, isEmailRoute, isMailPlace, isMailThread, refill } from '../../mail/chats.ts';
+import { mailBoxes, packDraft, readBox, replyOf, setTarget, subjectOf, targetOf, threadMessage } from '../../mail/threadReply.ts';
 import { chatPersonOf, directsOf } from '../../model.ts';
 import { editDrafts, editing, route, startEditing, toast } from '../../state.ts';
 import { channelView } from '../../stream.ts';
@@ -109,7 +109,8 @@ export function useComposerDraft({
     flushDraft();
     const { text: draft, target } = readBox(place);
     // An empty box can already have a private recipient picked before a trip to another chat.
-    if (isMailThread(place) && (draft || !replyOf(place)?.only)) setThreadReply(place, target);
+    if (isMailThread(place) && (draft || !replyOf(place)?.only)) setTarget(place, target);
+    if (isEmailRoute(place) && draft) setTarget(place, target);
     setTextBoth(draft);
     if (editing.value?.conversationId !== convId) editing.value = null;
     // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
@@ -173,13 +174,17 @@ export function useComposerDraft({
     else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
     if (isMailThread(place)) {
-      if (!v && (!opts?.fromInput || !replyOf(place)?.only)) setThreadReply(place);
-      else if (v && !replyOf(place)) setThreadReply(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
+      if (!v && (!opts?.fromInput || !replyOf(place)?.only)) setTarget(place);
+      else if (v && !replyOf(place)) setTarget(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
+    }
+    if (isEmailRoute(place)) {
+      if (!v && !opts?.fromInput) setTarget(place);
+      else if (v && !targetOf(place)) setTarget(place, subjectOf(place));
     }
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
   useLayoutEffect(() => {
-    if (!isMailThread(place)) return;
+    if (!isMailPlace(place)) return;
     const box = {
       text: () => textNow.current,
       replace: (v: string) => {
@@ -187,17 +192,20 @@ export function useComposerDraft({
         if (v) ta.current?.focus();
       },
     };
-    threadBoxes.set(place, box);
+    mailBoxes.set(place, box);
     return () => {
-      if (threadBoxes.get(place) === box) threadBoxes.delete(place);
+      if (mailBoxes.get(place) === box) mailBoxes.delete(place);
     };
   }, [place]);
-  // Picking recipients after typing also updates the saved draft, even without another keystroke.
-  const target = isMailThread(place) ? replyOf(place) : undefined;
+  // A subject or recipient change after typing updates the draft even without another keystroke.
+  const target = isMailPlace(place) ? targetOf(place) : undefined;
   useLayoutEffect(() => {
-    if (target && target === replyOf(place) && textNow.current && !edit) scheduleDraft(draftKey, textNow.current, true);
+    if (isEmailRoute(place) && reply?.mail) setTarget(place, { threadId: reply.mail.threadId, messageId: reply.id, subject: null });
+  }, [place, reply?.id]);
+  useLayoutEffect(() => {
+    if (target && target === targetOf(place) && textNow.current && !edit) scheduleDraft(draftKey, textNow.current, true);
   }, [place, target]);
-  // A mail sent from this box and undone comes back to it (mail/chats.ts refill), unless you have started another.
+  // The words of a held send edited from PendingNote.
   const back = refill.value;
   useEffect(() => {
     if (!back || (back.place !== convId && back.place !== draft && !also?.includes(back.place)) || (!back.append && textNow.current.trim())) return;
@@ -260,7 +268,7 @@ export function useComposerDraft({
   const clearText = () => {
     const el = ta.current;
     const saved = textNow.current;
-    const recipients = replyOf(place);
+    const savedTarget = targetOf(place);
     if (!el || !saved) return;
     // Follow the same input path as deleting the selection so completion lists close and pending saves stop.
     el.value = '';
@@ -273,7 +281,7 @@ export function useComposerDraft({
       actionLabel: 'Undo',
       action: () => {
         if (clearToast.current !== id || textNow.current) return;
-        if (recipients) setThreadReply(place, recipients);
+        if (savedTarget) setTarget(place, savedTarget);
         type(saved);
         ta.current?.focus({ preventScroll: true });
       },
@@ -293,7 +301,7 @@ export function useComposerDraft({
           if (!(await post(body, ups.map((u) => u.id)))) return;
           // A route switch while posting can only clear the original, unchanged draft.
           if (postRun.current !== run) {
-            const box = threadBoxes.get(place);
+            const box = mailBoxes.get(place);
             if (box) {
               if (box.text().trim() === body) box.replace('');
               return;
@@ -301,7 +309,7 @@ export function useComposerDraft({
             try {
               if (readBox(place).text.trim() === body) {
                 localStorage.removeItem(draftKey);
-                if (isMailThread(place)) setThreadReply(place);
+                if (isMailPlace(place)) setTarget(place);
               }
             } catch {}
             if (mounted.current && draftKeyNow.current === draftKey && textNow.current.trim() === body) setTextBoth('');

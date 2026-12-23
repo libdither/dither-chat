@@ -1,11 +1,12 @@
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { activeCall } from '../../callState.ts';
 import { setDraftReply } from '../../composerDrafts.ts';
 import { startableIdentities } from '../../direct.ts';
 import { postMessageKey } from '../../feed.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, threadsFailed } from '../../mail/chats.ts';
+import { mailBoxes, setTarget } from '../../mail/threadReply.ts';
 import { chatPersonOf, composerSender, convLabel, convTitle, directsOf, frozenPlaceOf, personRouteOf, sendingAccounts, threadWords } from '../../model.ts';
 import { reactionContext } from '../../reactions.ts';
 import { heldRequest } from '../../requestsSummary.ts';
@@ -116,7 +117,7 @@ export function ConversationPane({ convId, onBack, focus }: { convId: string; on
   const t = isMailThread(convId) ? mailThread(convId) : undefined;
   const route = t ? personRouteOf(t) : null;
   const via = route ? chatPersonOf(route) : null;
-  if (route && via) return <PersonChat person={via} directs={directsOf(via.id)} at={route} onBack={onBack} msg={focus} />;
+  if (route && via) return <PersonChat person={via} directs={directsOf(via.id)} at={route} openedThread={convId} onBack={onBack} msg={focus} />;
   const person = chatPersonOf(c);
   if (c && person) return <PersonChat person={person} directs={directsOf(person.id)} at={c} onBack={onBack} msg={focus} />;
   return <PlainPane convId={convId} onBack={onBack} focus={focus} />;
@@ -359,7 +360,7 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
  */
 // redraws: it reads only these chats, requests and accounts, and directsOf gives a new `directs` when any of those
 // changes (model.ts placesMemo).
-function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView; directs: P.ConversationView[]; at?: P.ConversationView; onBack?: () => void; msg?: string }) {
+function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person: P.PersonView; directs: P.ConversationView[]; at?: P.ConversationView; openedThread?: string; onBack?: () => void; msg?: string }) {
   const unreadAt = useMemo(() => firstUnread(directs), [person.id]);
   useEffect(() => void loadChat(person.id), [person.id]);
   // Where a message goes: the route of the message you are editing, else the route in use (Pairs.tsx).
@@ -370,6 +371,10 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
   const view = viewOf(person.id, directs) !== 'all' ? focus.id : 'all';
   const shown = view === 'all' ? directs : [focus];
   const tkey = view === 'all' ? timelineKey('p', person.id) : timelineKey('c', view);
+  // A mail-list row names a particular thread. Never redirect a draft already in this person's box.
+  useLayoutEffect(() => {
+    if (openedThread && at && mailBoxes.get(at.id)?.text() === '') setTarget(at.id, { threadId: openedThread, subject: null });
+  }, [at?.id, openedThread]);
   const reply = useDraftReply(focus.id);
   const draftFlush = useRef<(() => void) | null>(null);
   const focusRef = useRef(focus.id);
@@ -423,7 +428,7 @@ function PersonChat({ person, directs, at, onBack, msg }: { person: P.PersonView
             <>
               <PairLead person={person} directs={directs} focus={focus} onFocus={onFocus} />
               {/* An email route: the thread it goes into, or a new subject (MailChat.tsx SubjectChip). */}
-              {focus.network === 'email' && !reply && <SubjectChip routeId={focus.id} subjects={heldSubjects(tkey)} />}
+              {focus.network === 'email' && !reply && <SubjectChip key={focus.id} routeId={focus.id} subjects={heldSubjects(tkey)} />}
               {focus.network === 'email' && reply?.mail && <ReplySubject m={reply} />}
               {/* A message left in the full editor for one of its threads (ui/mail/Composer.tsx DraftPill). */}
               {isMailPlace(focus.id) && <MailDraftPillLazy place={focus.id} threads={heldSubjects(tkey).map((x) => x.threadId)} address={db.mail.chats.get(focus.id)?.address} Draw={DraftPillButton} />}

@@ -26,6 +26,7 @@ import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 import { cameFrom, live, picked } from '../pairpick.ts';
+import { readBox } from '../mail/threadReply.ts';
 import { migrateDraftFiles } from '../composerDrafts.ts';
 
 // ------------------------------------------------------------------ pairs
@@ -204,7 +205,7 @@ export function focusPair(personId: string, from: string | null, to: string, at?
   if (from && from !== to) {
     try {
       const k = (id: string) => `dither-chat:draft:${id}`;
-      const draft = localStorage.getItem(k(from));
+      const draft = readBox(from).text;
       if (draft && !localStorage.getItem(k(to))) {
         localStorage.setItem(k(to), draft);
         localStorage.removeItem(k(from));

@@ -10,7 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, countdownsShown, isMailThread, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, countdownsShown, loadMailThread, mailThread, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
@@ -19,7 +19,7 @@ import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
-import { needsRecipients, replyOf, restoreThreadReply, setThreadReply, threadBoxes, threadMessage } from '../mail/threadReply.ts';
+import { mailBoxes, needsRecipients, replyOf, restoreMailReply, setTarget, subjectOf, threadMessage } from '../mail/threadReply.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
@@ -33,7 +33,6 @@ import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './menuStat
 /** Undo, Send now and Dismiss, from mail's chunk (mail/drafts.ts is in it). */
 const drafts = () => preloadMail();
 
-let refills = 0;
 /** Undo restores a thread reply before removing the hub's copy. A newer draft keeps its box. */
 async function undoChatSend(item: P.MailOutboxView) {
   try {
@@ -42,12 +41,10 @@ async function undoChatSend(item: P.MailOutboxView) {
     const s = chatSends.get(item.clientId);
     chatSends.delete(item.clientId);
     if (!s) return;
-    if (isMailThread(s.place)) {
-      if (!restoreThreadReply(s.place, s.text, r.draft, !!s.only?.length)) {
-        toast({ kind: 'info', title: 'Send undone', body: 'The message is in Drafts.' });
-        return;
-      }
-    } else refill.value = { place: s.place, text: s.text, seq: ++refills };
+    if (!restoreMailReply(s.place, s.text, r.draft, !!s.only?.length, item.threadId)) {
+      toast({ kind: 'info', title: 'Send undone', body: 'The message is in Drafts.' });
+      return;
+    }
     void d.deleteDraft(r.draftKey);
   } catch (e) {
     toast({ kind: 'error', title: 'Could not undo', body: e instanceof Error ? e.message : String(e) });
@@ -629,24 +626,6 @@ export function ReplySubject({ m }: { m: P.MessageView }) {
   );
 }
 
-/** What an email route's box sends into, per route: a thread of theirs, or a new one with this subject. */
-const subjectPick = signal<Record<string, { threadId: string | null; subject: string | null }>>({});
-
-/** The thread the route's box answers in now: the pick, else the latest. */
-export function subjectOf(routeId: string): { threadId: string | null; subject: string | null } {
-  const p = subjectPick.value[routeId];
-  if (p) return p;
-  const ch = db.mail.chats.get(routeId);
-  return { threadId: ch?.threadIds[0] ?? null, subject: null };
-}
-
-export function pickSubject(routeId: string, v: { threadId: string | null; subject: string | null } | null) {
-  const next = { ...subjectPick.value };
-  if (v) next[routeId] = v;
-  else delete next[routeId];
-  subjectPick.value = next;
-}
-
 /**
  * Over an email route's box, after "To Sam Rivera": the thread the message goes into, as a pill (`✉ Dinner on
  * Friday? ⌄`). Its list has "New subject…" first, then your threads with them, newest first. New subject turns the
@@ -655,14 +634,13 @@ export function pickSubject(routeId: string, v: { threadId: string | null; subje
  */
 export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: { threadId: string; subject: string }[] }) {
   mailRev.value;
-  subjectPick.value;
   const ch = db.mail.chats.get(routeId);
   const cur = subjectOf(routeId);
   const btn = useRef<HTMLButtonElement>(null);
   const pill = useRef<HTMLSpanElement>(null);
   const field = useRef<HTMLInputElement>(null);
   // The pick before New subject: Esc in the field goes back to it.
-  const before = useRef<{ threadId: string | null; subject: string | null } | null>(null);
+  const before = useRef<typeof cur | null>(null);
   const [focusField, setFocusField] = useState(0);
   const writing = cur.subject !== null;
   useLayoutEffect(() => {
@@ -674,12 +652,12 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
     .map((id) => ({ id, t: mailThread(id), subject: mailThread(id)?.subject ?? held.get(id) ?? (id === ch.threadIds[0] ? ch.subject : null) }))
     .filter((x): x is { id: string; t: P.MailThreadView | undefined; subject: string } => x.subject !== null)
     .sort((a, b) => (b.t?.lastAt ?? 0) - (a.t?.lastAt ?? 0));
-  const shown = cur.threadId ? (threads.find((x) => x.id === cur.threadId)?.subject ?? ch.subject) : ch.subject;
+  const shown = cur.threadId ? (threads.find((x) => x.id === cur.threadId)?.subject ?? 'Loading thread…') : 'Choose a thread';
   const anchor = () => (writing ? pill.current : btn.current);
   const open = !!anchor() && contextMenu.value?.from === anchor();
   const startNew = () => {
-    before.current = subjectPick.value[routeId] ?? null;
-    pickSubject(routeId, { threadId: null, subject: '' });
+    before.current = cur;
+    setTarget(routeId, { threadId: null, subject: '' });
     setFocusField((n) => n + 1);
   };
   const menu = (el: HTMLElement) => {
@@ -701,7 +679,7 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
               detail: x.t ? `${x.t.count} ${x.t.count === 1 ? 'mail' : 'mails'} · ${dayLabel(x.t.lastAt)}` : undefined,
               checked: !writing && x.id === cur.threadId,
               run: () => {
-                pickSubject(routeId, x.id === ch.threadIds[0] ? null : { threadId: x.id, subject: null });
+                setTarget(routeId, { threadId: x.id, subject: null });
                 toBox();
               },
             }),
@@ -721,12 +699,12 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
           placeholder="New subject"
           aria-label="Subject of a new thread"
           size={Math.max(11, (cur.subject ?? '').length + 1)}
-          onInput={(e) => pickSubject(routeId, { threadId: null, subject: (e.target as HTMLInputElement).value })}
+          onInput={(e) => setTarget(routeId, { threadId: null, subject: (e.target as HTMLInputElement).value })}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.preventDefault();
               e.stopPropagation();
-              pickSubject(routeId, before.current);
+              setTarget(routeId, before.current ?? { threadId: ch.threadIds[0] ?? null, subject: null });
               toBox();
             } else if (e.key === 'Enter') {
               e.preventDefault();
@@ -757,7 +735,7 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
 }
 
 export const onlyOf = (place: string) => replyOf(place)?.only ?? null;
-export const answerEveryone = (place: string) => setThreadReply(place);
+export const answerEveryone = (place: string) => setTarget(place);
 
 /** A thread box's placeholder: "Reply to everyone", or "Reply to Alice only". */
 export function threadPlaceholder(place: string): string {
@@ -1073,8 +1051,8 @@ export function MailThreadLead({ c, tkey, reply }: { c: P.ConversationView; tkey
   const short = firstNames(people);
   const label = review ? 'Review recipients' : only ? `Only ${firstNames([only])[0]}` : names.length && names.length <= 2 ? names.join(', ') : `Everyone · ${names.length}`;
   const pick = (a: P.MailAddressView | null) => {
-    if (!a && threadBoxes.get(c.id)?.text() === '') answerEveryone(c.id);
-    else setThreadReply(c.id, { only: a, messageId: latest?.id ?? null });
+    if (!a && mailBoxes.get(c.id)?.text() === '') answerEveryone(c.id);
+    else setTarget(c.id, { only: a, messageId: latest?.id ?? null });
     toBox();
   };
   return (

@@ -2,13 +2,13 @@ import { sendBlocker } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useLayoutEffect } from 'preact/hooks';
 import { isMailPlace, isMailThread } from '../../mail/chats.ts';
-import { needsRecipients, replyOf } from '../../mail/threadReply.ts';
+import { needsRecipients, replyOf, subjectOf } from '../../mail/threadReply.ts';
 import { composerSender, sendingAccounts } from '../../model.ts';
 import { phone } from '../../phone.ts';
 import { heldRequest } from '../../requestsSummary.ts';
 import { db, mailRev, timelines, toast } from '../../state.ts';
 import { editMailFromChat, InPlaceComposerLazy, mailCompose, mailSlot, sendMailFromChat } from '../mail/lazy.tsx';
-import { onlyOf, pickSubject, subjectOf } from '../MailChat.tsx';
+import { onlyOf } from '../MailChat.tsx';
 import { Composer } from './Composer.tsx';
 
 /** Why the composer cannot send here, or null. */
@@ -35,7 +35,7 @@ function mailFrom(place: string, tkey: string, reply: P.MessageView | null) {
   const held = timelines.get(tkey)?.messages ?? [];
   const pick = isMailThread(place) ? { threadId: place, subject: null } : subjectOf(place);
   const threadId = reply?.mail?.threadId ?? pick.threadId;
-  const latest = [...held].reverse().find((m) => m.mail && m.mail.threadId === threadId) ?? null;
+  const latest = [...held].reverse().find((m) => m.mail && m.mail.threadId === threadId && (!pick.messageId || pick.messageId === m.id)) ?? null;
   // A thread's box: everyone on it, or the one person its pill picked (MailChat.tsx MailThreadLead).
   const one = isMailThread(place) ? onlyOf(place) : null;
   return { pick, threadId, latest, one };
@@ -54,10 +54,6 @@ export function mailPost(place: string, tkey: string, reply: P.MessageView | nul
     }
     const r = await sendMailFromChat({ place, text: body, subject: reply ? null : pick.subject, threadId, replyTo: reply?.mail ? reply : null, latest, only: one ? [one] : null });
     if (!r.ok) toast({ kind: 'error', title: 'The mail did not go', body: r.error });
-    else {
-      // A new subject is one mail's: the next goes on with the thread it starts, which the pill then follows.
-      if (pick.subject !== null && !reply) pickSubject(place, null);
-    }
     return r.ok;
   };
 }

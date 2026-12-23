@@ -16,9 +16,10 @@ const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
+const { editFromChat, sendFromChat } = await import('../src/mail/chatsend.ts');
 const { useComposerDraft } = await import('../src/ui/composer/draft.ts');
 const { mailPost } = await import('../src/ui/composer/mail.tsx');
-const { needsRecipients, packDraft, readBox, replyOf, restoreThreadReply, setThreadReply } = await import('../src/mail/threadReply.ts');
+const { needsRecipients, packDraft, readBox, replyOf, restoreMailReply, setTarget, subjectOf } = await import('../src/mail/threadReply.ts');
 const { bodies } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
@@ -37,7 +38,6 @@ const {
   follow,
   mailMessageMenu,
   onlyOf,
-  pickSubject,
   threadPlaceholder,
 } = await import('../src/ui/MailChat.tsx');
 
@@ -139,7 +139,7 @@ beforeEach(() => {
   closeMenu();
   clearJumpHighlights();
   answerEveryone('mth_1');
-  pickSubject('email:macc_1:alice@example.com', null);
+  setTarget('email:macc_1:alice@example.com');
   seedMailWorld();
 });
 
@@ -154,7 +154,7 @@ afterEach(async () => {
   closeMenu();
   clearJumpHighlights();
   answerEveryone('mth_1');
-  pickSubject('email:macc_1:alice@example.com', null);
+  setTarget('email:macc_1:alice@example.com');
   changed('meta');
   mailChanged();
   flush();
@@ -344,13 +344,13 @@ test('the box retains a private pick on navigation, restores a late Undo and cle
   }
   storeTimelines.set('c:' + place, { key: 'c:' + place, messages: [message], hasMore: false, loading: false });
   await dom.mount(<Box id={place} />);
-  setThreadReply(place, target);
+  setTarget(place, target);
   await dom.rerender(<Box id="other" />);
   await dom.rerender(<Box id={place} />);
   expect(onlyOf(place)).toEqual(target.only);
   box.type('A note');
   expect(readBox(place)).toEqual({ text: 'A note', target });
-  expect(restoreThreadReply(place, 'Earlier note', draft, true)).toBe(false);
+  expect(restoreMailReply(place, 'Earlier note', draft, true)).toBe(false);
   expect(box.textNow.current).toBe('A note');
   const sent = Promise.withResolvers<boolean>();
   const started = Promise.withResolvers<void>();
@@ -363,7 +363,7 @@ test('the box retains a private pick on navigation, restores a late Undo and cle
   expect(box.textNow.current).toBe('');
   expect(replyOf(place)).toBeUndefined();
   await dom.rerender(<Box id="other" />);
-  expect(restoreThreadReply(place, 'A note', draft, true)).toBe(true);
+  expect(restoreMailReply(place, 'A note', draft, true)).toBe(true);
   expect(box.textNow.current).toBe('');
   await dom.rerender(<Box id={place} />);
   expect(box.textNow.current).toBe('A note');
@@ -374,7 +374,7 @@ test('the box retains a private pick on navigation, restores a late Undo and cle
   box.type('');
   box.type('Reply all');
   expect(replyOf(place)).toEqual({ messageId: message.id, only: null });
-  setThreadReply(place, target);
+  setTarget(place, target);
   await dom.flush();
   expect(readBox(place)).toEqual({ text: 'Reply all', target });
 });
@@ -383,7 +383,7 @@ test('reply all needs a new choice if an incoming mail adds a recipient or an ol
   const place = 'mth_1';
   const first = makeMailMsg('mml_original', 'Hello');
   const next = makeMailMsg('mml_new', 'Adding someone', { cc: [{ name: 'Dana', email: 'dana@example.com' }] });
-  setThreadReply(place, { messageId: first.id, only: null });
+  setTarget(place, { messageId: first.id, only: null });
   expect(needsRecipients(place, first)).toBe(false);
   expect(needsRecipients(place, next)).toBe(true);
   expect(await mailPost(place, 'c:' + place, next)('Draft')).toBe(false);
@@ -406,8 +406,51 @@ test('reply all needs a new choice if an incoming mail adds a recipient or an ol
   localStorage.setItem('dither-chat:draft:' + place, 'Saved text');
   const saved = readBox(place);
   expect(saved.text).toBe('Saved text');
-  setThreadReply(place, saved.target);
+  setTarget(place, saved.target);
   expect(needsRecipients(place, next)).toBe(true);
+});
+
+test('an unrelated thread cannot take over a reply, including after a reload or Undo', async () => {
+  const route = 'email:macc_1:alice@example.com';
+  const original = { threadId: 'mth_1', subject: null };
+  const ch = { id: route, accountId: 'macc_1', threadIds: ['mth_1'] } as P.MailChatView;
+  storeDb.mail.chats.set(route, ch);
+  let box!: ReturnType<typeof useComposerDraft>;
+  function Box() {
+    box = useComposerDraft({ convId: route, reply: null, onEdit() {}, queuedSend: false, canAttach: false, addFiles: async () => {} });
+    return <textarea ref={box.taRef} value={box.text} />;
+  }
+  await dom.mount(<Box />);
+  box.type('Dinner sounds good');
+  ch.threadIds.unshift('mth_other');
+  expect(subjectOf(route)).toEqual(original);
+  await dom.rerender(null);
+  setTarget(route);
+  await dom.rerender(<Box />);
+  expect(subjectOf(route)).toEqual(original);
+  expect(box.textNow.current).toBe('Dinner sounds good');
+  box.type('');
+  const reply = { replyTo: 'mml_dinner' } as P.MailDraft;
+  expect(restoreMailReply(route, 'Reply', reply, false, original.threadId)).toBe(true);
+  expect(subjectOf(route)).toEqual({ ...original, messageId: 'mml_dinner' });
+  box.type('');
+  const fresh = { threadId: null, subject: 'A new conversation' };
+  expect(restoreMailReply(route, 'New', { subject: fresh.subject, replyTo: null } as P.MailDraft, false)).toBe(true);
+  expect(subjectOf(route)).toEqual(fresh);
+  expect(readBox(route)).toEqual({ text: 'New', target: fresh });
+  setTarget(route, { ...fresh, subject: 'Another subject' });
+  await dom.flush();
+  expect(readBox(route).target).toEqual({ ...fresh, subject: 'Another subject' });
+});
+
+test('a missing reply reference cannot start a new message in the quick box or full editor', async () => {
+  const place = 'email:macc_1:alice@example.com';
+  db.mail.chats.set(place, { id: place, accountId: 'macc_1', threadIds: ['mth_1'] } as P.MailChatView);
+  const pending = { place, threadId: 'mth_1', subject: null, text: 'Wait for the thread', latest: null };
+  const error = { ok: false as const, error: 'Wait for the selected thread to load, or choose another subject.' };
+  expect(await sendFromChat(pending)).toEqual(error);
+  expect(await editFromChat(pending)).toEqual(error);
+  expect(chatSends.size).toBe(0);
 });
 
 test('SubjectChip, MailSends, and BackBar render interactive email route controls and outbox states', async () => {
@@ -432,7 +475,7 @@ test('SubjectChip, MailSends, and BackBar render interactive email route control
   expect(dom.container.querySelector('.mail-pill')?.textContent).toContain('Quarterly Plan');
 
   // Switching to a new subject renders an input field; typing updates the pick and Escape cancels it.
-  pickSubject(routeId, { threadId: null, subject: '' });
+  setTarget(routeId, { threadId: null, subject: '' });
   await dom.flush();
   const input = dom.container.querySelector('input[aria-label="Subject of a new thread"]') as HTMLInputElement;
   expect(input).not.toBeNull();

@@ -146,11 +146,7 @@ export const mailPageUrl = (id: string) => `/api/mail/chats/${encodeURIComponent
 /** What chat sends are on their way, by clientId: the outbox has no text, so the chat shows them from here. */
 export const chatSends = new Map<string, { place: string; text: string; subject: string; ts: number; only?: string[] }>();
 
-/**
- * Words a chat send's Undo gives back to the box of their place (an email route or a thread): the box takes them when
- * it is empty (ui/Timeline.tsx Composer), as the network's own Undo leaves what you wrote.
- */
-/** `append`: put after what the box holds rather than only into an empty box (a held send's Edit, PendingNote.tsx). */
+/** A held chat send's Edit puts its words back after the current draft (PendingNote.tsx). */
 export const refill = signal<{ place: string; text: string; seq: number; append?: true } | null>(null);
 
 /** Chats showing their own delivery status under the messages (ui/MailChat.tsx MailSends). */

@@ -38,7 +38,7 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
     const ch = db.mail.chats.get(o.place);
     if (!ch) return { error: 'This email route is gone.' };
     const to = [{ name: db.persons.get(ch.personId)?.name ?? null, email: ch.address }];
-    if ((o.subject !== null && o.subject !== undefined) || !answer) {
+    if (o.subject != null) {
       // The box sends a mail with no subject as "(no subject)"; the editor leaves its subject line to be filled in.
       const draft = blank(ch.accountId, 'new', null, to, o.subject?.trim() || (editor ? '' : '(no subject)'), o.text);
       if (!editor) return { draft, threadId: null, key: null };
@@ -46,6 +46,7 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
       const s = await start('new', { account: ch.accountId });
       return s instanceof Error ? { error: s.message } : { draft, threadId: null, key: s.draftKey };
     }
+    if (!answer) return { error: o.threadId ? 'Wait for the selected thread to load, or choose another subject.' : 'Choose a thread or start a new subject.' };
     const s = await start('reply', { message: answer.id });
     if (s instanceof Error) return { error: s.message };
     // Only them: the box's audience is the place it is in.
