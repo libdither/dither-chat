@@ -564,7 +564,9 @@ class MailOps {
     const runs: Promise<void>[] = [];
     for (const r of rows) {
       if (this.busy.has(r.account_id)) continue;
-      if (r.next > now) later = Math.min(later, r.next - now);
+      // Both the write and the account must be due. A status can lift the account wait and wake us sooner.
+      const due = Math.max(r.next, this.notReady.get(r.account_id)?.until ?? 0);
+      if (due > now) later = Math.min(later, due - now);
       else if (!this.workable(r.account_id)) later = Math.min(later, this.pollMs);
       else runs.push(this.runAccount(r.account_id));
     }

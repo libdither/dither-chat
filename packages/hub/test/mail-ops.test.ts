@@ -6,7 +6,7 @@
  * beside ids, answers in part (refused, unknown, a move's nulls), and the writes a status lists (details.writes).
  */
 import { Database } from 'bun:sqlite';
-import { afterEach, describe, expect, test } from 'bun:test';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { mailId } from '@dither-chat/protocol/ids';
 import { MailCallError } from '../src/mail/backend.ts';
@@ -387,6 +387,44 @@ describe('an account not ready', () => {
     expect(gaps[0]).toBeLessThanOrEqual(2_600);
     expect(gaps[5]).toBeGreaterThanOrEqual(48_000);
     expect(Math.max(...gaps)).toBeLessThanOrEqual(375_100);
+  });
+
+  test('a known retry time needs no polling between attempts', async () => {
+    const { fake, st, ops } = await world({ seed });
+    fake.fail('mail.move', notAttached());
+    ops.move({ threadIds: [thread(st, '<n1@x>').id], to: 'archive' });
+    await until(() => moves(fake).length === 1);
+    // The first backoff is 2 s ±25%. Even the earliest retry is still a millisecond away.
+    const pump = spyOn(ops, 'pump');
+    try {
+      await clock.advance(1_499);
+      expect(pump).not.toHaveBeenCalled();
+    } finally {
+      pump.mockRestore();
+    }
+    await until(() => onServer(fake, '<n1@x>').mailboxId === 'Archive');
+    expect(moves(fake)).toHaveLength(2);
+  });
+
+  test('another account can write during backoff and the retry still goes before a long poll', async () => {
+    const other = 'second';
+    const { fake, hub, st, ops } = await world({ seed(f) {
+      seed(f);
+      f.addAccount(other, { email: 'other@example.com' });
+      f.put(other, { messageId: '<b@x>', from: [sam], subject: 'Lunch', receivedAt: T0 });
+    } });
+    await clock.wait(hub.sync(other)!.whenSynced());
+    ops.pollMs = 10_000;
+    fake.fail('mail.move', notAttached());
+    ops.move({ threadIds: [thread(st, '<n1@x>').id], to: 'archive' });
+    await until(() => moves(fake).length === 1);
+    ops.flag({ messageIds: [mailId('mml', other, 'm:<b@x>')], flagged: true });
+    await until(() => fake.messages(other).some((m) => m.messageId === '<b@x>' && m.flags.flagged), 1_499, 'the other account’s flag');
+    expect(moves(fake)).toHaveLength(1);
+    await until(() => onServer(fake, '<n1@x>').mailboxId === 'Archive', 2_500, 'the archive retry');
+    const [first, retry] = moves(fake);
+    expect(retry.at - first.at).toBeGreaterThanOrEqual(1_500);
+    expect(retry.at - first.at).toBeLessThanOrEqual(2_500);
   });
 
   test('a status from the account: its writes try again at once', async () => {
