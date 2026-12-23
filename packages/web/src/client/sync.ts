@@ -2,7 +2,7 @@ import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { dropPages } from '../snapshot.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey, receiveMessage } from '../syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
 import { applyTyping } from '../typers.ts';
@@ -13,7 +13,7 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { mailMoved, catchUp } from './timelines.ts';
+import { mailMoved, catchUp, liveMessage } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -118,6 +118,8 @@ export function applyEvents(events: P.ClientEvent[]) {
 }
 
 function applyEventsBatch(events: P.ClientEvent[]) {
+  const end = events.at(-1);
+  const seq = end?.t === 'sync' ? end.seq : undefined;
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -409,26 +411,16 @@ function applyEventsBatch(events: P.ClientEvent[]) {
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
         // topic): whatever timeline still holds it from before lets it go, even where a page loaded since holds it here.
         const ch = streamChannelOf(db, m.conversationId);
-        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) timelineChanged(k);
+        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, seq, true);
         // A detached window only takes updates to what it holds: a new message would leave a silent gap.
-        if (t && (!t.detached || held)) {
-          receiveMessage(t, m);
-          timelineChanged(t.key);
-        }
+        if (t && (!t.detached || held)) liveMessage(t, m, seq);
         // Its channel's stream, every thread's messages together (docs/threads.md "The channel stream").
         const kt = ch && timelines.get('k:' + ch);
-        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) {
-          receiveMessage(kt, m);
-          if (kt.conversationIds && !kt.conversationIds.includes(m.conversationId)) kt.conversationIds = [...kt.conversationIds, m.conversationId];
-          timelineChanged(kt.key);
-        }
+        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) liveMessage(kt, m, seq);
         const conv = db.conversations.peek(m.conversationId);
         if (conv?.shape === 'direct' && conv.peerPersonId) {
           const pt = timelines.get('p:' + conv.peerPersonId);
-          if (pt) {
-            receiveMessage(pt, m);
-            timelineChanged(pt.key);
-          }
+          if (pt) liveMessage(pt, m, seq);
         }
         if (quoted.peekHas(m.id)) {
           quoted.set(m.id, m);

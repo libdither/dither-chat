@@ -165,8 +165,14 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   that happens in between is missed, and the bootstrap no longer waits for the script, the snapshot read and a second
   handshake. The app reads that answer as its own; a snapshot found after all, or the socket replaced before the
   answer was read, gives it up.
-- **Timelines**: held ones are caught up in the same request (beside the socket's answer, in a request of their own); a kept page ([below](#kept-pages)) catches up from its
-  own position when opened. A pull to refresh still reloads everything.
+- **Timelines**: the client asks about up to 100 held pages per request, starting with the ones on screen.
+  The first batch travels with the inbox request or alongside the socket's answer. Further batches ask only
+  about pages. A page keeps its own journal position until the hub answers for that same copy. If the client is
+  paging through history during a reconnect, it checks the expanded range once the load finishes. An unanswered
+  page keeps its earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
+  An individual page refresh leaves the socket running. It keeps the last live change to each affected
+  message and reapplies changes newer than the answer, including moves out of the page. A pull to refresh
+  still reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a
@@ -177,7 +183,8 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
     age/cooldown-gated replacement on wake (500 ms), network change (250 ms), or user interaction (2 s) so dead routes
     never hang without livelocking slow handshakes. While visible, automatic backoff caps at 5 s (30 s while hidden)
     and resets on return.
-  - **Fast wake races**: any frame on an `OPEN` socket (not only `pong`) proves it alive and cancels a race. Periodic
+  - **Fast wake races**: the probe waits for a `pong` because a data frame may already have been in transit
+    when the ping was sent. Once a spare socket is racing, any new frame on the old socket cancels the race. Periodic
     heartbeats wait 3 s (`PONG_WAIT`) before opening a spare; returning after 5 s+ away waits 600 ms, network switches
     wait 400 ms, and returning after 110 s+ away (near the hub's 120 s idle timeout) races a spare immediately alongside
     the ping. Passive interaction while `OPEN` sends a quiet ping only if nothing was heard for 10 s+.

@@ -1,5 +1,5 @@
 import type * as P from '@dither-chat/protocol';
-import { SYNC_VERSION } from '@dither-chat/protocol';
+import { LIVE_RESUME, MAX_SYNC_TIMELINES, SYNC_VERSION } from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { freshFromHub, persistSoon } from '../snapshot.ts';
 import { doneArrived, dropArrived } from '../arrived.ts';
@@ -10,7 +10,7 @@ import { loadCalls } from '../ringing.ts';
 import { toast } from '../toasts.ts';
 import { freshHooks } from './navigation.ts';
 import { applyBootstrap, applyEvents, isSelfIdentity, loadInbox, applySync } from './sync.ts';
-import { byPages, reload, timelineRequest, applyTimelines } from './timelines.ts';
+import { reload, timelineResume } from './timelines.ts';
 import { flushOutgoing } from './sends.ts';
 import { takeEarly, type Resume } from './handshake.ts';
 import { bindSync, openMs, ws, socketGen, link, catchFrom, noAnswer, sawHub, caughtUp, openedAt, socketOpen, resume, nudge } from './connection.ts';
@@ -187,22 +187,18 @@ function resync() {
     if (!loaded.value || !pos || pos.v !== SYNC_VERSION) return void ((catchingUp.value = null), release(), bootstrap());
     // A snapshot after all (index.html could not tell): the bootstrap it asked for is not wanted.
     takeEarly(gen)?.abort();
-    // Timelines in memory are as current as `db`, or as their kept copy when it has not been caught up yet. One
-    // kept under another epoch loads afresh; those loading now catch up on their own.
-    // The journal carries thread events, but no message deltas for mail-only pages. Don't mark those
-    // pages fresh here. A mixed person timeline still needs its ordinary chat deltas.
-    const mine = [...timelines.values()].filter((t) => !t.loading && (t.fetchedAt || t.from) && !(t.key.startsWith('c:') && byPages(t.key)));
-    const tls = mine.filter((t) => !t.from || (t.from.v === pos.v && t.from.epoch === pos.epoch));
+    const pages = timelineResume(pos);
+    const batch = (start: number) => pages.requests.slice(start, start + MAX_SYNC_TIMELINES);
     let r: P.SyncResponse | null = null;
     let asked = Date.now();
     let onSocket = false;
     const every = Math.max(HEDGE_MIN, HEDGE_ROUNDS * openMs);
     const ask = (body: P.SyncRequest) => hedged((o) => api<P.SyncResponse>('/api/sync', { body, quiet: SYNC_QUIET, ...o }), { every, tries: HEDGE_TRIES, signal: link.signal });
-    const tlAsk = tls.map((t) => timelineRequest(t, t.from?.seq ?? pos.seq));
+    const tlAsk = batch(0);
     try {
       // The socket's own catch-up, asked from this copy's position or one before it, came as its first frame (docs/sync.md
       // "On the socket"): no request, no round trip. Timelines are not in it; they are asked for beside it.
-      const sr = resume?.gen === gen && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
+      const sr = resume?.gen === gen && resume.sock.protocol === LIVE_RESUME && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
       let side: Promise<P.SyncResponse> | null = null;
       if (sr) {
         if (tlAsk.length) (side = ask({ v: pos.v, epoch: pos.epoch, timelines: tlAsk })).catch(() => {});
@@ -213,11 +209,22 @@ function resync() {
         else side = null;
       }
       r ??= await ask({ v: pos.v, epoch: pos.epoch, since: pos.seq, timelines: tlAsk });
+      // Only the first answer advances the inbox. Later batches and the socket's side request
+      // contribute pages, quotes and identities. Live frames still wait for the whole catch-up.
       if (side && !r.full) {
-        const t = await side;
-        // Refused (another epoch since): those timelines load afresh below.
-        r = t.full ? { ...r, timelines: [] } : { ...r, timelines: t.timelines, identities: [...r.identities, ...t.identities], quoted: [...r.quoted, ...t.quoted] };
-        if (t.full) tls.length = 0;
+        const first = await side;
+        // The socket answer can be reused after a frame error. Keep its original arrays intact.
+        r = first.full ? first : { ...r, timelines: first.timelines, identities: r.identities.concat(first.identities), quoted: r.quoted.concat(first.quoted) };
+      }
+      for (let start = MAX_SYNC_TIMELINES; !r.full && start < pages.requests.length; start += MAX_SYNC_TIMELINES) {
+        const next = await ask({ v: pos.v, epoch: pos.epoch, timelines: batch(start) });
+        if (next.full) {
+          r = next;
+          break;
+        }
+        r.timelines.push(...next.timelines);
+        for (const m of next.quoted) r.quoted.push(m);
+        for (const i of next.identities) r.identities.push(i);
       }
     } catch (e) {
       catchingUp.value = null;
@@ -235,13 +242,7 @@ function resync() {
     }
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
     dropArrived();
-    applyTimelines(r);
-    const syncedAt = Date.now();
-    for (const t of tls) {
-      t.from = undefined;
-      t.fetchedAt = syncedAt;
-    }
-    for (const t of mine) if (!tls.includes(t)) void reload(t.key, true);
+    pages.apply(r);
     applySync(r);
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
     sawHub(r.boot, r.build);

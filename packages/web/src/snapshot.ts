@@ -620,7 +620,7 @@ async function savePages() {
   const maxChars = pageBudgetBytes ?? undefined;
   const maxPages = pageBudgetBytes !== null ? Math.max(MAX_PAGES, Math.min(300, Math.floor(pageBudgetBytes / 50_000))) : undefined;
   const w: PageWrites = pages.save({
-    // What a timeline is current to: a kept copy not yet caught up, its own position; one loaded here, the client's.
+    // What a timeline is current to: its own position until caught up, then the client's.
     live: (k) => {
       const t = timelines.get(k);
       return t ? { ...t, sync: t.from ?? (t.fetchedAt && !t.loading ? (db.sync ?? undefined) : undefined) } : undefined;

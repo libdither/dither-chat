@@ -220,7 +220,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   const cameSince = new Set(mine.flatMap((x) => x.hold?.ids ?? []));
   const saving = savingIds.value;
   const deleting = deletingIds.value;
-  useLayoutEffect(() => showTimeline(convIds), [convIds]);
+  useLayoutEffect(() => showTimeline(convIds, tkey), [convIds, tkey]);
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
   const heads = chat ? headNames(convIds) : null;
   const unread = useMemo(() => untracked(() => unreadOnOpen(convIds.map(convById))), [tkey]);
