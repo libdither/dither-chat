@@ -242,7 +242,9 @@ export function ingestMessage(
       .run(f.mentionsSelf ? 1 : 0, f.mentionsSelf && f.mentionsAll ? 1 : 0, acc.id, cid, f.ts, conv.variant === 'follow' ? 1 : 0);
     if (u.changes > 0) convChanged = true;
   }
-  if (!importing && fromSelf && newForAccount) applyRead(host, cid, acc.id, { upToTs: f.ts }, { own: true });
+  // Signal can attribute automatic group updates to us. Even a sent message does not start
+  // incoming expiry timers. Only a local read or linked-device read sync does that.
+  if (!importing && fromSelf && newForAccount && acc.network !== 'signal') applyRead(host, cid, acc.id, { upToTs: f.ts }, { own: true });
   const changed = !existed || rowChanged || editsAdded || moved || attsChanged || rxnChanged || pollChanged || newForAccount;
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);

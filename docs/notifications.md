@@ -1052,7 +1052,9 @@ arrives a little late.
   connected account that sees the place and can, and stops Discord's own apps too. dither's Mute is unchanged: it
   only decides what dither notifies, and the two are separate on purpose.
 - **Read positions.** Each account has its own position in a conversation. A local read, a network receipt or
-  your own message advances it through the given timestamp, including ties. A partial read or an older message
+  your own message advances it through the given timestamp, including ties. Signal waits for a local read
+  or a linked-device read sync because sending and automatic group updates attributed to you do not start
+  incoming disappearing-message timers. A partial read or an older message
   of yours arriving in history leaves later messages unread. The hub counts the other people's messages that
   account saw, excluding deleted messages and backup-only copies. Each account keeps its own mention flags.
   Older network copies use the shared flags as they stood before any new delivery changed them.
