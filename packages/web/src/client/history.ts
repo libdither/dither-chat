@@ -166,9 +166,10 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     if (key.startsWith('c:') && !gone.has(key.slice(2))) continue;
     for (const m of t.messages) if (gone.has(m.conversationId)) removed.ids.add(m.id);
   }
+  // A later reconnect batch may already have a post-rejoin copy. Withdraw
+  // older quotes at the purge position so live messages can fill them again.
   for (const [id, m] of quoted.peekEntries()) if (gone.has(m.conversationId)) {
-    if (needIds) removed.ids.add(id);
-    quoted.delete(id);
+    if (quoted.apply(id, undefined, at) && needIds) removed.ids.add(id);
   }
   const affected = new Map<Timeline, Timeline>();
   // An initial load can still be waiting for its first row and room list.

@@ -1062,3 +1062,16 @@ test('held replies refresh only changed external quotes, once across pages, even
   expect(r.removedQuotes).toEqual([missing]);
   expect(r.quoted).toEqual([]);
 });
+
+test('a new reply reports its missing target even when no page requested that quote', async () => {
+  const room = 'unresolved';
+  const key = 'c:' + cnv(d1, room);
+  const reply = say(d1, room, 'peer', { replyTo: 'absent-target' });
+  hub.flush();
+  const r = await syncReq({ ...store.journal.position(), timelines: [{ key, oldest: 0, newest: 0, seq: -1 }] });
+  if (r.full) throw new Error(r.reason);
+  const id = msg(d1, 'absent-target');
+  expect(r.timelines[0]?.messages).toMatchObject([{ id: msg(d1, reply), replyToId: id }]);
+  expect(r.removedQuotes).toEqual([id]);
+  expect(r.quoted).toEqual([]);
+});

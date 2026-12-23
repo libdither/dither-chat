@@ -615,7 +615,7 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
-  absorbQuotes([r], { read: result, requests: body.timelines });
+  absorbQuotes([r], { read: result, requests: body.timelines, quiet: t.glance });
   // A move supersedes the old copy even if its destination was subsequently purged.
   // Filter the answer first, then recover rejoined rooms only from the live page.
   for (const [id, { at }] of changes) if (at.seq <= r.sync.seq) changes.delete(id);

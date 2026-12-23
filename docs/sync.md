@@ -80,6 +80,8 @@ the journal, or changes still waiting for the journal. A successful response car
   change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
   the message, the client uses that copy. A replacement uses the replies in its new window.
   Each batch keeps its own position. A delayed page cannot undo a more recent live change to a shared quote.
+  A room purge withdraws the old copy at the purge position. A later message can fill that quote again,
+  and replaying the purge leaves any newer copy from a reconnect batch intact.
 
 Without `since`, only the timelines: that is how a conversation kept in the snapshot catches up when it is opened.
 
