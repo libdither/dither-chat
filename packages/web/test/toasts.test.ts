@@ -299,6 +299,30 @@ describe('toast store timers and pause/resume', () => {
     expect(activeTimers()).toBe(0);
   });
 
+  test('a replacement at capacity keeps the focused banner and restarts only its timer', () => {
+    const { clock, advance, activeTimers } = makeClock();
+    const s = createToastStore(clock);
+    const banner = (body: string) => s.toast({
+      kind: 'notify', title: 'Chat', body, conversationId: 'cnv_1', message: { conversationId: 'cnv_1' },
+    }, 8000);
+    const id = banner('First');
+    for (let i = 0; i < MAX_TOASTS - 1; i++) s.toast({ kind: 'notify', title: 'Other', body: String(i) }, 9000);
+    advance(7000);
+    s.pauseToast(id, 'focus');
+    expect(banner('Second')).toBe(id);
+    expect(s.toasts.value.map((t) => t.body)).toEqual(['Second', '0', '1', '2']);
+    advance(10_000);
+    expect(s.toasts.value.map((t) => t.body)).toEqual(['Second']);
+    expect(activeTimers()).toBe(0);
+    s.resumeToast(id, 'focus');
+    expect(activeTimers()).toBe(1);
+    advance(7999);
+    expect(s.toasts.value).toHaveLength(1);
+    advance(1);
+    expect(s.toasts.value).toEqual([]);
+    expect(activeTimers()).toBe(0);
+  });
+
   test('pauseToast tracks remaining ms across hover and resumes cleanly on leave', () => {
     const { clock, advance, activeTimers } = makeClock();
     const s = createToastStore(clock);

@@ -37,7 +37,7 @@
   },
   "web": {
     "startup.bytes": { "budget": 687965 },
-    "startup.gzip": { "budget": 222403, "reason": "Email feedback: preserve the latest Louder or Quieter choice when a timeline page is loading" },
+    "startup.gzip": { "budget": 222531, "reason": "Notifications: update a conversation banner in place and clear it when the chat opens" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "total.gzip": { "budget": 2275995, "reason": "Email history: keep the full account and address when paging and refresh filtered timelines after reconnect" },

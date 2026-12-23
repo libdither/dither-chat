@@ -770,6 +770,9 @@ conversation's unread lines, so the notification grows instead of being replaced
   the same way while a computer is in use. When a computer in use softens a Sound-worthy message down to Show
   (`triage.ts` `deskToast`), the phone still gets only a silent shade row while active desktop pages still show an
   in-app toast so urgent messages are never silently dropped while you sit at your desk.
+- **One in-app banner per chat or email thread.** A new alert or a silent follow-up to an alert updates the banner
+  in place and restarts its timer. Opening the conversation clears the banner, including when you open the person's
+  chat from the inbox. Reminders, held summaries and notices stay separate.
 - **Read here, not pushed there** (`server.ts` `watched` and `watchedOnPhone`). A message's push is not sent at all
   while its chat is open at its newest message on a computer in use (when *computer comes first* is on) or on a phone
   in use, unless a rule of yours made it an alert (Always alert). Each page reports both its live active state and its

@@ -1140,6 +1140,61 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   expect(state.notificationMessage.value).toBe('msg_toast');
 });
 
+test('mail updates replace one banner, and opening the thread or its person clears just that conversation', () => {
+  state.go({ view: 'inbox' });
+  const mail = (id: string, body: string, ts: number) => ({
+    t: 'notify' as const, title: 'Account', body, conversationId: id, mailThreadId: id, reasons: [], ts,
+  });
+  const bodies = () => toasts.value.map((t) => t.body);
+  state.applyEvents([mail('mth_1', 'First', 1), mail('mth_2', 'Separate', 1)]);
+  state.toast({ kind: 'info', conversationId: 'mth_1', title: 'Archived', body: 'Undo', actionLabel: 'Undo' });
+  state.applyEvents([
+    { ...mail('mth_1', 'Second', 2), alert: false },
+    { ...mail('mth_1', 'Newest', 3), alert: false },
+    mail('mth_1', 'Late', 2),
+    { ...mail('mth_1', 'Quiet', 4), level: 'quiet' },
+  ]);
+  expect(bodies()).toEqual(['Newest', 'Separate', 'Undo']);
+  state.go({ view: 'inbox', conv: 'mth_1' });
+  expect(bodies()).toEqual(['Separate', 'Undo']);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'one', threadIds: ['mth_2'] } as P.MailChatView);
+  state.go({ view: 'profile', person: 'one' });
+  expect(bodies()).toEqual(['Separate', 'Undo']);
+  state.go({ view: 'people', person: 'one' });
+  expect(bodies()).toEqual(['Undo']);
+});
+
+test('the updated banner opens the newest chat message and leaves held alerts and notices alone', () => {
+  state.go({ view: 'inbox' });
+  const base = { t: 'notify' as const, title: 'Chat', conversationId: 'cnv_1', reasons: [] };
+  state.applyEvents([
+    { ...base, body: 'Held', keep: true },
+    { ...base, body: 'First', messageId: 'msg_first' },
+    { ...base, body: 'Notice', noticeId: 'nt_1' },
+    { ...base, body: 'Approval', noticeId: 'nt_2', approvalChat: 'apv_chat:task' },
+    { ...base, body: 'Second', messageId: 'msg_second', alert: false },
+  ]);
+  expect(toasts.value.map((t) => t.body)).toEqual(['Held', 'Second', 'Notice', 'Approval']);
+  toasts.value[1].action!();
+  expect(state.notificationMessage.value).toBe('msg_second');
+  expect(toasts.value.map((t) => t.body)).toEqual(['Held', 'Notice', 'Approval']);
+});
+
+test('calendar reminders and untargeted alerts do not share a banner', () => {
+  state.go({ view: 'inbox' });
+  const base = { t: 'notify' as const, title: 'Reminder', reasons: [] };
+  const calendar = { open: 'today', eventKey: 'meeting', reminderId: 'first', meetingUrl: null };
+  state.applyEvents([
+    { ...base, body: 'Soon', conversationId: 'cnv_1', calendar },
+    { ...base, body: 'Now', conversationId: 'cnv_1', calendar: { ...calendar, reminderId: 'second' } },
+    { ...base, body: 'One' },
+    { ...base, body: 'Two' },
+  ]);
+  state.go({ view: 'inbox', conv: 'cnv_1' });
+  expect(toasts.value.map((t) => t.body)).toEqual(['Soon', 'Now', 'One', 'Two']);
+});
+
 test('a read thread updates held mail before a refresh, including messages outside the newest page', async () => {
   state.connect();
   await hub!.waitWs(1);

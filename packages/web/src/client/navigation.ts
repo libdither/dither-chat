@@ -13,15 +13,11 @@ import { dismissToastsWhere, toast } from '../toasts.ts';
 import { timelineKey, loadTimeline } from './timelines.ts';
 import { wakeLink } from './connection.ts';
 
-/** The chat open now, by the route's `conv`: what a toast about it is tied to (`Toast.chat`). */
-const openChat = (): string | undefined => {
-  const r = route.value;
-  return 'conv' in r ? r.conv : undefined;
-};
-// Leaving a chat closes the toasts that belong to it: an Undo there must not act from another chat.
+// Leave a chat and its Undo goes away. Enter a chat and its message banner goes away.
 effect(() => {
-  const here = openChat();
-  dismissToastsWhere((t) => !!t.chat && t.chat !== here);
+  const r = route.value;
+  const here = 'conv' in r ? r.conv : undefined;
+  dismissToastsWhere((t) => (!!t.chat && t.chat !== here) || (!!t.message && viewingNotify(r, t.message)));
 });
 /** An old link (`#/groups/…`) shows its new address, in place. */
 function canonicalHash() {
@@ -200,7 +196,9 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
             }
           : undefined;
   const conversationId = notice ? undefined : ev.conversationId;
-  toast({ kind: 'notify', title: ev.title, body: ev.body, conversationId, reasons: ev.reasons, icon: ev.icon, network: ev.network, ...(open ? { action: open } : {}) }, 8000);
+  const message = conversationId && !ev.keep && !cal && !approvalChat && !ev.requestId ? ev : undefined;
+  const { title, body, reasons, icon, network } = ev;
+  toast({ kind: 'notify', title, body, conversationId, message, reasons, icon, network, action: open }, 8000);
   if (!pref('pushEnabled') && pref('notifications') && 'Notification' in window && Notification.permission === 'granted' && document.visibilityState !== 'visible') {
     // A group's own picture goes over the sender's, as in a push (delivery.ts conv).
     const c = ev.conversationId ? db.conversations.get(ev.conversationId) : undefined;
