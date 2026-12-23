@@ -37,7 +37,7 @@ export function MailSenderLazy(p: { threadId: string; part: 'tag' | 'button' }) 
   return m ? <m.MailSender {...p} /> : null;
 }
 
-/** A mail message's star, tier and its thread's filing for its menu: none until mail's chunk is here (it loads at idle). */
+/** Thread filing in a mail message's menu: none until mail's chunk is here (it loads at idle). */
 export const mailMessageExtras = (msg: P.MessageView): MenuEntry[] => screensChunk.current()?.mailMessageItems(msg) ?? [];
 
 /** A thread's Archive and Star from a chat (ChatMail.tsx threadFiling): none until mail's chunk is here. */

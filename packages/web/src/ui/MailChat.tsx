@@ -17,7 +17,7 @@ import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
 import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
-import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
+import { db, go, identitiesRev, isSelfIdentity, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
 import { chooseThread, mailBoxes, needsRecipients, replyOf, restoreMailReply, setTarget, subjectOf, threadMessage } from '../mail/threadReply.ts';
 import { bodies, details } from '../mail/held.ts';
@@ -28,7 +28,9 @@ import { ChatMailBodyLazy, MailSenderLazy, MailThreadActionsLazy, loadMailPictur
 import { HeadOrb } from './Offline.tsx';
 import { identityName } from '../model.ts';
 import { phone } from '../phone.ts';
-import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
+import { isTier } from '../marks.ts';
+import { notificationMenu } from './Marks.tsx';
+import { contextMenu, menuPoint, openMenu, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
 /** Undo, Send now and Dismiss, from mail's chunk (mail/drafts.ts is in it). */
 const drafts = () => preloadMail();
@@ -586,6 +588,10 @@ export function mailMessageMenu(m: P.MessageView, reply: () => void): MenuSpec {
       // The mail as it was sent (its layout, colours and every picture), or back to its words.
       ...(x.rich && x.bodyState === 'cached'
         ? [shownSent(m, !!(bodies.get(m.id)?.blocks ?? x.blocks) || !!x.blocksLater) ? ({ label: 'Just the words', icon: 'fileText', track: 'mail as sent', run: () => showAs(m.id, 'words') } as const) : ({ label: 'Show as sent', icon: 'eye', track: 'mail as sent', run: () => showAs(m.id, 'sent') } as const)]
+        : []),
+      // The rating belongs to this email. It is available before the thread and its filing actions load.
+      ...(isTier(m.triage?.decision) && !isSelfIdentity(m.authorId)
+        ? [{ label: 'Notification', icon: 'bell', track: 'mail: triage', run: () => openMenu(menuPoint(), notificationMenu(m)) }]
         : []),
       ...extras.filter((e) => !trash.includes(e)),
       { kind: 'sep' },

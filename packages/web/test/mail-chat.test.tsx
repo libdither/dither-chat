@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { answers, db, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
+import { answers, db, resetStateMock, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -197,6 +197,103 @@ test('the bell shows the delivery result and the original rating, even before lo
   await dom.rerender(<TriageWhy m={{ id: 'mml_legacy', triage }} />);
   expect(dom.container.querySelector('.menu-title')?.textContent).toContain('Rating · Sound');
   expect(dom.container.querySelector('.loud-head')).toBeNull();
+});
+
+test('a rated email has one Notification action even before its thread loads, and the mark goes to that message', async () => {
+  const m = makeMailMsg('mml_selected', 'Plans', { threadId: 'mth_outside' });
+  const notification = () => mailMessageMenu(m, () => {}).items.filter((e) => 'track' in e && e.track === 'mail: triage');
+  expect(notification()).toHaveLength(0);
+  m.triage = { decision: 'silent', score: null, decidedBy: 'rules', feedback: null, reasons: ['Selected email'] };
+  expect(notification()).toHaveLength(0);
+  for (const decision of ['drop', 'digest', 'quiet', 'push'] as const) {
+    m.triage = { ...m.triage, decision };
+    expect(notification()).toHaveLength(1);
+  }
+
+  const key = 'p:peer';
+  const held = [m, ...Array.from({ length: 60 }, (_, i) => makeMailMsg('other_' + i, 'Later'))];
+  timelines.set(key, { key, messages: held, hasMore: true, loading: false });
+  const entry = notification()[0];
+  if (!('run' in entry) || !entry.run) throw new Error('Missing notification action');
+  expect(entry.label).toBe('Notification');
+  entry.run();
+  const row = contextMenu.value?.items[0];
+  if (row?.kind !== 'row') throw new Error('Missing notification details');
+  const sent: unknown[] = [];
+  answers.set('/api/messages/mml_selected/loudness', () => null);
+  answers.set('/api/loudness/answers', (o) => sent.push(o?.body));
+  await dom.mount(<>{row.render(closeMenu, true)}</>);
+  expect(dom.container.querySelector('.triage-pop li')?.textContent).toBe('Selected email');
+  expect(dom.container.querySelector('[data-mark="louder"]')).not.toBeNull();
+  dom.container.querySelector<HTMLButtonElement>('[data-mark="quieter"]')!.click();
+  expect(held[0].triage?.marks).toEqual({ alert: false, less: true });
+  expect(held[1].triage).toBeUndefined();
+  await dom.flush();
+  expect(sent).toEqual([expect.objectContaining({ messageId: m.id, answer: 'quieter' })]);
+  expect(contextMenu.value).toBeNull();
+
+  selfIds.add('own');
+  m.authorId = 'own';
+  expect(notification()).toHaveLength(0);
+});
+
+test('once mail loads, feedback appears once alongside filing and can switch in both directions', async () => {
+  const { preloadMail } = await import('../src/ui/mail/lazy.tsx');
+  await preloadMail();
+  const account = db.mail.accounts.get('macc_1')!;
+  account.level = 'write';
+  for (const role of ['archive', 'trash'] as const)
+    db.mail.mailboxes.set(role, { id: role, accountId: account.id, role } as P.MailboxView);
+  const m = makeMailMsg('mml_loaded', 'Plans');
+  m.triage = { decision: 'quiet', score: null, decidedBy: 'rules', feedback: null, reasons: [] };
+  const key = 'c:mth_1';
+  const held = [m];
+  timelines.set(key, { key, messages: held, hasMore: false, loading: false });
+  const entries = mailMessageMenu(m, () => {}).items.flatMap((e) => 'track' in e ? [e.track] : []);
+  for (const name of ['mail: triage', 'mail thread: archive', 'mail thread: star', 'mail thread: trash'])
+    expect(entries.filter((x) => x === name)).toHaveLength(1);
+
+  const { answer } = await import('../src/loudness.ts');
+  answers.set('/api/loudness/answers', () => ({ ok: true }));
+  await answer(held[0], 'louder');
+  expect(held[0].triage?.marks).toEqual({ alert: true });
+  await answer(held[0], 'quieter');
+  expect(held[0].triage?.marks).toEqual({ less: true });
+  await answer(held[0], 'louder');
+  expect(held[0].triage?.marks).toEqual({ alert: true });
+  await answer(held[0], 'quieter', 'person');
+  expect(held[0].triage?.marks).toEqual({ alert: true });
+  answers.set('/api/loudness/answers', () => { throw new Error('Offline'); });
+  await answer(held[0], 'quieter');
+  expect(held[0].triage?.marks).toEqual({ alert: true });
+});
+
+test('overlapping mail choices roll back to the last saved mark if both requests fail', async () => {
+  const { answer } = await import('../src/loudness.ts');
+  const { withMailMarks } = await import('../src/mail/feedback.ts');
+  const m = makeMailMsg('mml_pending', 'Plans');
+  m.triage = { decision: 'push', score: null, decidedBy: 'rules', feedback: null, reasons: [] };
+  const key = 'c:mth_1';
+  const messages = [m];
+  timelines.set(key, { key, messages, hasMore: false, loading: false });
+  const first = Promise.withResolvers<void>();
+  const second = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  answers.set('/api/loudness/answers', () => first.promise);
+  const louder = answer(m, 'louder');
+  const page = await withMailMarks(Promise.resolve({ messages: [structuredClone(m)], identities: [], hasMore: false }));
+  expect(page.messages[0].triage?.marks).toEqual({ alert: true });
+  answers.set('/api/loudness/answers', () => {
+    started.resolve();
+    return second.promise;
+  });
+  const quieter = answer(messages[0], 'quieter');
+  first.reject(new Error('Offline'));
+  await started.promise;
+  expect(messages[0].triage?.marks).toEqual({ alert: false, less: true });
+  second.reject(new Error('Offline'));
+  await Promise.all([louder, quieter]);
+  expect(messages[0].triage?.marks).toEqual({});
 });
 
 test('reopening a cached mail list mounts the threads at the new scroll position', async () => {

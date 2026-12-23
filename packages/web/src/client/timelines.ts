@@ -8,6 +8,7 @@ import { applyTimelineDelta, firstHeld, leaveOtherTimelines, mergeMessages, mess
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
+import { withMailMarks } from '../mail/feedback.ts';
 import { holdsMail, isMailPlace, mailPageUrl } from '../mail/chats.ts';
 import { sized } from '../perf.ts';
 import { ws, isNavOffline, everConnected, openedAt, socketOpen, syncSettled, nudge } from './connection.ts';
@@ -163,7 +164,8 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (!older) t.from = undefined;
     let got = t.messages.length;
     if (caught === 'refused') {
-      const page = await api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
+      const request = api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
+      const page = await (mail || kind === 'p' ? withMailMarks(request) : request);
       if (timelines.get(key) !== t) return { status: 'failed', got: 0 };
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
@@ -342,7 +344,7 @@ async function refreshMail(key: string) {
   if (t?.loading) await underWay.whenDone(key);
   if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
   const { url } = timelineSource(key);
-  const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
+  const page = await withMailMarks(api<P.MessagePage>(`${url}?limit=60`)).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
   absorbIdentities(page.identities);
   for (const m of page.messages) upsertInto(t.messages, m);

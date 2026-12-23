@@ -1,6 +1,6 @@
 /**
  * Filing mail (docs/mail.md, slice 4), plugged in through slots.tsx: the reader's buttons (archive, trash, star, ⋯),
- * a message's star, and around each row the swipes (right archives, left marks read or unread), the selection (a
+ * and around each row the swipes (right archives, left marks read or unread), the selection (a
  * long press, the avatar, or Ctrl/Shift-click; then taps add and remove) and its menu. Above the list: the selection's
  * bar, "Archived · Undo", and what still waits for the hub or the server. Keys: e archives, # trashes, s stars,
  * u marks unread, ! marks junk, Escape lets the selection go.
@@ -14,12 +14,12 @@ import { computed } from '@preact/signals';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { lockAxis, rubber } from '../../gesture.ts';
 import { archivedInAll } from '../../mail/filing.ts';
-import { canWrite, clearSelected, destination, lastMove, markRead, move, moveKind, moveTargets, selected, star, starMessage, toggleSelected, waiting } from '../../mail/ops.ts';
+import { canWrite, clearSelected, destination, lastMove, markRead, move, moveKind, moveTargets, selected, star, toggleSelected, waiting } from '../../mail/ops.ts';
 import { haptic, reducedMotion } from '../../phone.ts';
 import { connected, db, go, mailRev, route } from '../../state.ts';
 import { groups, onMenu, openMenu, type MenuEntry, type MenuSpec } from '../menuState.tsx';
 import { Icon } from '../icons.tsx';
-import type { MessageAction, RowWrapper, ThreadAction } from './slots.tsx';
+import type { RowWrapper, ThreadAction } from './slots.tsx';
 import { personItems } from './Classify.tsx';
 import { countKey } from '../../clicklog.ts';
 import { noteRowRead } from '../../activity.ts';
@@ -118,11 +118,6 @@ export const FILING_THREAD_ACTIONS: ThreadAction[] = [
     show: (t, a) => canWrite(a) || personItems([t]).length > 0,
     run: (t) => openMenu(pointAt, threadMenu([db.mail.threads.get(t.id) ?? t], 'reader')),
   },
-];
-
-export const FILING_MESSAGE_ACTIONS: MessageAction[] = [
-  { id: 'star', label: 'Star', icon: 'star', show: (m, _t, a) => !m.flags.flagged && canWrite(a, 'flagged'), run: (m) => starMessage(m, true) },
-  { id: 'unstar', label: 'Unstar', icon: 'star', show: (m, _t, a) => m.flags.flagged && canWrite(a, 'flagged'), run: (m) => starMessage(m, false) },
 ];
 
 // ------------------------------------------------------------------ a row
