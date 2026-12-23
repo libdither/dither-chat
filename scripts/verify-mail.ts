@@ -82,7 +82,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { launch } from './browser.ts';
-import { startDemoHub } from './demo-harness.ts';
+import { startDemoHub, until } from './demo-harness.ts';
 
 const args = process.argv.slice(2);
 const withHtml = args.includes('--html');
@@ -1994,6 +1994,28 @@ async function htmlChecks() {
 
 const mailNow = () => fetch(`${base}/api/mail`).then((r) => r.json()) as Promise<{ accounts: { id: string; address: string | null; sync: { phase: string; synced: number } }[]; mailboxes: { id: string; role: string | null; name: string; total: number | null }[] }>;
 
+// Virtual lists remove offscreen rows. Count each thread once, when the centre of its row can be clicked.
+async function scrollMailbox(name: string, minimum: number, seen = new Set<string>()) {
+  const selector = `.mail-list[aria-label="${name}"] .mail-row[data-thread]`;
+  const last = await until(async () => {
+    const { ids, next } = await page.eval<{ ids: string[]; next: number | null }>(`(() => {
+      const el = document.querySelector('.sidebar .side-scroll');
+      if (!el) return { ids: [], next: null };
+      const ids = [...el.querySelectorAll(${JSON.stringify(selector)})].filter(r => {
+        const b = r.getBoundingClientRect();
+        return r.contains(document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2));
+      }).map(r => r.dataset.thread);
+      const end = el.scrollHeight - el.clientHeight;
+      return { ids, next: el.scrollTop < end - 1 ? el.scrollTop + el.clientHeight * 0.8 : null };
+    })()`);
+    for (const id of ids) seen.add(id);
+    if (seen.size >= minimum) return ids.at(-1);
+    // At the bottom, wait for the next page to extend the list before scrolling again.
+    if (ids.length && next !== null) await page.eval(`document.querySelector('.sidebar .side-scroll').scrollTop = ${next}`);
+  }, { what: `${minimum} different threads in ${name}`, describe: () => `${seen.size} seen` });
+  return { last, count: seen.size };
+}
+
 async function big(themeName: string, phoneSize: boolean, first: boolean) {
   const tag = `${phoneSize ? 'phone' : 'desktop'} ${themeName} big`;
   if (phoneSize) await page.size(390, 844, true);
@@ -2001,52 +2023,35 @@ async function big(themeName: string, phoneSize: boolean, first: boolean) {
   const boxes = (await mailNow()).mailboxes;
   const arc = boxes.find((b) => b.role === 'archive')!;
   const projects = boxes.find((b) => b.name === 'Projects')!;
-  const rows = () => page.eval<number>(`document.querySelectorAll('.sidebar .mail-row').length`);
-  const lastRow = () => page.eval<string>(`[...document.querySelectorAll('.sidebar .mail-row')].at(-1)?.dataset.thread ?? ''`);
-  const scroller = '.sidebar .side-scroll';
-  const down = async (until: () => Promise<boolean>, tries = 40) => {
-    for (let i = 0; i < tries && !(await until()); i++) {
-      await page.eval(`(() => { const el = document.querySelector(${JSON.stringify(scroller)}); el.scrollTop = el.scrollHeight; })()`);
-      await Bun.sleep(700);
-    }
-  };
   await theme(themeName, inList(`mb:${arc.id}`));
-  await page.until(`document.querySelectorAll('.sidebar .mail-row').length >= 20`, 15000);
-  if (first) {
-    // While the backfill runs, the last line says so.
-    let phase = (await mailNow()).accounts[0].sync.phase;
-    for (let i = 0; i < 40 && phase === 'first'; i++) {
-      await Bun.sleep(500);
-      phase = (await mailNow()).accounts[0].sync.phase;
-    }
+  // A hub supplied on the command line may already have finished the backfill.
+  if (first && (own || (await mailNow()).accounts[0].sync.phase !== 'idle')) {
     const line = `document.querySelector('.sidebar .mail-sync-line')?.textContent ?? ''`;
-    if (phase === 'backfill') {
-      const ok = await page.until(`/^Syncing older mail · [\\d,.\\s]+, back to /.test(${line})`, 5000).then(() => true, () => false);
-      check(`${tag}: the progress line while the backfill runs`, ok, await page.eval<string>(line));
-    } else console.log(`note  ${tag}: the backfill was ${phase} when the list showed, so its line was not checked`);
+    const ok = await holds(`/^Syncing older mail · [\\d,.\\s]+, back to /.test(${line})`, 20000);
+    check(`${tag}: the progress line while the backfill runs`, ok, await page.eval<string>(line));
   }
-  await down(async () => (await rows()) > 120);
-  const n = await rows();
-  check(`${tag}: the list goes on as it is scrolled, without a button`, n > 120, n);
+  const archive = await scrollMailbox(arc.name, 121);
+  check(`${tag}: the list goes on as it is scrolled, without a button`, archive.count > 120, archive.count);
   check(`${tag}: no sideways overflow: a long list`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}`);
   if (!first) return;
-  for (let i = 0; i < 120 && (await mailNow()).accounts[0].sync.phase !== 'idle'; i++) await Bun.sleep(500);
-  check(`${tag}: the backfill ends, and the progress line with it`, (await mailNow()).accounts[0].sync.phase === 'idle' && (await page.until(`!document.querySelector('.sidebar .mail-sync-line')`, 5000).then(() => true, () => false)));
+  await page.until(`!document.querySelector('.sidebar .mail-sync-line')`, 90_000);
+  const phase = (await mailNow()).accounts[0].sync.phase;
+  check(`${tag}: the backfill ends, and the progress line with it`, phase === 'idle', phase);
 
   // A folder the hub does not follow: its first page when opened, then the server's older pages as it is scrolled.
   const held = (await mailNow()).accounts[0].sync.synced;
   await layersSettled();
   await page.eval(`location.hash = ${JSON.stringify(inList(`mb:${projects.id}`))}`);
-  await holds(`document.querySelectorAll('.sidebar .mail-row').length >= 20`);
-  check(`${tag}: a folder not synced shows its first page when opened`, (await rows()) >= 20, await rows());
+  const seen = new Set<string>();
+  const start = await scrollMailbox(projects.name, 20, seen);
   const opened = (await mailNow()).accounts[0].sync.synced;
-  await down(async () => (await mailNow()).accounts[0].sync.synced > opened && (await rows()) > 70, 30);
-  check(`${tag}: scrolled past it, the folder's older mail comes from the server`, (await mailNow()).accounts[0].sync.synced > opened && opened > held, { held, opened, now: (await mailNow()).accounts[0].sync.synced });
-  const last = await lastRow();
-  await down(async () => (await lastRow()) !== last, 10);
-  const t = ((await fetch(`${base}/api/mail/threads/${await lastRow()}`).then((r) => r.json())) as any).thread;
-  check(`${tag}: its rows reach past the year the hub keeps`, t && t.lastAt < Date.now() - 365 * 86_400_000, t && new Date(t.lastAt).toISOString());
+  check(`${tag}: a folder not synced shows its first page when opened`, start.count >= 20 && opened > held, { held, opened, rows: start.count });
+  const older = await scrollMailbox(projects.name, 71, seen);
+  const now = (await mailNow()).accounts[0].sync.synced;
+  check(`${tag}: scrolled past it, the folder's older mail comes from the server`, now > opened && older.count > 70, { opened, now, rows: older.count });
+  const t = ((await fetch(`${base}/api/mail/threads/${older.last}`).then((r) => r.json())) as any).thread;
+  check(`${tag}: its rows reach past the year the hub keeps`, t?.mailboxIds.includes(projects.id) && t.lastAt < Date.now() - 365 * 86_400_000, t && new Date(t.lastAt).toISOString());
   check(`${tag}: no sideways overflow: a folder`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}-folder`);
 }
