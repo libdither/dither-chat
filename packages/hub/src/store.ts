@@ -134,6 +134,8 @@ export class Store {
   readonly selfReacted = new Set<string>();
   /** Reply marks changed since attention.ts last looked, by conversation: applied in place where possible, else refolded at once. */
   readonly replyMarked = new Map<string, ReplyMarkChange[]>();
+  /** Places with a roster scan that can still resume at its last identity (store/members.ts). */
+  readonly memberScans = new Set<string>();
   /** History pages being read (historypage.ts). */
   readonly taps = new Set<PageTap>();
   /** What changed at which position, for clients that come back (journal.ts, docs/sync.md). */

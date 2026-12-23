@@ -13,7 +13,7 @@ import type * as P from '@dither-chat/protocol';
 import { writeSecretFile } from '@dither-chat/protocol/secret-file';
 import { validateAdapterEvent } from '@dither-chat/protocol/validate';
 import type { AccountRow, Store } from './store.ts';
-import type { RosterProgress } from './store/members.ts';
+import { ROSTER_STEP, type RosterProgress } from './store/members.ts';
 import { AdapterQueue, EVENTS_STEP, fitsTurn, queuedCopy, type Batch } from './adapter-queue.ts';
 import { callId } from './callstate.ts';
 import { realClock, unref, type Clock } from './clock.ts';
@@ -516,7 +516,7 @@ export class Supervisor implements AdapterSupervisor {
     // The first slice runs synchronously. Publish the worker before a callback can submit more work.
     const done = Promise.withResolvers<void>();
     this.applying = done.promise;
-    sliced('adapter events: backlog', this.applySteps(), this.slices)
+    sliced('adapter events: backlog', this.applySteps(), { ...this.slices, yieldAfterRows: ROSTER_STEP })
       .then(() => true, (e) => {
         console.error('applying adapter events failed', e);
         jobFailed('adapter events: backlog', e);

@@ -161,7 +161,9 @@ test('two accounts cannot reconcile the same roster between chunks, but other wo
   sup.apply(c, batch('third', 1));
   gate.resolve();
   await sup.drained();
-  expect(order).toEqual(['bulk', 'offline', 'third0', 'bulk', 'bulk', 'live']);
+  // The first snapshot takes three turns to insert and two more to finish its scan.
+  // The second takes three turns to shrink that same roster to one member.
+  expect(order).toEqual(['bulk', 'offline', 'third0', 'bulk', 'bulk', 'bulk', 'bulk', 'live', 'live', 'live']);
   expect(s.one('SELECT COUNT(*) AS n FROM place_member')).toEqual({ n: 1 });
   expect(s.one('SELECT complete FROM place_member_state')).toEqual({ complete: 1 });
 });
@@ -378,7 +380,7 @@ for (const busy of [true, false]) {
     if (busy) {
       sup.retryHeld();
       await sup.drained();
-      expect(seen).toEqual(['bulk', 'live', 'bulk', 'bulk']);
+      expect(seen).toEqual(['bulk', 'live', 'bulk', 'bulk', 'bulk']);
     }
     expect(sup.backlog).toBe(0);
   });

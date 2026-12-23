@@ -903,8 +903,13 @@ The profile, by hold:
   event at a time. A slice can include several transactions before yielding to the event loop. In a test with a
   3,200-event backlog and two other accounts joining after the first transaction, their unrelated events run at
   positions 33 and 34. The duration of a turn still depends on the work and database locks.
-  Member lists count for one event per eight members. Each chunk of a roster over 2,000 members takes a
-  separate turn. Small batches that fit a turn go in immediately when nothing is queued. Within a queued batch
+  Member lists count for one event per eight entries, including explicit removals. A full roster or a
+  list of all admins gets its own turn even with a single incoming member, since it may replace thousands.
+  Each turn processes up to 2,000 entries across both input lists and the scan of stored members. The scan
+  resumes at the last identity in primary-key order and counts even members with no capabilities. A full
+  chunk yields to the event loop even if time remains. The roster tests check the query plan, row counts
+  and writes through the last turn, including a mostly empty list of admin capabilities.
+  Small batches that fit a turn go in immediately when nothing is queued. Within a queued batch
   the hub collapses consecutive identical typing and presence refreshes, preserving transitions and timestamps.
   An account held for a locked database (#124) keeps its queued batches behind what it holds.
 - **Upkeep at 60 s** (and every six hours) listed and stat'ed the media cache's 78,882 names, then checked every

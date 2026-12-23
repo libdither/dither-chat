@@ -13,6 +13,8 @@ import { span } from './trace.ts';
 export interface SliceOptions {
   /** How long a slice may run, in the clock's ms. */
   budgetMs?: number;
+  /** Also yield after a step brings this slice to at least this many rows. */
+  yieldAfterRows?: number;
   /** The clock slices are kept by: performance.now(), or a test's. */
   clock?: () => number;
   /** How the event loop gets its turn between slices. */
@@ -35,6 +37,7 @@ export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: 
     const clock = o.clock ?? (() => performance.now());
     const budget = o.budgetMs ?? SLICE_MS;
     const pause = o.pause ?? turn;
+    const yieldAfterRows = o.yieldAfterRows ?? Infinity;
     let start = clock();
     let rows = 0;
     let slices = 1;
@@ -47,7 +50,7 @@ export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: 
         return r.value;
       }
       rows += r.value ?? 0;
-      if (clock() - start >= budget) {
+      if (rows >= yieldAfterRows || clock() - start >= budget) {
         o.onSlice?.(rows);
         rows = 0;
         busy += clock() - start;

@@ -4,15 +4,19 @@ import { ROSTER_STEP, type RosterProgress } from './store/members.ts';
 /** Maximum events in one transaction. A large roster takes a turn per chunk. */
 export const EVENTS_STEP = 32;
 export type Batch = { account: string; events: AdapterEvent[]; roster?: RosterProgress };
-const largeRoster = (e: AdapterEvent) =>
-  e?.t === 'members' && e.source === 'roster' && Array.isArray(e.members) && e.members.length > ROSTER_STEP;
 
-// Many medium-sized lists cannot share one blocking transaction. One list always gets to start.
-const cost = (e: AdapterEvent) => e?.t === 'members' ? Math.max(1, Math.ceil((e.members?.length ?? 0) / 8)) : 1;
+// A full list or an admins-only list can have an arbitrarily large old roster to visit.
+// Reserve its own turn and keep the whole event at the head until reconciliation finishes.
+function cost(e: AdapterEvent): number {
+  if (e?.t !== 'members') return 1;
+  const size = (e.members?.length ?? 0) + (e.removed?.length ?? 0);
+  if (size > ROSTER_STEP || (e.source === 'roster' && (e.complete === true || e.adminsComplete === true))) return Infinity;
+  return Math.max(1, Math.ceil(size / 8));
+}
 
 export function fitsTurn(events: AdapterEvent[]): boolean {
   if (events.length > EVENTS_STEP) return false;
-  if (events.length === 1) return !largeRoster(events[0]);
+  if (events.length === 1) return cost(events[0]) !== Infinity;
   return events.reduce((n, e) => n + cost(e), 0) <= EVENTS_STEP;
 }
 
@@ -227,8 +231,8 @@ export class AdapterQueue {
         const units = cost(e);
         if (part.length && (weight + units > EVENTS_STEP || this.blocked(b, e))) break turn;
         part.push(e);
-        if (largeRoster(e)) {
-          roster = b.roster ?? { offset: 0, at: Date.now(), present: new Set() };
+        if (units === Infinity) {
+          roster = b.roster ?? { offset: 0, work: 0, at: Date.now(), present: new Set() };
           b.roster = undefined;
           break turn;
         }
@@ -237,9 +241,9 @@ export class AdapterQueue {
       }
     }
     if (apply(first.account, part, roster)) {
-      // Only a large roster can require another chunk. Keep the original event for replay.
+      // Keep the original event for replay, including any chunks already committed.
       first.roster = roster;
     } else if (!this.held(first.account)) this.commit(first.account, part.length);
-    return part.length;
+    return roster?.work || part.length;
   }
 }

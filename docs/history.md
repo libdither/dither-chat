@@ -102,9 +102,12 @@ Three tables, by what they hang off:
   `admins_known` state). Authoritative rosters (`source: 'roster'`), role catalogs and `About` answers (`source: 'about'`)
   are always kept; passive big-space tracking (`source: 'seen'`) stays behind the `adversarial` + `members` gate and
   is cleared by Forget's "Members". Join requests read `place_member` + `place_role` to show which other admins or
-  moderators can also accept. The hub applies a large roster in chunks of up to 2,000 members. It keeps previously
-  known members and reports the approver list as unknown until it finishes the event. Only a complete roster can
-  remove absent members. A list covering all admins can instead clear stale admin capabilities, even when its
+  moderators can also accept. The hub applies up to 2,000 entries per turn, counting incoming members, explicit
+  removals and stored members examined for cleanup. Explicit removals follow all updates. Only after validating
+  the whole list can the hub remove absent members from a complete roster. It reports approvers as unknown
+  throughout a multi-turn update and publishes coverage with the last commit. A room detail written during
+  cleanup restarts that place's scan so a member inserted behind the cursor cannot escape reconciliation.
+  A list covering all admins can instead clear stale admin capabilities, even when its
   network total includes other members. Explicitly partial or contradictory flags, skipped or duplicate identities
   and inconsistent counts leave coverage unknown. An update without either flag can change individual members
   but cannot restore coverage after an interruption or a multi-chunk update.
