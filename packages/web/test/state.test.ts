@@ -1176,7 +1176,7 @@ test('catching up a saved timeline retires its cursor only after success', async
 const removeRoom = { t: 'conversation.removed', id: 'cnv_1' } as const;
 const rejoinRoom = { t: 'conversation', conversation: makeConv('cnv_1') } as const;
 
-for (const late of ['page', 'refusal']) {
+for (const late of ['page', 'refusal', 'rejection']) {
   test(`one reconnect request takes over an interrupted prefetch batch despite a late ${late}`, async () => {
     state.connect();
     const socket = await hub!.waitWs();
@@ -1204,7 +1204,10 @@ for (const late of ['page', 'refusal']) {
         timelines: req.timelines?.map(({ key }) => ({ key, replace: true, messages: key === cold ? [other, newest] : [head] })),
       });
     };
-    const batch = state.glanceBatch([saved.key, cold]);
+    const mail = 'c:mth_mail';
+    hub!.routeHandler = (_, path) => path === '/api/mail/chats/mth_mail/messages'
+      ? Response.json({ messages: [], identities: [], hasMore: false }) : null;
+    const batch = state.glanceBatch([saved.key, cold, mail]);
     const signal = await started.promise;
     try {
       state.applyEvents([messageEvent(newest)]);
@@ -1221,7 +1224,8 @@ for (const late of ['page', 'refusal']) {
       await waitUntil(() => !waits.value.has(cold));
     } finally {
       globalThis.fetch = fetch;
-      delayed.resolve(late === 'refusal' ? journalGap() : Response.json({
+      if (late === 'rejection') delayed.reject(new DOMException('cancelled', 'AbortError'));
+      else delayed.resolve(late === 'refusal' ? journalGap() : Response.json({
         sync: { ...state.db.sync, seq: 10 }, events: [], identities: [], quoted: [old],
         timelines: [{ key: cold, replace: true, messages: [old] }, { key: saved.key, replace: true, messages: saved.messages }],
       }));
@@ -1231,8 +1235,54 @@ for (const late of ['page', 'refusal']) {
     expect(state.timelines.get(saved.key)?.messages).toEqual([head]);
     expect(state.quoted.get(other.id)).toEqual(other);
     expect(asks.length).toBe(1);
+    expect(state.timelines.has(mail)).toBe(false);
   });
 }
+
+test('aborting a prefetch after another sync pinned its pages still requests a full first page', async () => {
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  state.connect();
+  const socket = await hub!.waitWs();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const saved = keepBeforeGap();
+  const cold = 'c:other';
+  const first = makeMsg('first', 'other', 'peer', 'earlier', 1000);
+  const live = makeMsg('live', 'other', 'peer', 'newest', 2000);
+  const delayed = Promise.withResolvers<Response>();
+  const asks: P.SyncRequest[] = [];
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const batch = state.glanceBatch([saved.key, cold]);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  hub!.routeHandler = null;
+  hub!.syncHandler = (req) => {
+    asks.push(req);
+    const timelines = req.timelines?.map(({ key, seq }) => {
+      const replace = key === cold && seq < 0;
+      return { key, replace, messages: replace ? [first, live] : [] };
+    });
+    return Response.json({ sync: state.db.sync, events: [], identities: [], quoted: [], timelines });
+  };
+  try {
+    // An early socket asked from an older inbox than either saved copy. Its catch-up
+    // records both loads for a check when they finish, before this connection drops.
+    const sync = state.db.sync!;
+    const earlier = { ...sync, seq: 2 };
+    timelineResume(earlier).apply({ sync, boot: 'boot-1', events: [], identities: [], quoted: [], timelines: [] });
+    expect(state.timelines.get(cold)?.from).toEqual(earlier);
+    expect(state.timelines.get(saved.key)?.from).toEqual(earlier);
+    state.applyEvents([messageEvent(live)]);
+    hub!.allowWs = false;
+    socket.close();
+    await waitUntil(() => !state.connected.value);
+    hub!.allowWs = true;
+    await reconnectFrom(sync.seq);
+    expect(state.timelines.get(cold)?.messages).toEqual([first, live]);
+    expect(asks.map((req) => req.timelines?.map(({ key, seq }) => [key, seq]))).toEqual([[[saved.key, earlier.seq], [cold, -1]]]);
+  } finally {
+    delayed.resolve(journalGap());
+    await batch;
+  }
+});
 
 for (const mode of ['direct', 'person', 'stream', 'socket'] as const) {
   test(`reconnect covers a purge even when the saved page is ahead of the inbox (${mode})`, async () => {

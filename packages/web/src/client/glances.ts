@@ -66,8 +66,12 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     // can then ask for these pages together, even if the old response is buffered.
     const finish = () => {
       for (const a of active) {
-        // A live arrival alone does not cover a cold page. Ask for the whole first page.
-        if (signal?.aborted && !a.t.from) a.t.from = { ...syncPos, seq: -1 };
+        // An overlapping sync may have pinned an earlier cursor. Keep the earliest
+        // requirement (-1 for a missing first page) and retire its pending single-page check.
+        if (signal?.aborted) {
+          const seq = Math.min(a.req.seq, a.t.from?.seq ?? syncPos.seq);
+          a.t.from = { ...syncPos, seq };
+        }
         a.t.loading = false;
         a.over();
         timelineChanged(a.key);
@@ -115,7 +119,8 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         }
       }
     } catch (e) {
-      if (!signal?.aborted) console.warn('glanceBatch failed', e);
+      if (signal?.aborted) return;
+      console.warn('glanceBatch failed', e);
     } finally {
       signal?.removeEventListener('abort', finish);
       if (active.length) finish();
