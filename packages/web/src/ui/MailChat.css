@@ -464,10 +464,15 @@
   object-position: left top;
   border-radius: 8px;
 }
-.mail-pic-link {
+.mail-pic-link,
+.mail-pic-open {
   display: block;
   width: fit-content;
   max-width: 100%;
+}
+.mail-pic-open {
+  padding: 0;
+  cursor: zoom-in;
 }
 .mail-pic.held {
   display: flex;

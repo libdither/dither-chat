@@ -15,7 +15,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bodies } from '../../mail/api.ts';
 import { api } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
-import { askLink, linkMismatch, openOut } from './linkOut.tsx';
+import { askLink, linkMismatch, mailLinkActions, openOut } from './linkOut.tsx';
+import { pictureLabel, viewMailPicture } from './pictures.ts';
+import { openMenu } from '../menuState.tsx';
+import { longPress } from '../longpress.ts';
 import { forwardTouches } from '../Pager.ts';
 import { ImageBanner } from './ImageBanner.tsx';
 import type { BodyProps } from './slots.tsx';
@@ -82,6 +85,33 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
     f.style.height = `${Math.max(24, Math.ceil(wrap.offsetHeight * k))}px`;
   };
 
+  // Keep the sender's layout intact. An unlinked image acts like the picture button in the chat.
+  for (const img of wrap.querySelectorAll('img')) {
+    if (img.closest('a[href]')) {
+      img.style.setProperty('-webkit-touch-callout', 'none');
+      continue;
+    }
+    img.tabIndex = 0;
+    img.setAttribute('role', 'button');
+    img.setAttribute('aria-label', pictureLabel(img.alt));
+    img.style.cursor = 'zoom-in';
+  }
+  const context = (e: MouseEvent) => {
+    if (e.shiftKey || !(e.target instanceof win.Element)) return;
+    const link = e.target.closest<HTMLAnchorElement>('a[href]');
+    if (!link) return;
+    const picture = e.target instanceof win.HTMLImageElement ? e.target : link.querySelector('img');
+    if (!picture) return;
+    e.preventDefault();
+    if (e.type === 'contextmenu' && (e as PointerEvent).pointerType === 'touch') return;
+    const r = f.getBoundingClientRect();
+    openMenu({ x: r.left + e.clientX, y: r.top + e.clientY }, mailLinkActions(link, picture));
+  };
+  const press = longPress(context);
+  const down = (e: PointerEvent) => {
+    if (e.target instanceof win.HTMLImageElement && e.target.closest('a[href]')) press.onPointerDown(e);
+    else press.onPointerCancel();
+  };
   const click = (e: MouseEvent) => {
     const el = e.target instanceof win.Element ? e.target : ((e.target as Node | null)?.parentElement ?? null);
     const toggle = el?.closest('.dc-fold');
@@ -94,7 +124,10 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
       return fit();
     }
     const a = el?.closest<HTMLAnchorElement>('a[href]');
-    if (!a) return;
+    if (!a) {
+      if (el instanceof win.HTMLImageElement) viewMailPicture(el);
+      return;
+    }
     // Never followed in the frame.
     e.preventDefault();
     e.stopPropagation();
@@ -125,9 +158,18 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
   // The app's keys (Escape, Ctrl+K) work with the focus in the frame too.
   const key = (e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
+    if ((e.key === 'Enter' || e.key === ' ') && e.target instanceof win.HTMLImageElement && !e.target.closest('a[href]')) {
+      e.preventDefault();
+      return viewMailPicture(e.target);
+    }
     document.dispatchEvent(new KeyboardEvent('keydown', { key: e.key, code: e.code, ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, altKey: e.altKey, bubbles: true, cancelable: true }));
   };
   doc.addEventListener('click', click, true);
+  doc.addEventListener('contextmenu', context, true);
+  doc.addEventListener('pointerdown', down);
+  doc.addEventListener('pointermove', press.onPointerMove);
+  doc.addEventListener('pointerup', press.onPointerUp);
+  doc.addEventListener('pointercancel', press.onPointerCancel);
   doc.addEventListener('auxclick', block, true);
   doc.addEventListener('submit', block, true);
   doc.addEventListener('keydown', key);
@@ -146,6 +188,12 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
     ro.disconnect();
     untouch();
     doc.removeEventListener('click', click, true);
+    doc.removeEventListener('contextmenu', context, true);
+    press.onPointerCancel();
+    doc.removeEventListener('pointerdown', down);
+    doc.removeEventListener('pointermove', press.onPointerMove);
+    doc.removeEventListener('pointerup', press.onPointerUp);
+    doc.removeEventListener('pointercancel', press.onPointerCancel);
     doc.removeEventListener('auxclick', block, true);
     doc.removeEventListener('submit', block, true);
     doc.removeEventListener('keydown', key);

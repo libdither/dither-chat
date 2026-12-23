@@ -7,17 +7,19 @@ import { haptic } from '../phone.ts';
 
 /** A sheet can replace the pressed node before pointerup, so catch the lift on the window.
  * A slow lift must still be guarded, and the next tap may be in exactly the same place. */
-function guardLift({ pointerId, clientX, clientY }: PointerEvent) {
+function guardLift({ pointerId, clientX, clientY, view }: PointerEvent) {
+  // A press in a framed email releases in that frame's window.
+  const win = view ?? window;
   const guard = new AbortController();
   const options = { capture: true, signal: guard.signal };
   const clear = () => guard.abort();
-  window.addEventListener('pointerdown', clear, options);
-  window.addEventListener('pointercancel', clear, options);
-  window.addEventListener('pointerup', (e) => {
+  win.addEventListener('pointerdown', clear, options);
+  win.addEventListener('pointercancel', clear, options);
+  win.addEventListener('pointerup', (e) => {
     // Some browsers send no click after a long press.
     if (e.pointerId === pointerId) setTimeout(clear, 400);
   }, options);
-  window.addEventListener('click', (e) => {
+  win.addEventListener('click', (e) => {
     if (!e.detail || (e.pointerType && e.pointerType !== 'touch')) return;
     // Older browsers send a MouseEvent with no pointer ID.
     if (e.pointerId !== undefined ? e.pointerId !== pointerId : Math.hypot(e.clientX - clientX, e.clientY - clientY) > 10) return;
@@ -28,12 +30,20 @@ function guardLift({ pointerId, clientX, clientY }: PointerEvent) {
 }
 
 /** Long-press, for touch. Scrolling or lifting the finger cancels it; once it fires, the click that lifting makes does not count. */
-export function useLongPress(onPress: (e: PointerEvent) => void, ms = 420) {
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const start = useRef<{ x: number; y: number } | null>(null);
+export function useLongPress(onPress: (e: PointerEvent) => void, ms?: number) {
+  return longPress(onPress, ms, useRef<PressState>({}).current);
+}
+
+interface PressState {
+  timer?: ReturnType<typeof setTimeout>;
+  start?: { x: number; y: number };
+}
+
+/** The same gesture on a document hosted outside the component tree. */
+export function longPress(onPress: (e: PointerEvent) => void, ms = 420, state: PressState = {}) {
   const cancel = () => {
-    clearTimeout(timer.current);
-    start.current = null;
+    clearTimeout(state.timer);
+    state.start = undefined;
   };
   return {
     onPointerDown: (e: PointerEvent & { longPressTaken?: boolean }) => {
@@ -41,17 +51,17 @@ export function useLongPress(onPress: (e: PointerEvent) => void, ms = 420) {
       if (e.pointerType !== 'touch' || e.longPressTaken) return;
       e.longPressTaken = true;
       // A second finger while the first is still held: a pinch (ui/PictureSwitch.tsx), not a long press.
-      if (start.current) return cancel();
-      start.current = { x: e.clientX, y: e.clientY };
-      timer.current = setTimeout(() => {
-        start.current = null;
+      if (state.start) return cancel();
+      state.start = { x: e.clientX, y: e.clientY };
+      state.timer = setTimeout(() => {
+        state.start = undefined;
         guardLift(e);
         haptic(10);
         onPress(e);
       }, ms);
     },
     onPointerMove: (e: PointerEvent) => {
-      if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
+      if (state.start && Math.hypot(e.clientX - state.start.x, e.clientY - state.start.y) > 10) cancel();
     },
     onPointerUp: cancel,
     onPointerCancel: cancel,
