@@ -742,7 +742,6 @@ async function privateReply() {
   const ready = `!!document.querySelector('${msg((await mailsOf(lease.id))[2].id)}') && !!document.querySelector('${BOX}')`;
   const restored = `document.querySelector('${BOX}')?.value === ${JSON.stringify(words)} && document.querySelector('${pill}')?.textContent === 'Only Alice'`;
   const sends: string[][] = [];
-  await page.send('Network.enable');
   page.on('Network.requestWillBeSent', ({ request }) => {
     if (request.url !== base + '/api/mail/send' || !request.postData) return;
     const body = JSON.parse(request.postData);

@@ -14,7 +14,6 @@ import { api } from '../api.ts';
 import { db } from '../store.ts';
 import { mailChanged, mailDataVersion, mailRev } from '../versions.ts';
 import { details } from './held.ts';
-import type { ThreadReply } from './threadReply.ts';
 import { threadName } from './model.ts';
 
 export const isEmailRoute = (id: string | null | undefined): id is string => !!id && id.startsWith('email:');
@@ -152,7 +151,7 @@ export const chatSends = new Map<string, { place: string; text: string; subject:
  * it is empty (ui/Timeline.tsx Composer), as the network's own Undo leaves what you wrote.
  */
 /** `append`: put after what the box holds rather than only into an empty box (a held send's Edit, PendingNote.tsx). */
-export const refill = signal<{ place: string; text: string; seq: number; append?: true; target?: ThreadReply } | null>(null);
+export const refill = signal<{ place: string; text: string; seq: number; append?: true } | null>(null);
 
 /** Chats showing their own delivery status under the messages (ui/MailChat.tsx MailSends). */
 export const sendsShown = signal<ReadonlySet<string>>(new Set());

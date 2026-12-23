@@ -2,7 +2,7 @@ import { sendBlocker } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useLayoutEffect } from 'preact/hooks';
 import { isMailPlace, isMailThread } from '../../mail/chats.ts';
-import { needsRecipients } from '../../mail/threadReply.ts';
+import { needsRecipients, replyOf } from '../../mail/threadReply.ts';
 import { composerSender, sendingAccounts } from '../../model.ts';
 import { phone } from '../../phone.ts';
 import { heldRequest } from '../../requestsSummary.ts';
@@ -48,7 +48,7 @@ function mailFrom(place: string, tkey: string, reply: P.MessageView | null) {
 export function mailPost(place: string, tkey: string, reply: P.MessageView | null) {
   return async (body: string) => {
     const { pick, threadId, latest, one } = mailFrom(place, tkey, reply);
-    if (isMailThread(place) && needsRecipients(place, reply?.mail ? reply : latest)) {
+    if (isMailThread(place) && (!replyOf(place) || needsRecipients(place, reply?.mail ? reply : latest))) {
       toast({ kind: 'error', title: 'Review recipients', body: 'Choose who should receive this draft before sending.' });
       return false;
     }

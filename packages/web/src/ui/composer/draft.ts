@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { android } from '../../android.ts';
 import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
 import { convById, isMailThread, refill } from '../../mail/chats.ts';
-import { packDraft, readBox, replyOf, setThreadReply, threadMessage } from '../../mail/threadReply.ts';
+import { packDraft, readBox, replyOf, setThreadReply, threadBoxes, threadMessage } from '../../mail/threadReply.ts';
 import { chatPersonOf, directsOf } from '../../model.ts';
 import { editDrafts, editing, route, startEditing, toast } from '../../state.ts';
 import { channelView } from '../../stream.ts';
@@ -108,7 +108,8 @@ export function useComposerDraft({
   useLayoutEffect(() => {
     flushDraft();
     const { text: draft, target } = readBox(place);
-    if (isMailThread(place)) setThreadReply(place, target);
+    // An empty box can already have a private recipient picked before a trip to another chat.
+    if (isMailThread(place) && (draft || !replyOf(place)?.only)) setThreadReply(place, target);
     setTextBoth(draft);
     if (editing.value?.conversationId !== convId) editing.value = null;
     // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
@@ -177,6 +178,20 @@ export function useComposerDraft({
     }
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
+  useLayoutEffect(() => {
+    if (!isMailThread(place)) return;
+    const box = {
+      text: () => textNow.current,
+      replace: (v: string) => {
+        type(v);
+        if (v) ta.current?.focus();
+      },
+    };
+    threadBoxes.set(place, box);
+    return () => {
+      if (threadBoxes.get(place) === box) threadBoxes.delete(place);
+    };
+  }, [place]);
   // Picking recipients after typing also updates the saved draft, even without another keystroke.
   const target = isMailThread(place) ? replyOf(place) : undefined;
   useLayoutEffect(() => {
@@ -187,7 +202,6 @@ export function useComposerDraft({
   useEffect(() => {
     if (!back || (back.place !== convId && back.place !== draft && !also?.includes(back.place)) || (!back.append && textNow.current.trim())) return;
     refill.value = null;
-    if (back.target) setThreadReply(place, back.target);
     type(back.append && textNow.current.trim() ? `${textNow.current}\n${back.text}` : back.text);
     ta.current?.focus();
   }, [back?.seq]);
@@ -279,8 +293,16 @@ export function useComposerDraft({
           if (!(await post(body, ups.map((u) => u.id)))) return;
           // A route switch while posting can only clear the original, unchanged draft.
           if (postRun.current !== run) {
+            const box = threadBoxes.get(place);
+            if (box) {
+              if (box.text().trim() === body) box.replace('');
+              return;
+            }
             try {
-              if (readBox(place).text.trim() === body) localStorage.removeItem(draftKey);
+              if (readBox(place).text.trim() === body) {
+                localStorage.removeItem(draftKey);
+                if (isMailThread(place)) setThreadReply(place);
+              }
             } catch {}
             if (mounted.current && draftKeyNow.current === draftKey && textNow.current.trim() === body) setTextBoth('');
             return;

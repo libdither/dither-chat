@@ -19,7 +19,7 @@ import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
-import { needsRecipients, replyOf, setThreadReply, threadMessage } from '../mail/threadReply.ts';
+import { needsRecipients, replyOf, restoreThreadReply, setThreadReply, threadBoxes, threadMessage } from '../mail/threadReply.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
@@ -34,21 +34,21 @@ import { contextMenu, openMenu, type MenuEntry, type MenuSpec } from './menuStat
 const drafts = () => preloadMail();
 
 let refills = 0;
-/**
- * Undo of a send from a chat: the hub gives back the draft it was, which the chat does not keep (it was the box's
- * words), so it goes, and the words go back in the box.
- */
+/** Undo restores a thread reply before removing the hub's copy. A newer draft keeps its box. */
 async function undoChatSend(item: P.MailOutboxView) {
   try {
     const d = await drafts();
     const r = await d.undoSend(item.id);
-    void d.deleteDraft(r.draftKey);
     const s = chatSends.get(item.clientId);
     chatSends.delete(item.clientId);
-    if (s) {
-      const target = isMailThread(s.place) ? { messageId: r.draft.replyTo, only: s.only?.length ? r.draft.to[0] : null } : undefined;
-      refill.value = { place: s.place, text: s.text, seq: ++refills, target };
-    }
+    if (!s) return;
+    if (isMailThread(s.place)) {
+      if (!restoreThreadReply(s.place, s.text, r.draft, !!s.only?.length)) {
+        toast({ kind: 'info', title: 'Send undone', body: 'The message is in Drafts.' });
+        return;
+      }
+    } else refill.value = { place: s.place, text: s.text, seq: ++refills };
+    void d.deleteDraft(r.draftKey);
   } catch (e) {
     toast({ kind: 'error', title: 'Could not undo', body: e instanceof Error ? e.message : String(e) });
   }
@@ -1073,7 +1073,8 @@ export function MailThreadLead({ c, tkey, reply }: { c: P.ConversationView; tkey
   const short = firstNames(people);
   const label = review ? 'Review recipients' : only ? `Only ${firstNames([only])[0]}` : names.length && names.length <= 2 ? names.join(', ') : `Everyone · ${names.length}`;
   const pick = (a: P.MailAddressView | null) => {
-    setThreadReply(c.id, { only: a, messageId: latest?.id ?? null });
+    if (!a && threadBoxes.get(c.id)?.text() === '') answerEveryone(c.id);
+    else setThreadReply(c.id, { only: a, messageId: latest?.id ?? null });
     toBox();
   };
   return (
@@ -1086,6 +1087,7 @@ export function MailThreadLead({ c, tkey, reply }: { c: P.ConversationView; tkey
       title={review ? 'Choose who should receive this draft' : only ? `Your answer goes to ${only.name || only.email} only` : 'Your answer goes to everyone on this thread, as Reply all does'}
       onClick={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
+        const full = e.currentTarget.closest('.mail-thread-pane')?.querySelector<HTMLButtonElement>('.composer-full:enabled');
         openMenu(
           { x: r.left, y: r.bottom + 4 },
           {
@@ -1096,7 +1098,7 @@ export function MailThreadLead({ c, tkey, reply }: { c: P.ConversationView; tkey
               { label: 'Everyone', icon: 'users', track: 'everyone', radio: true, checked: !review && !only, detail: names.join(', ') || undefined, run: () => pick(null) },
               // One person on it: Everyone is them already.
               ...(people.length < 2 ? [] : people).map((a, i): MenuEntry => ({ label: `Only ${short[i]}`, icon: 'user', track: 'only one', radio: true, checked: !!only && only.email.toLowerCase() === a.email.toLowerCase(), detail: a.email, run: () => pick(a) })),
-              ...(latest ? [{ kind: 'sep' } as MenuEntry, { label: 'Full editor…', icon: 'pencil', track: 'full editor', run: () => btn.current?.closest('.mail-thread-pane')?.querySelector<HTMLButtonElement>('.composer-full')?.click() } as MenuEntry] : []),
+              ...(latest && full ? [{ kind: 'sep' } as MenuEntry, { label: 'Full editor…', icon: 'pencil', track: 'full editor', run: () => full.click() } as MenuEntry] : []),
             ],
           },
           e.currentTarget,
