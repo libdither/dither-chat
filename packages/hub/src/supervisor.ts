@@ -433,11 +433,11 @@ export class Supervisor implements AdapterSupervisor {
     span(`adapter event ${ev.t}`, { account: ws.data.accountId }, () => this.apply(ws.data.accountId, [ev]));
   }
 
-  /** Events held after the database was locked, by account, with all that came after them for that account. */
-  private held = new Map<string, { events: P.AdapterEvent[]; timer: unknown }>();
+  /** Retry timers only. Held events stay in the inbox in their original arrival order. */
+  private held = new Map<string, unknown>();
   private heldTries = new Map<string, number>();
 
-  private readonly inbox = new AdapterQueue((id) => this.store.account(id)?.network);
+  private readonly inbox = new AdapterQueue((id) => this.store.account(id)?.network, (id) => this.held.has(id));
   private applying: Promise<void> | null = null;
   /** PENDING_EVENTS holds events still queued here: removed once nothing is (`tidyPending`). */
   private pendingOnDisk = false;
@@ -468,12 +468,6 @@ export class Supervisor implements AdapterSupervisor {
 
   /** Applied now, or behind what waits for the account (`tell`: the watch hears they wait). */
   private enqueue(accountId: string, events: P.AdapterEvent[], tell: boolean) {
-    const waiting = this.held.get(accountId);
-    if (waiting) {
-      for (const ev of events) waiting.events.push(ev);
-      if (tell) this.tell((w) => w.queued(accountId, events));
-      return;
-    }
     if (!this.inbox.batches.size && fitsTurn(events)) return this.applyNow(accountId, events);
     this.inbox.push({ account: accountId, events: queuedCopy(events) });
     if (tell) this.tell((w) => w.queued(accountId, events));
@@ -518,7 +512,7 @@ export class Supervisor implements AdapterSupervisor {
 
   /** The queue's worker, in slices, if it is not running already. */
   private work() {
-    if (this.applying) return;
+    if (this.applying || !this.inbox.runnable) return;
     // The first slice runs synchronously. Publish the worker before a callback can submit more work.
     const done = Promise.withResolvers<void>();
     this.applying = done.promise;
@@ -547,7 +541,8 @@ export class Supervisor implements AdapterSupervisor {
   private *applySteps(): Generator<number, void> {
     while (this.inbox.batches.size) {
       const n = this.step();
-      if (n) yield n;
+      if (!n) break; // All remaining accounts are on hold or waiting for one that is.
+      yield n;
     }
   }
 
@@ -599,7 +594,11 @@ export class Supervisor implements AdapterSupervisor {
     }
     if (busyAt < 0 && more) return true;
     if (busyAt < 0) this.heldTries.delete(accountId);
-    else this.hold(accountId, events.slice(busyAt), why, queued ? events.length : 0);
+    else {
+      if (queued) this.inbox.commit(accountId, busyAt);
+      else this.inbox.push({ account: accountId, events: events.slice(busyAt) });
+      this.hold(accountId, why);
+    }
     const applied = busyAt < 0 ? events.length : busyAt;
     // Only notify onFresh once the transaction has committed, so a rollback never starts triage on uncommitted ids,
     // and before onApplied / barriers so listeners see both committed rows and fresh notifications.
@@ -625,17 +624,20 @@ export class Supervisor implements AdapterSupervisor {
       }
   }
 
-  private hold(accountId: string, held: P.AdapterEvent[], why: string, taken: number) {
-    this.inbox.hold(accountId, held, taken);
+  private hold(accountId: string, why: string) {
     // Count failures when they happen. A retry can yield across several successful chunks before it fails.
     const tries = this.heldTries.get(accountId) ?? 0;
     this.heldTries.set(accountId, tries + 1);
     const timer = this.clock.setTimeout(() => this.retryAccount(accountId), tries >= HELD_TRIES ? HELD_SLOW_MS : HELD_RETRY_MS);
     unref(timer);
-    this.held.set(accountId, { events: held, timer });
-    this.tell((w) => w.queued(accountId, held));
-    console.warn(`[${accountId}] ${why}: ${held.length} events wait to be applied again`);
-    reportError({ source: 'job', where: 'adapter events', name: 'SQLiteError', message: `${why}: events wait to be applied again`, extra: { account: accountId, events: held.length } });
+    this.held.set(accountId, timer);
+    let held = 0;
+    for (const b of this.inbox.waiting(accountId)) {
+      held += b.events.length;
+      this.tell((w) => w.queued(accountId, b.events));
+    }
+    console.warn(`[${accountId}] ${why}: ${held} events wait to be applied again`);
+    reportError({ source: 'job', where: 'adapter events', name: 'SQLiteError', message: `${why}: events wait to be applied again`, extra: { account: accountId, events: held } });
 
     if (tries >= HELD_TRIES) {
       const left = this.queued();
@@ -647,23 +649,13 @@ export class Supervisor implements AdapterSupervisor {
     }
   }
 
-  /** Held events back to the front of the inbox, each account's before what it has queued there. */
-  private requeueHeld() {
-    const held = [...this.held].map(([account, { events, timer }]) => {
-      this.clock.clearTimeout(timer);
-      return { account, events };
-    });
-    this.held.clear();
-    this.inbox.prepend(held);
-  }
-
   /** A repeatedly blocked roster backs off independently of every other account. */
   private retryAccount(id: string) {
-    const waiting = this.held.get(id);
-    if (!waiting) return;
-    this.clock.clearTimeout(waiting.timer);
+    if (!this.held.has(id)) return;
+    this.clock.clearTimeout(this.held.get(id));
     this.held.delete(id);
-    this.enqueue(id, waiting.events, true);
+    this.inbox.restartBlockedRosters();
+    this.work();
     this.tidyPending();
   }
 
@@ -674,7 +666,7 @@ export class Supervisor implements AdapterSupervisor {
 
   /** Events still in the queue, including held events and the current turn until commit callbacks return. */
   get backlog(): number {
-    let n = this.heldEvents;
+    let n = 0;
     for (const b of this.inbox.batches) n += b.events.length;
     return n;
   }
@@ -682,14 +674,13 @@ export class Supervisor implements AdapterSupervisor {
   /** Events waiting for the database (a test's). */
   get heldEvents(): number {
     let n = 0;
-    for (const { events } of this.held.values()) n += events.length;
+    for (const b of this.inbox.batches) if (this.held.has(b.account)) n += b.events.length;
     return n;
   }
 
-  /** What is held and queued, as batches in the order they go in: each account's held events before its queued ones. */
+  /** Held and queued batches in arrival order, without transient roster progress. */
   private queued(): Batch[] {
     const out: Batch[] = [];
-    for (const [account, { events }] of this.held) if (events.length) out.push({ account, events: [...events] });
     for (const b of this.inbox.batches) if (b.events.length) out.push({ account: b.account, events: [...b.events] });
     return out;
   }
@@ -741,12 +732,11 @@ export class Supervisor implements AdapterSupervisor {
     const before = this.backlog;
     let tries = 0;
     while (now() < untilMs) {
-      if (this.inbox.batches.size) {
-        this.step();
-        continue;
-      }
+      if (this.step()) continue;
       if (!this.held.size || ++tries > SETTLE_TRIES) break;
-      this.requeueHeld();
+      for (const timer of this.held.values()) this.clock.clearTimeout(timer);
+      this.held.clear();
+      this.inbox.restartBlockedRosters();
     }
     return before - this.backlog;
   }
@@ -766,7 +756,7 @@ export class Supervisor implements AdapterSupervisor {
       console.error('adapter events: applying what was queued at the stop failed', e);
       jobFailed('adapter events: stop', e);
     }
-    for (const { timer } of this.held.values()) this.clock.clearTimeout(timer);
+    for (const timer of this.held.values()) this.clock.clearTimeout(timer);
     const left = this.queued();
     if (!left.length) {
       if (queued) console.log(`adapter events: applied the ${applied} queued at the stop`);

@@ -99,7 +99,9 @@ A marker carried over from another run cannot finish a new fetch. Among ready ac
 message, roster or voice channel on the same network keep their arrival order. Replies wait for queued
 originals and read markers wait for the chat to exist. An unrelated chat can proceed between roster
 chunks while a second snapshot of the same place waits. When a database write is blocked, that account's
-remaining events wait together for another try (`packages/hub/src/supervisor.ts`). A stop therefore:
+remaining events wait together for another try (`packages/hub/src/supervisor.ts`). They keep their place in
+the queue and the restart file. Changes to a held message, replies to it and reads of its chat still wait
+across accounts. Unrelated work and other accounts' roster snapshots can proceed. A stop therefore:
 
 1. closes the manager's client and stops the adapters it runs itself, so nothing new comes in;
 2. applies everything still queued or held, for up to a minute from the signal (the unit sets no `TimeoutStopSec`,

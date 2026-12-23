@@ -384,6 +384,25 @@ for (const busy of [true, false]) {
   });
 }
 
+test('a held account resuming midway through a competing roster restarts that snapshot', () => {
+  let held = true;
+  const q = new AdapterQueue(() => 'matrix', (id) => held && id === 'first');
+  const members = Array.from({ length: ROSTER_STEP + 1 }, (_, i) => ({ who: 'member' + i }));
+  for (const account of ['first', 'second']) {
+    q.push({ account, events: [{ t: 'members', source: 'roster', space: 'shared', members, complete: true }] });
+  }
+  q.step((id, _, progress) => {
+    expect(id).toBe('second');
+    progress!.offset = ROSTER_STEP;
+    return true;
+  });
+  held = false;
+  q.restartBlockedRosters();
+  const turns: [string, number][] = [];
+  while (q.runnable) q.step((id, _, progress) => void turns.push([id, progress!.offset]));
+  expect(turns).toEqual([['first', 0], ['second', 0]]);
+});
+
 test('a held turn spanning frames replays the failed suffix once and passes its barrier after commit', async () => {
   await using f = fixture();
   const { a, b, sup, order, s, gate } = f;
