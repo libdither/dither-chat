@@ -20,7 +20,7 @@
 import type * as P from '@dither-chat/protocol';
 import { jobFailed } from '../errors.ts';
 import { bigOf } from './backfill.ts';
-import { promotionCode, signInCode } from './codes.ts';
+import { explicitSignIn, promotionalOffer, signInCode } from './codes.ts';
 import type { MailHub } from './index.ts';
 import type { MailRouter } from './routes.ts';
 
@@ -157,12 +157,12 @@ export const keywordSortJudge: SortJudge = async (question, texts) => {
   }
   if (question === MAIL_VALUE_QUESTIONS.interesting) {
     return texts.map((t) =>
-      promotionCode(t) || /\b(sale|off|discount|receipt|order #\d+|shipped|unsubscribe)\b/i.test(t) ? 0.04 : t.length > 80 ? 0.55 : 0.25,
+      promotionalOffer(t) || /\b(sale|off|discount|receipt|order #\d+|shipped|unsubscribe)\b/i.test(t) ? 0.04 : t.length > 80 ? 0.55 : 0.25,
     );
   }
   const key = SORT_QUESTIONS.find((q) => q.question === question)?.key;
   const re: Record<string, RegExp> = {
-    code: /\b(verify|sign[- ]?in|log[- ]?in|password)\b/i,
+    code: /\b(password reset|reset your password)\b/i,
     act: /\b(action required|due|overdue|failed|declined|problem|update your|renew|invited you|invitation|join the)\b/i,
     record: /\b(receipt|order|shipped|delivered|booking|confirmation|invoice|statement|bill)\b/i,
     personal: /\b(replied|mentioned|commented|wrote to you|your post|invited you|shared with you)\b/i,
@@ -170,10 +170,14 @@ export const keywordSortJudge: SortJudge = async (question, texts) => {
   };
   return texts.map((t) => {
     if (key && re[key].test(t)) return 0.9;
-    if (key === 'code' && signInCode(t)) return 0.9;
-    if (key === 'promo' && promotionCode(t)) return 0.9;
+    if (key === 'code') {
+      // Only the subject gets the generic shortcuts. A preview may contain an unrelated coupon or footer.
+      const [subject, ...preview] = t.replace(/^From: [^\n]*\nSubject: /, '').split('\n');
+      if (signInCode(subject) || preview.some(explicitSignIn)) return 0.9;
+    }
+    if (key === 'promo' && promotionalOffer(t)) return 0.9;
     // A coupon expiry alone does not ask the reader to act on an account or payment.
-    if (key === 'act' && /\bexpires?\b/i.test(t) && !promotionCode(t)) return 0.9;
+    if (key === 'act' && /\bexpires?\b/i.test(t) && !promotionalOffer(t)) return 0.9;
     return 0.05;
   });
 };
