@@ -11,7 +11,7 @@
  */
 import { Database } from 'bun:sqlite';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ActivityStore } from '../src/activity.ts';
@@ -437,7 +437,7 @@ describe('checkpoints', () => {
         write();
         expect(wal()).toBeGreaterThan(2500 * 4096);
       } finally {
-        c.stop();
+        await c.stop();
       }
       const d = startCheckpointer(store.db, file, { everyMs: 1, onDone: (r) => done(r) });
       try {
@@ -445,10 +445,75 @@ describe('checkpoints', () => {
         expect(r.log).toBeGreaterThan(2500);
         expect(r.checkpointed).toBe(r.log);
       } finally {
-        d.stop();
+        await d.stop();
       }
     } finally {
       store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('shutdown waits for the checkpoint writer before releasing the data directory', async () => {
+    const dir = memTempDir('dither-stalls-checkpoint-stop-');
+    const file = join(dir, 'hub.sqlite');
+    try {
+      const db = new Database(file);
+      try {
+        db.exec('PRAGMA journal_mode = WAL; CREATE TABLE scratch (n INTEGER)');
+        const first = Promise.withResolvers<void>();
+        const c = startCheckpointer(db, file, { everyMs: 1, onDone: () => first.resolve() });
+        try {
+          await first.promise;
+          expect(existsSync(file + '-wal')).toBe(true);
+        } finally {
+          const closing = c.stop();
+          expect(c.stop()).toBe(closing);
+          await closing;
+        }
+        expect(db.query('PRAGMA wal_autocheckpoint').get()).toEqual({ wal_autocheckpoint: 1000 });
+      } finally {
+        db.close();
+      }
+      // As the final writer, db.close() must have disposed of both files synchronously.
+      expect(existsSync(file + '-wal')).toBe(false);
+      expect(existsSync(file + '-shm')).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an immediate stop finishes before any scheduled checkpoint', async () => {
+    const dir = memTempDir('dither-stalls-checkpoint-early-');
+    const file = join(dir, 'hub.sqlite');
+    const db = new Database(file);
+    try {
+      const c = startCheckpointer(db, file, { everyMs: 3_600_000 });
+      const closing = c.stop();
+      await closing;
+      expect(c.stop()).toBe(closing);
+      expect(c.stats.done).toBe(0);
+    } finally {
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('an already closed main database cannot strand the checkpoint worker', async () => {
+    const dir = memTempDir('dither-stalls-checkpoint-closed-');
+    try {
+      const file = join(dir, 'hub.sqlite');
+      const db = new Database(file);
+      db.exec('PRAGMA journal_mode = WAL; CREATE TABLE scratch (n INTEGER)');
+      const first = Promise.withResolvers<void>();
+      const c = startCheckpointer(db, file, { everyMs: 1, onDone: () => first.resolve() });
+      await first.promise;
+      db.close();
+      const closing = c.stop();
+      expect(c.stop()).toBe(closing);
+      await closing;
+      expect(existsSync(file + '-wal')).toBe(false);
+      expect(existsSync(file + '-shm')).toBe(false);
+    } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
@@ -481,20 +546,31 @@ describe('checkpoints', () => {
         await failedReported;
         expect(c1.stats.failed).toBeGreaterThanOrEqual(1);
       } finally {
-        c1.stop();
+        await c1.stop();
       }
       expect(records.some((r) => r.source === 'job' && r.where === 'checkpoint' && r.name === 'SQLiteError')).toBe(true);
 
-      // Unopenable path crashes the worker, exercising fallBack's reportError and wal_autocheckpoint restoration.
+      // Unopenable path crashes the worker, exercising error reporting and automatic checkpoint restoration.
       const c2 = startCheckpointer(store.db, join(dir, 'missing-dir', 'hub.sqlite'), { everyMs: 1, log: (l) => void logs.push(l) });
       try {
         await fallbackReported;
         const pages = (store.db.query('PRAGMA wal_autocheckpoint').get() as { wal_autocheckpoint: number }).wal_autocheckpoint;
         expect(pages).toBe(1000);
       } finally {
-        c2.stop();
+        await c2.stop();
       }
       expect(records.some((r) => r.source === 'job' && r.where === 'checkpoint worker' && r.name === 'Error')).toBe(true);
+      // The same failure after the main connection closed must still report and finish shutdown.
+      const db = new Database(':memory:');
+      const late = Promise.withResolvers<string>();
+      const c3 = startCheckpointer(db, join(dir, 'absent', 'hub.sqlite'), { log: late.resolve });
+      db.close();
+      try {
+        expect(await late.promise).toContain('could not restore automatic checkpoints');
+      } finally {
+        await c3.stop();
+      }
+      expect(records.some((r) => r.where === 'restore automatic checkpoints')).toBe(true);
       expect(uncaught).toEqual([]);
     } finally {
       setErrorLog(null);
@@ -567,6 +643,57 @@ describe('a bootstrap just after a start', () => {
 });
 
 describe("attention's rescore of everything", () => {
+  test('stopping between inbox sources cancels the rest of the pass before the database closes', async () => {
+    const store = new Store(':memory:', () => null);
+    const attention = new Attention(store, new Triage(store));
+    const paused = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const calls: string[] = [];
+    for (const id of ['first', 'second']) {
+      attention.inbox.register({ id, attention: {
+        rescore: () => {
+          calls.push(id);
+          store.db.query('SELECT 1').get();
+          return { items: [], removed: [] };
+        },
+        view: () => undefined,
+        list: () => [],
+      } });
+    }
+    const pass = attention.rescoreAllSliced(Date.now(), { budgetMs: 0, pause: async () => {
+      if (calls.length === 1) {
+        paused.resolve();
+        await resume.promise;
+      }
+    } });
+    await paused.promise;
+    attention.stop();
+    store.db.close();
+    resume.resolve();
+    expect(await pass).toEqual([]);
+    expect(calls).toEqual(['first']);
+  });
+
+  test('shutdown also cancels a paused needs-reply fit before it can persist a new model', async () => {
+    const store = new Store(':memory:', () => null);
+    try {
+      const attention = new Attention(store, new Triage(store));
+      const paused = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const fit = attention.fitNeeds(Date.now(), { budgetMs: 0, pause: () => {
+        paused.resolve();
+        return resume.promise;
+      } });
+      await paused.promise;
+      attention.stop();
+      resume.resolve();
+      expect(await fit).toBeNull();
+      expect(store.one("SELECT 1 FROM meta WHERE key = 'needs_model'")).toBeNull();
+    } finally {
+      store.db.close();
+    }
+  });
+
   test('gives the scores it gives straight through, at most RESCORE_STEP conversations between turns', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dither-stalls-rescore-'));
     const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);

@@ -875,7 +875,7 @@ export class Attention {
    */
   fitNeeds(now = this.now(), o: SliceOptions = this.slices): Promise<NeedsModel | null> {
     if (!this.needsFitting) this.needsTriedAt = now;
-    this.needsFitting ??= sliced('needs reply: fit', this.fitNeedsSteps(now), o)
+    this.needsFitting ??= sliced('needs reply: fit', this.whileRunning<NeedsModel | null>(this.fitNeedsSteps(now), null), o)
       .catch((e) => {
         console.error('attention: needs-reply fit failed', e);
         jobFailed('attention: needs-reply fit', e);
@@ -1557,6 +1557,19 @@ export class Attention {
     return whole(this.rescoreAllSteps(now));
   }
 
+  private stopped = false;
+
+  /** Stop before the next slice can read a closed database, including a mail or notice rescore. */
+  private *whileRunning<T>(steps: Generator<number, T>, cancelled: T): Generator<number, T> {
+    while (!this.stopped) {
+      const step = steps.next();
+      if (step.done) return step.value;
+      yield step.value;
+    }
+    steps.return(cancelled);
+    return cancelled;
+  }
+
   /** How `rescoreAllSliced` shares the hub's thread (slices.ts); a test's clock and pauses. */
   slices: SliceOptions = {};
   private rescoring: Promise<P.ClientEvent[]> | null = null;
@@ -1568,7 +1581,7 @@ export class Attention {
    * minutes, and after the learned order refits). One at a time; a second call while one runs gets its answer.
    */
   rescoreAllSliced(now = this.now(), o: SliceOptions = this.slices): Promise<P.ClientEvent[]> {
-    this.rescoring ??= sliced('attention: rescore all', this.rescoreAllSteps(now), o).finally(() => (this.rescoring = null));
+    this.rescoring ??= sliced('attention: rescore all', this.whileRunning(this.rescoreAllSteps(now), []), o).finally(() => (this.rescoring = null));
     return this.rescoring;
   }
 
@@ -1599,9 +1612,9 @@ export class Attention {
       ),
     );
     if (this.recorded.size > 5000) this.recorded.clear();
-    yield 1;
     let done = 0;
     try {
+      yield 1;
       for (const id of ids) {
         // Keep the last complete view before and between batches. A new chat with no cursor or
         // previous view still gets an initial score for its unread count.
@@ -1756,6 +1769,7 @@ export class Attention {
 
   /** The background pump, and scores that move with time. `send` broadcasts to clients. */
   start(send: (events: P.ClientEvent[]) => void) {
+    this.stopped = false;
     // The first scores a slice at a time too: the hub is answering by now. A bootstrap before they are done works them
     // out at once (list()).
     this.firstScores = this.rescoreAllSliced().catch((e) => {
@@ -1803,6 +1817,7 @@ export class Attention {
   }
 
   stop() {
+    this.stopped = true;
     this.wakePump = undefined;
     clearTimeout(this.pumpTimer);
     this.pumpTimer = undefined;
