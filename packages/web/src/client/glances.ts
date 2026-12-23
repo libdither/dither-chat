@@ -3,13 +3,12 @@ import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon } from '../snapshot.ts';
 import { readKept, readMessages, reconcileRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
 import { link, socketOpen } from './connection.ts';
 import { absorbQuotes, showKept } from './quotes.ts';
-import { byPages, confirmPage, loadTimeline, removeMoved, timelineRequest, underWay } from './timelines.ts';
+import { applyTimeline, byPages, confirmPage, loadTimeline, timelineRequest, underWay } from './timelines.ts';
 
 /**
  * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
@@ -111,11 +110,10 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
           const tl = byKey.get(a.key);
           if (tl && timelines.get(a.key) === a.t) {
             reconcileRooms(a.t, tl, result);
-            applyTimelineDelta(a.t, tl);
+            applyTimeline(a.t, tl, true);
             stripArrived(a.t);
             if (a.t.from === a.from) confirmPage(a.t);
             if (a.t.messages.length && a.t.glance) a.t.hasMore = true;
-            removeMoved(tl);
           }
         }
       }

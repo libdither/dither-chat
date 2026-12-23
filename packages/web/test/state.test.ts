@@ -3666,8 +3666,73 @@ test('refusing a saved upgrade preserves an earlier withdrawal against stale pag
   const saved = { key: 'c:reply', messages: [], identities: [], quoted: [head], sync: state.db.sync! };
   const withdraw = showKept(saved);
   expect(state.quoted.peek(head.id)).toBe(head);
-  withdraw();
+  // A page from before the withdrawal cannot keep the provisional copy alive.
   showKept({ ...saved, sync: { ...saved.sync, seq: 6 } });
+  withdraw();
+  showKept({ ...saved, sync: { ...saved.sync, seq: 8 } });
   expect(state.quoted.has(head.id)).toBe(false);
   expect(state.quoted.sequence(head.id)).toBe(8);
 });
+
+for (const mode of ['open', 'prefetch', 'reconnect']) {
+  test(`a replacement releases only discarded saved quotes during ${mode}`, async () => {
+    const { timelineResume } = await import('../src/client/timelines.ts');
+    const { showKept } = await import('../src/client/quotes.ts');
+    state.connect();
+    await waitUntil(() => state.connected.value && state.loaded.value);
+    const key = 'c:cnv_1';
+    const discarded = { ...head, id: 'discarded', conversationId: 'source' };
+    const target = { ...discarded, id: 'retained' };
+    const reply = { ...head, replyToId: target.id };
+    const messages = [{ ...reply, id: 'old', ts: 1, replyToId: discarded.id }, reply];
+    const sync = { ...state.db.sync!, seq: 6 };
+    const saved = { key, messages, identities: [], quoted: [discarded, target], sync };
+    state.quoted.apply(discarded.id, undefined, { seq: 4 });
+    const deleted = { ...target, body: '', deleted: true };
+    const answer = {
+      boot: 'test', sync: state.db.sync!, events: [], identities: [], quoted: [deleted],
+      timelines: [{ key, replace: true, messages: [reply] }],
+    };
+    if (mode === 'reconnect') {
+      state.timelines.set(key, { key, messages, from: sync, hasMore: true, loading: false, withdrawQuotes: showKept(saved) });
+      expect(state.quoted.peek(discarded.id)).toEqual(discarded);
+      timelineResume(state.db.sync!).apply(answer);
+    } else {
+      pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+      const pending = Promise.withResolvers<Response>();
+      hub!.routeHandler = (_, path) => path === '/api/sync' ? pending.promise : null;
+      const loading = mode === 'open' ? state.loadTimeline(key) : state.glanceBatch([key, 'c:other']);
+      await hub!.waitReq((r) => r.path.startsWith('/api/sync') && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+      const before = state.quoted.peek(discarded.id);
+      pending.resolve(Response.json(answer));
+      await loading;
+      expect(before).toEqual(discarded);
+    }
+    expect(state.timelines.get(key)?.messages).toEqual([reply]);
+    expect(state.quoted.peek(target.id)).toEqual(deleted);
+    expect(state.quoted.peek(discarded.id)).toBeUndefined();
+    expect(state.quoted.sequence(discarded.id)).toBe(4);
+  });
+}
+
+for (const mode of ['purge', 'evict', 'jump', 'latest']) {
+  test(`discarding an unconfirmed page releases its share of a saved quote on ${mode}`, async () => {
+    const { showKept } = await import('../src/client/quotes.ts');
+    state.connect();
+    await waitUntil(() => state.connected.value && state.loaded.value);
+    const key = 'c:cnv_1';
+    const target = { ...head, id: 'target', conversationId: 'source' };
+    const messages = [{ ...head, id: 'reply', replyToId: target.id }];
+    const saved = { key, messages, identities: [], quoted: [target], sync: state.db.sync! };
+    state.timelines.set(key, { key, messages, hasMore: true, loading: false, glance: true, from: saved.sync, withdrawQuotes: showKept(saved) });
+    const releaseOther = showKept({ ...saved, key: 'c:other' });
+    hub!.routeHandler = (_, path) => path === messagePath || path === '/api/messages/head/context' ? headPage() : null;
+    if (mode === 'purge') state.applyEvents([removeRoom]);
+    if (mode === 'evict') expect(state.dropGlanceTimeline(key)).toBe(true);
+    if (mode === 'jump') await state.jumpTo('cnv_1', head.id);
+    if (mode === 'latest') await state.toLatest(key);
+    expect(state.quoted.peek(target.id)).toEqual(target);
+    releaseOther();
+    expect(state.quoted.has(target.id)).toBe(false);
+  });
+}

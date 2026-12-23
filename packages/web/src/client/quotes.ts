@@ -75,7 +75,8 @@ export function showKept(c: KeptPage) {
       quoted.apply(m.id, m, at);
       redraw ||= known;
     }
-    if (entry) {
+    // An older page cannot keep a copy alive across a known withdrawal.
+    if (entry && (entry.absentAt === undefined || at.seq > entry.absentAt)) {
       entry.pages++;
       supplied.push(entry);
     }

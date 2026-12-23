@@ -316,6 +316,7 @@ export async function loadNewer(key: string) {
 
 /** Back to the live end of a conversation. */
 export function toLatest(key: string) {
+  timelines.get(key)?.withdrawQuotes?.();
   timelines.delete(key);
   return loadTimeline(key);
 }
@@ -559,14 +560,13 @@ export function timelineResume(pos: P.SyncPosition) {
   return { requests, batches, apply };
 }
 
-function applyTimeline(t: Timeline, tl: P.SyncTimeline) {
+/** A replacement verifies only the replies in its new window. All callers have
+ * already installed their targets, so release any remaining saved-only copies. */
+export function applyTimeline(t: Timeline, tl: P.SyncTimeline, quiet = false) {
   applyTimelineDelta(t, tl);
-  timelineChanged(t.key);
-  removeMoved(tl);
-}
-
-/** A topic move can affect other open pages, including ones outside this batch. */
-export function removeMoved(tl: P.SyncTimeline) {
+  if (tl.replace) t.withdrawQuotes?.();
+  if (!quiet) timelineChanged(t.key);
+  // A topic move can affect other open pages, including ones outside this batch.
   if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
     for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
   }
@@ -637,6 +637,7 @@ export function dropGlanceTimeline(key: string): boolean {
   if (!t) return true;
   if (!t.glance || t.loading) return false;
   timelines.delete(key);
+  t.withdrawQuotes?.();
   evictTimelineRev(key);
   return true;
 }

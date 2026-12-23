@@ -192,6 +192,7 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     // Detach the object that existing requests belong to. If the same frame also
     // reintroduces the room, let its new messages and replacement page land on a new one.
     waitDone(key, false);
+    t.withdrawQuotes?.();
     if (back.has(id)) {
       const fresh: Timeline = { key, messages: [], loading: false, hasMore: true, glance: t.glance, fetchedAt: Date.now() };
       timelines.set(key, fresh);

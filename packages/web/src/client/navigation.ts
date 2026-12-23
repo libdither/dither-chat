@@ -250,6 +250,7 @@ export async function jumpTo(conversationId: string, messageId: string) {
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
   stripRooms(page, gone);
   absorbIdentities(page.identities);
+  timelines.get(key)?.withdrawQuotes?.();
   timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
   waitDone(key, false);
   timelineChanged(key);
