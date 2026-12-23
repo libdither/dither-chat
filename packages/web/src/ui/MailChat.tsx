@@ -10,7 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, countdownsShown, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, countdownsShown, isMailThread, loadMailThread, mailThread, refill, sendsIn, sendsShown } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
@@ -19,6 +19,7 @@ import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
+import { needsRecipients, replyOf, setThreadReply, threadMessage } from '../mail/threadReply.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
@@ -44,7 +45,10 @@ async function undoChatSend(item: P.MailOutboxView) {
     void d.deleteDraft(r.draftKey);
     const s = chatSends.get(item.clientId);
     chatSends.delete(item.clientId);
-    if (s) refill.value = { place: s.place, text: s.text, seq: ++refills };
+    if (s) {
+      const target = isMailThread(s.place) ? { messageId: r.draft.replyTo, only: s.only?.length ? r.draft.to[0] : null } : undefined;
+      refill.value = { place: s.place, text: s.text, seq: ++refills, target };
+    }
   } catch (e) {
     toast({ kind: 'error', title: 'Could not undo', body: e instanceof Error ? e.message : String(e) });
   }
@@ -752,19 +756,8 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
   );
 }
 
-/** Who a thread box's answer goes to, per thread: one person of it ("Only Alice"), else everyone (absent). */
-const onlyTo = signal<Record<string, P.MailAddressView>>({});
-
-/** The one person a thread's box answers now, or null for everyone. */
-export const onlyOf = (place: string): P.MailAddressView | null => onlyTo.value[place] ?? null;
-
-/** Everyone again (after a send, or picked). */
-export function answerEveryone(place: string) {
-  if (!onlyTo.value[place]) return;
-  const next = { ...onlyTo.value };
-  delete next[place];
-  onlyTo.value = next;
-}
+export const onlyOf = (place: string) => replyOf(place)?.only ?? null;
+export const answerEveryone = (place: string) => setThreadReply(place);
 
 /** A thread box's placeholder: "Reply to everyone", or "Reply to Alice only". */
 export function threadPlaceholder(place: string): string {
@@ -781,13 +774,12 @@ function mine(a: P.MailAddressView): boolean {
 }
 
 /** Who answering a thread reaches, as reply all would: the newest mail's sender and recipients but you. */
-function threadAudience(msgs: P.MessageView[]): { people: P.MailAddressView[]; latest: P.MessageView | null } {
-  const latest = [...msgs].reverse().find((m) => m.mail) ?? null;
+function threadAudience(latest?: P.MessageView): P.MailAddressView[] {
   const x = latest?.mail;
-  if (!x) return { people: [], latest: null };
+  if (!x) return [];
   const people: P.MailAddressView[] = [];
   for (const a of [x.from, ...x.to, ...x.cc]) if (a.email && !mine(a) && !people.some((p) => p.email.toLowerCase() === a.email.toLowerCase())) people.push(a);
-  return { people, latest };
+  return people;
 }
 // ------------------------------------------------------------------ what they wrote elsewhere
 
@@ -1064,37 +1056,34 @@ export function MailThreadHeader({ c, onBack }: { c: P.ConversationView; onBack?
  * placeholder "Reply to Alice only" and marks the sent mail so; after the send it is everyone again (Timeline.tsx
  * mailPost). `tkey`: the thread's timeline, whose newest mail says who reply all reaches.
  */
-export function MailThreadLead({ c, tkey }: { c: P.ConversationView; tkey: string }) {
+export function MailThreadLead({ c, tkey, reply }: { c: P.ConversationView; tkey: string; reply?: P.MessageView | null }) {
   mailRev.value;
-  onlyTo.value;
   timelineRev(tkey).value;
   identitiesRev.value;
-  const msgs = timelines.get(tkey)?.messages ?? [];
+  const latest = threadMessage(c.id, reply);
   const btn = useRef<HTMLButtonElement>(null);
   const open = !!btn.current && contextMenu.value?.from === btn.current;
-  const { people: all, latest } = threadAudience(msgs);
+  const all = threadAudience(latest);
   // In the header's order (MailThreadHeader names the thread's people so).
   const at = (a: P.MailAddressView) => (a.identityId && c.participantIds.includes(a.identityId) ? c.participantIds.indexOf(a.identityId) : c.participantIds.length);
   const people = [...all].sort((a, b) => at(a) - at(b));
   const names = people.length ? people.map((a) => a.name || a.email) : c.participantIds.map((id) => identityName(id)).filter(Boolean);
-  const one = onlyOf(c.id);
-  // One no longer on the thread's newest mail is no pick.
-  const only = one && people.some((p) => p.email.toLowerCase() === one.email.toLowerCase()) ? one : null;
+  const only = onlyOf(c.id);
+  const review = needsRecipients(c.id, latest);
   const short = firstNames(people);
-  const label = only ? `Only ${firstNames([only])[0]}` : names.length && names.length <= 2 ? names.join(', ') : `Everyone · ${names.length}`;
+  const label = review ? 'Review recipients' : only ? `Only ${firstNames([only])[0]}` : names.length && names.length <= 2 ? names.join(', ') : `Everyone · ${names.length}`;
   const pick = (a: P.MailAddressView | null) => {
-    if (a) onlyTo.value = { ...onlyTo.value, [c.id]: a };
-    else answerEveryone(c.id);
+    setThreadReply(c.id, { only: a, messageId: latest?.id ?? null });
     toBox();
   };
   return (
     <button
       ref={btn}
-      class={`mail-pill ${open ? 'open' : ''} ${only ? 'set' : ''}`}
+      class={`mail-pill ${open ? 'open' : ''} ${only || review ? 'set' : ''}`}
       data-track="mail recipients"
       aria-haspopup="menu"
       aria-expanded={open}
-      title={only ? `Your answer goes to ${only.name || only.email} only` : 'Your answer goes to everyone on this thread, as Reply all does'}
+      title={review ? 'Choose who should receive this draft' : only ? `Your answer goes to ${only.name || only.email} only` : 'Your answer goes to everyone on this thread, as Reply all does'}
       onClick={(e) => {
         const r = e.currentTarget.getBoundingClientRect();
         openMenu(
@@ -1104,10 +1093,10 @@ export function MailThreadLead({ c, tkey }: { c: P.ConversationView; tkey: strin
             track: 'mail recipients',
             label: 'Who your answer goes to',
             items: [
-              { label: 'Everyone', icon: 'users', track: 'everyone', radio: true, checked: !only, detail: names.join(', ') || undefined, run: () => pick(null) },
+              { label: 'Everyone', icon: 'users', track: 'everyone', radio: true, checked: !review && !only, detail: names.join(', ') || undefined, run: () => pick(null) },
               // One person on it: Everyone is them already.
               ...(people.length < 2 ? [] : people).map((a, i): MenuEntry => ({ label: `Only ${short[i]}`, icon: 'user', track: 'only one', radio: true, checked: !!only && only.email.toLowerCase() === a.email.toLowerCase(), detail: a.email, run: () => pick(a) })),
-              ...(latest ? [{ kind: 'sep' } as MenuEntry, { label: 'Full editor…', icon: 'pencil', track: 'full editor', run: () => openCompose({ kind: 'replyAll', messageId: latest.id, threadId: c.id, accountId: latest.mail!.accountId }) } as MenuEntry] : []),
+              ...(latest ? [{ kind: 'sep' } as MenuEntry, { label: 'Full editor…', icon: 'pencil', track: 'full editor', run: () => btn.current?.closest('.mail-thread-pane')?.querySelector<HTMLButtonElement>('.composer-full')?.click() } as MenuEntry] : []),
             ],
           },
           e.currentTarget,

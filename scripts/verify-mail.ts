@@ -76,7 +76,7 @@
  *   bun scripts/verify-mail.ts http://127.0.0.1:8700 [screenshot dir] [--html] [--big] [--proton] [--gmail] [--only=<parts>]
  *       or uses one: it must be a fresh demo hub (--demo) with its own data dir, since reading marks threads read
  * --only=in-thread,composer runs just those parts of the plain run (phone, desktop, classification, filing, html,
- * search, in-thread, composer), in the run's own order: for working on one part. A change is checked with the whole run.
+ * search, in-thread, recipients, composer), in the run's own order: for working on one part. A change is checked with the whole run.
  */
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -89,7 +89,7 @@ const withHtml = args.includes('--html');
 const bigRun = args.includes('--big');
 const protonRun = args.includes('--proton');
 const gmailRun = args.includes('--gmail');
-const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'composer'] as const;
+const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search', 'in-thread', 'recipients', 'composer'] as const;
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
 const plain = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--web');
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
@@ -732,6 +732,41 @@ async function composer(themeName: string, full: boolean) {
     await page.eval(`document.querySelector('${card}').scrollIntoView({ block: 'center' })`);
     await shot(`mail-composer-phone-${t}-formatted-reply`);
   }
+}
+
+/** Undo and a fresh load must restore the audience along with the words. Inspect both real requests on the demo hub. */
+async function privateReply() {
+  const route = `#/inbox/c/${encodeURIComponent(lease.id)}`;
+  const pill = '[data-track="mail recipients"]';
+  const words = 'Here is my private reply.';
+  const ready = `!!document.querySelector('${msg((await mailsOf(lease.id))[2].id)}') && !!document.querySelector('${BOX}')`;
+  const restored = `document.querySelector('${BOX}')?.value === ${JSON.stringify(words)} && document.querySelector('${pill}')?.textContent === 'Only Alice'`;
+  const sends: string[][] = [];
+  await page.send('Network.enable');
+  page.on('Network.requestWillBeSent', ({ request }) => {
+    if (request.url !== base + '/api/mail/send' || !request.postData) return;
+    const body = JSON.parse(request.postData);
+    if (body.text === words) sends.push([...body.to, ...body.cc, ...body.bcc].map((a) => a.email));
+  });
+  await page.size(1400, 900);
+  await theme('dither-dark', route);
+  await page.until(ready);
+  await typeInBox(words);
+  await click(await at(pill));
+  await click(await at('[data-track="only one"]', "el => el.textContent.includes('Only Alice')"));
+  await page.until(restored);
+  for (const step of ['original', 'after Undo and reload']) {
+    await click(await at(SEND));
+    await click(await at('.mail-send.held [data-track="mail undo"]'));
+    await page.until(`!document.querySelector('.mail-send.held') && ${restored}`);
+    if (step === 'original') {
+      await theme('dither-dark', route);
+      await page.until(`${ready} && ${restored}`);
+    }
+  }
+  check('private reply: both sends addressed only to Alice', sends.length === 2 && sends.every((to) => to.length === 1 && to[0] === aliceRoute.address), sends);
+  await click(await at('.composer-clear'));
+  await page.until(`!document.querySelector('${BOX}').value`);
 }
 
 /**
@@ -2120,6 +2155,7 @@ try {
       await inThread('dither-dark');
       await inThread('dither-light');
     }
+    if (runs('recipients')) await privateReply();
     // Last: it sends, which changes the demo world.
     if (runs('composer')) {
       await composer('dither-light', false);

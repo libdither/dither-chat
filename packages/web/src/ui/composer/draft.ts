@@ -2,7 +2,8 @@ import type * as P from '@dither-chat/protocol';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { android } from '../../android.ts';
 import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
-import { convById, refill } from '../../mail/chats.ts';
+import { convById, isMailThread, refill } from '../../mail/chats.ts';
+import { packDraft, readBox, replyOf, setThreadReply, threadMessage } from '../../mail/threadReply.ts';
 import { chatPersonOf, directsOf } from '../../model.ts';
 import { editDrafts, editing, route, startEditing, toast } from '../../state.ts';
 import { channelView } from '../../stream.ts';
@@ -54,11 +55,11 @@ export function useComposerDraft({
   const draftKey = `dither-chat:draft:${place}`;
   const draftKeyNow = useRef(draftKey);
   draftKeyNow.current = draftKey;
-  const [text, setText] = useState(() => localStorage.getItem(draftKey) ?? '');
+  const [text, setText] = useState(() => readBox(place).text);
   const ta = useRef<HTMLTextAreaElement>(null);
   const growState = useRef(createGrowState());
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingDraft = useRef<{ key: string; value: string } | null>(null);
+  const pendingDraft = useRef<{ place: string; key: string; value: string } | null>(null);
   const flushDraft = useCallback(() => {
     if (draftTimer.current !== null) {
       clearTimeout(draftTimer.current);
@@ -68,13 +69,13 @@ export function useComposerDraft({
     if (!p) return;
     pendingDraft.current = null;
     try {
-      if (p.value) localStorage.setItem(p.key, p.value);
+      if (p.value) localStorage.setItem(p.key, packDraft(p.place, p.value));
       else localStorage.removeItem(p.key);
     } catch {}
   }, []);
   useImperativeHandle(draftFlush ?? null, () => flushDraft, [flushDraft]);
   const scheduleDraft = (key: string, v: string, immediate = false) => {
-    pendingDraft.current = { key, value: v };
+    pendingDraft.current = { place, key, value: v };
     if (immediate || typeof window === 'undefined') return flushDraft();
     if (draftTimer.current === null) draftTimer.current = setTimeout(flushDraft, 250);
   };
@@ -104,9 +105,10 @@ export function useComposerDraft({
   // A half-written message waits for you in its own conversation. An edit of another one ends; an edit of this one
   // stays: Edit on a page that is not the message's own (a person's page, a folder) opens the message's chat, and its
   // box, new or moved there, takes the edit.
-  useEffect(() => {
+  useLayoutEffect(() => {
     flushDraft();
-    const draft = localStorage.getItem(draftKey) ?? '';
+    const { text: draft, target } = readBox(place);
+    if (isMailThread(place)) setThreadReply(place, target);
     setTextBoth(draft);
     if (editing.value?.conversationId !== convId) editing.value = null;
     // Opening a chat puts you in its box, ready to type; not on a phone, where that throws up the keyboard.
@@ -140,7 +142,7 @@ export function useComposerDraft({
       }
     } else if (editShown.current) {
       editShown.current = null;
-      setTextBoth(localStorage.getItem(draftKey) ?? '');
+      setTextBoth(readBox(place).text);
     }
   }, [edit]);
   // Undo belongs to this empty box. Retire it when the user moves on, even if the next draft is empty too.
@@ -169,13 +171,23 @@ export function useComposerDraft({
     else if (needsRenderForText(prev, v)) setText(v);
     else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
+    if (isMailThread(place)) {
+      if (!v && (!opts?.fromInput || !replyOf(place)?.only)) setThreadReply(place);
+      else if (v && !replyOf(place)) setThreadReply(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
+    }
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
+  // Picking recipients after typing also updates the saved draft, even without another keystroke.
+  const target = isMailThread(place) ? replyOf(place) : undefined;
+  useLayoutEffect(() => {
+    if (target && target === replyOf(place) && textNow.current && !edit) scheduleDraft(draftKey, textNow.current, true);
+  }, [place, target]);
   // A mail sent from this box and undone comes back to it (mail/chats.ts refill), unless you have started another.
   const back = refill.value;
   useEffect(() => {
     if (!back || (back.place !== convId && back.place !== draft && !also?.includes(back.place)) || (!back.append && textNow.current.trim())) return;
     refill.value = null;
+    if (back.target) setThreadReply(place, back.target);
     type(back.append && textNow.current.trim() ? `${textNow.current}\n${back.text}` : back.text);
     ta.current?.focus();
   }, [back?.seq]);
@@ -190,7 +202,7 @@ export function useComposerDraft({
     }
     if (shared.text) {
       flushDraft();
-      const saved = localStorage.getItem(draftKey);
+      const saved = readBox(place).text;
       type(saved ? `${saved}\n${shared.text}` : shared.text);
     }
     void addFiles(shared.files);
@@ -201,7 +213,7 @@ export function useComposerDraft({
     if (m) editDrafts.delete(m.id);
     editing.value = null;
     flushDraft();
-    setTextBoth(localStorage.getItem(draftKey) ?? '');
+    setTextBoth(readBox(place).text);
     if (!saving && m && drafted !== m.body) {
       toast(
         {
@@ -234,6 +246,7 @@ export function useComposerDraft({
   const clearText = () => {
     const el = ta.current;
     const saved = textNow.current;
+    const recipients = replyOf(place);
     if (!el || !saved) return;
     // Follow the same input path as deleting the selection so completion lists close and pending saves stop.
     el.value = '';
@@ -246,6 +259,7 @@ export function useComposerDraft({
       actionLabel: 'Undo',
       action: () => {
         if (clearToast.current !== id || textNow.current) return;
+        if (recipients) setThreadReply(place, recipients);
         type(saved);
         ta.current?.focus({ preventScroll: true });
       },
@@ -266,7 +280,7 @@ export function useComposerDraft({
           // A route switch while posting can only clear the original, unchanged draft.
           if (postRun.current !== run) {
             try {
-              if ((localStorage.getItem(draftKey) ?? '').trim() === body) localStorage.removeItem(draftKey);
+              if (readBox(place).text.trim() === body) localStorage.removeItem(draftKey);
             } catch {}
             if (mounted.current && draftKeyNow.current === draftKey && textNow.current.trim() === body) setTextBoth('');
             return;

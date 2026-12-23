@@ -16,6 +16,7 @@ const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
+const { needsRecipients, readBox, setThreadReply } = await import('../src/mail/threadReply.ts');
 const { bodies } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
@@ -311,6 +312,31 @@ test('SubjectTag, MailThreadHeader, and MailThreadLead render thread metadata, p
   expect(onlyOf('mth_1')?.email).toBe('alice@example.com');
   expect(threadPlaceholder('mth_1')).toBe('Reply to Alice only');
   expect(dom.container.querySelector('button[data-track="mail recipients"]')?.textContent).toContain('Only Alice');
+});
+
+test('reply all needs a new choice if an incoming mail adds a recipient or an old draft has no saved audience', async () => {
+  const place = 'mth_1';
+  const first = makeMailMsg('mml_original', 'Hello');
+  const next = makeMailMsg('mml_new', 'Adding someone', { cc: [{ name: 'Dana', email: 'dana@example.com' }] });
+  setThreadReply(place, { messageId: first.id, only: null });
+  expect(needsRecipients(place, first)).toBe(false);
+  expect(needsRecipients(place, next)).toBe(true);
+  const tkey = 'c:' + place;
+  storeTimelines.set(tkey, { key: tkey, messages: [first, next], hasMore: false, loading: false });
+  const c = { id: place, participantIds: [] } as unknown as P.ConversationView;
+  await dom.rerender(<MailThreadLead c={c} tkey={tkey} />);
+  const button = dom.container.querySelector<HTMLButtonElement>('[data-track="mail recipients"]')!;
+  expect(button.textContent).toContain('Review recipients');
+  button.click();
+  await dom.flush();
+  const everyone = contextMenu.value?.items.find((it) => 'label' in it && it.label === 'Everyone');
+  if (everyone && 'run' in everyone) everyone.run?.();
+  expect(needsRecipients(place, next)).toBe(false);
+  localStorage.setItem('dither-chat:draft:' + place, 'Saved text');
+  const saved = readBox(place);
+  expect(saved.text).toBe('Saved text');
+  setThreadReply(place, saved.target);
+  expect(needsRecipients(place, next)).toBe(true);
 });
 
 test('SubjectChip, MailSends, and BackBar render interactive email route controls and outbox states', async () => {

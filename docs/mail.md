@@ -195,7 +195,9 @@ asked for, never copied into the message table.
   threads with them newest first; New subject turns the pill into a field of its size, and Esc puts the thread back.
   In a thread's own chat, who the answer goes to: up to two names, else "Everyone · N", with Everyone, Only <each
   person> and Full editor. "Only Alice" sends the reply all to her alone (`mail/chatsend.ts`), says "Reply to Alice
-  only" in the box, and is everyone again after the send. A pill at rest is a neutral fill; it is outlined while its
+  only" in the box, and is everyone again after the send. Undo and reload restore the recipients with the words.
+  If the message a reply all would answer changes while writing, choose recipients again before sending.
+  A pill at rest is a neutral fill; it is outlined while its
   list is open or when it is not at its default. Subjects are drawn without their Re: and Fwd: (`bareSubject`);
   what is sent keeps them. A "Draft" pill joins them while a message waits in the full editor for one of the chat's
   threads (below).

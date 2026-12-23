@@ -152,7 +152,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           lead={
             !editorIn(c.id) && (
               <>
-                <MailThreadLead c={c} tkey={tkey} />
+                <MailThreadLead c={c} tkey={tkey} reply={reply} />
                 <MailDraftPillLazy place={c.id} threads={[c.id]} Draw={DraftPillButton} />
               </>
             )
