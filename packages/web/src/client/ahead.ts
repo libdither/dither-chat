@@ -6,18 +6,13 @@ import type * as P from '@dither-chat/protocol';
 import { startPrefetch, type Deps } from '../prefetch.ts';
 import type { ProfilePrefetchDeps } from '../profileprefetch.ts';
 import { inboxSnap, shownInbox } from '../inbox.ts';
-import { chatPersonOf, directsOf, inboxRows } from '../model.ts';
+import { chatPersonOf, personTimelineKey as personKey, inboxRows } from '../model.ts';
 import { channelKey } from '../channelrows.ts';
 import { fromSnapshot, pages } from '../snapshot.ts';
 import { channelView } from '../stream.ts';
 import { updateReady } from '../pwa.ts';
 import { connected, db, dropGlanceTimeline, glanceBatch, loaded, loadTimeline, openHooks, timelines } from '../state.ts';
 
-/** The timeline a person's page opens: their one DM, or their chat of several routes (ui/Timeline.tsx PersonPane). */
-const personKey = (id: string) => {
-  const ds = directsOf(id);
-  return ds.length === 1 ? `c:${ds[0].id}` : ds.length ? `p:${id}` : null;
-};
 /** The timeline a conversation's page opens: a DM of someone reached by several routes is their chat (ConversationPane). */
 const convKey = (id: string) => {
   const c = db.conversations.get(id);

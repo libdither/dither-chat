@@ -35,6 +35,15 @@ export function timelineKey(kind: 'c' | 'p' | 'k', id: string) {
   return `${kind}:${id}`;
 }
 
+/** Only the first colon belongs to the timeline key. Email route ids contain the account and address. */
+function timelineSource(key: string) {
+  const kind = key[0];
+  const id = key.slice(2);
+  const mail = kind === 'c' && isMailPlace(id);
+  const url = mail ? mailPageUrl(id) : kind === 'c' ? `/api/conversations/${id}/messages` : kind === 'k' ? `/api/conversations/${id}/stream` : `/api/chats/person:${id}/messages`;
+  return { kind, id, mail, url };
+}
+
 /** Timeline loads under way, so that opening a glanced one while it (or an older page of it) loads goes on once it is in. */
 export const underWay = new LoadsUnderWay();
 
@@ -76,14 +85,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     }
     return;
   }
+  const { kind, id, mail, url } = timelineSource(key);
   if (t && !older) {
     if (!o.glance) servedFrom(key, t.glance ? (t.kept ? 'kept' : 'glance') : 'memory');
     if (t.glance && !o.glance) {
       t.glance = false;
       t.kept = false;
       touchTimeline(key);
-      if (key.startsWith('c:')) {
-        const id = key.slice(2);
+      if (kind === 'c' && !mail) {
         waitOn(key, 'network', { network: db.conversations.get(id)?.network, steps: ['network'] });
         void fromNetwork(t, id).then(() => (waitDone(key), timelineChanged(key)));
       }
@@ -125,7 +134,6 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   t.older = older;
   t.prefetch = silentPrefetch;
   const over = underWay.begin(key);
-  const [kind, id] = key.split(':') as ['c' | 'p' | 'k', string];
   // Opening it, step by step, for the bar over the message box (waits.ts): the hub, then the network's latest where
   // the hub asks it. A look ahead (a glance) or older messages are not an open.
   const opening = !older && !o.glance;
@@ -138,17 +146,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   const hadSocket = ws?.readyState === WebSocket.OPEN;
   let needPostSocketCatchUp = false;
   if (opening) {
-    const network = kind === 'c' && !isMailPlace(id) ? db.conversations.get(id)?.network : kind === 'k' && ownMessages(id) ? db.conversations.get(id)?.network : undefined;
+    const network = kind === 'c' && !mail ? db.conversations.get(id)?.network : kind === 'k' && ownMessages(id) ? db.conversations.get(id)?.network : undefined;
     const linked = hadSocket || parallelHttp;
     waitOn(key, linked ? 'hub' : 'link', { network, steps: [...(linked ? [] : ['link' as const]), 'hub', ...(network ? ['network' as const] : [])] });
   }
   if (!silentPrefetch) timelineChanged(key);
   // Even one conversation can have more than a page of messages with the same time.
   const oldest = older ? firstHeld(t.messages) : undefined;
-  // Mail as chats (mail/chats.ts): an email route or a thread pages from the hub's mail, by time and id as a person's.
-  const mail = kind === 'c' && isMailPlace(id);
   const before = oldest && (t.before ?? messageCursor(oldest));
-  const url = mail ? mailPageUrl(id) : kind === 'c' ? `/api/conversations/${id}/messages` : kind === 'k' ? `/api/conversations/${id}/stream` : `/api/chats/person:${id}/messages`;
   const fetchOnce = async (): Promise<{ status: 'ok' | 'failed'; got: number }> => {
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
@@ -262,7 +267,9 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       void socketOpen()
         .then(syncSettled)
         .then(() => {
-          if (timelines.get(key) === t && !t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
+          if (timelines.get(key) !== t) return;
+          if (mail) mailMoved([key]);
+          else if (!t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
         });
     }
   }
@@ -332,9 +339,9 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
  */
 async function refreshMail(key: string) {
   const t = timelines.get(key);
-  if (!t || t.loading || t.detached) return;
-  const [kind, id] = [key.slice(0, 1), key.slice(2)];
-  const url = kind === 'p' ? `/api/chats/person:${id}/messages` : isMailPlace(id) ? mailPageUrl(id) : `/api/conversations/${id}/messages`;
+  if (t?.loading) await underWay.whenDone(key);
+  if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
+  const { url } = timelineSource(key);
   const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
   absorbIdentities(page.identities);
@@ -347,7 +354,15 @@ async function refreshMail(key: string) {
 const mailStale = new Set<string>();
 let mailStaleTimer: ReturnType<typeof setTimeout> | undefined;
 export function mailMoved(keys: string[]) {
-  for (const k of new Set(keys)) {
+  const affected = new Set(keys);
+  // A reconnect replays mail.threads without mail.chats. Include open email filters even
+  // for a new thread that wasn't in the route's list before the disconnect.
+  for (const key of timelines.keys()) {
+    if (!key.startsWith('c:email:')) continue;
+    const route = db.mail.chats.get(key.slice(2));
+    if (route && (affected.has('p:' + route.personId) || route.threadIds.some((id) => affected.has('c:' + id)))) affected.add(key);
+  }
+  for (const k of affected) {
     const t = timelines.get(k);
     if (!t) continue;
     mailStale.add(k);

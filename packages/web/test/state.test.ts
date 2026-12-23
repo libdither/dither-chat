@@ -1140,14 +1140,141 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   expect(state.notificationMessage.value).toBe('msg_toast');
 });
 
-test('a read thread updates held mail before a refresh, including messages outside the newest page', () => {
+test('a read thread updates held mail before a refresh, including messages outside the newest page', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
   const key = 'p:one';
   const mail = (threadId: string, ts: number) => makeMsg('mail-' + ts, 'email:account:peer', 'peer', 'Plans', ts, { mail: { threadId, seen: false } as P.MessageMailView });
   const messages = [mail('mth_1', 1), mail('mth_2', 2), mail('mth_1', 3)];
   state.timelines.set(key, { key, messages, hasMore: false, loading: false });
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'one', threadIds: ['mth_1'] } as P.MailChatView);
+  const fresh = mail('mth_2', 4);
+  hub!.routeHandler = (_, url) => url === '/api/chats/person:one/messages' ? Response.json({ messages: [fresh], identities: [], hasMore: false }) : null;
   const thread = { id: 'mth_1', personIds: ['one'], unread: 0, lastAt: 2 } as P.MailThreadView;
   state.applyEvents([{ t: 'mail.threads', threads: [thread], removed: [] }]);
   expect(state.timelines.get(key)!.messages.map((m) => m.mail?.seen)).toEqual([true, false, false]);
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return messages.some((m) => m.id === fresh.id);
+  });
+});
+
+test('email-only history follows both a replayed thread and a live route update', async () => {
+  state.connect();
+  const first = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const id = 'email:macc_1:peer+plans@example.com';
+  const key = state.timelineKey('c', id);
+  const path = '/api/mail/chats/' + encodeURIComponent(id) + '/messages';
+  const chat = { id, personId: 'one', threadIds: ['mth_1'] } as P.MailChatView;
+  state.db.mail.chats.set(id, chat);
+  const msg = (name: string, ts: number) => makeMsg(name, id, 'peer', name, ts, { network: 'email' });
+  state.timelines.set(key, { key, messages: [msg('held', 1)], hasMore: false, loading: false, fetchedAt: Date.now() });
+  const arrived = (name: string) => waitUntil(() => {
+    state.timelineRev(key).value;
+    return state.timelines.get(key)?.messages.some((m) => m.id === name) ?? false;
+  });
+  let fresh = msg('away', 2);
+  hub!.routeHandler = (_, url) => url === path ? Response.json({ messages: [fresh], identities: [], hasMore: false }) : null;
+  const thread = { id: 'mth_2', personIds: ['one'], unread: 1, lastAt: 2 } as P.MailThreadView;
+  hub!.syncHandler = (req) => Response.json({
+    sync: { v: SYNC_VERSION, epoch: req.epoch, seq: 11 }, boot: 'boot-1', build: 'sha-1',
+    events: [{ t: 'mail.threads', threads: [thread], removed: [] }], timelines: [], identities: [], quoted: [],
+  });
+  hub!.allowWs = false;
+  first.close();
+  await waitUntil(() => !state.connected.value);
+  hub!.allowWs = true;
+  state.wakeLink('wake');
+  const sync = await hub!.waitReq((r) => r.path === '/api/sync');
+  expect((sync.body as P.SyncRequest).timelines?.map((t) => t.key)).not.toContain(key);
+  await hub!.waitReq((r) => r.path === path + '?limit=60');
+  await arrived('away');
+
+  fresh = msg('live', 3);
+  const second = await hub!.waitWs(2);
+  second.send(JSON.stringify([{ t: 'mail.chats', chats: [{ ...chat, threadIds: ['mth_2', 'mth_1'] }], removed: [] }]));
+  await arrived('live');
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['held', 'away', 'live']);
+  expect(hub!.requests.filter((r) => r.path === path + '?limit=60')).toHaveLength(2);
+});
+
+test('email opened over HTTP during a disconnect catches up even without a replayed thread', async () => {
+  state.connect();
+  const first = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  hub!.allowWs = false;
+  first.close();
+  await waitUntil(() => !state.connected.value);
+
+  const id = 'email:macc_2:peer@example.com';
+  const key = state.timelineKey('c', id);
+  const path = '/api/mail/chats/' + encodeURIComponent(id) + '/messages';
+  const messages: P.MessageView[] = [];
+  hub!.routeHandler = (_, url) => url === path ? Response.json({ messages, identities: [], hasMore: false }) : null;
+  await state.loadTimeline(key);
+  expect(state.connected.value).toBe(false);
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+
+  messages.push(makeMsg('during', id, 'peer', 'Plans', 1, { network: 'email' }));
+  hub!.allowWs = true;
+  state.wakeLink('wake');
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return state.timelines.get(key)?.messages.some((m) => m.id === 'during') ?? false;
+  });
+  expect(hub!.requests.filter((r) => r.path === path + '?limit=60')).toHaveLength(2);
+});
+
+test('a jump in email-only history pages the full account and address, including a plus tag', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const id = 'email:macc_1:peer+plans@example.com';
+  const key = state.timelineKey('c', id);
+  const path = '/api/mail/chats/' + encodeURIComponent(id) + '/messages';
+  const msg = (name: string) => makeMsg(name, id, 'peer', name, 1000, { network: 'email' });
+  const pages = [[msg('b'), msg('c')], [msg('a')]];
+  hub!.routeHandler = (_method, url) => {
+    if (url !== path) return null;
+    const messages = pages.shift()!;
+    return Response.json({ messages, identities: [], hasMore: pages.length > 0 });
+  };
+  await state.jumpTo(id, 'a');
+  expect(hub!.requests.filter((r) => r.path.includes('/messages?')).map((r) => r.path)).toEqual([path + '?limit=60', path + '?limit=60&before=1000:b']);
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['a', 'b', 'c']);
+  expect(state.timelines.get(key)?.hasMore).toBe(false);
+});
+
+test('opening prefetched mail keeps each account separate and never requests chat network history', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const paths: string[] = [];
+  const fetch = globalThis.fetch;
+  globalThis.fetch = ((input, init) => {
+    const path = input instanceof Request ? input.url : String(input);
+    if (path.includes('/history')) paths.push(path);
+    return fetch(input, init);
+  }) as typeof globalThis.fetch;
+  try {
+    for (const id of ['email:macc_1:peer@example.com', 'email:macc_2:peer@example.com', 'mth_1']) {
+      const key = state.timelineKey('c', id);
+      const path = '/api/mail/chats/' + encodeURIComponent(id) + '/messages';
+      const mail = makeMsg('reply-' + id, id, 'peer', 'Hello', 1000, { network: 'email' });
+      hub!.routeHandler = (_method, url) => url === path ? Response.json({ messages: [mail], identities: [], hasMore: false }) : null;
+      await state.loadTimeline(key, false, { glance: true });
+      await state.loadTimeline(key);
+      expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual([mail.id]);
+      expect(state.timelines.get(key)?.glance).toBe(false);
+      expect(hub!.requests.filter((r) => r.path === path + '?limit=60')).toHaveLength(1);
+    }
+    expect(paths).toEqual([]);
+  } finally {
+    globalThis.fetch = fetch;
+  }
 });
 
 test('a detached chat pages from both exact edges when timestamps tie', async () => {

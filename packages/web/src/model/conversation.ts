@@ -254,6 +254,12 @@ export function directsOf(personId: string): P.ConversationView[] {
   return directsByPerson().get(personId) ?? none;
 }
 
+/** Match PersonPane when warming a person from a row or notification. Even a lone email route opens PersonChat. */
+export function personTimelineKey(id: string): string | null {
+  const ds = directsOf(id);
+  return ds.length === 1 && ds[0].network !== 'email' ? `c:${ds[0].id}` : ds.length ? `p:${id}` : null;
+}
+
 export function people(): { person: P.PersonView; directs: P.ConversationView[]; last: number }[] {
   // An open message request waits under Requests, not among the people you talk with.
   const held = heldByRequest();
