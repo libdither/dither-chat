@@ -299,6 +299,24 @@ describe('toast store timers and pause/resume', () => {
     expect(activeTimers()).toBe(0);
   });
 
+  test('an equal timestamp restarts a running timer, and a late older message leaves the new deadline alone', () => {
+    const { clock, advance, activeTimers } = makeClock();
+    const s = createToastStore(clock);
+    const banner = (body: string, ts: number) => s.toast({
+      kind: 'notify', title: 'Chat', body, conversationId: 'cnv_1', message: { conversationId: 'cnv_1', ts },
+    }, 8000);
+    const id = banner('First', 2);
+    advance(7000);
+    expect(banner('Second', 2)).toBe(id);
+    expect(activeTimers()).toBe(1);
+    advance(7999);
+    expect(banner('Delayed', 1)).toBe(id);
+    expect(s.toasts.value.map((t) => t.body)).toEqual(['Second']);
+    advance(1);
+    expect(s.toasts.value).toEqual([]);
+    expect(activeTimers()).toBe(0);
+  });
+
   test('a replacement at capacity keeps the focused banner and restarts only its timer', () => {
     const { clock, advance, activeTimers } = makeClock();
     const s = createToastStore(clock);
@@ -543,6 +561,57 @@ describe('Toasts component DOM semantics and interactions', () => {
     expect(toasts.value.length).toBe(0);
 
     view.unmount();
+  });
+
+  test('a replacement preserves the focused element and uses only the new tap action', () => {
+    const view = mountToasts();
+    const main = () => view.root.findAll((el) => el.hasClass('toast-main'))[0]!;
+    const banner = (body: string, action?: () => void) => toast({
+      kind: 'notify', title: 'Chat', body, conversationId: 'cnv_1', message: { conversationId: 'cnv_1' }, action,
+    });
+    const opened: string[] = [];
+    try {
+      for (const custom of [true, false]) {
+        const id = banner('First', () => opened.push('First'));
+        view.rerender();
+        const button = main();
+        dispatch(button, 'focusin');
+        banner('Second', custom ? () => opened.push('Second') : undefined);
+        view.rerender();
+        expect(main()).toBe(button);
+        expect(isToastPaused(id)).toBe(true);
+        dispatch(button, 'click');
+        expect(toasts.value).toHaveLength(0);
+      }
+      expect(opened).toEqual(['Second']);
+      expect(navigated).toEqual([{ view: 'inbox', conv: 'cnv_1' }]);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test('a follow-up during a swipe animation gets a fresh element and survives the scheduled dismissal', () => {
+    const view = mountToasts();
+    const card = () => view.root.findAll((el) => el.hasClass('toast'))[0]!;
+    const banner = (body: string) => toast({
+      kind: 'notify', title: 'Chat', body, conversationId: 'cnv_1', message: { conversationId: 'cnv_1' },
+    });
+    const old = banner('First');
+    try {
+      view.rerender();
+      const first = card();
+      dispatch(first, 'touchstart', { touches: [{ clientX: 20, clientY: 30 }] });
+      dispatch(first, 'touchmove', { touches: [{ clientX: 190, clientY: 30 }] });
+      dispatch(first, 'touchend');
+      expect(first.style.opacity).toBe('0');
+      const next = banner('Next');
+      view.rerender();
+      expect(card()).not.toBe(first);
+      dismissToastsWhere((t) => t.id === old);
+      expect(toasts.value.map((t) => t.id)).toEqual([next]);
+    } finally {
+      view.unmount();
+    }
   });
 
   test('clicking Dismiss on an Undo toast never invokes Undo', () => {

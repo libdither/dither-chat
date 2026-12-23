@@ -114,14 +114,18 @@ export function createToastStore(clock: ToastClock = realClock) {
     const fallback = t.kind === 'error' ? ERROR_TOAST_MS : DEFAULT_TOAST_MS;
     const duration = ms === undefined || Number.isNaN(ms) ? fallback : ms;
     const next = toasts.peek().slice();
-    const target = t.message?.conversationId;
+    // Meeting reminders arrive as distinct messages in a single Calendar chat.
+    const target = t.network !== 'calendar' && t.message?.conversationId;
     const index = target ? next.findIndex((x) => x.message?.conversationId === target) : -1;
     const previous = next[index];
     if (previous && (previous.message?.ts ?? -Infinity) > (t.message?.ts ?? Infinity)) return previous.id;
 
     // Keep the same element under the pointer or keyboard focus, with a full countdown for the new text.
-    const id = previous?.id ?? ++seq;
-    const holds = clearTimer(id)?.holds ?? new Set<string>();
+    // A completed swipe has already hidden the element and scheduled dismissal by ID.
+    const timer = previous && clearTimer(previous.id);
+    const reuse = previous && !timer?.holds.has('leaving');
+    const id = reuse ? previous.id : ++seq;
+    const holds = (reuse && timer?.holds) || new Set<string>();
     if (!previous && next.length >= MAX_TOASTS) clearTimer(next.splice(evictIndex(next), 1)[0]!.id);
     next[previous ? index : next.length] = { ...t, id };
 

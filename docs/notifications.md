@@ -771,8 +771,11 @@ conversation's unread lines, so the notification grows instead of being replaced
   (`triage.ts` `deskToast`), the phone still gets only a silent shade row while active desktop pages still show an
   in-app toast so urgent messages are never silently dropped while you sit at your desk.
 - **One in-app banner per chat or email thread.** A new alert or a silent follow-up to an alert updates the banner
-  in place and restarts its timer. Opening the conversation clears the banner, including when you open the person's
-  chat from the inbox. Reminders, held summaries and notices stay separate.
+  in place and restarts its timer. Entering a chat or returning to its tab clears the banners for the conversations
+  it shows. Opening a person's chat through one email also clears banners for the other threads and direct messages
+  shown there. A filtered chat or a channel showing only its own messages leaves other banners alone. Overlapping
+  Calendar reminders keep separate banners until you open the Calendar chat. Saved reminders, held summaries
+  and notices stay separate from message updates.
 - **Read here, not pushed there** (`server.ts` `watched` and `watchedOnPhone`). A message's push is not sent at all
   while its chat is open at its newest message on a computer in use (when *computer comes first* is on) or on a phone
   in use, unless a rule of yours made it an alert (Always alert). Each page reports both its live active state and its
