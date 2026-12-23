@@ -255,7 +255,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
             <Icon name={TIER_ICON.push} size={15} /> Alerts
           </h3>
           <p class="muted">
-            Sounded on your phone and notified your desktop{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. Urgent only. The unread ones count on the inbox,
+            Rated for sound{alerts.length ? `: ${plural(alerts.length, 'message')} in ${plural(convs(alerts), 'conversation')}` : ''}. A late or already read message can stay silent. The unread ones count on the inbox,
             with the unread in Conversations.
           </p>
           {alerts.length === 0 && <p class="muted">Nothing this week.</p>}
@@ -265,7 +265,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
           <h3>
             <Icon name={TIER_ICON.quiet} size={15} /> Conversations
           </h3>
-          <p class="muted">People talking with you: a DM, a message about you, or a chat you take part in. A silent row of its own on your phone; nothing on the desktop.</p>
+          <p class="muted">Rated for a silent notification, including direct messages and conversations you take part in.</p>
           {conversations.length === 0 && <p class="muted">Nothing this week.</p>}
           <Lines ms={conversations} />
         </div>
@@ -273,7 +273,7 @@ export function HowItSorts({ onBack }: { onBack?: () => void }) {
           <h3>
             <Icon name={TIER_ICON.digest} size={15} /> List
           </h3>
-          <p class="muted">Everything else that is important enough: a silent row in your phone's list, the most important first.</p>
+          <p class="muted">Rated for the inbox, most important first.</p>
           {list.length === 0 && <p class="muted">Nothing this week.</p>}
           <Lines ms={list} />
         </div>

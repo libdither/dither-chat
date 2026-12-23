@@ -16,10 +16,10 @@ export const tierIcon = (d: P.TriageDecision) => (d === 'silent' ? 'bellOff' : T
 export const tierName = (d: P.TriageDecision) => (d === 'silent' ? 'Silent' : TIER_LABEL[d]);
 
 /** A notification rating cannot tell us whether a device made a sound. */
-export function tierHeading({ decision: d, delivered }: Pick<P.TriageView, 'decision' | 'delivered'>): string {
+export function tierHeading({ decision: d, delivered, loudness }: Pick<P.TriageView, 'decision' | 'delivered' | 'loudness'>): string {
   if (delivered !== undefined && (d === 'push' || d === 'quiet' || d === 'digest')) {
-    if (!delivered) return 'No notification sent';
-    return d === 'push' ? 'Alert sent' : 'Silent notification sent';
+    const status = !delivered ? 'No notification sent' : d === 'push' ? 'Alert sent' : 'Silent notification sent';
+    return loudness === undefined ? `${status} · Rating · ${DECISION_LEVEL[d]}` : status;
   }
   return d === 'push'
     ? 'Alert: rated for sound because'

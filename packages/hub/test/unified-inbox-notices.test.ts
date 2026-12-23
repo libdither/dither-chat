@@ -54,7 +54,7 @@ async function makeWorld(seed: (put: (i: FakeInput) => void) => void = () => {})
   mt.bodyWaitMs = 0;
   mailPeople(mail)!.connect(store);
   ma.connect(store, attention, now);
-  mt.connect({ store, triage }, now);
+  mt.connect({ store, triage, deliver: () => true }, now);
 
   const fakeNotices = new FakeNoticeSource();
   const notices = new Notices({ store, triage, link: fakeNotices, access: 'granted', clock });
@@ -175,6 +175,23 @@ describe('Phase 5: unified inbox for mail, notices, and ranker', () => {
     expect(vInv?.needs).toBe(true);
     expect(vInv?.estMin).toBeGreaterThan(0);
     expect(vInv!.score).toBeGreaterThan(vNl!.score);
+
+    // Compare a silent notification with the same rating on sync, without a notification.
+    const content = { stopNow: 0.01, actionOrInvite: 0.9, interesting: 0.7 };
+    const clear = w.mail.store.db.query('DELETE FROM mail_triage WHERE message_id = ?');
+    clear.run(inv.id);
+    expect(w.mt.decide(inv.id, T0, { content })).toMatchObject({ decision: 'quiet', delivered: true });
+    expect(w.ma.input(inv.thread_id, T0)?.importance).toBeGreaterThan(0);
+    w.ma.rescore(T0, true);
+    const sentScore = w.ma.view(inv.thread_id)!.score;
+    clear.run(inv.id);
+    const held = w.mt.decide(inv.id, T0, { quiet: true, content });
+    expect(held).toMatchObject({ decision: 'quiet', delivered: false });
+    expect(w.ma.input(inv.thread_id, T0)).toMatchObject({ importance: null, pinged: null, alerted: false });
+    w.ma.rescore(T0, true);
+    expect(w.ma.view(inv.thread_id)!.score).toBeLessThan(sentScore);
+    w.ma.rescore(T0 + 5 * DAY, true);
+    expect(w.ma.view(inv.thread_id)?.needs).toBe(true);
 
     expect(vPromo).toBeUndefined();
   });

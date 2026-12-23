@@ -31,6 +31,7 @@ import type { MailSide } from '../rank.ts';
 import { foldMark } from '../replymarks.ts';
 import { DEFAULT_MAIL_OWED_TABLE, fitOwedTable, MAIL_OWED_AGES, validTable, windowOf, type OwedTable, type OwedTurn } from '../owed.ts';
 import { mailClassifier } from './classify.ts';
+import { signInCode } from './codes.ts';
 import type { MailHub } from './index.ts';
 import type { MailRouter } from './routes.ts';
 import { jobFailed } from '../errors.ts';
@@ -388,14 +389,15 @@ class MailAttention implements AttentionSource {
   } | null {
     if (!this.hasTriageTable()) return null;
     const r = this.hub.store.one<Row>(
-      `SELECT t.message_id, t.delivered, t.decision, t.level, t.score, t.reasons, t.loud_view, m.received_at
+      `SELECT t.message_id, t.delivered, t.decision, t.level, t.score, t.reasons, t.loud_view, m.received_at, m.subject
        FROM mail_triage t
        JOIN mail_message m ON m.id = t.message_id
        WHERE t.thread_id = ?
        ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
       threadId,
     );
-    if (!r) return null;
+    // Withheld codes stay listed, but have no remaining time value or alert priority.
+    if (!r || (!r.delivered && signInCode(r.subject))) return null;
     return {
       messageId: r.message_id,
       delivered: !!r.delivered,
@@ -540,9 +542,10 @@ class MailAttention implements AttentionSource {
     let needs = s.needs;
     const reasons = r?.reason ? (r.reason === EXPLORE_REASON ? [r.reason, ...s.reasons.slice(0, 3)] : [...s.reasons.slice(0, 3), r.reason]) : [...s.reasons];
     const sv = x.latest?.loudView?.shadowVal;
-    const band = sv?.band ?? (x.latest?.decision === 'push' ? 'sound' : x.latest?.decision === 'quiet' ? 'show' : x.latest?.decision === 'digest' ? 'inbox' : null);
-    // Inbox ratings stand on their own. A withheld alert or silent notification gets no delivery boost.
-    if (x.thread.class === 'bulk' && band && band !== 'unread' && (band === 'inbox' || x.latest?.delivered)) {
+    const rating = sv?.band ?? (x.latest?.decision === 'push' ? 'sound' : x.latest?.decision === 'quiet' ? 'show' : x.latest?.decision === 'digest' ? 'inbox' : null);
+    // A withheld invitation still merits an inbox row, without the extra weight of a notification.
+    const band = !x.latest?.delivered && (rating === 'sound' || rating === 'show') ? 'inbox' : rating;
+    if (x.thread.class === 'bulk' && band && band !== 'unread') {
       const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
       const decay = 2 ** (-Math.max(0, now - x.thread.last_at) / (5 * DAY));
       const phys =
@@ -550,7 +553,7 @@ class MailAttention implements AttentionSource {
         (0.35 + 0.65 * decay);
       baseScore = Math.max(baseScore, Math.round(phys * 10) / 10);
       needs = true;
-      const why = x.latest?.loudView?.reasons?.[0]?.text ?? x.latest?.reasons?.[0];
+      const why = x.latest?.reasons[0] ?? x.latest?.loudView?.reasons?.[0]?.text;
       if (why && !reasons.includes(why)) reasons.unshift(why);
     }
     let estMin: number | null = null;

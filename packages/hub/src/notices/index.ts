@@ -28,6 +28,7 @@ import { fit, type Grouped, type Line } from '../delivery.ts';
 import { ALERT_BAR, voteWeight, type Example, type Facts } from '../learn.ts';
 import { readAffinityOf } from '../loudness.ts';
 import { realClock, type Clock } from '../clock.ts';
+import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store } from '../store.ts';
 import type { Triage } from '../triage.ts';
 import type { InboxSource } from '../sources/types.ts';
@@ -739,7 +740,7 @@ function viewOf(r: Row): P.NoticeView {
           triage: {
             decision: r.decision,
             score: r.importance ?? null,
-            reasons: json<string[]>(r.reasons, []),
+            reasons: json<string[]>(r.reasons, []).map(storedReason),
             decidedBy: r.decided_by ?? 'rules',
             feedback: null,
             probs: r.alert != null && r.importance != null ? { alert: r.alert, important: r.importance } : null,

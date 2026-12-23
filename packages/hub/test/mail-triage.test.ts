@@ -88,7 +88,10 @@ async function world(seed: (put: (i: FakeInput) => void) => void = () => {}, lat
   mt.bodyWaitMs = 300;
   mailPeople(hub)!.connect(chat);
   mailAttention(hub)!.connect(chat, attention);
-  const connect = () => mt.connect({ store: chat, triage, votes, deliver: (n) => sent.push(n) });
+  const connect = (deliver = (n: MailNotice) => {
+    sent.push(n);
+    return true;
+  }) => mt.connect({ store: chat, triage, votes, deliver });
   if (!late) connect();
   triage.inbox.register(mt.source());
   hub.start();
@@ -317,6 +320,34 @@ describe('sign-in codes', () => {
       expect([s, signInCode(s)]).toEqual([s, true]);
   });
 
+  test('a notifier skip leaves the alert unrung and the inbox unpinned', async () => {
+    const w = await world();
+    const hdr = '<watched@x>';
+    const pending: number[] = [];
+    w.connect(() => {
+      pending.push(w.row(hdr)!.delivered);
+      return false;
+    });
+    const result = await w.arrive({ messageId: hdr, from: [ACME], subject: 'Your Acme login code' });
+    expect(pending).toEqual([0]);
+    expect(result).toMatchObject({ decision: 'push', delivered: 0 });
+    expect(w.mt.items(0).find((i) => i.id === w.mid(hdr))?.triage.delivered).toBe(false);
+    expect(mailAttention(w.hub)!.input(w.tid(hdr), Date.now())).toMatchObject({ alerted: false, pinged: null, importance: null });
+  });
+
+  test('old explanations show the hold first and do not infer a comparison from the rating', async () => {
+    const w = await world();
+    const hdr = '<older@x>';
+    const row = await w.arrive({ messageId: hdr, from: [ACME], subject: 'Your Acme login code', receivedAt: Date.now() - 20 * MIN });
+    const stale = 'Urgent spoilage ~0.5m > desk focus cost ~14.4m';
+    const hold = 'A sign-in code that came in late: no notification';
+    const loud = JSON.stringify({ ...JSON.parse(row!.loud_view), reasons: [{ text: stale, by: 0 }] });
+    w.chat.db.query('UPDATE mail_triage SET reasons = ?, loud_view = ? WHERE message_id = ?').run(JSON.stringify([stale, hold]), loud, w.mid(hdr));
+    const comparison = 'Urgent spoilage ~0.5m vs desk focus cost ~14.4m';
+    expect(w.mt.items(0).find((i) => i.id === w.mid(hdr))?.triage.reasons).toEqual([hold, comparison]);
+    expect(loudViewOf(loud)?.reasons[0].text).toBe(comparison);
+  });
+
   test('a code alerts though its mail is bulk: at once; not late, not spoofed', async () => {
     const w = await world();
     const r = await w.arrive({ messageId: '<code-1@x>', from: [ACME], subject: 'Your Acme login code', text: 'Use 482913 to sign in.' });
@@ -342,7 +373,10 @@ describe('sign-in codes', () => {
     expect(attention.input(lateId, now)).toMatchObject({ alerted: false, pinged: null, importance: null });
     attention.rescore(now, true);
     expect(attention.view(freshId)?.reasons.join(' ')).toContain('Alerted you');
-    expect(attention.view(lateId)?.reasons.join(' ')).not.toContain('sign-in code');
+    const held = attention.view(lateId);
+    expect(held).toBeDefined();
+    expect(held!.reasons.join(' ')).not.toMatch(/Alerted you|sign-in code/);
+    expect(attention.input(lateId, now)?.valueEndorsed).toBeUndefined();
     // One that looks spoofed never alerts (silent show at most).
     const spoof = await w.arrive({ messageId: '<code-spoof@x>', from: [ACME], replyTo: [{ name: null, email: 'help@elsewhere.example' }], subject: 'Your Acme login code' });
     expect(spoof).toMatchObject({ level: 'quiet', delivered: 1 });
@@ -509,6 +543,7 @@ describe('marks', () => {
     expect(JSON.parse(theo.words)).toContain('harness');
     const kit = w.row('<kit-old1@x>')!;
     expect(kit).toMatchObject({ decision: 'drop', delivered: 0, quiet: 1 });
+    expect(JSON.parse(kit.reasons)).not.toContain(QUIET_REASON);
     await until(() => listed().has(thread('<theo-old1@x>')), 2000, 'Theo in the inbox');
     expect(listed().has(thread('<kit-old1@x>'))).toBe(false);
     // Someone you write to needs no rating to be listed; mail outside the window is never rated.

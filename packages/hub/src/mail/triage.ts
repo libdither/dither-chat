@@ -46,6 +46,7 @@ import { bondAt, bondScale, groupBondAt } from '../bonds.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
 import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.ts';
+import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
 import { mailWaitVector, scoreValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
@@ -90,6 +91,8 @@ const MAIL_TRIAGE = {
   quietEveryMs: 5 * MIN,
 };
 
+const canNotify = (decision: P.TriageDecision, live: boolean) => decision === 'push' || decision === (live ? 'quiet' : 'digest');
+
 /** The reason a quiet decision gives. */
 export const QUIET_REASON = 'Rated after a sync found it: no notification';
 
@@ -120,7 +123,7 @@ interface MailTriageDeps {
   /** The live model (votes.ts keeps it there) and its names. */
   triage: Triage;
   votes?: TriageVotes | null;
-  deliver?: (n: MailNotice) => void;
+  deliver?: (n: MailNotice) => boolean;
 }
 
 interface Decided {
@@ -469,7 +472,7 @@ class MailTriage {
     if (!t) return null;
     const quiet = !!o.quiet;
     const x = this.judge(m, t, now, quiet, o.content ?? null);
-    const ok = !quiet && x.hold === null && (d.triage.valueLive ? x.decision === 'push' || x.decision === 'quiet' : x.decision === 'push' || x.decision === 'digest');
+    const eligible = !quiet && x.hold === null && canNotify(x.decision, d.triage.valueLive);
     st.db
       .query(
         `INSERT INTO mail_triage (message_id, thread_id, account_id, address, decision, level, score, reasons, decided_by, facts, words, probs, loud_view, delivered, quiet, created_at)
@@ -489,14 +492,18 @@ class MailTriage {
         JSON.stringify(x.words),
         x.probs ? JSON.stringify(x.probs) : null,
         x.loud ? JSON.stringify(x.loud) : null,
-        ok ? 1 : 0,
+        0,
         quiet ? 1 : 0,
         now,
       );
-    // The rating moves the listing (a sender nobody knows, on the list) and the fold (what was notified).
-    st.recompute(m.thread_id);
-    if (ok && d.deliver) d.deliver(this.notice(m, x));
-    return { ...x, delivered: ok };
+    // Grouping reads the decision above. The notifier can still skip a watched or already read thread.
+    try {
+      const delivered = eligible && !!d.deliver?.(this.notice(m, x));
+      if (delivered) st.db.query('UPDATE mail_triage SET delivered = 1 WHERE message_id = ?').run(id);
+      return { ...x, delivered };
+    } finally {
+      st.recompute(m.thread_id);
+    }
   }
 
   /** The decision, from the facts and the live model, then what keeps it from notifying (`quiet`: everything). */
@@ -768,6 +775,17 @@ class MailTriage {
       ...(ruleLabel ? { rule: ruleLabel } : {}),
     };
 
+    const holdFor = (level: Level) => {
+      if (!canNotify(level, d.triage.valueLive)) return null;
+      if (quiet) return QUIET_REASON;
+      if (m.seen || m.seen_local) return 'Already read: no notification';
+      if (now - m.received_at > MAIL_TRIAGE.freshMs) return 'Came in late: no notification';
+      if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) return 'A sign-in code that came in late: no notification';
+      if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) return 'Not in Inbox: no notification';
+      if (d.triage.valueLive && !code && this.notifiedByNotices(m, subject, text, now)) return 'Already notified via Notices';
+      return null;
+    };
+
     if (d.triage.valueLive) {
       const level = BAND_DECISION[shadowVal.band];
       let decidedBy: Decided['decidedBy'] = rule ? 'rules' : 'model';
@@ -791,16 +809,7 @@ class MailTriage {
       if (keywordMatch) outReasons.push(`Says “${keywordMatch.target}”, one of your keywords`);
       outReasons.push(...valReasons.map((r) => r.text));
       for (const r of reasons) if (!outReasons.includes(r)) outReasons.push(r);
-      let hold: string | null = null;
-      if (quiet) {
-        hold = QUIET_REASON;
-      } else if (level === 'push' || level === 'quiet') {
-        if (m.seen || m.seen_local) hold = 'Already read: no notification';
-        else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
-        else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
-        else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
-        else if (!code && this.notifiedByNotices(m, subject, text, now)) hold = 'Already notified via Notices';
-      }
+      const hold = holdFor(level);
       if (hold) outReasons.unshift(hold);
       return {
         decision: level,
@@ -836,16 +845,7 @@ class MailTriage {
     } else if (level === 'drop') reasons.unshift(`Below the list: importance ${Math.round(p.probs.important * 100)}%`);
     if ((starred || code) && body.spoof) reasons.unshift(`No alert: ${body.spoof}`);
     const decision: P.TriageDecision = level;
-    let hold: string | null = null;
-    if (quiet) {
-      // Found by a sync: it decides the listing only.
-      hold = QUIET_REASON;
-    } else if (level === 'push' || level === 'digest') {
-      if (m.seen || m.seen_local) hold = 'Already read: no notification';
-      else if (now - m.received_at > MAIL_TRIAGE.freshMs) hold = 'Came in late: no notification';
-      else if (code && now - m.received_at > MAIL_TRIAGE.codeFreshMs) hold = 'A sign-in code that came in late: no notification';
-      else if (!st.one(`SELECT 1 FROM mail_location l JOIN mailbox b ON b.id = l.mailbox_id WHERE l.message_id = ? AND b.role = 'inbox'`, m.id)) hold = 'Not in Inbox: no notification';
-    }
+    const hold = holdFor(level);
     if (hold) reasons.unshift(hold);
     return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud };
   }
@@ -1209,11 +1209,18 @@ function view(t: Row, tiersAt: number): P.TriageView {
   const alert = t.alert_mark != null ? !!t.alert_mark : undefined;
   const marks: P.TriageMarks = { ...(alert !== undefined ? { alert } : {}), ...(less ? { less: true } : {}) };
   const loud = t.loud_view ? loudViewOf(t.loud_view) : null;
+  const reasons = json<string[]>(t.reasons, []).map(storedReason);
+  // Older decisions appended the hold reason, even for tiers that never notify.
+  const last = reasons.at(-1);
+  if (!t.delivered && last && (last.endsWith(': no notification') || last === 'Already notified via Notices')) {
+    reasons.pop();
+    if (canNotify(t.decision, loud?.live ?? t.decision === 'quiet')) reasons.unshift(last);
+  }
   return {
     decision: t.decision,
     delivered: !!t.delivered,
     score: t.score ?? null,
-    reasons: json<string[]>(t.reasons, []),
+    reasons,
     decidedBy: t.decided_by,
     feedback: less ? null : (t.feedback ?? null),
     // Chances from before the tiers were three others.
