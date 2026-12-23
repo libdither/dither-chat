@@ -1,6 +1,7 @@
 /** src/worker/sw.ts against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
 import { expect, test } from 'bun:test';
-import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
+import type { FromWorker, NotificationPayload, ToWorker } from '../src/worker/messages.ts';
+import { answerDesktopRing } from '../../../scripts/android-testpush.ts';
 import { compileWorker } from '../build/worker.ts';
 
 const src = await compileWorker();
@@ -37,7 +38,8 @@ function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => 
   const push = (d: unknown) => run('push', { data: { json: () => d } });
   const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
   const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
-  return { shown, closed, fetched, opened, posted, push, click, dismiss };
+  const notify = (d: NotificationPayload) => run('message', { data: { t: 'notify', d } satisfies ToWorker });
+  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify };
 }
 
 const actions = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.action);
@@ -194,16 +196,11 @@ test('the network badges in sw.js are the app’s own glyphs and colours', async
 });
 
 test('a page without push hands its notification to the worker; without a canvas it keeps the app icon', async () => {
-  const listeners: Record<string, (e: any) => void> = {};
-  const shown: any[] = [];
-  const self: any = { registration: { showNotification: async (title: string, o: any) => void shown.push({ title, o }) }, addEventListener: (t: string, fn: any) => (listeners[t] = fn), clients: { matchAll: async () => [] } };
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', src)(self, async () => Response.json({}), function () {}, {});
-  let done: Promise<unknown> = Promise.resolve();
-  listeners.message({ data: { t: 'notify', d: { title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1', tapMessageId: 'msg_1' } } satisfies ToWorker, waitUntil: (p: Promise<unknown>) => (done = p) });
-  await done;
-  expect(shown[0].title).toBe('Ana · Signal');
-  expect(shown[0].o).toMatchObject({ tag: 'cnv_1', icon: '/icon-192.png', badge: '/icon-192.png', data: { nid: 'n1', messageId: 'msg_1' } });
-  expect(shown[0].o.actions.map((a: any) => a.action)).toEqual(['open']);
+  const w = worker();
+  await w.notify({ title: 'Ana · Signal', body: 'hi', conversationId: 'cnv_1', network: 'signal', icon: '/media/x/y', nid: 'n1', tapMessageId: 'msg_1' });
+  expect(w.shown[0].title).toBe('Ana · Signal');
+  expect(w.shown[0].o).toMatchObject({ tag: 'cnv_1', icon: '/icon-192.png', badge: '/icon-192.png', data: { nid: 'n1', messageId: 'msg_1' } });
+  expect(actions(w)).toEqual(['open']);
 });
 
 test("a group's or channel's own picture over the sender's; a DM, or a group without one, the sender's", async () => {
@@ -709,6 +706,65 @@ test('a clear arriving during the ring check wins over its late response', async
   expect(w.closed).toEqual(['other:call:cll_1', 'other:call:cll_1']);
 });
 
+test('the Android call check waits for the bundled desktop worker to show the exact ring before answering', async () => {
+  const posted: unknown[] = [];
+  const showing = Promise.withResolvers<void>();
+  const displayed = Promise.withResolvers<void>();
+  const findingWindow = Promise.withResolvers<void>();
+  const windowReady = Promise.withResolvers<void>();
+  const notifications: any[] = [];
+  const self = Object.assign(new EventTarget(), {
+    clients: {
+      async matchAll() {
+        findingWindow.resolve();
+        await windowReady.promise;
+        return [{ focus: async () => {}, postMessage: (m: unknown) => posted.push(m) }];
+      },
+    },
+    registration: {
+      async showNotification(_title: string, o: any) {
+        showing.resolve();
+        await displayed.promise;
+        notifications.push({ ...o, close() {} });
+      },
+      async getNotifications({ tag }: { tag: string }) {
+        if (!notifications.length) throw new Error('Read the ring before display finished');
+        return notifications.filter((n) => n.tag === tag);
+      },
+    },
+  });
+  class WorkerEvent extends Event {
+    constructor(type: string, init: object) {
+      super(type);
+      Object.assign(this, init);
+    }
+  }
+  const install = new Function('self', 'ExtendableMessageEvent', 'NotificationEvent', `${src}\nreturn {
+    exposed: typeof showRing !== 'undefined',
+    answer: () => ${answerDesktopRing('cnv_1', 'cll_1')}
+  }`);
+  const { exposed, answer } = install(self, WorkerEvent, WorkerEvent);
+  expect(exposed).toBe(false);
+  // The worker must finish both showing the notification and handing the Answer to the page.
+  const done = answer().then(() => expect(posted).toHaveLength(1));
+  await Promise.race([showing.promise, done]);
+  expect(posted).toEqual([]);
+  displayed.resolve();
+  await Promise.race([findingWindow.promise, done]);
+  windowReady.resolve();
+  await done;
+  expect(notifications[0]).toMatchObject({ tag: 'call:cll_1', data: { call: 'cll_1' }, actions: [{ action: 'answer' }] });
+  expect(posted).toEqual([{ t: 'open', hash: '#/inbox/c/cnv_1', conversationId: 'cnv_1', call: 'cll_1' }]);
+
+  // Neither a stale ring nor this call without an Answer action can join a call.
+  self.registration.getNotifications = async () => [
+    { ...notifications[0], data: { call: 'cll_other' } },
+    { ...notifications[0], actions: [] },
+  ];
+  await expect(answer()).rejects.toThrow('No Answer action for call:cll_1');
+  expect(posted).toHaveLength(1);
+});
+
 test('a call ringing you (docs/calls.md): only Answer sends a one-shot invitation to the page', async () => {
   const w = worker();
   await w.push({ title: 'Ann is calling', body: 'Discord call. Answer or decline.', conversationId: 'cnv_1', call: { id: 'cll_1', tag: 'call:cll_1', canAnswer: true, canDecline: true } });
@@ -736,6 +792,10 @@ test('a call ringing you (docs/calls.md): only Answer sends a one-shot invitatio
   await sig.push({ title: 'Ann is calling', conversationId: 'cnv_2', call: { id: 'cll_2', canAnswer: false, canDecline: false } });
   expect(actions(sig)).toEqual([]);
   expect(sig.shown[0].o.tag).toBe('call:cll_2');
+  await warm.notify({ conversationId: 'cnv_2', call: { id: 'cll_2', canAnswer: false } });
+  expect(actions(warm)).toEqual([]);
+  await warm.click(warm.shown[0].o.data);
+  expect(posted.at(-1)).toEqual({ t: 'open', hash: '#/inbox/c/cnv_2' });
 });
 
 /**

@@ -20,7 +20,7 @@
  * far end instead of the demo call room.
  */
 import { androidDevice, TYPE_MICROPHONE, TYPE_PHONE_CALL } from './android-device.ts';
-import { distributors, testPush } from './android-testpush.ts';
+import { answerDesktopRing, distributors, testPush } from './android-testpush.ts';
 import { launch } from './browser.ts';
 
 const args = process.argv.slice(2);
@@ -336,21 +336,12 @@ async function moveCall(dm: { id: string; nativeId: string }, caller: string) {
   try {
     await p.send('Browser.grantPermissions', { origin: new URL(hub).origin, permissions: ['notifications', 'audioCapture'] });
     await p.goto(`${hub}/#/inbox/c/${dm.id}`);
-    await p.until('navigator.serviceWorker.ready.then(r => !!r.active)', 30_000);
+    // The page also reads notifications during startup. Let that finish before ringing.
+    await p.until(`!!navigator.serviceWorker?.controller && performance.getEntriesByName('dither:tidied').length > 0`, 30_000);
     const id = await ring(dm.nativeId, caller);
     if (!check(await waitFor(() => !!notification(`call:${id}`), 15_000), 'the same incoming call rings Android')) return;
     await p.until(`!!document.querySelector('.ring-card[data-call="${id}"]')`, 15_000);
-    const data = { title: 'Incoming call', conversationId: dm.id, call: { id, tag: `call:${id}`, canAnswer: true } };
-    await p.evalWorker('/sw.js', `(async () => {
-      const d = ${JSON.stringify(data)};
-      await showRing(d, d.call);
-      const [notification] = await registration.getNotifications({ tag: d.call.tag });
-      const event = new NotificationEvent('notificationclick', { notification, action: 'answer' });
-      let done;
-      Object.defineProperty(event, 'waitUntil', { value: (p) => done = p });
-      self.dispatchEvent(event);
-      await done;
-    })()`);
+    await p.evalWorker('/sw.js', answerDesktopRing(dm.id, id));
     const hearing = `window.__activeCall?.value?.conversationId === ${JSON.stringify(dm.id)} && window.__activeCall.value.phase === 'live' && window.__activeCall.value.timing.firstAudio !== undefined`;
     await p.until(hearing, 30_000);
     check(await waitFor(() => !notification(`call:${id}`), 10_000), 'desktop Answer stops the ring in the Android shade');
