@@ -4,7 +4,7 @@
  * Replicates the live-hub load hazards that caused multi-second stalls and high CPU:
  * - A high-churn edited message (10,000 edit events in `message_event`) read through `Store.message()` / `messages()`
  * - Repeated `MailPlaces.touched()` flushes over 1,500 mail threads after priming
- * - `Journal.prune()` over 20,000 `sync_change` rows
+ * - `Journal.prune()` over 20,000 `sync_change` rows and timeline deltas amid unrelated traffic
  * - `MailAttention.candidates()` over 10,000 mostly-bulk `mail_thread` rows
  * - SQLite `PRAGMA cache_size` on read-write and read-only `Store` handles
  * - `ActivityStore` 30-minute TTL, oldest-entry LRU eviction, person-visit scoped invalidation, and `featuresSliced()`
@@ -558,21 +558,43 @@ describe('hub load & query-plan gate', () => {
     }
     expect(personTl.messages[personTl.messages.length - 1]!.ts).toBe(NOW - 10_000_000 + (199 * 5 + 4) * 1000);
 
-    // Incremental catch-up on merged 5-conv timeline also avoids temp B-tree sorting.
+    // All the delta work must be scoped to the requested conversations, even across a long gap.
+    const changed = hubId('msg', acc.network, 'm-2-194');
+    store.journal.record([
+      ...Array.from({ length: 10_000 }, (_, i) => ({ kind: 'message', id: 'other-' + i, conv: 'elsewhere' })),
+      ...Array.from({ length: 1000 }, (_, i) => ({ kind: 'movedOut', id: 'other-' + i, conv: 'other-' + i })),
+      { kind: 'message', id: changed, conv: convIds[2] },
+    ]);
     const cutoff = NOW - 10_000_000 + (195 * 5) * 1000;
+    const held = { seq: pos.seq, oldest: cutoff - 10_000, newest: cutoff };
     const { result: incRes, queries: incQueries } = capturePlans(store.db, () =>
       syncResponse(
         { store, usage, boot: 'test-boot' },
         {
           v: SYNC_VERSION,
           epoch: pos.epoch,
-          since: pos.seq,
-          timelines: [{ key: `p:${personId}`, seq: pos.seq, oldest: cutoff - 10_000, newest: cutoff, conversationIds: convIds }],
+          timelines: [
+            { ...held, key: `c:${convIds[0]}`, newer: false },
+            { ...held, key: `c:${convIds[2]}`, newer: false },
+            { ...held, key: `p:${personId}`, conversationIds: convIds },
+          ],
         },
         NOW,
       ),
     );
-    expect('sync' in incRes && incRes.timelines[0]!.replace).toBe(false);
+    if (incRes.full) throw new Error(incRes.reason);
+    expect(incRes.timelines.map((tl) => tl.replace)).toEqual([false, false, false]);
+    expect(incRes.timelines.map((tl) => tl.messages.filter((m) => m.ts <= cutoff).map((m) => m.id))).toEqual([[], [changed], [changed]]);
+    expect(incRes.timelines[2]!.messages.filter((m) => m.ts > cutoff)).toHaveLength(24);
+    // recordPlans keeps one copy of each SQL statement. Both kinds of journal lookup must be covered.
+    const changes = incQueries.filter((q) => /\bsync_change\b/.test(q.sql));
+    expect(changes.some((q) => q.sql.includes("'movedOut'"))).toBe(true);
+    expect(changes.some((q) => q.sql.includes("'message'"))).toBe(true);
+    for (const q of changes) {
+      const plan = q.plan.join('\n');
+      if (q.sql.includes("'movedOut'")) expect(plan).toMatch(/PRIMARY KEY \(kind=\? AND id=\?\)/);
+      else expect(plan).toMatch(/sync_change_conv \(conv=\? AND seq>\?\)/);
+    }
 
     const msgQueries = [...fullQueries, ...incQueries].filter((q) => /\bFROM\s+message\b/i.test(q.sql));
     expect(msgQueries.length).toBeGreaterThan(0);

@@ -1931,6 +1931,11 @@ Rather than fragile wall-clock thresholds, it captures the real SQL executed by 
 `EXPLAIN QUERY PLAN` (zero full scans on `message_event`, `sync_change`, `mail_thread`, and `mail_feature`) and exact
 work counts (`JSON.parse` calls, post-prime `allChats()` calls, and coalesced `gatherSteps` scans).
 
+For a timeline delta, the conversation IDs drive both journal lookups. Each conversation uses the
+`sync_change_conv` index for changed messages and the journal primary key for moves out. The gate checks
+both query plans for a single chat and a merged timeline with 11,000 unrelated changes. A burst in one
+conversation should add no rows to the journal range read for another.
+
 ### Profile reads
 
 `packages/hub/test/profile-load.test.ts` dispatches the real profile, activity, clock, history, voice, closeness and
