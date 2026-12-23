@@ -1140,6 +1140,16 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   expect(state.notificationMessage.value).toBe('msg_toast');
 });
 
+test('a read thread updates held mail before a refresh, including messages outside the newest page', () => {
+  const key = 'p:one';
+  const mail = (threadId: string, ts: number) => makeMsg('mail-' + ts, 'email:account:peer', 'peer', 'Plans', ts, { mail: { threadId, seen: false } as P.MessageMailView });
+  const messages = [mail('mth_1', 1), mail('mth_2', 2), mail('mth_1', 3)];
+  state.timelines.set(key, { key, messages, hasMore: false, loading: false });
+  const thread = { id: 'mth_1', personIds: ['one'], unread: 0, lastAt: 2 } as P.MailThreadView;
+  state.applyEvents([{ t: 'mail.threads', threads: [thread], removed: [] }]);
+  expect(state.timelines.get(key)!.messages.map((m) => m.mail?.seen)).toEqual([true, false, false]);
+});
+
 test('a detached chat pages from both exact edges when timestamps tie', async () => {
   state.connect();
   await hub!.waitWs(1);

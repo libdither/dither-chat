@@ -456,7 +456,7 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
       }
     } else if (t?.detached) {
       if (Math.abs(scrollTop) < 400) void loadNewer(tkey);
-    } else if (Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
+    } else if (all.length && (!t?.loading || t.older) && Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
       // A stream marks read the threads whose messages are drawn: what you saw, not every topic of the channel.
       const seen = stream ? [...new Set(all.slice(start, end).map((m) => m.conversationId))] : convIds;
       seen.forEach(markRead);

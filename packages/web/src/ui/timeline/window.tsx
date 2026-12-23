@@ -1,6 +1,6 @@
 import type { PictureLayout } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import type { Signal } from '@preact/signals';
+import { untracked, type Signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import { pictureLayout } from '../../arrange.ts';
@@ -139,28 +139,34 @@ function JumpLatestPill({
 /** One read mark per route or stream thread, kept for this visit even as reading advances them. */
 export function unreadOnOpen(convs: (P.ConversationView | undefined)[]) {
   const opened = Date.now();
-  const routes = new Map<string, (m: P.MessageView) => boolean>();
+  const readTo = new Map<string, number>();
+  const mail = new Map<string, { last: number; count: number; left: number; first?: string }>();
   for (const c of convs) {
     if (!c) continue;
-    const marks = c.vantages.filter((v) => v.unread > 0).map((v) => v.lastReadTs ?? 0);
     if (c.network === 'email') {
-      // Seen flags can change under us as we read. Keep the first unseen id, even across a refresh.
-      // A page can beat the unread count to the screen. When the summary says read, consider only
-      // messages that arrived between that summary and opening the chat.
-      const last = c.lastMessageAt ?? 0;
-      const through = Math.max(last, opened);
-      let first: string | undefined;
-      routes.set(c.id, (m) => {
-        if (!m.mail || m.ts > through || (!marks.length && m.ts <= last)) return false;
-        if (!m.mail.seen) first = m.id;
-        return first === m.id;
-      });
-    } else if (marks.length) {
-      const readTo = Math.min(...marks);
-      routes.set(c.id, (m) => m.ts > readTo);
+      mail.set(c.id, { last: c.lastMessageAt ?? 0, count: c.vantages[0].unread, left: 0 });
+    } else {
+      const marks = c.vantages.filter((v) => v.unread > 0).map((v) => v.lastReadTs ?? 0);
+      if (marks.length) readTo.set(c.id, Math.min(...marks));
     }
   }
-  if (routes.size) return (m: P.MessageView) => !isSelfIdentity(m.authorId) && !!routes.get(m.conversationId)?.(m);
+  return (rows: P.MessageView[], loading = false) => {
+    let from = readTo.size ? rows.findIndex((m) => m.ts > (readTo.get(m.conversationId) ?? Infinity) && !isSelfIdentity(m.authorId)) : -1;
+    if (loading || !mail.size) return from;
+    // The newest page can replace stale cached flags. Count back from the newest unseen mail, up to
+    // the route's unread count at open. A page can also bring mail newer than that summary.
+    for (const r of mail.values()) r.left = r.count;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const m = rows[i];
+      if (!m.mail) continue;
+      const r = mail.get(m.conversationId) ?? mail.get(m.mail.threadId);
+      if (!r || m.ts > Math.max(opened, r.last) || isSelfIdentity(m.authorId)) continue;
+      // Retain the id when auto-read clears the flags. A fresh unseen message wins over a stale id.
+      if (!m.mail.seen && (m.ts > r.last || r.left-- > 0)) r.first = m.id;
+      if (m.id === r.first && (from < 0 || i < from)) from = i;
+    }
+    return from;
+  };
 }
 
 /**
@@ -215,8 +221,8 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   const deleting = deletingIds.value;
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
   const heads = chat ? headNames(convIds) : null;
-  const unread = useMemo(() => unreadOnOpen(convIds.map(convById)), [tkey]);
-  const unreadFrom = unread ? all.findIndex(unread) : -1;
+  const unread = useMemo(() => untracked(() => unreadOnOpen(convIds.map(convById))), [tkey]);
+  const unreadFrom = useMemo(() => unread(all, t?.loading && !t.older), [unread, at, t?.loading, t?.older]);
   // Cached local-day span: avoids allocating two Date objects per message on every render.
   let daySpan: { start: number; end: number; key: string } | null = null;
   const inDaySpan = (ts: number) => daySpan !== null && ts >= daySpan.start && ts < daySpan.end;
