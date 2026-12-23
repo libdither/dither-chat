@@ -10,7 +10,7 @@ import { loadCalls } from '../ringing.ts';
 import { toast } from '../toasts.ts';
 import { freshHooks } from './navigation.ts';
 import { applyBootstrap, applyEvents, isSelfIdentity, loadInbox, applySync } from './sync.ts';
-import { reload, timelineRequest, applyTimelines } from './timelines.ts';
+import { byPages, reload, timelineRequest, applyTimelines } from './timelines.ts';
 import { flushOutgoing } from './sends.ts';
 import { takeEarly, type Resume } from './handshake.ts';
 import { bindSync, openMs, ws, socketGen, link, catchFrom, noAnswer, sawHub, caughtUp, openedAt, socketOpen, resume, nudge } from './connection.ts';
@@ -189,7 +189,9 @@ function resync() {
     takeEarly(gen)?.abort();
     // Timelines in memory are as current as `db`, or as their kept copy when it has not been caught up yet. One
     // kept under another epoch loads afresh; those loading now catch up on their own.
-    const mine = [...timelines.values()].filter((t) => !t.loading && (t.fetchedAt || t.from));
+    // The journal carries thread events, but no message deltas for mail-only pages. Don't mark those
+    // pages fresh here. A mixed person timeline still needs its ordinary chat deltas.
+    const mine = [...timelines.values()].filter((t) => !t.loading && (t.fetchedAt || t.from) && !(t.key.startsWith('c:') && byPages(t.key)));
     const tls = mine.filter((t) => !t.from || (t.from.v === pos.v && t.from.epoch === pos.epoch));
     let r: P.SyncResponse | null = null;
     let asked = Date.now();

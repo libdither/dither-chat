@@ -1,7 +1,7 @@
 import type { ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
-import { chatPersonOf, directsOf } from '../model/conversation.ts';
+import { chatPersonOf, personTimelineKey } from '../model/conversation.ts';
 import { personRouteOf } from '../model/inbox.ts';
 import { convsUnder, firstChannel, rootCommunity } from '../model/places.ts';
 import { liveRules } from '../model/rules.ts';
@@ -710,11 +710,6 @@ function resolveConvTimelineKey(convId: string): string | null {
   return view === 'stream' ? `k:${c.id}` : view === 'cards' ? null : `c:${c.id}`;
 }
 
-function resolvePersonTimelineKey(personId: string): string | null {
-  const ds = directsOf(personId);
-  return ds.length === 1 ? `c:${ds[0]!.id}` : ds.length ? `p:${personId}` : null;
-}
-
 /** Kick off lazy chunk and timeline/pane loads synchronously on notification open, before Preact renders. */
 openRouteHooks.add((r) => {
   if (!loaded.peek()) return;
@@ -737,7 +732,7 @@ openRouteHooks.add((r) => {
   }
   if ((r.view === 'people' || r.view === 'folder') && r.person) {
     PersonPane.preload();
-    const key = resolvePersonTimelineKey(r.person);
+    const key = personTimelineKey(r.person);
     if (key) {
       const t = timelines.get(key);
       if (!t || t.glance) void loadTimeline(key);

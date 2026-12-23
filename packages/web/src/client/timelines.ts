@@ -267,7 +267,9 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       void socketOpen()
         .then(syncSettled)
         .then(() => {
-          if (timelines.get(key) === t && !t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
+          if (timelines.get(key) !== t) return;
+          if (mail) mailMoved([key]);
+          else if (!t.loading && (t.fetchedAt ?? 0) < openedAt) void catchUp(key);
         });
     }
   }
@@ -337,7 +339,8 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
  */
 async function refreshMail(key: string) {
   const t = timelines.get(key);
-  if (!t || t.loading || t.detached) return;
+  if (t?.loading) await underWay.whenDone(key);
+  if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
   const { url } = timelineSource(key);
   const page = await api<P.MessagePage>(`${url}?limit=60`).catch(() => null);
   if (!page || timelines.get(key) !== t) return;
@@ -351,7 +354,15 @@ async function refreshMail(key: string) {
 const mailStale = new Set<string>();
 let mailStaleTimer: ReturnType<typeof setTimeout> | undefined;
 export function mailMoved(keys: string[]) {
-  for (const k of new Set(keys)) {
+  const affected = new Set(keys);
+  // A reconnect replays mail.threads without mail.chats. Include open email filters even
+  // for a new thread that wasn't in the route's list before the disconnect.
+  for (const key of timelines.keys()) {
+    if (!key.startsWith('c:email:')) continue;
+    const route = db.mail.chats.get(key.slice(2));
+    if (route && (affected.has('p:' + route.personId) || route.threadIds.some((id) => affected.has('c:' + id)))) affected.add(key);
+  }
+  for (const k of affected) {
     const t = timelines.get(k);
     if (!t) continue;
     mailStale.add(k);

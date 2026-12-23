@@ -13,6 +13,7 @@ mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
 
 const { db: storeDb, timelines: storeTimelines } = await import('../src/store.ts');
+const { personTimelineKey } = await import('../src/model/conversation.ts');
 const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
@@ -164,6 +165,15 @@ afterEach(async () => {
   mailChanged();
   flush();
   await dom.cleanup();
+});
+
+test('warming a person with only email uses the same timeline as opening their chat', () => {
+  const id = 'email:macc_1:peer@example.com';
+  storeDb.mail.chats.set(id, { id, personId: 'one', accountId: 'macc_1' } as P.MailChatView);
+  mailChanged();
+  flush();
+  expect(personTimelineKey('one')).toBe('p:one');
+  expect(personTimelineKey('other')).toBeNull();
 });
 
 test('mail notification details distinguish the rating from what the hub sent', () => {
