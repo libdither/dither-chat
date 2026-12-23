@@ -17,17 +17,17 @@ const mid = (id: string) => hubId('msg', 'discord', id);
 const all = { mentionsSelf: true, mentionsAll: true };
 const counts = (last_read_ts: number | null, unread = 0, mentions = 0, wildcards = 0) => ({ last_read_ts, unread, mentions, wildcards });
 
-function world() {
+function world(network: 'discord' | 'signal' = 'discord') {
   const store = new Store(':memory:', (raw) => raw ?? null);
   function account(label: string) {
-    const a = store.createAccount({ network: 'discord', label, color: '#111', adapter: 'discord' });
-    store.ingest(a, { t: 'hello', network: 'discord', version: 'test', capabilities: ['markRead', 'markUnread'] });
+    const a = store.createAccount({ network, label, color: '#111', adapter: network });
+    store.ingest(a, { t: 'hello', network, version: 'test', capabilities: ['markRead', 'markUnread'] });
     store.ingest(a, { t: 'status', status: 'online', self: { nativeId: label, displayName: label } });
     store.ingest(a, { t: 'conversation', conversation: room });
     return a;
   }
   const a = account('first');
-  const state = (acc = a, conversation = cid) => store.one<ReturnType<typeof counts>>(
+  const state = (acc = a, conversation = hubId('cnv', network, room.nativeId)) => store.one<ReturnType<typeof counts>>(
     "SELECT last_read_ts, unread, mentions, wildcards FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?", acc.id, conversation,
   )!;
   const put = (nativeId: string, ts: number, fields: Partial<MessageFact> = {}, acc = a, live = true) =>
@@ -36,6 +36,26 @@ function world() {
     store.ingest(acc, { t: 'read', conversation: 'room', upToTs, ...extra });
   return { store, a, account, state, put, receipt, [Symbol.dispose]: () => store.db.close() };
 }
+
+test('Signal waits for a local read or read sync before advancing past disappearing messages', () => {
+  using w = world('signal');
+  const signalRoom = hubId('cnv', 'signal', room.nativeId);
+  w.receipt(5);
+  w.put('peer', 10, { ...all, extra: { expiresInSeconds: 60 } });
+  w.put('update', 20, { author: 'first', kind: 'system' });
+  expect(w.state()).toEqual(counts(5, 1, 1, 1));
+  w.put('sent', 30, { author: 'first' });
+  expect(w.state()).toEqual(counts(5, 1, 1, 1));
+  w.receipt(10);
+  expect(w.state()).toEqual(counts(10));
+  w.put('next', 40, { extra: { expiresInSeconds: 60 } });
+  w.put('history', 50, { author: 'first', kind: 'system' }, w.a, false);
+  expect(w.state()).toEqual(counts(10, 1));
+  expect(w.store.markRead(signalRoom, 40)).toMatchObject([{ accountId: w.a.id, upTo: 'next' }]);
+  expect(w.state()).toEqual(counts(40));
+  expect(w.store.markRead(signalRoom, { allAt: 60 })).toMatchObject([{ accountId: w.a.id, upTo: 'history' }]);
+  expect(w.state()).toEqual(counts(60));
+});
 
 test('partial reads and older self history keep later messages, mentions and group alerts', () => {
   using w = world();

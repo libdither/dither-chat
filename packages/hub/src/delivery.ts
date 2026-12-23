@@ -274,8 +274,12 @@ export class Delivery {
     let top: Level | null = null;
     for (const r of rows) {
       const own = r.id === messageId;
-      // Lines start after your last read or your last word here, whichever is later.
-      if (!own && (s.isSelf(r.author_id) || r.ts <= (readTs?.ts ?? 0))) break;
+      if (!own && r.ts <= (readTs?.ts ?? 0)) break;
+      if (!own && s.isSelf(r.author_id)) {
+        // Signal sends and self-attributed system events leave earlier messages unread.
+        if (c.network === 'signal') continue;
+        break;
+      }
       if (r.deleted) continue;
       others++;
       if (!own && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
