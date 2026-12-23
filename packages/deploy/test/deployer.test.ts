@@ -693,6 +693,7 @@ describe('deployer end-to-end', () => {
       expect(r.exitCode).toBe(0);
       expect(probe.hit).toBe(true);
       expect(env.state.activeRelease).toBe(previous);
+      expect(r.stdout).toContain('waiting for the hub to log "startup: ready"');
       const notice = env.state.notices.find((n) => n.title === `Rolled back dither-chat from ${release.slice(0, 7)}`);
       expect(notice?.body).toContain('may be down');
     } finally {
