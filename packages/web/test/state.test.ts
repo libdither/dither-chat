@@ -113,6 +113,7 @@ function makeBootstrap(syncSeq: number, epoch = 'ep-1', unread = 2): P.Bootstrap
 interface MockHub {
   port: number;
   allowWs: boolean;
+  silent?: boolean;
   resume?: P.SyncResponse;
   sockets: Bun.ServerWebSocket<unknown>[];
   requests: { method: string; path: string; body: unknown }[];
@@ -221,7 +222,7 @@ function createMockHub(): MockHub {
         }
       },
       message(ws, data) {
-        if (data === 'ping') ws.send('pong');
+        if (data === 'ping' && !hub.silent) ws.send('pong');
       },
     },
   });
@@ -610,6 +611,47 @@ const refusedTimeline = (req: P.SyncRequest) => req.since === undefined ? journa
   sync: state.db.sync, events: [], timelines: [], identities: [], quoted: [],
 });
 
+for (const queued of ['before', 'after']) {
+  test(`a frame queued ${queued} a wake probe in the same clock tick cannot stand in for a pong`, async () => {
+    hub!.silent = true;
+    state.connect();
+    await hub!.waitWs();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const { ws, nudge } = await import('../src/client/connection.ts');
+    const schedule = globalThis.setTimeout;
+    const cancel = globalThis.clearTimeout;
+    let probe: (() => void) | undefined;
+    let handle: ReturnType<typeof setTimeout> | undefined;
+    setSystemTime(2_000_000_000_000);
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      const id = schedule(fn, ms);
+      if (ms === 1200) {
+        cancel(id);
+        handle = id;
+        probe = fn;
+      }
+      return id;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: ReturnType<typeof setTimeout>) => {
+      if (id === handle) probe = undefined;
+      cancel(id);
+    }) as typeof clearTimeout;
+    try {
+      const frame = () => ws!.onmessage!(new MessageEvent('message', { data: JSON.stringify([{ t: 'sync', seq: 11 }]) }));
+      if (queued === 'before') frame();
+      nudge('wake');
+      if (queued === 'after') frame();
+      expect(probe).toBeDefined();
+      probe!();
+    } finally {
+      globalThis.setTimeout = schedule;
+      globalThis.clearTimeout = cancel;
+      setSystemTime();
+    }
+    await hub!.waitWs(2);
+  });
+}
+
 async function reconnectFrom(seq: number) {
   const { syncSettled } = await import('../src/client/connection.ts');
   state.connect();
@@ -767,31 +809,129 @@ test('reconnect reconciles a page once an older history fetch finishes, includin
   expect(state.timelines.get(key)?.from).toBeUndefined();
 });
 
-test('a page catching up after reconnect cannot overwrite a newer live edit', async () => {
-  const { catchUp } = await import('../src/client/timelines.ts');
-  state.connect();
-  const socket = await hub!.waitWs();
-  await waitUntil(() => state.loaded.value && state.connected.value);
+test('a detached window that starts paging during reconnect checks its new edges once', async () => {
+  state.applyBootstrap(makeBootstrap(10));
   const key = 'c:cnv_1';
-  const from = { ...state.db.sync!, seq: 3 };
-  const page = { key, messages: [head], from, loading: false, hasMore: true };
+  const extra = makeMsg('more', 'cnv_1', 'peer', 'next', 3000);
+  const page = { key, messages: [head], loading: false, detached: true, hasMore: true, fetchedAt: 1 };
   state.timelines.set(key, page);
-  const response = Promise.withResolvers<Response>();
-  hub!.routeHandler = (_, path) => path === '/api/sync' ? response.promise : null;
-  const pending = catchUp(key);
-  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.seq === from.seq);
-  const live = { ...head, body: 'live' };
-  socket.send(JSON.stringify([{ t: 'message', message: live, identities: [] }, { t: 'sync', seq: 12 }]));
+  const initial = Promise.withResolvers<Response>();
+  const next = Promise.withResolvers<Response>();
+  const asks: P.SyncTimelineRequest[] = [];
+  hub!.routeHandler = (_, path, body) => {
+    if (path === messagePath) return next.promise;
+    if (path !== '/api/sync') return null;
+    const req = body as P.SyncRequest;
+    asks.push(...req.timelines ?? []);
+    if (req.since !== undefined) return initial.promise;
+    return Response.json({
+      sync: { ...state.db.sync, seq: 12 }, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: false, messages: [{ ...extra, deleted: true }] }],
+    });
+  };
+  const reconnect = reconnectFrom(10);
+  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).since === 10);
+  const paging = state.loadNewer(key);
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?after='));
+  initial.resolve(Response.json({
+    sync: { ...state.db.sync, seq: 12 }, events: [], identities: [], quoted: [],
+    timelines: [{ key, replace: false, messages: [] }],
+  }));
+  await reconnect;
+  next.resolve(Response.json({ messages: [extra], hasMore: true, identities: [] }));
+  await paging;
   await waitUntil(() => {
     state.timelineRev(key).value;
-    return state.db.sync?.seq === 12;
+    return page.messages[1]?.deleted;
   });
-  response.resolve(Response.json({
-    sync: { ...from, seq: 10 }, events: [], timelines: [{ key, replace: true, messages: [head] }], identities: [], quoted: [],
-  }));
-  await pending;
-  expect(page.messages).toEqual([live]);
-  expect(page.from).toEqual(from);
+  expect(asks.map((r) => [r.seq, r.newer, r.newestId])).toEqual([[10, false, head.id], [10, false, extra.id]]);
+  expect(page.detached).toBe(true);
+});
+
+test('refusal of a later timeline batch discards the entire resume before a fresh bootstrap', async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const page = { key, messages: [head], loading: false, hasMore: false, fetchedAt: 1 };
+  state.timelines.set(key, page);
+  for (let i = 0; i < MAX_SYNC_TIMELINES; i++) {
+    const k = 'c:batch' + i;
+    state.timelines.set(k, { ...page, key: k, messages: [] });
+  }
+  hub!.syncHandler = (req) => {
+    if (req.since !== undefined) return Response.json({
+      sync: { ...state.db.sync, seq: 12 }, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: true, messages: [] }],
+    });
+    // Retire the other pages before bootstrap so only the observed one needs a fresh fetch.
+    for (const k of state.timelines.keys()) if (k !== key) state.timelines.delete(k);
+    return journalGap();
+  };
+  hub!.bootstrapHandler = () => Response.json(makeBootstrap(20, 'fresh', 4));
+  await reconnectFrom(10);
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return !state.timelines.get(key)?.loading;
+  });
+  expect(state.db.sync?.epoch).toBe('fresh');
+  expect(page.messages).toEqual([head]);
+  expect(state.timelines.get(key)!.messages).toEqual([]);
+});
+
+for (const change of ['edit', 'move', 'unrelated', 'already covered', 'unsaved']) {
+  test(`single-page sync keeps newer changes and accepts the rest of its answer during a live ${change} event`, async () => {
+    const { catchUp } = await import('../src/client/timelines.ts');
+    state.connect();
+    const socket = await hub!.waitWs();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'c:cnv_1';
+    const from = change === 'unsaved' ? undefined : { ...state.db.sync!, seq: 3 };
+    const page = { key, messages: [head], from, loading: false, hasMore: true };
+    state.timelines.set(key, page);
+    state.timelines.set('c:other', { key: 'c:other', messages: [], loading: false, hasMore: false });
+    const response = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, path) => path === '/api/sync' ? response.promise : null;
+    const pending = catchUp(key);
+    await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+    const live = change === 'unrelated' ? makeMsg('other', 'other', 'peer', 'other room', 10)
+      : { ...head, conversationId: change === 'move' ? 'other' : head.conversationId, body: 'live' };
+    socket.send(JSON.stringify([{ t: 'message', message: live, identities: [] }, { t: 'sync', seq: 12 }]));
+    await waitUntil(() => {
+      state.timelineRev('c:' + live.conversationId).value;
+      return state.db.sync?.seq === 12;
+    });
+    const missed = makeMsg('missed', 'cnv_1', 'peer', 'older edit', 1);
+    const answer = { ...head, body: 'from delta' };
+    response.resolve(Response.json({
+      sync: { ...state.db.sync, seq: change === 'already covered' ? 13 : 10 }, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: change !== 'unsaved', messages: [missed, answer] }],
+    }));
+    await pending;
+    const expected = change === 'unrelated' || change === 'already covered' ? answer : live;
+    expect(page.messages).toEqual(change === 'move' ? [missed] : [missed, expected]);
+    if (change === 'move') expect(state.timelines.get('c:other')!.messages).toEqual([live]);
+    expect(page.from).toBeUndefined();
+  });
+}
+
+test('opening a mixed person page asks for the missed chat edits even when it also has mail', async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'one', threadIds: ['mth_1'] } as P.MailChatView);
+  const key = 'p:one';
+  const page = { key, messages: [head], fetchedAt: 1, loading: false, hasMore: true };
+  state.timelines.set(key, page);
+  const cursors: number[] = [];
+  hub!.syncHandler = (req) => {
+    cursors.push(req.timelines![0]!.seq);
+    const timelines = req.since === undefined ? [{ key, replace: false, messages: [{ ...head, body: 'edited' }] }] : [];
+    return Response.json({ sync: { ...state.db.sync, seq: 12 }, events: [], timelines, identities: [], quoted: [] });
+  };
+  await reconnectFrom(10);
+  await Promise.all([state.loadTimeline(key), state.loadTimeline(key)]);
+  expect(cursors).toEqual([10, 10]);
+  expect(page.messages[0]!.body).toBe('edited');
+  expect(state.timelines.get(key)?.from).toBeUndefined();
 });
 
 test('a late reconnect answer cannot overwrite a replacement page with the same key', async () => {

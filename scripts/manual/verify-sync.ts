@@ -1,7 +1,7 @@
 /**
  * Coming back without starting over (docs/sync.md), in a real browser against a demo hub:
  *
- *   - a short drop is not shown, and the app catches up with one POST /api/sync: no bootstrap, no timeline page;
+ *   - a short drop never reaches the offline notice, and the app catches up with one POST /api/sync: no bootstrap, no timeline page;
  *   - what changed meanwhile (a message in the open conversation) shows up from that delta;
  *   - a long drop shows the small notice (the rail's amber orb, ui/Offline.tsx), and it goes once the hub is back;
  *   - a send without the hub waits, says so, and goes out by itself when the hub is back;
@@ -80,22 +80,22 @@ check('a first start loads from the hub', since(0, /\/api\/bootstrap/).length ==
 await Bun.sleep(2500);
 let t0 = Date.now();
 let fresh = await freshCount();
+// Observe the whole outage in the page. Polling over DevTools for a fixed number of
+// samples can stretch a short drop past the offline threshold on a busy machine.
+await page.eval(`{
+  const rail = document.querySelector('.rail');
+  let seen = false;
+  const observer = new MutationObserver(() => { seen ||= !!rail.querySelector('.offline-orb'); });
+  observer.observe(rail, { childList: true, attributes: true, attributeFilter: ['class'], subtree: true });
+  window.finishDrop = () => { observer.disconnect(); return seen; };
+}`);
 await offline(true);
 await wake();
-// Long enough for the heartbeat to give the socket up, short enough not to be worth a word.
-let noticed = false;
-for (let i = 0; i < 17; i++) {
-  await Bun.sleep(200);
-  noticed ||= await notice();
-}
+await page.until(`document.querySelector('.rail .link-orb.slow, .rail .offline-orb')`);
 await offline(false);
 await wake();
-await page.until(`performance.getEntriesByName('dither:fresh').length > ${fresh}`, 10000).catch(() => {});
-for (let i = 0; i < 5; i++) {
-  noticed ||= await notice();
-  await Bun.sleep(100);
-}
-check('a short drop shows nothing', !noticed);
+await page.until(`performance.getEntriesByName('dither:fresh').length > ${fresh} && !document.querySelector('.rail .link-orb')`, 10000);
+check('a short drop never reaches the offline notice', !await page.eval('finishDrop()'));
 check('…and catches up with one delta', since(t0, /\/api\/sync(?!\?ahead=1)/).length === 1 && !since(t0, /\/api\/(bootstrap|inbox)|\/messages/).length, done.filter((d) => d.at >= t0).map((d) => `${d.url.split('?')[0]} ${d.bytes} B`));
 console.log(`      the delta: ${bytes(since(t0, /\/api\/sync(?!\?ahead=1)/))} B on the wire`);
 

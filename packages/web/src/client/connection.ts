@@ -349,19 +349,20 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
   sock.onmessage = (e) => {
     if (ws !== sock) return;
     lastHeard = Date.now();
-    // Any frame (including a late pong or a live message) proves this socket is alive, so cancel any racing spare.
-    if (pongTimer) {
+    // A data frame may have been queued before the probe, even in the same clock tick.
+    // Wait for a pong. Once a spare is racing, fresh traffic still wins the race.
+    endRace();
+    if (e.data === 'pong') {
       clearTimeout(pongTimer);
       pongTimer = undefined;
+      return;
     }
-    endRace();
     // The catch-up it asked for, before any live frame (docs/sync.md "On the socket"); resync takes it.
     const r = resume?.sock === sock && !resume.seen && sock.protocol === LIVE_RESUME ? resume : null;
     if (r && (typeof e.data !== 'string' || e.data.startsWith('{"resume"'))) {
       r.seen = true;
       return void readResume(e.data).then(r.settle, () => r.settle(null));
     }
-    if (e.data === 'pong') return;
     try {
       const f = JSON.parse(String(e.data)) as P.ClientEvent[];
       sync.frame(f);
@@ -449,7 +450,7 @@ function sendPing(sock: WebSocket, pongWaitMs: number, raceNow: boolean) {
   }
   pongTimer = setTimeout(() => {
     pongTimer = undefined;
-    if (ws === sock && lastHeard < sent && !race) startRace(sock, sent);
+    if (ws === sock && !race) startRace(sock, sent);
   }, pongWaitMs);
 }
 

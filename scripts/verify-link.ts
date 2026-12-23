@@ -168,6 +168,9 @@ try {
 
   console.log('1. the live socket stalls');
   {
+    // Drain probes from startup before stalling the connection. A pong already in transit
+    // would acknowledge the wake probe even though the proxy never forwarded it.
+    await p.until(`__link.sockets.every((s) => s.close || s.dropped || s.pongs.length === s.pings.length)`);
     const before = (await sockets()).length;
     const t0 = Date.now();
     const orbSeen = watchOrb();
@@ -176,9 +179,9 @@ try {
     await hub(`/api/conversations/${conv.id}/send`, { body: away });
     const tProbe = Date.now();
     await probe();
-    const reopened = await p.until(`__link.sockets.length > ${before} && __link.sockets.at(-1).open > 0`, 10_000).then(() => true, () => false);
-    const s = await sockets();
-    check(reopened, 'the probe finds the dead socket and a new one opens', `${s.at(-1)!.open - tProbe} ms after the probe (PONG_WAIT is 3000)`);
+    const reopened = await p.until(`__link.sockets[${before}]?.open > 0`, 10_000).then(() => true, () => false);
+    const replacement = (await sockets())[before];
+    check(reopened, 'the probe finds the dead socket and a new one opens', replacement?.open ? `${replacement.open - tProbe} ms after the probe` : 'no replacement opened');
     check(await untilShown(away), 'the message sent meanwhile shows', `${Date.now() - tProbe} ms after the probe`);
     await settled();
     const syncs = await fetches(t0, SYNC);

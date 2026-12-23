@@ -109,6 +109,7 @@ describe('linkPhaseAt and nextPhaseDelayMs', () => {
     expect(linkPhaseAt({ ...phaseBase, navigatorOffline: true, now: T + NAV_OFFLINE_SLOW_MS })).toBe('slow');
     expect(nextPhaseDelayMs({ ...phaseBase, navigatorOffline: true, now: T + NAV_OFFLINE_SLOW_MS })).toBe(NAV_OFFLINE_AFTER_MS - NAV_OFFLINE_SLOW_MS);
 
+    expect(linkPhaseAt({ ...phaseBase, navigatorOffline: true, now: T + 3999 })).toBe('slow');
     expect(linkPhaseAt({ ...phaseBase, navigatorOffline: true, now: T + NAV_OFFLINE_AFTER_MS })).toBe('offline');
     expect(nextPhaseDelayMs({ ...phaseBase, navigatorOffline: true, now: T + NAV_OFFLINE_AFTER_MS })).toBeNull();
   });

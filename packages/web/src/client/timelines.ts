@@ -5,7 +5,7 @@ import type { KeptPage } from '../keptpages.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -122,7 +122,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
         void latest(t, id);
       }
     }
-    if (!o.glance && t.from && !byPages(key)) await catchUp(key);
+    if (!o.glance && t.from && !mail) await resumePage(t);
     return;
   }
   let stale: Set<P.MessageView> | null = null;
@@ -447,6 +447,8 @@ function retryKept(t: Timeline, withdraw?: () => void, wait = 2000) {
 /** A request for older or newer history doesn't cover the rest of the page. Ask once its edges are known. */
 async function resumeAfterLoad(t: Timeline) {
   const from = t.from;
+  // The inbox and the frames held during this reconnect may change the page again.
+  await syncSettled();
   while (timelines.get(t.key) === t && t.from === from) {
     if (!t.loading) {
       if (await resumePage(t) === 'failed') retryKept(t);
@@ -475,18 +477,21 @@ async function resumePage(t: Timeline, withdraw?: () => void) {
   return result;
 }
 
-const catching = new Set<string>();
+const refreshingMail = new WeakSet<Timeline>();
 /** A timeline missed something (a message stored without a live event): ask for what is newer than it holds. */
 export async function catchUp(key: string) {
   const t = timelines.get(key);
-  if (!t || catching.has(key)) return;
-  catching.add(key);
+  if (!t) return;
+  if (!byPages(key)) {
+    await resumePage(t);
+    return;
+  }
+  if (refreshingMail.has(t)) return;
+  refreshingMail.add(t);
   try {
-    if (byPages(key)) await refreshMail(key);
-    else await resumePage(t);
+    await refreshMail(key);
   } finally {
-    catching.delete(key);
-    timelineChanged(key);
+    refreshingMail.delete(t);
   }
 }
 
@@ -560,11 +565,38 @@ export function removeMoved(tl: P.SyncTimeline) {
   }
 }
 
-/**
- * A single saved or open page. A refusal needs a new page. A failed request keeps the saved position.
- * A replacement owns its own catch-up, even when both pages belong to the same journal epoch.
- */
-async function syncTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition): Promise<'ok' | 'refused' | 'failed'> {
+type PageResult = 'ok' | 'refused' | 'failed';
+type PageChanges = Map<string, { seq: number; message?: P.MessageView }>;
+const syncing = new WeakMap<Timeline, { from?: P.SyncPosition; changes: PageChanges; result: Promise<PageResult> }>();
+
+/** Unlike a reconnect, a single-page request doesn't hold socket frames. Retain just the latest
+ * change per affected message until the answer arrives. A move out leaves no message here. */
+export function liveMessage(t: Timeline, m: P.MessageView, seq = Infinity, left = false) {
+  if (!left) receive(t, m);
+  syncing.get(t)?.changes.set(m.id, { seq, message: left ? undefined : m });
+  timelineChanged(t.key);
+}
+
+function receive(t: Timeline, m: P.MessageView) {
+  receiveMessage(t, m);
+  if (t.key.startsWith('k:') && t.conversationIds && !t.conversationIds.includes(m.conversationId)) {
+    t.conversationIds = [...t.conversationIds, m.conversationId];
+  }
+}
+
+/** An open, a history load and a live hint for the same copy can share the same request. */
+function syncTimeline(t: Timeline, pos: P.SyncPosition): Promise<PageResult> {
+  const pending = syncing.get(t);
+  if (pending && pending.from === t.from) return pending.result;
+  const changes: PageChanges = new Map();
+  const result = requestTimeline(t, pos, changes).finally(() => {
+    if (syncing.get(t)?.changes === changes) syncing.delete(t);
+  });
+  syncing.set(t, { from: t.from, changes, result });
+  return result;
+}
+
+async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, changes: PageChanges): Promise<PageResult> {
   if (v !== SYNC_VERSION) return 'refused';
   const generation = pageGeneration;
   const cursor = t.from;
@@ -576,14 +608,16 @@ async function syncTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition): Pro
   }
   if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
   if (r.full) return 'refused';
-  // Single-page requests don't hold socket frames. A late replacement could undo an edit or
-  // deletion already applied live. Keep the old cursor so the next delta covers both changes.
-  if (cursor && db.sync && r.sync.seq < db.sync.seq) return 'failed';
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
   absorbQuotes(r.quoted, true);
+  // A delta leaves newer socket messages in place. A replacement gets them back after
+  // installing its new window. Neither can bring back a message that moved out meanwhile.
+  for (const [id, change] of changes) if (change.seq <= r.sync.seq) changes.delete(id);
+  if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
   applyTimeline(t, tl);
+  if (tl.replace || tl.conversationIds) for (const { message } of changes.values()) if (message) receive(t, message);
   return 'ok';
 }
 

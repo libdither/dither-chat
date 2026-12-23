@@ -7,7 +7,9 @@ const showing = new Set<{ ids: readonly string[]; key?: string }>();
 
 /** Ask for the pages on screen first when a reconnect needs several batches. */
 export function visibleTimelines() {
-  return new Set([...showing].map((view) => view.key));
+  const keys = new Set<string>();
+  for (const { key } of showing) if (key) keys.add(key);
+  return keys;
 }
 
 /** Before the timeline mounts, the caller can only check the address. */
