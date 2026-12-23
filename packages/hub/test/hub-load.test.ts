@@ -566,7 +566,9 @@ describe('hub load & query-plan gate', () => {
       { kind: 'message', id: changed, conv: convIds[2] },
     ]);
     const cutoff = NOW - 10_000_000 + (195 * 5) * 1000;
-    const held = { seq: pos.seq, oldest: cutoff - 10_000, newest: cutoff };
+    const target = hubId('msg', acc.network, 'm-2-100');
+    store.journal.record([{ kind: 'message', id: target, conv: convIds[2] }]);
+    const held = { seq: pos.seq, oldest: cutoff - 10_000, newest: cutoff, quoteIds: [target] };
     const { result: incRes, queries: incQueries } = capturePlans(store.db, () =>
       syncResponse(
         { store, usage, boot: 'test-boot' },
@@ -583,16 +585,18 @@ describe('hub load & query-plan gate', () => {
       ),
     );
     if (incRes.full) throw new Error(incRes.reason);
+    expect(incRes.quoted.map((m) => m.id)).toEqual([target]);
     expect(incRes.timelines.map((tl) => tl.replace)).toEqual([false, false, false]);
     expect(incRes.timelines.map((tl) => tl.messages.filter((m) => m.ts <= cutoff).map((m) => m.id))).toEqual([[], [changed], [changed]]);
     expect(incRes.timelines[2]!.messages.filter((m) => m.ts > cutoff)).toHaveLength(24);
-    // recordPlans keeps one copy of each SQL statement. Both kinds of journal lookup must be covered.
+    // recordPlans keeps one copy of each SQL statement. Cover room changes, losses and quote checks.
     const changes = incQueries.filter((q) => /\bsync_change\b/.test(q.sql));
     expect(changes.some((q) => q.sql.includes("'movedOut'"))).toBe(true);
-    expect(changes.some((q) => q.sql.includes("'message'"))).toBe(true);
+    expect(changes.some((q) => q.sql.includes('c.conv = rooms.value'))).toBe(true);
+    expect(changes.some((q) => q.sql.includes('c.id = q.key'))).toBe(true);
     for (const q of changes) {
       const plan = q.plan.join('\n');
-      if (q.sql.includes("'movedOut'")) expect(plan).toMatch(/PRIMARY KEY \(kind=\? AND id=\?\)/);
+      if (q.sql.includes("'movedOut'") || q.sql.includes('c.id = q.key')) expect(plan).toMatch(/PRIMARY KEY \(kind=\? AND id=\?\)/);
       else expect(plan).toMatch(/sync_change_conv \(conv=\? AND seq>\?\)/);
     }
 

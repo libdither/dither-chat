@@ -67,17 +67,33 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     msgs.push(...out.inbox);
   }
 
+  const held = new Map<string, number>();
   for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_SYNC_TIMELINES)) {
     if (typeof t?.key !== 'string' || !/^[cpk]:[\w-]+$/.test(t.key)) continue;
     const tl = timeline(store, t);
     out.timelines.push(tl);
     msgs.push(...tl.messages);
+    // A replacement supplies its own replies below. Shared targets need just the oldest cursor.
+    if (!tl.replace && Array.isArray(t.quoteIds)) for (const id of t.quoteIds) {
+      if (typeof id === 'string') held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
+    }
   }
 
-  // What replies quote, when it is not in the same answer.
   const have = new Set(msgs.map((m) => m.id));
-  const want = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !have.has(x)))];
-  out.quoted = want.length ? store.messageViews(store.raw(`SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(want))) : [];
+  const want = new Set<string>();
+  for (const m of msgs) if (m.replyToId && !have.has(m.replyToId)) want.add(m.replyToId);
+  // The reply itself need not have changed. Probe the target and its journal row by ID,
+  // including messages physically removed since the page was saved.
+  if (held.size) {
+    const targets = store.raw<{ id: string }>(
+      `SELECT q.key AS id FROM json_each(?) q
+       LEFT JOIN sync_change c ON c.kind = 'message' AND c.id = q.key
+       LEFT JOIN message m ON m.id = q.key
+       WHERE c.seq > q.value OR m.id IS NULL`, JSON.stringify(Object.fromEntries(held)),
+    );
+    for (const { id } of targets) if (!have.has(id)) want.add(id);
+  }
+  if (want.size) Object.assign(out, store.quoteTargets(want));
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);
   return out;
 }

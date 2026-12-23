@@ -12,7 +12,7 @@ import { absorbIdentities, db, timelines, route, notificationMessage, pref } fro
 import { isMailPlace } from '../mail/chats.ts';
 import { readIn, tidyNotifications, trackNotification } from '../shade.ts';
 import { dismissToastsWhere, toast } from '../toasts.ts';
-import { pageRead, stripRooms } from './history.ts';
+import { discardTimeline, pageRead, stripRooms } from './history.ts';
 import { timelineKey, loadTimeline } from './timelines.ts';
 import { inTimeline } from './banners.ts';
 import { wakeLink } from './connection.ts';
@@ -250,7 +250,7 @@ export async function jumpTo(conversationId: string, messageId: string) {
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
   stripRooms(page, gone);
   absorbIdentities(page.identities);
-  timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
+  discardTimeline(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
   waitDone(key, false);
   timelineChanged(key);
 }

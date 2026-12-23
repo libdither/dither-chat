@@ -1444,6 +1444,15 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
 
 export type MessageCursor = { ts: number; id: string | null };
 
+/** Read the targets once and report any that disappeared, including undone imports. */
+export function quoteTargets(host: MessagesHost, ids: ReadonlySet<string>) {
+  const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...ids]));
+  const quoted = messageViews(host, rows);
+  if (quoted.length === ids.size) return { quoted };
+  const found = new Set(quoted.map((m) => m.id));
+  return { quoted, removedQuotes: [...ids].filter((id) => !found.has(id)) };
+}
+
 export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
   if (!convs.length) return { messages: [], identities: [], hasMore: false };
   const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
@@ -1454,9 +1463,11 @@ export function messages(host: MessagesHost, convs: string[], before: MessageCur
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
   const inPage = new Set(page.map((p) => p.id as string));
-  const replyIds = [...new Set(msgs.map((m) => m.replyToId).filter((x): x is string => !!x && !inPage.has(x)))];
-  const quoted = replyIds.length ? messageViews(host, query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(replyIds))) : [];
-  return { messages: msgs, identities: identitiesOf(host, [...msgs, ...quoted]), hasMore, ...(quoted.length ? { quoted } : {}) } as P.MessagePage;
+  const want = new Set<string>();
+  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
+  return { messages: msgs, identities, hasMore, seq: host.journal?.seq, ...targets };
 }
 
 export function postActivity(host: MessagesHost, network: P.Network, postId: string, limit = 1000): P.MessagePage {

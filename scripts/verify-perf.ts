@@ -923,6 +923,8 @@ async function slowRun(cpu: number): Promise<Metrics> {
     const ahead = link.reqs.filter((r) => r.kind === 'pages' && r.at >= cold.origin);
     put('ahead.requests', ahead.length, 'count');
     put('ahead.bytes', ahead.reduce((s, r) => s + r.bytes, 0), 'bytes');
+    // CI has no --out trace. Distinguish the open and history requests from speculative page loads on failure.
+    context.push(`[perf ${passName}] page requests: ${ahead.map((r) => r.path).join(' ')}`);
     const s1 = await sockets();
     const coldFresh = await freshes();
     put('cold.stay', Date.now() - cold.origin);

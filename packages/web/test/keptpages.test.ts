@@ -199,3 +199,73 @@ test('an arrival before the loaded range defers a new save until paging fills th
   t.before = undefined;
   expect(save().put.map((p) => p.key)).toEqual(['c:a']);
 });
+
+test('a changed, missing or newly resolved quote rewrites only the pages embedding it, also after a restart', () => {
+  const k = cache();
+  const q = msg('source', 0);
+  const quoted = new Map([[q.id, q]]);
+  const save = () => k.c.save({ live: (key) => k.live.get(key), exists: () => true, identities: new Map(), quoted });
+  for (const key of ['c:a', 'k:b', 'c:other']) {
+    const replyToId = key === 'c:other' ? 'unrelated' : q.id;
+    k.live.set(key, tl(key, 2, { messages: [msg('one', 1, { replyToId }), msg('two', 2, { replyToId })] }));
+    k.c.touch(key);
+  }
+  const first = save();
+  expect(first.put).toHaveLength(3);
+  expect(save().put).toEqual([]);
+  quoted.set(q.id, { ...q, body: 'corrected' });
+  const edits = save();
+  expect(edits.put.map((r) => r.key)).toEqual(['c:a', 'k:b']);
+  expect(save().put).toEqual([]);
+  k.c.clear();
+  k.c.adopt([...edits.put, edits.index]);
+  for (const r of edits.put) {
+    const page = k.c.take(r.key)!;
+    expect(page.quoted.map((m) => m.body)).toEqual(['corrected']);
+    k.live.set(r.key, page);
+    quoted.set(q.id, page.quoted[0]);
+  }
+  quoted.set(q.id, { ...q, body: '', deleted: true });
+  const deleted = save();
+  expect(deleted.put.map((r) => JSON.parse(r.text).quoted)).toEqual([[quoted.get(q.id)], [quoted.get(q.id)]]);
+  expect(save().put).toEqual([]);
+  quoted.delete(q.id);
+  expect(save().put.map((r) => JSON.parse(r.text).quoted)).toEqual([[], []]);
+  expect(save().put).toEqual([]);
+  quoted.set(q.id, q);
+  expect(save().put).toHaveLength(2);
+});
+
+test('a quote inside the loaded window but outside the saved tail travels with its reply', () => {
+  const t = tl('a', MAX_PAGE_MESSAGES + 1);
+  const first = t.messages[0];
+  t.messages.at(-1)!.replyToId = first.id;
+  const k = cache();
+  k.live.set('c:a', t);
+  k.c.touch('c:a');
+  const saved = () => JSON.parse(k.save().put[0]!.text).quoted;
+  expect(saved()).toEqual([first]);
+  expect(k.save().put).toEqual([]);
+  t.messages[0] = { ...first, body: 'changed' };
+  expect(saved()).toEqual([t.messages[0]]);
+  t.messages.unshift(msg('earlier', -1));
+  expect(k.save().put).toEqual([]);
+  t.messages.splice(1, 1);
+  expect(saved()).toEqual([]);
+  t.messages = [first, ...t.messages.slice(1)];
+  expect(saved()).toEqual([first]);
+});
+
+test('a move and insertion between saves can resolve a missing quote without growing the timeline', async () => {
+  const { leaveOtherTimelines, upsertInto } = await import('../src/syncmodel.ts');
+  const t = { ...tl('a', MAX_PAGE_MESSAGES + 1), key: 'c:c' };
+  const target = msg('target', 0);
+  t.messages.at(-1)!.replyToId = target.id;
+  const text = () => JSON.parse(pageText(t.key, t, new Map(), new Map())).quoted;
+  expect(text()).toEqual([]);
+  const before = t.messages.length;
+  expect(leaveOtherTimelines([t], { ...t.messages[0], conversationId: 'other' })).toEqual([t.key]);
+  upsertInto(t.messages, target);
+  expect(t.messages).toHaveLength(before);
+  expect(text()).toEqual([target]);
+});

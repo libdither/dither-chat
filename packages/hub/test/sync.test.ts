@@ -1020,3 +1020,62 @@ describe('sends', () => {
     expect([...new Set(store.journal.since(seq).map((r) => r.kind))]).toEqual(['sends']);
   });
 });
+
+test('held replies refresh only changed external quotes, once across pages, even without an inbox sync', async () => {
+  const room = 'replies';
+  const key = 'c:' + cnv(d1, room);
+  const original = say(d1, room, 'peer');
+  const sent = ts;
+  const id = msg(d1, original);
+  const untouched = msg(d1, say(d1, room, 'peer'));
+  const reply = say(d1, room, 'peer', { replyTo: original });
+  const when = ts;
+  hub.flush();
+  const from = store.journal.position();
+  const held = { key, oldest: when, newest: when, seq: from.seq, quoteIds: [untouched, id, id] };
+  const ask = async (seq: number) => {
+    const r = await syncReq({ v: from.v, epoch: from.epoch, timelines: [
+      { ...held, key: 'k:' + cnv(d1, room), seq: store.journal.seq, conversationIds: [cnv(d1, room)] },
+      { ...held, seq },
+    ] });
+    if (r.full) throw new Error(r.reason);
+    expect(r.timelines.map((t) => t.messages)).toEqual([[], []]);
+    return r;
+  };
+  expect((await ask(from.seq)).quoted).toEqual([]);
+  say(d1, room, 'peer', { nativeId: original, body: 'corrected', ts: sent, editedTs: when + 1 });
+  hub.flush();
+  const edited = await ask(from.seq);
+  expect(edited.quoted).toMatchObject([{ id, body: 'corrected', deleted: false }]);
+  expect(edited.identities.map((i) => i.id)).toContain(idn(d1, 'peer'));
+  expect((await ask(edited.sync.seq)).quoted).toEqual([]);
+  store.ingest(d1, { t: 'delete', conversation: room, nativeId: original });
+  hub.flush();
+  const removed = await ask(edited.sync.seq);
+  expect(removed.quoted).toMatchObject([{ id, deleted: true }]);
+  const page = await get<P.MessagePage>(`/api/conversations/${cnv(d1, room)}/messages?limit=1`);
+  expect(page).toMatchObject({ seq: removed.sync.seq, quoted: [{ id, deleted: true }] });
+  expect(store.messageView(msg(d1, reply))!.replyToId).toBe(id);
+
+  // No row remains for an undone import. Absence is authoritative even without a journal row.
+  const missing = msg(d1, 'missing');
+  const r = await syncReq({ ...from, timelines: [{ ...held, quoteIds: [missing, missing] }] });
+  if (r.full) throw new Error(r.reason);
+  expect(r.removedQuotes).toEqual([missing]);
+  expect(r.quoted).toEqual([]);
+});
+
+test('a new reply reports its missing target even when no page requested that quote', async () => {
+  const room = 'unresolved';
+  const key = 'c:' + cnv(d1, room);
+  const reply = say(d1, room, 'peer', { replyTo: 'absent-target' });
+  hub.flush();
+  const r = await syncReq({ ...store.journal.position(), timelines: [{ key, oldest: 0, newest: 0, seq: -1 }] });
+  if (r.full) throw new Error(r.reason);
+  const id = msg(d1, 'absent-target');
+  expect(r.timelines[0]?.messages).toMatchObject([{ id: msg(d1, reply), replyToId: id }]);
+  expect(r.removedQuotes).toEqual([id]);
+  expect(r.quoted).toEqual([]);
+  const page = await get<P.MessagePage>(`/api/conversations/${cnv(d1, room)}/stream?limit=1`);
+  expect(page).toMatchObject({ seq: r.sync.seq, removedQuotes: [id] });
+});

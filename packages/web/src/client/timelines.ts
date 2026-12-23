@@ -1,12 +1,12 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
-import type { KeptPage } from '../keptpages.ts';
-import { pageRead, readKept, readSync, reconcileRooms, stripRooms, type FramePosition, type Removed } from './history.ts';
+import { absorbQuotes, showKept } from './quotes.ts';
+import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, externalQuoteIds, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -79,31 +79,8 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
   return fillTimeline(key, older, o);
 }
 
-/** New quotes render with their page. A delta can supply missing quotes to rows already on screen. */
-export function absorbQuotes(messages: P.MessageView[] = [], delta = false, gone?: Removed) {
-  if (!messages.length) return;
-  let redraw = delta;
-  for (const m of messages) {
-    if (gone?.has(m)) continue;
-    if (quoted.has(m.id)) redraw = true;
-    quoted.set(m.id, m);
-  }
-  if (redraw) timelineChanged();
-}
-
-/** A saved quote can be shared with other timelines. Withdraw only the cached copy we supplied. */
-export function showKept(c: KeptPage) {
-  absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
-  const quotes = c.quoted ?? [];
-  for (const m of quotes) if (!quoted.has(m.id)) quoted.set(m.id, m);
-  return () => {
-    for (const m of quotes) if (quoted.get(m.id) === m) quoted.delete(m.id);
-    if (quotes.length) timelineChanged();
-  };
-}
-
-async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }): Promise<void> {
-  let t = timelines.get(key);
+async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; prefetch?: boolean }, pending?: Timeline): Promise<void> {
+  let t = pending ? undefined : timelines.get(key);
   if (t?.loading) {
     // User reached the top edge while a silent prefetch was already in flight: surface the loading indicator now.
     if (older && t.prefetch && !o.prefetch) {
@@ -128,21 +105,24 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     return;
   }
   let stale: Set<P.MessageView> | null = null;
-  let withdraw: (() => void) | undefined;
-  if (!t) {
-    // What this device kept from last time shows at once; the hub brings it up to date. Who wrote it and what it
-    // quotes come along where the client holds no copies of its own, without moving `metaRev`: only this timeline
-    // shows them, and it draws again below.
+  if (pending) {
+    // Recheck an unconfirmed saved window on refresh. Keep its cursor and
+    // quotes on failure, but detach any request still using the old object.
+    t = { ...pending, messages: pending.messages.slice() };
+    stale = new Set(t.messages);
+    timelines.set(key, t);
+  } else if (!t) {
+    // Show what this device kept at once. A newer quote here can also update another open page.
     const read = readKept(key);
     const c = read instanceof Promise ? await read : read;
     if (c === null) return;
     // Another load won the storage race. Join it so a real open still promotes a preview.
     if (timelines.has(key)) return loadTimeline(key, older, o);
+    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
     if (c) {
       stale = new Set(c.messages);
-      withdraw = showKept(c);
+      t.withdrawQuotes = showKept(c);
     }
-    t = { key, messages: c?.messages ?? [], ...(c?.elsewhere ? { elsewhere: c.elsewhere } : {}), hasMore: true, loading: false, conversationIds: c?.conversationIds, from: c?.sync, ...(c && o.glance ? { kept: true } : {}) };
     timelines.set(key, t);
     // What pushes brought since, while the hub has not answered (arrived.ts).
     arrivedInto(t);
@@ -188,16 +168,18 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (caught === 'failed' || !current()) return null;
     let got = t.messages.length;
     if (caught === 'refused') {
-      if (delta) withdraw?.();
-      const request = api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
-      const result = await pageRead(mail || kind === 'p' ? withMailMarks(request) : request);
-      const { page, gone } = result;
+      const request = api<P.MessagePage & { conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
+      const result = await readMessages(mail || kind === 'p' ? withMailMarks(request) : request);
+      const { page } = result;
       if (!current()) return null;
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
-      absorbQuotes(page.quoted, false, gone);
+      // Until the replacement arrives, the saved replies and their quotes still
+      // belong together. A failed or superseded fetch may leave both in use.
+      if (delta) t.withdrawQuotes?.();
+      absorbQuotes([page], { read: result, quiet: true });
       reconcileRooms(t, page, result);
       const first = page.messages[0];
       if (stale) {
@@ -213,7 +195,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       if (page.conversationIds) t.conversationIds = page.conversationIds;
     }
     // Keep the saved cursor across a failed fallback fetch. Only a successful answer covers the page.
-    if (!older && t.from === from) t.from = undefined;
+    if (!older && t.from === from) confirmPage(t);
     return got;
   };
   try {
@@ -245,7 +227,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     }
     // No network: what is shown stays, and the sync after the next connection brings it up to date, or a try of its
     // own when the socket outlived the blip.
-    if (got === null) return void retryKept(t, withdraw);
+    if (got === null) return void retryKept(t);
     // The hub's page came: pushes' copies left here while it loaded go, if the hub has caught up (arrived.ts).
     stripArrived(t);
     // Ask the network only for a room or for the room's own messages in a stream. Mail pages
@@ -342,7 +324,7 @@ export async function loadNewer(key: string) {
 
 /** Back to the live end of a conversation. */
 export function toLatest(key: string) {
-  timelines.delete(key);
+  discardTimeline(key);
   return loadTimeline(key);
 }
 
@@ -423,7 +405,8 @@ export function reload(key: string, reset = false) {
   const generation = pageGeneration;
   const t = timelines.get(key);
   if (!t) return Promise.resolve();
-  timelines.delete(key);
+  if (!reset && t.withdrawQuotes) return fillTimeline(key, false, { glance: t.glance }, t);
+  discardTimeline(key);
   // A glance stays one: only opening it asks the network.
   return pageRead(loadTimeline(key, false, { glance: t.glance })).then(({ gone }) => {
     const fresh = timelines.get(key);
@@ -436,15 +419,22 @@ export function reload(key: string, reset = false) {
   });
 }
 
+/** Once the hub confirms a page its quotes can no longer be withdrawn by a retry. */
+export function confirmPage(t: Timeline) {
+  t.from = undefined;
+  t.withdrawQuotes?.(t.messages);
+  t.withdrawQuotes = undefined;
+}
+
 /**
  * A kept copy whose catch-up got no answer (fillTimeline), tried again a few times, waiting longer each time,
  * unless a reconnect's sync caught it up first (that clears `from`). Where the hub cannot say, it loads afresh.
  */
-function retryKept(t: Timeline, withdraw?: () => void, wait = 2000) {
+function retryKept(t: Timeline, wait = 2000) {
   setTimeout(async () => {
     if (timelines.get(t.key) !== t || !t.from || t.loading) return;
-    const result = await resumePage(t, withdraw);
-    if (result === 'failed' && wait < 30_000) retryKept(t, withdraw, wait * 2);
+    const result = await resumePage(t);
+    if (result === 'failed' && wait < 30_000) retryKept(t, wait * 2);
   }, wait);
 }
 
@@ -465,17 +455,16 @@ async function resumeAfterLoad(t: Timeline) {
 }
 
 /** A saved page has its own cursor until either a retry or a normal catch-up succeeds. */
-async function resumePage(t: Timeline, withdraw?: () => void) {
+async function resumePage(t: Timeline) {
   const from = t.from;
   const pos = from ?? db.sync;
   const result = pos ? await syncTimeline(t, pos) : 'refused';
   if (timelines.get(t.key) !== t || t.from !== from) return;
   if (result === 'ok' && from) {
-    t.from = undefined;
+    confirmPage(t);
     t.fetchedAt = Date.now();
     persistSoon();
   } else if (result === 'refused') {
-    withdraw?.();
     await reload(t.key, true);
   }
   return result;
@@ -500,11 +489,13 @@ export async function catchUp(key: string) {
 }
 
 export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
+  const ids = externalQuoteIds(t.messages, isArrivedCopy);
   // A push's copy (arrived.ts) is not what the timeline holds: the hub is asked from the newest it sent.
   return {
     key: t.key,
     seq,
     ...heldEnds(t.messages),
+    ...(ids.size ? { quoteIds: [...ids] } : {}),
     ...(t.detached ? { newer: false } : {}),
     ...(t.key.startsWith('p:') || t.key.startsWith('k:') ? { conversationIds: t.conversationIds ?? [] } : {}),
   };
@@ -535,6 +526,10 @@ export function timelineResume(pos: P.SyncPosition) {
     if (!(t.fetchedAt || t.from) || (t.key.startsWith('c:') && byPages(t.key))) continue;
     capture(t, t.loading);
   }
+  // Side requests can see a newer journal position than the inbox. Keep each
+  // batch intact until the entire reconnect succeeds.
+  const requests = first.concat(rest);
+  const batches: Extract<P.SyncResponse, { sync: unknown }>[] = [];
   function apply(r: Extract<P.SyncResponse, { sync: unknown }>, affected?: Map<Timeline, Timeline>) {
     if (generation !== pageGeneration) return;
     // A page opened after the request can already contain post-rejoin rows. If
@@ -542,21 +537,24 @@ export function timelineResume(pos: P.SyncPosition) {
     if (affected) for (const [original, t] of affected) {
       if (pending.get(t.key)?.t !== original) capture(t, true);
     }
-    absorbQuotes(r.quoted, true);
     const now = Date.now();
-    for (const tl of r.timelines) {
-      const page = pending.get(tl.key);
-      if (!page || page.deferred || page.t.loading) continue;
-      // Only a full replacement covers the room that came back under the old ID.
-      if (tl.replace) page.t = affected?.get(page.t) ?? page.t;
-      if (timelines.get(tl.key) !== page.t) continue;
-      // A page already current before the drop has no saved cursor to invalidate.
-      // Supersede any earlier request even when both cursors are undefined.
-      syncing.delete(page.t);
-      applyTimeline(page.t, tl);
-      page.t.from = undefined;
-      page.t.fetchedAt = now;
-      pending.delete(tl.key);
+    const answers = [r, ...batches];
+    absorbQuotes(answers, { requests });
+    for (const answer of answers) {
+      for (const tl of answer.timelines) {
+        const page = pending.get(tl.key);
+        if (!page || page.deferred || page.t.loading) continue;
+        // Only a full replacement covers the room that came back under the old ID.
+        if (tl.replace) page.t = affected?.get(page.t) ?? page.t;
+        if (timelines.get(tl.key) !== page.t) continue;
+        // A page already current before the drop has no saved cursor to invalidate.
+        // Supersede any earlier request even when both cursors are undefined.
+        syncing.delete(page.t);
+        applyTimeline(page.t, tl);
+        confirmPage(page.t);
+        page.t.fetchedAt = now;
+        pending.delete(tl.key);
+      }
     }
     for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
     for (const { t: original, from, deferred } of pending.values()) {
@@ -567,17 +565,16 @@ export function timelineResume(pos: P.SyncPosition) {
       if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
     }
   }
-  return { requests: first.concat(rest), apply };
+  return { requests, batches, apply };
 }
 
-function applyTimeline(t: Timeline, tl: P.SyncTimeline) {
+/** A replacement verifies only the replies in its new window. All callers have
+ * already installed their targets, so release any remaining saved-only copies. */
+export function applyTimeline(t: Timeline, tl: P.SyncTimeline, quiet = false) {
   applyTimelineDelta(t, tl);
-  timelineChanged(t.key);
-  removeMoved(tl);
-}
-
-/** A topic move can affect other open pages, including ones outside this batch. */
-export function removeMoved(tl: P.SyncTimeline) {
+  if (tl.replace) t.withdrawQuotes?.();
+  if (!quiet) timelineChanged(t.key);
+  // A topic move can affect other open pages, including ones outside this batch.
   if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
     for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
   }
@@ -619,7 +616,7 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   const generation = pageGeneration;
   const cursor = t.from;
   const body = { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest;
-  const result = await readSync(api<P.SyncResponse>('/api/sync', { body })).catch((e) =>
+  const result = await readMessages(api<P.SyncResponse>('/api/sync', { body })).catch((e) =>
     e instanceof TypeError ? 'failed' as const : 'refused' as const);
   if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
   if (syncing.get(t)?.changes !== changes) return 'failed';
@@ -629,7 +626,7 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
-  absorbQuotes(r.quoted, true, gone);
+  absorbQuotes([r], { read: result, requests: body.timelines, quiet: t.glance });
   // A move supersedes the old copy even if its destination was subsequently purged.
   // Filter the answer first, then recover rejoined rooms only from the live page.
   for (const [id, { at }] of changes) if (at.seq <= r.sync.seq) changes.delete(id);
@@ -647,7 +644,7 @@ export function dropGlanceTimeline(key: string): boolean {
   const t = timelines.get(key);
   if (!t) return true;
   if (!t.glance || t.loading) return false;
-  timelines.delete(key);
+  discardTimeline(key);
   evictTimelineRev(key);
   return true;
 }

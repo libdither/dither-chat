@@ -426,7 +426,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         break;
       case 'message': {
         const m = ev.message;
-        noteDestination(m);
+        noteDestination(m, at);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
@@ -443,10 +443,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.peekHas(m.id)) {
-          quoted.set(m.id, m);
-          timelineChanged();
-        }
+        if (quoted.known(m.id) && quoted.apply(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':
@@ -552,6 +549,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
+    if (resume) for (const batch of resume.batches) absorbIdentities(batch.identities);
     applyEventsBatch(r.events, at);
     resumeInbox(r);
   });

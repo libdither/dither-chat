@@ -9,7 +9,7 @@ import { waitDone } from '../waits.ts';
 export type FramePosition = Pick<P.SyncPosition, 'seq'>;
 
 /** A delayed answer may name a message's previous thread, before it moved into a purged room. */
-export class Removed {
+class Removed {
   readonly rooms = new Set<string>();
   readonly ids = new Set<string>();
 
@@ -29,14 +29,15 @@ type Purge = { at: FramePosition; removed: Removed };
 // rejoining must see the new history, even when the same IDs are reused.
 const readers = new Map<number, Purge[]>();
 let nextRead = 0;
-const destinations = new Map<string, { room: string; through: number }>();
+type Live = { message: P.MessageView; at: FramePosition; through: number };
+const destinations = new Map<string, Live>();
 
 /** A move into a closed room leaves no open timeline to tell us which message was purged.
  * Remember the last destination until all reads that could predate the move have finished. */
-export function noteDestination(m: P.MessageView) {
+export function noteDestination(m: P.MessageView, at: FramePosition) {
   if (!readers.size) return;
   destinations.delete(m.id); // insertion order tracks the last change
-  destinations.set(m.id, { room: m.conversationId, through: nextRead });
+  destinations.set(m.id, { message: m, at, through: nextRead });
 }
 
 export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number) {
@@ -73,9 +74,29 @@ export async function pageRead<T>(request: Promise<T>, position?: (page: T) => n
   }
 }
 
-// A sync answer can already include a purge and the new room, even if the request predates both.
-export function readSync(request: Promise<P.SyncResponse>) {
-  return pageRead(request, (r) => r.full ? -1 : r.sync.seq);
+/** An initial page may be the first time we learn that a live message was a
+ * quote. Keep its newer copy even if the quote cache was empty during the frame. */
+export async function readMessages<T extends P.SyncResponse | P.MessagePage>(request: Promise<T>) {
+  const before = nextRead;
+  const started = db.sync;
+  const live = new Map<string, Live>();
+  const result = await pageRead(request, (r) => {
+    if ('full' in r && r.full) return -1;
+    const seq = 'sync' in r ? r.sync.seq : r.seq ?? -1;
+    if (!destinations.size) return seq;
+    const remember = (id: string) => {
+      const d = destinations.get(id);
+      if (d && d.through > before && d.at.seq > seq) live.set(id, d);
+    };
+    for (const m of r.quoted ?? []) remember(m.id);
+    if ('sync' in r) {
+      for (const m of r.inbox ?? []) remember(m.id);
+      for (const tl of r.timelines) for (const m of tl.messages) remember(m.id);
+    } else for (const m of r.messages) remember(m.id);
+    for (const id of r.removedQuotes ?? []) remember(id);
+    return seq;
+  });
+  return { ...result, live, started };
 }
 
 /** Keep memory hits synchronous. A room that disappeared during the read cancels the open. */
@@ -116,6 +137,14 @@ export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boole
   if (tl.conversationIds && fresh.length) tl.conversationIds = [...rooms];
 }
 
+/** A removed window gives up any saved quotes the hub has yet to confirm. */
+export function discardTimeline(key: string, replacement?: Timeline) {
+  const old = timelines.get(key);
+  if (replacement) timelines.set(key, replacement);
+  else timelines.delete(key);
+  old?.withdrawQuotes?.();
+}
+
 /** A space can take thousands of rooms with it. Process the whole frame as one batch. */
 export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   if (!events.some((e) => e.t === 'conversation.removed')) return;
@@ -132,8 +161,8 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   forgetRooms(gone);
   const purge = { at, removed };
   for (const read of readers.values()) read.push(purge);
-  for (const [id, { room }] of destinations) {
-    if (gone.has(room)) {
+  for (const [id, { message }] of destinations) {
+    if (gone.has(message.conversationId)) {
       removed.ids.add(id);
       destinations.delete(id);
     }
@@ -145,9 +174,10 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     if (key.startsWith('c:') && !gone.has(key.slice(2))) continue;
     for (const m of t.messages) if (gone.has(m.conversationId)) removed.ids.add(m.id);
   }
+  // A later reconnect batch may already have a post-rejoin copy. Withdraw
+  // older quotes at the purge position so live messages can fill them again.
   for (const [id, m] of quoted.peekEntries()) if (gone.has(m.conversationId)) {
-    if (needIds) removed.ids.add(id);
-    quoted.delete(id);
+    if (quoted.apply(id, undefined, at) && needIds) removed.ids.add(id);
   }
   const affected = new Map<Timeline, Timeline>();
   // An initial load can still be waiting for its first row and room list.
@@ -172,10 +202,10 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     waitDone(key, false);
     if (back.has(id)) {
       const fresh: Timeline = { key, messages: [], loading: false, hasMore: true, glance: t.glance, fetchedAt: Date.now() };
-      timelines.set(key, fresh);
+      discardTimeline(key, fresh);
       affected.set(t, fresh);
       if (!t.glance) touchTimeline(key);
-    } else timelines.delete(key);
+    } else discardTimeline(key);
   }
   timelineChanged();
   return affected;

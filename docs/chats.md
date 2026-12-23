@@ -387,7 +387,8 @@ coming back):
   message. Clicking anywhere else expands or collapses in place; holding the configured jump modifier (`elsewhereJumpKey`
   in Settings → Appearance, default `Shift`, configurable to `Ctrl` or `Alt`) lets a normal click jump directly.
 - **Preloaded context, markdown, embeds & pictures:** visible group/channel/email timelines preload quietly (`glance`)
-  on DM load so jumping is instant and unfolded transcripts interleave concise context from other participants
+  on DM load. Room previews shown together load in batches of up to 100 distinct rooms. Mail threads still load
+  through their own pages. Unfolded transcripts interleave concise context from other participants
   (`transcriptWithContext`), render formatted inline markdown, and display embeds and pictures inline (default expanded,
   collapsible with the same left `⤡` / `⇕` morph used on embeds and attachments in regular chat messages).
 - **Switchable quiet rollup:** everything else in the gap — from one quiet place (`↗  # pb-showcase · 1 message  ⇕`)

@@ -6,10 +6,11 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
+import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { db, deletingIds, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
+import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 const marked: string[] = [];
 mock.module('../src/state.ts', () => ({ ...stateMock(), markRead: (id: string) => marked.push(id) }));
@@ -18,6 +19,7 @@ mock.module('../src/phone.ts', phoneMock);
 const { changed, flush } = await import('../src/versions.ts');
 const { db: storeDb } = await import('../src/store.ts');
 const { unreadOnOpen } = await import('../src/ui/timeline/window.tsx');
+const { ElsewhereRows } = await import('../src/ui/Elsewhere.tsx');
 const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
 const { useSendExtras } = await import('../src/ui/SendExtras.tsx');
 
@@ -105,6 +107,33 @@ test('Timeline renders empty state and requests loadTimeline on mount', async ()
 
   expect(loadedTimelines).toEqual(['c:cnv_1']);
   expect(dom.container.textContent).toContain('No messages yet');
+});
+
+test('elsewhere rows across DM gaps share a single preview request for distinct uncached rooms', async () => {
+  connected.value = true;
+  timelines.set('c:held', { key: 'c:held', messages: [], hasMore: false, loading: false });
+  const person = { id: 'peer', name: 'Peer' } as P.PersonView;
+  const row = (place: string, ts: number, placeKind: P.ElsewhereView['placeKind'] = 'conversation'): P.ElsewhereView => ({
+    place, placeKind, title: place, others: [], messageId: place + ts, ts, unread: false, awaits: false,
+  });
+  await dom.mount(<>
+    <ElsewhereRows person={person} items={[row('one', 1), row('held', 2), row('posts', 3, 'feed')]} />
+    <ElsewhereRows person={person} items={[row('two', 4), row('one', 5), row('mth_a', 6, 'mail-thread')]} />
+  </>);
+  expect(glances).toEqual([['c:one', 'c:two']]);
+  expect(loadedTimelines).toEqual(['c:mth_a']);
+});
+
+test('a long DM splits room previews at the sync limit without dropping the last room', async () => {
+  connected.value = true;
+  const person = { id: 'peer', name: 'Peer' } as P.PersonView;
+  const rows = Array.from({ length: MAX_SYNC_TIMELINES + 1 }, (_, i): P.ElsewhereView => ({
+    place: 'room' + i, placeKind: 'conversation', title: 'Group', others: [], messageId: 'entry' + i,
+    ts: i + 1, unread: false, awaits: false,
+  }));
+  await dom.mount(<>{rows.map((r) => <ElsewhereRows key={r.place} person={person} items={[r]} />)}</>);
+  expect(glances.map((keys) => keys.length)).toEqual([MAX_SYNC_TIMELINES, 1]);
+  expect(glances.flat()).toEqual(rows.map((r) => 'c:' + r.place));
 });
 
 test('only the tapped message has an inline bell, even beside other alerts and earlier votes', async () => {

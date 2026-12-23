@@ -22,6 +22,8 @@ export interface Timeline extends TimelineCopy {
   fetchedAt?: number;
   /** Last proven position of a saved or skipped page. Only a matching answer lets it follow db.sync again. */
   from?: P.SyncPosition;
+  /** Settle provisional quotes against the surviving replies, or release all on discard. */
+  withdrawQuotes?: (retained?: P.MessageView[]) => void;
   /** Loaded for a glance (Catch up's cards) from what the hub stored: opening it asks the network, as a first open does. */
   glance?: boolean;
   /** Hydrated from the device's kept-page cache during a glance before its first real open (so open attribution stays `kept`). */
@@ -81,6 +83,39 @@ export function spaceConvIdsInto(target: Pick<Db, 'children' | 'threads'>, space
   return walk(spaceId) ? out : null;
 }
 
+/** Quote positions belong to the ID, so a local edit keeps its position. A
+ * missing row keeps just its position until it reappears or the store resets. */
+class Quotes extends ObservableTable<string, P.MessageView> {
+  private positions = new Map<string, Pick<P.SyncPosition, 'seq'>>();
+
+  known(id: string) {
+    return this.peekHas(id) || this.positions.has(id);
+  }
+
+  sequence(id: string) {
+    return this.positions.get(id)?.seq;
+  }
+
+  apply(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
+    // Even a first report of absence must outrank a page we have yet to open.
+    if ((this.sequence(id) ?? -1) > at.seq) return false;
+    this.positions.set(id, at);
+    if (!m) return super.delete(id);
+    this.set(id, m);
+    return true;
+  }
+
+  override delete(id: string) {
+    this.positions.delete(id);
+    return super.delete(id);
+  }
+
+  override clear() {
+    this.positions.clear();
+    super.clear();
+  }
+}
+
 interface ClientOptions {
   storage?: Storage;
   prefs?: Partial<Prefs>;
@@ -105,7 +140,7 @@ export function createClientStore(options: ClientOptions = {}) {
 
   const timelines = new Map<string, Timeline>();
   /** Messages referenced by replies that are outside the loaded page. */
-  const quoted = new ObservableTable<string, P.MessageView>();
+  const quoted = new Quotes();
   const { accounts, identities, persons, spaces, conversations } = db;
   const tables = [accounts, identities, persons, spaces, conversations, quoted];
   const pruneTables = () => tables.forEach((table) => table.pruneSignals());

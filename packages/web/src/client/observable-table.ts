@@ -66,6 +66,7 @@ export class ObservableTable<K, V> implements Map<K, V> {
   peekHas(key: K) { return this.data.has(key); }
   peekValues() { return this.data.values(); }
   peekEntries() { return this.data.entries(); }
+  get peekVersion() { return this.versionRev.peek(); }
   get peekSize() { return this.data.size; }
 
   get(key: K) { this.track(key); return this.peek(key); }
