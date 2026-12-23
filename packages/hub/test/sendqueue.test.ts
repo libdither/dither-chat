@@ -50,7 +50,8 @@ function world(jxl?: () => Promise<null>) {
           body: c.body,
           answer: (nativeId = `out-${++native}`) => {
             // The network's echo, as an adapter sends it after a send.
-            message(nativeId, 'me', c.body);
+            const sender = store.account(accountId);
+            if (sender) message(nativeId, sender.id === acc.id ? 'me' : 'other', c.body, sender);
             resolve({ nativeId });
           },
           fail: reject,
@@ -68,8 +69,8 @@ function world(jxl?: () => Promise<null>) {
   store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'c', shape: 'group', name: 'Chat' } });
   const conv = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'c'`)!.id;
   /** A message into the chat; its hub id. */
-  const message = (nativeId: string, author: string, body: string) => {
-    store.ingest(acc, { t: 'message', live: true, message: { nativeId, conversation: 'c', author, ts: (ts += 1000), body } });
+  const message = (nativeId: string, author: string, body: string, sender = acc) => {
+    store.ingest(sender, { t: 'message', live: true, message: { nativeId, conversation: 'c', author, ts: (ts += 1000), body } });
     return store.one<{ id: string; ts: number }>(`SELECT id, ts FROM message WHERE native_id = ?`, nativeId)!;
   };
   let hub: HubServer;
@@ -176,6 +177,122 @@ afterEach(() => {
 
 const byId = (rows: P.SendRow[], id: string) => rows.find((r) => r.clientId === id);
 
+const day = 86_400_000;
+
+describe('durable send receipts', () => {
+  test('a lost answer survives a restart, pruning and another restart without keeping the payload', async () => {
+    const w = fresh();
+    const body = { clientId: 'lost', body: 'old text', pressedAt: w.clock.now() };
+    const result = await (await w.send(body)).json();
+    expect(result).toMatchObject({ ok: true, result: { nativeId: 'out-1' } });
+    w.restart();
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    expect(w.store.one('SELECT * FROM send_queue WHERE client_id = ?', 'lost')).toBeNull();
+    w.restart();
+    expect(await (await w.send(body)).json()).toEqual(result);
+    const replay = await w.send({ ...body, ack: 'hub', body: 'replacement', attachments: ['expired'] });
+    expect(await replay.json()).toMatchObject({ queued: true, row: {
+      clientId: 'lost', state: 'sent', accountId: w.acc.id, body: '', files: [], filesComing: false,
+    } });
+    expect(w.hub.queue.rows()).toEqual([]);
+    expect(w.hub.queue.prune(w.clock.now() + 30 * day)).toBe(0);
+    expect(w.calls).toHaveLength(1);
+
+    w.store.ingest(w.acc, { t: 'conversation', conversation: { nativeId: 'second', shape: 'group', name: 'Other' } });
+    const { id } = w.store.one<{ id: string }>("SELECT id FROM conversation WHERE native_id = 'second'")!;
+    const conflict = await fetch(w.url + '/api/conversations/' + id + '/send', { method: 'POST', body: JSON.stringify(body) });
+    expect(conflict.status).toBe(409);
+    expect(w.calls).toHaveLength(1);
+    expect((await w.send({ ...body, clientId: 'different' })).ok).toBe(true);
+    expect(w.calls).toHaveLength(2);
+    expect(w.row('different').seq).toBeGreaterThan(w.row('lost').seq);
+  });
+
+  test('a direct answer uses the same canonical client ID as acceptance', async () => {
+    const w = fresh();
+    const clientId = 'long'.repeat(18);
+    const first = await (await w.send({ clientId, body: 'only once' })).json();
+    expect(first).toMatchObject({ result: { nativeId: 'out-1' } });
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    expect(await (await w.hub.queue.answer(clientId)).json()).toEqual(first);
+  });
+
+  test('cleanup cannot erase the queue entry if the receipt write fails', async () => {
+    const w = fresh();
+    const b = { clientId: 'atomic', body: 'once' };
+    const first = await (await w.send(b)).json();
+    w.store.db.exec(`CREATE TEMP TRIGGER refuse_receipt BEFORE INSERT ON send_receipt
+      BEGIN SELECT RAISE(ABORT, 'cannot save receipt'); END;`);
+    expect(() => w.hub.queue.prune(w.clock.now() + 15 * day)).toThrow('cannot save receipt');
+    expect(w.row(b.clientId)).toMatchObject({ state: 'sent', body: b.body });
+    expect(await (await w.send(b)).json()).toEqual(first);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('a device watching an old copy cannot release it by countdown', async () => {
+    const w = fresh();
+    const seenUpTo = w.message('seen', 'peer', 'first');
+    w.message('later', 'peer', 'later');
+    const page = await w.socket();
+    await page.watch([w.conv]);
+    const b = { clientId: 'verify', body: 'old', pressedAt: w.clock.now() - 15 * day, seenUpTo };
+    expect((await w.send(b)).status).toBe(504);
+    await w.clock.advance(11_000);
+    expect(w.row(b.clientId)).toMatchObject({ state: 'unsure', holdUntil: null });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('a person still owns the outcome of a direct message after its only route is archived', async () => {
+    const w = fresh();
+    w.store.ingest(w.acc, { t: 'identity', identity: { nativeId: 'peer', displayName: 'Peer' } });
+    w.store.ingest(w.acc, { t: 'conversation', conversation: { nativeId: 'dm', shape: 'direct', participants: ['me', 'peer'] } });
+    w.store.ingest(w.acc, { t: 'message', message: { nativeId: 'first', conversation: 'dm', author: 'peer', body: 'hi', ts: 1000 } });
+    const cid = w.store.one<{ id: string }>("SELECT id FROM conversation WHERE native_id = 'dm'")!.id;
+    const person = w.store.one<{ person_id: string }>("SELECT person_id FROM identity WHERE native_id = 'peer'")!.person_id;
+    const send = (ack?: 'hub') => fetch(w.url + '/api/chats/person:' + person + '/messages', {
+      method: 'POST', body: JSON.stringify({ clientId: 'archive', body: 'once', ack }),
+    });
+    const first = await (await send()).json();
+    expect(first).toMatchObject({ ok: true, accountId: w.acc.id });
+    w.store.ingest(w.acc, { t: 'leave', kind: 'conversation', nativeId: 'dm' });
+    expect(w.store.one("SELECT id FROM place_archive WHERE kind = 'conversation' AND id = ?", cid)).toBeTruthy();
+    expect(await (await send()).json()).toEqual(first);
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    w.restart();
+    expect(await (await send()).json()).toEqual(first);
+    expect(await (await send('hub')).json()).toMatchObject({ row: { state: 'sent', conversationId: cid } });
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('a cancelled send stays cancelled after pruning for hub and network acknowledgements', async () => {
+    const w = fresh();
+    const before = w.message('m1', 'other', 'first');
+    w.message('m2', 'other', 'later');
+    const b = { clientId: 'cancelled', body: 'text', seenUpTo: before };
+    expect((await w.send(b)).status).toBe(202);
+    expect((await w.act(b.clientId, 'cancel')).ok).toBe(true);
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    w.restart();
+    const retry = { clientId: b.clientId, body: 'text' };
+    expect((await w.send(retry)).status).toBe(409);
+    expect(await (await w.send({ ...retry, ack: 'hub' })).json()).toMatchObject({ row: { state: 'cancelled', body: '' } });
+    expect((await w.act(b.clientId, 'send')).ok).toBe(false);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('an old device copy with no surviving record needs a decision, even with no seen marker', async () => {
+    const w = fresh();
+    const b = { clientId: 'legacy', ack: 'hub', body: 'check first', pressedAt: w.clock.now() - 15 * day };
+    expect(await (await w.send(b)).json()).toMatchObject({ row: { state: 'unsure' } });
+    w.restart();
+    expect((await w.send({ ...b, ack: undefined })).status).toBe(504);
+    expect(w.calls).toHaveLength(0);
+    expect((await w.act(b.clientId, 'send')).ok).toBe(true);
+    expect((await w.hub.queue.settled(b.clientId)).state).toBe('sent');
+    expect(w.calls).toHaveLength(1);
+  });
+});
+
 describe('sender identity', () => {
   function addAccount(w: ReturnType<typeof world>) {
     const other = w.store.createAccount({ network: 'discord', label: 'second', color: '#fff', adapter: 'discord' });
@@ -190,6 +307,162 @@ describe('sender identity', () => {
     w.store.ingest(w.acc, { t: 'leave', kind: 'conversation', nativeId: 'c' });
     return other;
   }
+
+  test('removing a sender cannot turn an uncertain send into a new one on another account', async () => {
+    const w = fresh();
+    const body = { clientId: 'lost-sender', body: 'did it go?' };
+    w.auto = false;
+    const pending = w.send(body);
+    await w.callCount(1);
+    w.calls[0].fail(lost('timeout', 'no answer to send'));
+    expect((await pending).status).toBe(504);
+    addAccount(w);
+    w.store.deleteAccount(w.acc.id);
+    w.restart();
+    w.auto = true;
+    expect((await w.send(body)).status).toBe(504);
+    expect(await (await w.send({ ...body, ack: 'hub' })).json()).toMatchObject({ row: { state: 'unsure', accountId: null } });
+    expect((await w.act(body.clientId, 'cancel')).ok).toBe(true);
+    expect((await w.send(body)).status).toBe(409);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('a pending adapter answer survives account removal without restoring the deleted sender', async () => {
+    const w = fresh();
+    const body = { clientId: 'in-flight', body: 'only once' };
+    w.auto = false;
+    expect((await w.send({ ...body, ack: 'hub' })).ok).toBe(true);
+    await w.callCount(1);
+    addAccount(w);
+    w.store.deleteAccount(w.acc.id);
+    w.auto = true;
+    const replay = await w.send({ ...body, ack: 'hub' });
+    expect((await w.act(body.clientId, 'send')).status).toBe(409);
+    expect((await w.act(body.clientId, 'cancel')).status).toBe(409);
+    w.calls[0].answer('final');
+    expect(await replay.json()).toMatchObject({ row: { state: 'sending', accountId: null } });
+    expect(await w.hub.queue.settled(body.clientId)).toMatchObject({ state: 'sent', accountId: null });
+    w.restart();
+    expect(await (await w.send(body)).json()).toMatchObject({ result: { nativeId: 'final' }, accountId: '' });
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('an account removed during a timeout cannot be replaced when the device reconnects', async () => {
+    const w = fresh();
+    const body = { clientId: 'late-timeout', body: 'only once' };
+    w.auto = false;
+    const pending = w.send(body);
+    await w.callCount(1);
+    addAccount(w);
+    w.store.deleteAccount(w.acc.id);
+    w.calls[0].fail(lost('timeout', 'no answer to send'));
+    expect((await pending).status).toBe(504);
+    w.restart();
+    w.auto = true;
+    expect((await w.send(body)).status).toBe(504);
+    expect(w.row(body.clientId)).toMatchObject({ accountId: null, state: 'unsure' });
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('removing a held sender updates devices and unblocks the surviving account immediately', async () => {
+    const w = fresh();
+    const other = addAccount(w);
+    const seenUpTo = w.message('seen', 'peer', 'first');
+    w.message('later', 'peer', 'later');
+    expect((await w.send({ clientId: 'held', body: 'withdrawn', accountId: w.acc.id, seenUpTo })).status).toBe(202);
+    expect((await w.send({ clientId: 'next', body: 'ready', accountId: other })).status).toBe(202);
+    expect(w.calls).toHaveLength(0);
+    const page = await w.socket();
+    const sent = page.frame((rows) => !byId(rows, 'held') && byId(rows, 'next')?.state === 'sent');
+    w.store.deleteAccount(w.acc.id);
+    w.hub.flush();
+    expect(byId(await sent, 'next')?.accountId).toBe(other);
+    expect(w.calls.map((c) => c.accountId)).toEqual([other]);
+  });
+
+  test('a held row removed with the account stays cancelled on replay', async () => {
+    const w = fresh();
+    const seenUpTo = w.message('seen', 'peer', 'first');
+    w.message('later', 'peer', 'later');
+    const body = { clientId: 'removed-held', body: 'only here' };
+    expect((await w.send({ ...body, seenUpTo })).status).toBe(202);
+    addAccount(w);
+    w.store.deleteAccount(w.acc.id);
+    expect((await w.send(body)).status).toBe(409);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('account removal clears the sender on an existing receipt', async () => {
+    const w = fresh();
+    const body = { clientId: 'pruned', body: 'once' };
+    expect((await w.send(body)).ok).toBe(true);
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    expect(w.row(body.clientId).accountId).toBe(w.acc.id);
+    addAccount(w);
+    w.store.deleteAccount(w.acc.id);
+    expect(w.row(body.clientId)).toMatchObject({ state: 'sent', accountId: null });
+    expect((await w.send(body)).ok).toBe(true);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('removing the sending account keeps the receipt only while the conversation exists', async () => {
+    const w = fresh();
+    addAccount(w);
+    const body = { clientId: 'shared', body: 'only once' };
+    expect((await w.send({ ...body, accountId: w.acc.id })).ok).toBe(true);
+    w.store.deleteAccount(w.acc.id);
+    expect(w.row(body.clientId)).toMatchObject({ state: 'sent', accountId: null, body: '' });
+    expect((await w.send(body)).ok).toBe(true);
+    expect(w.calls).toHaveLength(1);
+    w.store.db.query('DELETE FROM conversation WHERE id = ?').run(w.conv);
+    expect(w.hub.queue.get(body.clientId)).toBeNull();
+  });
+
+  test('a scheduled send can recover from a definite adapter refusal', async () => {
+    const w = fresh();
+    const later = w.hub.sendExtras.later;
+    const { id } = later.create({ conversationId: w.conv, accountId: w.acc.id, body: 'later', dueAt: Date.now() + 600_000 });
+    w.auto = false;
+    const result = later.sendNow(id);
+    await w.callCount(1);
+    w.calls[0].fail(new Error('not permitted'));
+    expect(await result).toMatchObject({ state: 'failed', note: 'not permitted' });
+    w.restart();
+    w.auto = true;
+    expect(await w.hub.sendExtras.later.sendNow(id)).toMatchObject({ state: 'sent' });
+    expect(w.calls).toHaveLength(2);
+  });
+
+  test('a chat retry returns its original result after pruning and losing that sender', async () => {
+    const w = fresh();
+    const route = { conversationId: w.conv, accountId: w.acc.id };
+    const send = (conversationId = w.conv) => fetch(w.url + '/api/chats/' + w.conv + '/messages', {
+      method: 'POST', body: JSON.stringify({ route: { ...route, conversationId }, clientId: 'chat-retry', body: 'reply' }),
+    });
+    const result = await (await send()).json();
+    expect(result).toMatchObject({ ok: true, accountId: w.acc.id });
+    switchAccounts(w);
+    expect(await (await send()).json()).toEqual(result);
+    expect(w.hub.queue.prune(w.clock.now() + 15 * day)).toBe(1);
+    w.restart();
+    expect(await (await send()).json()).toEqual(result);
+    expect((await send('elsewhere')).status).toBe(409);
+    expect(w.calls).toHaveLength(1);
+  });
+
+  test('losing the account answer to a scheduled send cannot trigger another dispatch after restart', async () => {
+    const w = fresh();
+    const { id } = w.hub.sendExtras.later.create({ conversationId: w.conv, accountId: w.acc.id, body: 'later', dueAt: Date.now() + 600_000 });
+    w.auto = false;
+    const result = w.hub.sendExtras.later.sendNow(id);
+    await w.callCount(1);
+    w.calls[0].fail(lost('timeout', 'no answer to send'));
+    expect(await result).toMatchObject({ state: 'failed', note: expect.stringContaining('may have been sent') });
+    w.restart();
+    w.auto = true;
+    await expect(w.hub.sendExtras.later.sendNow(id)).rejects.toMatchObject({ status: 409 });
+    expect(w.calls).toHaveLength(1);
+  });
 
   test('a stale sender is refused while an omitted sender can use the remaining account', async () => {
     const w = fresh();

@@ -1406,6 +1406,13 @@ interface Tables {
     received_at: number;
     recovered: number;
   };
+  send_later_progress: {
+    schedule_id: string;
+    batch_size: number;
+    next_batch: number;
+    message_id: string | null;
+    in_flight: number;
+  };
   send_queue: {
     client_id: string;
     seq: number;
@@ -1438,6 +1445,17 @@ interface Tables {
     told: number;
     files_coming: number;
     cut: string | null;
+    updated_at: number;
+  };
+  send_receipt: {
+    client_id: string;
+    conversation_id: string;
+    state: string;
+    sent_by: string | null;
+    native_id: string | null;
+    message_id: string | null;
+    seq: number;
+    pressed_at: number;
     updated_at: number;
   };
   session_feedback: {

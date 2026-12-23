@@ -177,9 +177,9 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   has them. Until then a send is kept on the device (IndexedDB, with its files, `outbox.ts`), marked with a clock:
   without the hub it waits ("On this device: goes to the hub when it is back") and goes after the sync on
   reconnecting; after a reload or the system closing the app it is shown again and goes the same way. Each carries a
-  `clientId` the hub keeps for good, so sending it again is always safe: a repeat is answered with the row the first
-  one made, never sent twice. A device copy is never in doubt for that reason; only the hub can say a send may have
-  gone out. One the hub refused (a 4xx: nothing went out) stays, with the reason, to try again or discard. A device
+  `clientId` the hub remembers for the life of the chat. It answers a retry with the current row or a receipt.
+  Only the hub can say a send may have gone out. A send the hub refused before accepting stays on the device
+  with the reason, to try again or discard. A device
   sends one chat's copies one after the other, in the order they were written. Its files upload as they are attached,
   a piece at a time ([uploads.md](uploads.md)): a send whose files are still uploading goes to the hub at once
   (`waitForFiles`), and its row heads its chat until they are in or, if the phone stops partway, until the hub sends
@@ -211,10 +211,19 @@ out or not, and the hub used to keep only 15 minutes of answers in memory, so a 
 retry could send twice. And a message written to a chat that has moved on while it waited (on a slow link, or behind
 a slow send) can land after what made it wrong.
 
-- **One row per send**, under its `clientId` (the hub makes one, `hub-…`, for a caller that gives none), kept for
-  good. It holds the chat, the account, the body and every field `POST /send` takes (reply, files, sticker, voice,
+- **One row per send**, under its `clientId` (the hub makes one, `hub-…`, for a caller that gives none).
+  It holds the chat, the account, the body and every field `POST /send` takes (reply, files, sticker, voice,
   GIF, view once, silent, ping on reply), what the sender could see (`seen_ts`, `seen_id`), when Send was pressed,
   and its state, error, tries, why it is held and the countdown's end.
+- **Receipts after cleanup.** After 14 days the hub replaces sent and cancelled queue entries with
+  `send_receipt` records in the same database write. These retain the send ID, chat, outcome, sender, message
+  IDs, sequence and times. A retry gets the original outcome with an empty body and file list. Receipts stay
+  out of the queue and sync lists. Deleting the chat removes its receipts. Removing an account clears the
+  sender and cancels queued, held and failed entries. A call already in flight can still record its answer.
+  A send in doubt stays in doubt. Check the chat before discarding it or composing a new send on another account.
+  If an older hub already discarded a record, a device copy with an unknown ID and a `pressedAt`
+  more than 14 days ago starts in `unsure`. Check the chat before choosing **Send again** or **Discard**.
+  A legacy request without a send time cannot be dated this way.
 - **`POST /api/conversations/:id/send`** writes the row in one transaction. With `ack: 'hub'` (the app) it answers at
   once with the row (`SendAccepted`, 200). Without it (the notification reply in the browser and the Android app,
   older callers) the answer comes after the network's, as before: 200 with `messageId`, a refusal's status, 504

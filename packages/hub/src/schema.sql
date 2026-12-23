@@ -1451,7 +1451,7 @@ CREATE INDEX IF NOT EXISTS cal_item_drawn ON cal_item(drawn_at);
 CREATE INDEX IF NOT EXISTS cal_item_ts ON cal_item(message_ts);
 
 -- The send queue (sendqueue.ts, docs/sync.md "The send queue"): every chat send from the app, by the app's id for it,
--- kept for good so a repeat of that id from any tab or device is the same send. One worker per conversation sends
+-- then a receipt once a settled row ages out. One worker per conversation sends
 -- the oldest open one and nothing behind it until it is sent, failed or cancelled.
 CREATE TABLE IF NOT EXISTS send_queue (
   client_id       TEXT PRIMARY KEY,
@@ -1490,6 +1490,29 @@ CREATE TABLE IF NOT EXISTS send_queue (
 CREATE INDEX IF NOT EXISTS send_queue_open ON send_queue(conversation_id, seq) WHERE state NOT IN ('sent', 'cancelled');
 CREATE INDEX IF NOT EXISTS send_queue_state ON send_queue(state, updated_at);
 CREATE INDEX IF NOT EXISTS send_queue_seq ON send_queue(seq);
+
+-- Long-offline devices may retry after the queue has discarded the body, upload IDs and file names.
+CREATE TABLE IF NOT EXISTS send_receipt (
+  client_id       TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
+  state           TEXT NOT NULL CHECK (state IN ('sent', 'cancelled')),
+  sent_by         TEXT REFERENCES account(id) ON DELETE SET NULL,
+  native_id       TEXT,
+  message_id      TEXT,
+  seq             INTEGER NOT NULL,
+  pressed_at      INTEGER NOT NULL,
+  updated_at      INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS send_receipt_conv ON send_receipt(conversation_id);
+CREATE INDEX IF NOT EXISTS send_receipt_sender ON send_receipt(sent_by);
+CREATE INDEX IF NOT EXISTS send_receipt_seq ON send_receipt(seq);
+-- Pruning and account cleanup both discard queue rows. Keep the outcome as long as the chat exists.
+CREATE TRIGGER IF NOT EXISTS send_queue_settled AFTER DELETE ON send_queue
+WHEN old.state IN ('sent', 'cancelled') AND EXISTS (SELECT 1 FROM conversation WHERE id = old.conversation_id) BEGIN
+  INSERT INTO send_receipt (client_id, conversation_id, state, sent_by, native_id, message_id, seq, pressed_at, updated_at)
+  VALUES (old.client_id, old.conversation_id, old.state, (SELECT id FROM account WHERE id = COALESCE(old.sent_by, old.account_id)),
+          old.native_id, old.message_id, old.seq, old.pressed_at, old.updated_at);
+END;
 
 -- Frozen places (docs/servers.md "Frozen archives"): spaces or conversations with no live vantage whose stored
 -- messages remain readable and searchable in a read-only archive until rejoined or explicitly deleted.
@@ -1730,6 +1753,20 @@ CREATE TABLE IF NOT EXISTS send_later (
 );
 CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at);
 CREATE INDEX IF NOT EXISTS send_later_conv ON send_later (state, conversation_id);
+
+-- Only the current scheduled occurrence needs a checkpoint. A completed occurrence advances sent_count
+-- in the same write that forgets its batches. A cancelled schedule takes the checkpoint with it.
+CREATE TABLE IF NOT EXISTS send_later_progress (
+  schedule_id TEXT PRIMARY KEY REFERENCES send_later(id) ON DELETE CASCADE,
+  batch_size  INTEGER NOT NULL,
+  next_batch  INTEGER NOT NULL DEFAULT 0,
+  message_id  TEXT,
+  in_flight   INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS send_later_advance AFTER UPDATE OF sent_count ON send_later
+WHEN new.sent_count <> old.sent_count BEGIN
+  DELETE FROM send_later_progress WHERE schedule_id = old.id;
+END;
 
 -- One pending delivery per waiting rule and first live arrival. Never copy the message body.
 CREATE TABLE IF NOT EXISTS send_later_arrival (

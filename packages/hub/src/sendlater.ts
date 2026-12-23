@@ -32,12 +32,15 @@ import { type Clock, realClock } from './clock.ts';
 import { jobFailed } from './errors.ts';
 import { isFreshLive } from './latenews.ts';
 import type { Store } from './store.ts';
+import type { TableRow } from './store/rows.generated.ts';
 
 type Row = Record<string, any>;
 type RuleMessage = Pick<P.MessageView, 'authorId' | 'body'> & { personId: string | null; isBot: number | null };
 
 /** How often waiting messages are looked at. */
 const TICK_MS = 10_000;
+const UNSURE = 'It may have been sent. Check the chat, then cancel this schedule and create a new one if needed.';
+const RESUME = 'Use Send now to finish without resending completed batches.';
 /** How long a sent one-shot stays on the list. */
 const SENT_KEEP_MS = 10 * 60_000;
 /** How long a finished/auto-stopped repeating or conditional send stays on the list (so you can see why it stopped). */
@@ -60,7 +63,7 @@ export interface LaterSend {
 }
 
 interface SendLaterDeps {
-  /** The hub's own send (server.ts sendOnce): its answer as the app would get it. */
+  /** The hub's own send (server.ts sendNow): its answer as the app would get it. */
   send: (conversationId: string, b: LaterSend) => Promise<Response>;
   online: (accountId: string) => boolean;
   /** Upload ids to file names, or null when any is gone or not all there (uploads.ts). */
@@ -136,9 +139,15 @@ export class SendLater {
         .run(id, now, recovered ? 1 : 0, conversationId, ts);
     };
     // Cut off mid-send by a restart: whether it went out is unknown, so it is not sent again by itself.
-    store.db
-      .query(`UPDATE send_later SET state = 'failed', note = ? WHERE state = 'sending'`)
-      .run('The hub restarted while sending it. It may have been sent: look before sending it again.');
+    store.db.transaction(() => {
+      // A previous hub version could be interrupted without leaving a batch record.
+      store.db.query(`INSERT OR IGNORE INTO send_later_progress (schedule_id, batch_size, in_flight)
+                      SELECT id, 0, 1 FROM send_later WHERE state = 'sending'`).run();
+      store.db.query(`UPDATE send_later SET state = 'failed', note = CASE WHEN EXISTS (
+                        SELECT 1 FROM send_later_progress p WHERE p.schedule_id = send_later.id AND p.in_flight = 1
+                      ) THEN ? ELSE ? END WHERE state = 'sending'`)
+        .run(`The hub restarted while sending it. ${UNSURE}`, `The hub restarted between batches. ${RESUME}`);
+    })();
   }
 
   start() {
@@ -248,6 +257,9 @@ export class SendLater {
     if (!r) throw refuse('no such message', 404);
     if (r.state === 'sent' || r.state === 'done') throw refuse('That was finished already', 409);
     if (r.state === 'sending') throw refuse('It is being sent now', 409);
+    const progress = this.progress(id);
+    if (progress?.in_flight) throw refuse(UNSURE, 409);
+    if (progress?.next_batch) throw refuse('Already sent part of this message. Use Send now to finish it, or cancel.', 409);
     const now = this.clock.now();
 
     const body = patch.body === undefined ? r.body : String(patch.body);
@@ -775,7 +787,17 @@ export class SendLater {
     this.dropFilesIfUnused(JSON.parse(r.attachments));
   }
 
+  private progress(id: string) {
+    return this.store.one<TableRow<'send_later_progress'>>('SELECT * FROM send_later_progress WHERE schedule_id = ?', id);
+  }
+
   private async fire(r: Row, opts: { manual?: boolean; replyToOverride?: string } = {}): Promise<boolean> {
+    const progress = this.progress(r.id);
+    if (progress?.in_flight) {
+      if (opts.manual) throw refuse(UNSURE, 409);
+      this.setState(r.id, 'failed', UNSURE);
+      return true;
+    }
     // The hub is the single writer. From reading this row through evaluation and claim there is no await.
     // All paths, including Send now on a held or paused row, must claim the same occurrence before dispatch.
     const claimed = this.store.db
@@ -791,17 +813,27 @@ export class SendLater {
     const prevCount = (r.sent_count as number) ?? 0;
     const willContinue = !!repeat && !(repeat.maxSends && prevCount + 1 >= repeat.maxSends);
     const baseClientId = repeat ? `${r.id}@${prevCount}` : r.id;
+    let partial = '';
     try {
       const mention = r.mention === null ? undefined : r.mention === 1;
       const files = JSON.parse(r.attachments) as string[];
       const network = this.store.nativeOf('conversation', r.conversation_id)?.network;
-      const runs = network && splitsFiles(network) ? fileBatches(files, ATTACHMENT_LIMITS[network].files) : [files];
+      // Keep the original split even if the network's limit changes across a restart.
+      const size = progress?.batch_size ?? (network && splitsFiles(network) ? ATTACHMENT_LIMITS[network].files : files.length);
+      const runs = fileBatches(files, size);
       const replyTo = opts.replyToOverride ?? r.reply_to;
-      let res!: Response;
-      let answer: { error?: string; messageId?: string; unknown?: boolean } = {};
-      let first: string | undefined;
-      for (let k = 0; k < runs.length; k++) {
-        res = await this.d.send(r.conversation_id, {
+      let first = progress?.message_id ?? null;
+      for (let k = progress?.next_batch ?? 0; k < runs.length; k++) {
+        // Reserve before handing off. Only a definite answer can clear this marker, even across restart.
+        const reserved = this.store.db.query(`INSERT INTO send_later_progress (schedule_id, batch_size, in_flight)
+          VALUES (?, ?, 1) ON CONFLICT(schedule_id) DO UPDATE SET in_flight = 1 WHERE next_batch = ? AND in_flight = 0`)
+          .run(r.id, size, k).changes;
+        partial = k ? `${k} of ${runs.length} messages went. ` : '';
+        if (!reserved) {
+          this.setState(r.id, 'failed', partial + UNSURE);
+          return true;
+        }
+        const res = await this.d.send(r.conversation_id, {
           body: k ? '' : r.body,
           accountId: r.account_id,
           clientId: k ? `${baseClientId}#${k}` : baseClientId,
@@ -811,63 +843,67 @@ export class SendLater {
           ...(mention !== undefined && !k ? { mentionReplied: mention } : {}),
           ...(willContinue ? { keepUploads: true } : {}),
         });
-        answer = (await res.json().catch(() => ({}))) as typeof answer;
+        const answer = (await res.json()) as { error?: string; messageId?: string; unknown?: boolean };
+        if (answer.unknown || res.status === 504) {
+          this.setState(r.id, 'failed', partial + UNSURE);
+          return true;
+        }
         if (!res.ok) {
-          if (k) answer.error = `${k} of ${runs.length} messages went; the rest did not: ${answer.error || `the send failed (${res.status})`}`;
-          break;
-        }
-        first ??= answer.messageId;
-      }
-      if (res.ok) {
-        const now = this.clock.now();
-        const sentCount = prevCount + 1;
-        answer.messageId = first;
-        if (!repeat) {
-          this.store.db
-            .query(`UPDATE send_later SET state = 'sent', note = NULL, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-            .run(answer.messageId ?? null, now, sentCount, now, r.id);
-        } else if (repeat.maxSends && sentCount >= repeat.maxSends) {
-          this.store.db
-            .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-            .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
-          if (willContinue) this.dropFilesIfUnused(files);
-        } else if (repeat.unit === 'each') {
-          if (repeat.until && now >= repeat.until) {
-            this.store.db
-              .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-              .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
-            this.dropFilesIfUnused(files);
+          if (k) this.store.db.query('UPDATE send_later_progress SET in_flight = 0 WHERE schedule_id = ?').run(r.id);
+          else this.store.db.query('DELETE FROM send_later_progress WHERE schedule_id = ?').run(r.id);
+          if (!k && res.status === 409 && /no connected account/.test(answer.error ?? '')) {
+            this.setState(r.id, 'waiting', `Waiting for ${this.label(r.account_id)} to connect`);
           } else {
-            this.store.db
-              .query(`UPDATE send_later SET state = 'waiting', note = NULL, message_id = ?, armed_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-              .run(answer.messageId ?? null, now, sentCount, now, r.id);
+            const error = answer.error || `The send failed (${res.status})`;
+            this.setState(r.id, 'failed', k ? `${k} of ${runs.length} messages went; the rest did not: ${error}` : error);
           }
-        } else {
-          // Calendar or interval repeat: keep future scheduled due_at if triggered manually early, else compute next slot.
-          const nextDue = opts.manual && r.due_at > now ? (r.due_at as number) : nextOccurrence(repeat, Math.max(now, r.due_at), r.due_at);
-          if (nextDue === null) {
-            this.store.db
-              .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-              .run(`Finished (${sentCount} sent)`, answer.messageId ?? null, now, sentCount, now, r.id);
-            this.dropFilesIfUnused(files);
-          } else {
-            this.store.db
-              .query(`UPDATE send_later SET due_at = ?, state = 'waiting', note = NULL, message_id = ?, armed_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
-              .run(nextDue, answer.messageId ?? null, now, sentCount, now, r.id);
-          }
+          return true;
         }
-      } else if (res.status === 409 && /no connected account/.test(answer.error ?? '')) {
-        // Gone offline between the look and the send: it waits again, under the same late rule.
-        this.setState(r.id, 'waiting', `Waiting for ${this.label(r.account_id)} to connect`);
-      } else {
-        this.setState(r.id, 'failed', answer.error || `The send failed (${res.status})`);
+        first ??= answer.messageId ?? null;
+        this.store.db.query('UPDATE send_later_progress SET next_batch = ?, message_id = ?, in_flight = 0 WHERE schedule_id = ?')
+          .run(k + 1, first, r.id);
       }
+      this.complete(r, repeat, first, files, opts.manual);
     } catch (e) {
-      this.setState(r.id, 'failed', `The send failed: ${(e as Error).message}. It may have been sent: look before sending it again.`);
+      // A failure after the last batch was recorded can still be finished without another network call.
+      // Never undo a completed occurrence if upload cleanup throws.
+      const saved = this.progress(r.id);
+      const note = saved && !saved.in_flight ? RESUME : partial + UNSURE;
+      this.store.db.query(`UPDATE send_later SET state = 'failed', note = ? WHERE id = ? AND state = 'sending' AND sent_count = ?`)
+        .run(`The send failed: ${(e as Error)?.message || String(e)}. ${note}`, r.id, prevCount);
     } finally {
       this.changed();
     }
     return true;
+  }
+
+  /** Advancing sent_count clears this occurrence's checkpoint in the same write (send_later_advance). */
+  private complete(r: Row, repeat: P.ScheduledRepeat | null, first: string | null, files: string[], manual?: boolean) {
+    const now = this.clock.now();
+    const sentCount = r.sent_count + 1;
+    if (!repeat) {
+      this.store.db
+        .query(`UPDATE send_later SET state = 'sent', note = NULL, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+        .run(first, now, sentCount, now, r.id);
+      return;
+    }
+    const atLimit = !!repeat.maxSends && sentCount >= repeat.maxSends;
+    // An early manual send keeps the next scheduled time. Event repeats keep their start time.
+    const nextDue = atLimit || (repeat.unit === 'each' && repeat.until && now >= repeat.until)
+      ? null
+      : repeat.unit === 'each' || (manual && r.due_at > now)
+        ? r.due_at
+        : nextOccurrence(repeat, Math.max(now, r.due_at), r.due_at);
+    if (nextDue === null) {
+      this.store.db
+        .query(`UPDATE send_later SET state = 'done', note = ?, message_id = ?, done_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+        .run(`Finished (${sentCount} sent)`, first, now, sentCount, now, r.id);
+      if (!atLimit) this.dropFilesIfUnused(files);
+    } else {
+      this.store.db
+        .query(`UPDATE send_later SET due_at = ?, state = 'waiting', note = NULL, message_id = ?, armed_at = ?, sent_count = ?, last_sent_at = ?, trigger_msg_id = NULL WHERE id = ?`)
+        .run(nextDue, first, now, sentCount, now, r.id);
+    }
   }
 
   // ------------------------------------------------------------------ condition & trigger helpers

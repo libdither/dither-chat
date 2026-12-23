@@ -26,7 +26,7 @@ interface SendExtrasDeps {
   store: Store;
   online: (accountId: string) => boolean;
   command: <T = unknown>(accountId: string, cmd: any, timeoutMs?: number) => Promise<T>;
-  /** The hub's send (server.ts sendOnce). */
+  /** The hub's send (server.ts sendNow). */
   send: (conversationId: string, b: LaterSend) => Promise<Response>;
   /** A chat's route for a send, as POST /api/chats/:id/messages picks it (server.ts), or an error sentence. */
   chatRoute: (chatId: string, b: Pick<P.ScheduleBody, 'route' | 'accountId' | 'replyTo'>) => { conversationId: string; accountId: string } | string;

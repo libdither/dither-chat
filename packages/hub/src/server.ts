@@ -411,11 +411,6 @@ export class HubServer {
   readonly boot = Buffer.from(crypto.getRandomValues(new Uint8Array(6))).toString('base64url');
   /** The hub's code (its git commit), read once: a page back after a restart says "updated" when it changed (restarts.ts). */
   readonly build = codeBuild(resolve(import.meta.dir, '../../..'));
-  /**
-   * Send later's sends by its id for them (sendlater.ts), so one retried after a lost answer goes out once. Chat sends
-   * from the app go through the send queue instead, which keeps them in the database (sendqueue.ts).
-   */
-  private sends = new Map<string, { at: number; done: Promise<Response> }>();
   /** Each chat's sends, kept until the network has them, in order, held when the chat moved on (sendqueue.ts). */
   readonly queue: SendQueue;
   /** Messages a viewed receipt was asked for (once each; viewed). */
@@ -548,7 +543,7 @@ export class HubServer {
       store,
       online: (a) => sup.online(a),
       command: (a, c, t) => sup.command(a, c, t) as Promise<any>,
-      send: (cid, b) => this.sendOnce(cid, b),
+      send: (cid, b) => this.sendNow(cid, b),
       chatRoute: (chatId, b) => this.chatRoute(chatId, b),
       pickAccount: (c, a) => this.pickAccount(c, a),
       files: (ids) => this.uploads.names(ids),
@@ -1008,6 +1003,7 @@ export class HubServer {
     } catch (e) {
       console.error('flush: presence not written; again next time', e);
     }
+    if (!this.stopped && events.some((ev) => ev.t === 'account.removed')) this.queue.accountRemoved();
     // The scheduler tracks new arrivals in the ingest transaction. UI updates also include edits and feedback.
     if (!this.stopped) void this.sendExtras.later.drainArrivals().catch((e) => jobFailed('sendlater: message', e));
     for (const ev of events) {
@@ -1404,7 +1400,7 @@ export class HubServer {
   private async queueSend(conversationId: string, b: QueueBody): Promise<Response> {
     const bad = (msg: string, status = 400) => Response.json({ error: msg }, { status });
     if (!this.store.nativeOf('conversation', conversationId)) return bad('no such conversation', 404);
-    const known = typeof b.clientId === 'string' && b.clientId ? this.queue.get(b.clientId.slice(0, 64)) : null;
+    const known = this.queue.get(b.clientId);
     if (!known) {
       // Only a new send without a sender may choose a default. Queue the resolved route even if it waits.
       const accountId = b.accountId ?? this.pickAccount(conversationId);
@@ -1458,30 +1454,6 @@ export class HubServer {
     });
   }
 
-  /** Send later's send (sendlater.ts): a retry after its answer was lost goes out once, by the first one's answer. */
-  private async sendOnce(conversationId: string, b: SendBody): Promise<Response> {
-    const key = typeof b.clientId === 'string' && b.clientId ? `${conversationId}|${b.clientId.slice(0, 64)}` : null;
-    const now = Date.now();
-    for (const [k, v] of this.sends) if (now - v.at > 15 * 60_000) this.sends.delete(k);
-    const earlier = key ? this.sends.get(key) : undefined;
-    if (earlier) return (await earlier.done).clone();
-    const done = this.sendNow(conversationId, b);
-    if (key) this.sends.set(key, { at: now, done });
-    try {
-      const res = await done;
-      if (key && !res.ok) this.sends.delete(key);
-      return res.clone();
-    } catch (e) {
-      if (unknownOutcome(e)) {
-        const answer = Response.json({ error: 'The hub lost track of this send: it may have been sent. Look in the chat before sending it again.', unknown: true, code: 'unsure' } satisfies P.SendUnsure, { status: 504 });
-        if (key) this.sends.set(key, { at: now, done: Promise.resolve(answer) });
-        return answer.clone();
-      }
-      if (key) this.sends.delete(key);
-      throw e;
-    }
-  }
-
   private async sendNow(conversationId: string, b: SendBody): Promise<Response> {
     const s = this.store;
     const ok = (x: unknown) => Response.json(x);
@@ -1530,11 +1502,18 @@ export class HubServer {
       // Preparing files and link previews can yield while the sender leaves the chat.
       const blocked = this.sendRefusal(conversationId, accountId);
       if (blocked) return bad(blocked, 409);
-      result = await this.sup.command(
-        accountId,
-        { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
-        sendTimeout,
-      );
+      try {
+        result = await this.sup.command(
+          accountId,
+          { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
+          sendTimeout,
+        );
+      } catch (e) {
+        // Only the account boundary can distinguish a refusal from a lost answer. A later hub fault
+        // (recording the echo or cleaning up) must leave the scheduled batch in doubt.
+        if (unknownOutcome(e)) throw e;
+        return bad((e as Error)?.message || String(e), 500);
+      }
       const native = (result as { nativeId?: unknown } | undefined)?.nativeId;
       messageId = typeof native === 'string' && native ? hubId('msg', conv.network, native) : undefined;
       if (messageId) s.recordSentHere(messageId);
