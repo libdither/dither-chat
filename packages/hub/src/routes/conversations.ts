@@ -46,7 +46,7 @@ export interface ConversationsRouteContext extends Pick<RouteHelpers, 'store' | 
   readonly clicks: ClickCounts;
   readonly groups: Groups;
   resync(): void;
-  chatRoute(chatId: string, b: { route?: { conversationId?: string; accountId?: string }; replyTo?: string }): { conversationId: string; accountId: string } | string;
+  chatRoute(chatId: string, b: Pick<P.ScheduleBody, 'route' | 'accountId' | 'replyTo'>): { conversationId: string; accountId: string } | string;
 }
 
 const NICKNAME_MOVED = 'A nickname is { nickname }: PATCH /api/persons/:id for the person, /api/identities/:id for one account of theirs';

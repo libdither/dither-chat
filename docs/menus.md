@@ -168,7 +168,8 @@ destination: `{ conversationId, ok, mode: 'native' | 'resend' | 'cross', account
 
 ### Which account sends
 
-The account you chose to send as in that conversation (the composer's "send as") is used when you chose one.
+The hub uses the account you chose in the composer's "send as" menu. If that account loses access after you
+submit the forward, that destination fails.
 Otherwise, for a forward within a network, an account that can read the original as well as write the
 destination is preferred, since only that account can forward natively; failing that, the hub's usual choice
 (the last account you wrote there with, else any connected one). Across networks it is always the usual choice.

@@ -4,6 +4,8 @@
  * in `attachmentMenu`, `imageMenu`, and `linkMenu`.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { db as store } from '../src/store.ts';
+import { ATTACHMENT_LIMITS } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
@@ -21,17 +23,27 @@ import {
   toasted,
 } from './fixtures/state.ts';
 
-mock.module('../src/state.ts', stateMock);
+const send = mock(async (_conv: string, _body: string, _opts: { accountId?: string }) => {});
+mock.module('../src/state.ts', () => ({ ...stateMock(), send }));
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
 const { clearAllDrafts, resetDraftRuntime, setDraftFiles } = await import('../src/composerDrafts.ts');
+const { ConversationPane } = await import('../src/ui/timeline/panes.tsx');
 const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
 const { attachmentMenu, imageMenu, linkMenu, messageMenu } = await import('../src/ui/menus.tsx');
 import type { MenuEntry } from '../src/ui/menuState.tsx';
 import type { UploadJob } from '../src/upload.ts';
 
 let dom: DomEnv;
+
+function readyUpload() {
+  return {
+    cancel: () => {},
+    status: { value: 'ready' },
+    progress: { value: { status: 'ready', offline: false }, peek: () => ({ status: 'ready', offline: false }) },
+  } as unknown as UploadJob;
+}
 
 function seedWorld() {
   db.accounts.set('acc_1', {
@@ -105,6 +117,7 @@ beforeEach(() => {
   clearAllDrafts();
   resetDraftRuntime();
   seedWorld();
+  send.mockClear();
   route.value = { view: 'inbox', conv: 'cnv_1' };
 });
 
@@ -116,6 +129,45 @@ afterEach(async () => {
   changed('meta');
   flush();
   await dom.cleanup();
+  store.conversations.delete('cnv_1');
+});
+
+describe('Composer sender', () => {
+  test('a saved account that left the conversation does not block a new send', async () => {
+    const c = db.conversations.get('cnv_1')!;
+    c.shape = 'group';
+    store.conversations.set(c.id, c);
+    stateMock().setPrefs({ sendAs: { cnv_1: 'gone' } });
+    localStorage.setItem('dither-chat:draft:cnv_1', 'hello');
+    await dom.mount(<ConversationPane convId="cnv_1" />);
+    dom.container.querySelector<HTMLButtonElement>('.composer .send-btn')!.click();
+    await dom.flush();
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith('cnv_1', 'hello', expect.objectContaining({ accountId: 'acc_1' }));
+  });
+
+  test('changing the sender cancels automatic submission while files are fitting and keeps the draft', async () => {
+    db.accounts.set('second', { ...db.accounts.get('acc_1')!, id: 'second' });
+    const c = db.conversations.get('cnv_1')!;
+    c.vantages.push({ ...c.vantages[0], accountId: 'second' });
+    setDraftFiles(c.id, [{
+      key: 1, file: new File(['abc'], 'notes.txt'), url: null,
+      transform: { kind: 'zip', phase: 'running', customBudget: 2, targetBytes: 2, limitBytes: ATTACHMENT_LIMITS.discord.bytes },
+    }]);
+    const box = (accountId: string) => <Composer targets={{ convId: c.id, accountId }} placeholder="Message" reply={null} clearReply={() => {}} />;
+    localStorage.setItem('dither-chat:draft:cnv_1', 'hello');
+    await dom.mount(box('acc_1'));
+    dom.container.querySelector<HTMLButtonElement>('.composer .send-btn')!.click();
+    await dom.flush();
+    expect(dom.container.querySelector('.tx-queued-bar')).not.toBeNull();
+    await dom.rerender(box('second'));
+    expect(dom.container.querySelector('.tx-queued-bar')).toBeNull();
+    setDraftFiles(c.id, [{ key: 1, file: new File(['ab'], 'notes.zip'), url: null, job: readyUpload() }]);
+    await dom.flush();
+    expect(dom.container.querySelector<HTMLButtonElement>('.composer .send-btn')!.disabled).toBe(false);
+    expect(dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!.value).toBe('hello');
+    expect(send).not.toHaveBeenCalled();
+  });
 });
 
 describe('Clear text', () => {
@@ -187,12 +239,7 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
     timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mAlice, mMine], hasMore: false, loading: false });
 
     // Attach a draft file so we can verify edit mode hides it and does not enable Save edit on empty text
-    const fakeJob = {
-      cancel: () => {},
-      status: { value: 'ready' },
-      progress: { value: { status: 'ready', offline: false }, peek: () => ({ status: 'ready', offline: false }) },
-    } as unknown as UploadJob;
-    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt', { type: 'text/plain' }), url: null, job: fakeJob }]);
+    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt', { type: 'text/plain' }), url: null, job: readyUpload() }]);
 
     await dom.mount(
       <div>

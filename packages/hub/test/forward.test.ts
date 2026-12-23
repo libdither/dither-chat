@@ -122,6 +122,35 @@ describe('forwarding through the hub', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
+  test('an explicit account outside the destination cannot be replaced for a forward or a copy', async () => {
+    const before = sent.length;
+    const res = await forward(msg('discord', 'm1'), { targets: [
+      { conversationId: cnv('discord', 'c-dst'), accountId: d2.id },
+      { conversationId: cnv('signal', 'group:abc'), accountId: d2.id },
+    ] });
+    const refused = { ok: false, accountId: d2.id, error: 'The sending account is no longer in this conversation' };
+    expect((await res.json()).results).toMatchObject([refused, refused]);
+    expect(sent).toHaveLength(before);
+  });
+
+  test('a native forward cannot fall back to a copy after the sender leaves', async () => {
+    const before = sent.length;
+    const nativeId = 'forward-leave';
+    for (const acc of [d1, d2]) store.ingest(acc, { t: 'conversation', conversation: { nativeId, shape: 'group', name: 'Shared' } });
+    const previous = answer;
+    answer = () => {
+      store.ingest(d1, { t: 'leave', kind: 'conversation', nativeId });
+      return { fallback: 'not here' };
+    };
+    try {
+      const res = await forward(msg('discord', 'm1'), { targets: [{ conversationId: cnv('discord', nativeId), accountId: d1.id }] });
+      expect((await res.json()).results).toMatchObject([{ ok: false, accountId: d1.id, error: 'The sending account is no longer in this conversation' }]);
+      expect(sent.slice(before).map((s) => s.cmd.t)).toEqual(['forward']);
+    } finally {
+      answer = previous;
+    }
+  });
+
   test('within Discord, the account that reads the original forwards it natively, note and all', async () => {
     const res = await forward(msg('discord', 'm1'), { targets: [{ conversationId: cnv('discord', 'c-dst') }], note: ' see this ' });
     expect(res.status).toBe(200);
