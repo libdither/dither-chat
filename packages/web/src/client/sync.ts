@@ -1,7 +1,7 @@
 import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
-import { dropPages } from '../snapshot.ts';
+import { dropPages, pages, persistSoon } from '../snapshot.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
@@ -13,7 +13,8 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { mailMoved, catchUp, liveMessage } from './timelines.ts';
+import { noteDestination, retireRooms, type FramePosition } from './history.ts';
+import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -51,6 +52,8 @@ function rebuildSelfAccounts() {
   selfAccountByIdentity = m;
 }
 
+let unnumbered: FramePosition | undefined;
+
 /** A refused resume or a new journal invalidates the device's older timeline pages. */
 export function applyBootstrap(b: P.Bootstrap, refused = false) {
   return batch(() => applyBootstrapBatch(b, refused || (!!db.sync && !!b.sync && db.sync.epoch !== b.sync.epoch)));
@@ -58,6 +61,7 @@ export function applyBootstrap(b: P.Bootstrap, refused = false) {
 
 function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
+    unnumbered = undefined;
     void dropPages();
     quoted.clear();
     inbox.value = [];
@@ -110,16 +114,28 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
   return { shown, unasked };
 }
 
+// A failed journal write leaves the frame unnumbered. Its changes go into the
+// next successful frame. Pending page reads share that position until it is known.
+function framePosition(position?: FramePosition): FramePosition {
+  if (!position) return unnumbered ??= { seq: Infinity };
+  if (unnumbered) {
+    unnumbered.seq = position.seq;
+    unnumbered = undefined;
+  }
+  return position;
+}
+
 export function applyEvents(events: P.ClientEvent[]) {
   batch(() => {
-    applyEventsBatch(events);
+    const end = events.at(-1);
+    const at = framePosition(end?.t === 'sync' ? end : undefined);
+    retireRooms(events, at);
+    applyEventsBatch(events, at);
     liveInbox(events);
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[]) {
-  const end = events.at(-1);
-  const seq = end?.t === 'sync' ? end.seq : undefined;
+function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -382,6 +398,10 @@ function applyEventsBatch(events: P.ClientEvent[]) {
     switch (ev.t) {
       case 'person':
       case 'person.removed': {
+        if (ev.t === 'person.removed') {
+          pages.forget('p:' + ev.id);
+          persistSoon();
+        }
         // People merged or split: a person timeline may now span other conversations.
         const key = 'p:' + (ev.t === 'person' ? ev.person.id : ev.id);
         if (timelines.has(key)) regrouped.add(key);
@@ -406,21 +426,22 @@ function applyEventsBatch(events: P.ClientEvent[]) {
         break;
       case 'message': {
         const m = ev.message;
+        noteDestination(m);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
         // topic): whatever timeline still holds it from before lets it go, even where a page loaded since holds it here.
         const ch = streamChannelOf(db, m.conversationId);
-        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, seq, true);
+        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, at, true);
         // A detached window only takes updates to what it holds: a new message would leave a silent gap.
-        if (t && (!t.detached || held)) liveMessage(t, m, seq);
+        if (t && (!t.detached || held)) liveMessage(t, m, at);
         // Its channel's stream, every thread's messages together (docs/threads.md "The channel stream").
         const kt = ch && timelines.get('k:' + ch);
-        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) liveMessage(kt, m, seq);
+        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) liveMessage(kt, m, at);
         const conv = db.conversations.peek(m.conversationId);
         if (conv?.shape === 'direct' && conv.peerPersonId) {
           const pt = timelines.get('p:' + conv.peerPersonId);
-          if (pt) liveMessage(pt, m, seq);
+          if (pt) liveMessage(pt, m, at);
         }
         if (quoted.peekHas(m.id)) {
           quoted.set(m.id, m);
@@ -516,19 +537,22 @@ export async function loadInbox() {
   await Promise.all([loadChatInbox(), loadMailTriage()]);
 }
 
-/** Apply the non-timeline part of a journal response, preserving narrow redraws. */
-export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>) {
-  const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
-  applySyncTo(db, { ...r, events: [], identities: [] });
-  // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
-  // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
-  if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider)
-    changed('meta', undefined, { identities: db.selfPersonId !== was.self });
-  if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
-  if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
-  absorbIdentities(r.identities);
+/** Retire purged history before installing the current pages, then reconcile the inbox and metadata. */
+export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?: ReturnType<typeof timelineResume>) {
   batch(() => {
-    applyEventsBatch(r.events);
+    const at = framePosition(r.sync);
+    const affected = retireRooms(r.events, at);
+    resume?.apply(r, affected);
+    const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
+    applySyncTo(db, { ...r, events: [], identities: [] });
+    // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
+    // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
+    if (db.selfPersonId !== was.self || db.categoryProvider !== was.provider)
+      changed('meta', undefined, { identities: db.selfPersonId !== was.self });
+    if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
+    if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
+    absorbIdentities(r.identities);
+    applyEventsBatch(r.events, at);
     resumeInbox(r);
   });
 }

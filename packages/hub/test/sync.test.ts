@@ -740,6 +740,80 @@ describe('when the hub refuses a delta', () => {
   });
 });
 
+for (const sameFrame of [false, true]) {
+  test(`a purge survives reuse of the same conversation ID in ${sameFrame ? 'one frame' : 'separate frames'}`, async () => {
+    const nativeId = sameFrame ? 'recreated' : 'returned';
+    const id = cnv(d1, nativeId);
+    const key = 'c:' + id;
+    const add = () => store.ingest(d1, { t: 'conversation', conversation: { nativeId, shape: 'group', name: 'Joined' } });
+    add();
+    say(d1, nativeId, 'peer');
+    store.ingest(d1, { t: 'leave', kind: 'conversation', nativeId });
+    hub.flush();
+    const p = store.journal.position();
+    expect(store.purgeArchive('conversation', id)).toBe(true);
+    if (!sameFrame) hub.flush();
+    add();
+    const fresh = say(d1, nativeId, 'peer');
+    const frame = store.flush(true);
+    hub.broadcast(frame);
+    const room = (e: P.ClientEvent) => e.t === 'conversation' ? e.conversation.id === id : e.t === 'conversation.removed' && e.id === id;
+    if (sameFrame) expect(frame.filter(room).map((e) => e.t)).toEqual(['conversation.removed', 'conversation']);
+    const timelines = [{ key, seq: p.seq, oldest: 1, newest: ts }];
+    const resume = await syncReq({ v: p.v, epoch: p.epoch, since: p.seq, timelines });
+    if (resume.full) throw new Error(resume.reason);
+    expect(resume.events.filter(room).map((e) => e.t)).toEqual(['conversation.removed', 'conversation']);
+    const open = await syncReq({ v: p.v, epoch: p.epoch, timelines });
+    if (open.full) throw new Error(open.reason);
+    for (const r of [resume, open]) {
+      expect(r.timelines[0]?.replace).toBe(true);
+      expect(r.timelines[0]?.messages.map((m) => m.id)).toEqual([msg(d1, fresh)]);
+    }
+    const later = await syncReq({ v: p.v, epoch: p.epoch, since: resume.sync.seq, timelines: [{ ...timelines[0]!, seq: resume.sync.seq }] });
+    if (later.full) throw new Error(later.reason);
+    expect(later.events.filter(room)).toEqual([]);
+    expect(later.timelines[0]?.replace).toBe(false);
+  });
+}
+
+for (const direct of [false, true]) {
+  test(`a purged ${direct ? 'DM' : 'thread'} replaces the shared page even if its room IDs are unchanged`, async () => {
+    const nativeId = direct ? 'return-dm' : 'return-thread';
+    const id = cnv(d1, nativeId);
+    const parent = 'return-channel';
+    if (!direct) store.ingest(d1, { t: 'conversation', conversation: { nativeId: parent, shape: 'channel', name: 'Room' } });
+    const add = () => store.ingest(d1, { t: 'conversation', conversation: direct
+      ? { nativeId, shape: 'direct', participants: ['me1', 'peer'] }
+      : { nativeId, shape: 'thread', parentConversation: parent, name: 'Thread' } });
+    const before = store.journal.position();
+    add();
+    say(d1, nativeId, 'peer');
+    store.ingest(d1, { t: 'leave', kind: 'conversation', nativeId });
+    hub.flush();
+    const peer = store.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', idn(d1, 'peer'))!.person_id;
+    const scope = direct ? peer : cnv(d1, parent);
+    const rooms = () => direct ? store.personDirects(scope) : store.channelStream(scope);
+    const p = store.journal.position();
+    const conversationIds = rooms();
+    expect(conversationIds).toContain(id);
+    expect(store.purgeArchive('conversation', id)).toBe(true);
+    hub.flush();
+    // Both the previous metadata update and the purge are in range. Send one removal.
+    const gone = await syncReq({ v: p.v, epoch: p.epoch, since: before.seq });
+    if (gone.full) throw new Error(gone.reason);
+    expect(gone.events.filter((e) => e.t === 'conversation.removed' && e.id === id)).toHaveLength(1);
+    add();
+    const fresh = say(d1, nativeId, 'peer');
+    hub.flush();
+    expect(rooms()).toEqual(conversationIds);
+    const key = (direct ? 'p:' : 'k:') + scope;
+    const open = await syncReq({ v: p.v, epoch: p.epoch, timelines: [{ key, seq: p.seq, oldest: 1, newest: ts, conversationIds }] });
+    if (open.full) throw new Error(open.reason);
+    expect(open.timelines[0]?.replace).toBe(true);
+    expect(open.timelines[0]?.messages.map((m) => m.id)).toEqual([msg(d1, fresh)]);
+  });
+}
+
 describe('the journal across restarts', () => {
   test('a clean stop continues, a crash starts over', () => {
     const db = new Store(join(dir, 'restart.sqlite'), mediaSigner('s'));

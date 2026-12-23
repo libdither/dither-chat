@@ -1,12 +1,13 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
-import { cachedTimeline, cachedTimelineAsync, pageGeneration, pagesReady, persistSoon } from '../snapshot.ts';
+import { pageGeneration, persistSoon } from '../snapshot.ts';
+import { readKept, readSync, reconcileRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
 import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
-import { socketOpen } from './connection.ts';
+import { link, socketOpen } from './connection.ts';
 import { absorbQuotes, byPages, loadTimeline, removeMoved, showKept, timelineRequest, underWay } from './timelines.ts';
 
 /**
@@ -35,8 +36,9 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
   const active: { key: string; t: Timeline; from?: P.SyncPosition; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
-    let c = cachedTimeline(key);
-    if (!c && !pagesReady()) c = await cachedTimelineAsync(key);
+    const read = readKept(key);
+    const c = read instanceof Promise ? await read : read;
+    if (c === null) continue;
     if (generation !== pageGeneration) break;
     if (timelines.has(key)) continue;
     if (c) withdrawals.push(showKept(c));
@@ -59,15 +61,38 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     active.push({ key, t, from: t.from, over, req });
   }
   if (active.length) {
+    let signal: AbortSignal | undefined;
+    // Release the whole batch synchronously when its socket goes away. Reconnect
+    // can then ask for these pages together, even if the old response is buffered.
+    const finish = () => {
+      for (const a of active) {
+        // An overlapping sync may have pinned an earlier cursor. Keep the earliest
+        // requirement (-1 for a missing first page) and retire its pending single-page check.
+        if (signal?.aborted) {
+          const seq = Math.min(a.req.seq, a.t.from?.seq ?? syncPos.seq);
+          a.t.from = { ...syncPos, seq };
+        }
+        a.t.loading = false;
+        a.over();
+        timelineChanged(a.key);
+      }
+      active.length = 0;
+      persistSoon();
+    };
     try {
       await socketOpen();
       if (generation !== pageGeneration) return;
+      signal = link.signal;
+      if (signal.aborted) return;
+      signal.addEventListener('abort', finish, { once: true });
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
-      const r = await api<P.SyncResponse>('/api/sync?ahead=1', {
+      const result = await readSync(api<P.SyncResponse>('/api/sync?ahead=1', {
+        signal,
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
-      });
-      if (generation !== pageGeneration) return;
+      }));
+      if (generation !== pageGeneration || signal.aborted) return;
+      const { page: r, gone } = result;
       if (r.full) {
         // Detach every refused page before releasing opens waiting on this batch. An open can
         // then take over a later key while the first fallback request is still in flight.
@@ -79,11 +104,12 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         for (const withdraw of withdrawals) withdraw();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
-        absorbQuotes(r.quoted);
+        absorbQuotes(r.quoted, false, gone);
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);
           if (tl && timelines.get(a.key) === a.t) {
+            reconcileRooms(a.t, tl, result);
             applyTimelineDelta(a.t, tl);
             stripArrived(a.t);
             if (a.t.from === a.from) a.t.from = undefined;
@@ -93,14 +119,11 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         }
       }
     } catch (e) {
+      if (signal?.aborted) return;
       console.warn('glanceBatch failed', e);
     } finally {
-      for (const a of active) {
-        a.t.loading = false;
-        a.over();
-        timelineChanged(a.key);
-      }
-      persistSoon();
+      signal?.removeEventListener('abort', finish);
+      if (active.length) finish();
     }
   }
   return fallback(fallbackKeys);

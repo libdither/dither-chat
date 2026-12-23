@@ -89,6 +89,14 @@ test('past the bounds the least recently used go, by count and by size', () => {
   expect(w3.del).toEqual([]);
 });
 
+test('a late index fills missing timestamps and preserves a page opened at time zero', () => {
+  const k = cache({ t: 0 });
+  k.c.touch('c:open');
+  k.c.adopt(['c:open', 'c:unread'].map((key) => ({ schema: 's1', key, text: pageText(key, tl(key, 1), new Map(), new Map()) })));
+  k.c.adopt([{ schema: 's1', at: [['c:open', 3], ['c:unread', 2]] }]);
+  expect(k.save().index.at).toEqual([['c:unread', 2], ['c:open', 0]]);
+});
+
 test('read back after a start: given once, parsed only then, and not written again unless it changes', () => {
   const k = cache();
   k.live.set('c:a', tl('a', 3));
@@ -132,6 +140,44 @@ test('a conversation or person gone from the hub takes its page along', () => {
   const w = k.save();
   expect(w.del.sort()).toEqual(['c:a', 'p:x']);
   expect(w.index.at.map(([key]) => key)).toEqual(['c:b']);
+});
+
+test('a malformed unread page is discarded on purge even with an unlimited byte budget', () => {
+  const c = new PageCache('s1');
+  c.adopt([{ schema: 's1', key: 'c:broken', text: '{' }]);
+  c.forgetRooms(new Set(['old']));
+  expect(c.stats()).toEqual({ count: 0, chars: 0 });
+  c.touch('c:broken');
+  const w = c.save({ live: () => undefined, exists: () => true, identities: new Map(), quoted: new Map(), maxChars: Infinity });
+  expect(w.del).toEqual(['c:broken']);
+  expect(w.index.at).toEqual([]);
+});
+
+test('purging a room drops dependent records even after take or a re-open before save', () => {
+  const k = cache();
+  const quoted = new Map([['target', msg('target', 1, { conversationId: 'old' })]]);
+  const put = (c: PageCache) => c.save({ live: (key) => k.live.get(key), exists: () => true, identities: new Map(), quoted });
+  for (const key of ['c:old', 'c:reply', 'p:person', 'k:channel', 'c:kept']) {
+    k.c.touch(key);
+    k.live.set(key, tl(key, 2));
+  }
+  k.live.get('c:reply')!.messages[0]!.replyToId = 'target';
+  k.live.get('p:person')!.conversationIds = ['old', 'another'];
+  k.live.get('k:channel')!.messages[0]!.conversationId = 'old';
+  const written = put(k.c);
+  expect(written.put.find((r) => r.key === 'c:reply')?.rooms).toContain('old');
+  const read = new PageCache('s1');
+  read.adopt(written.put);
+  expect(read.take('c:reply')?.quoted).toHaveLength(1);
+  k.live.clear();
+  for (const cache of [k.c, read]) {
+    cache.forgetRooms(new Set(['old']));
+    expect(cache.has('c:old')).toBe(false);
+    expect(cache.has('c:kept')).toBe(true);
+    cache.touch('c:old');
+    expect(put(cache).del.sort()).toEqual(['c:old', 'c:reply', 'k:channel', 'p:person']);
+    expect(put(cache).del).toEqual([]);
+  }
 });
 
 test("an older build's pages, kept inside its snapshot, are kept as records at the next save", () => {

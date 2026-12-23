@@ -21,6 +21,7 @@ export const INDEX_KEY = '#index';
 
 const UTF8 = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const utf8Bytes = (s: string) => (UTF8 ? UTF8.encode(s).byteLength : s.length);
+const recordBytes = (text: string, rooms?: string[]) => utf8Bytes(text) + (rooms ? utf8Bytes(JSON.stringify(rooms)) : 0);
 
 /** One kept page, as stored (its text) and as shown (parsed). */
 export interface KeptPage {
@@ -35,6 +36,8 @@ export interface KeptPage {
   quoted: P.MessageView[];
 }
 export interface PageRecord {
+  /** An index of the rooms in the text. Older records build it on their first purge. */
+  rooms?: string[];
   schema: string;
   key: string;
   text: string;
@@ -63,8 +66,27 @@ export interface LiveTimeline {
   sync?: P.SyncPosition;
 }
 
-/** The text of a page: its newest messages, with the people and quoted messages they name. */
-export function pageText(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): string {
+// Quotes and activity elsewhere can reference rooms outside the page's own messages.
+function roomsOf(page: KeptPage): string[] {
+  const ids = new Set(page.conversationIds);
+  for (const m of page.messages) ids.add(m.conversationId);
+  for (const q of page.quoted ?? []) ids.add(q.conversationId);
+  for (const e of page.elsewhere ?? []) ids.add(e.place);
+  return [...ids];
+}
+
+function referencesRoom(r: PageRecord, gone: Set<string>): boolean {
+  if (!r.key.startsWith('p:') && gone.has(r.key.slice(2))) return true;
+  try {
+    r.rooms ??= roomsOf(JSON.parse(r.text));
+    return r.rooms.some((id) => gone.has(id));
+  } catch {
+    return true; // A malformed record cannot vouch for its contents.
+  }
+}
+
+/** The newest messages, with the people and quoted messages they name. */
+function keptPage(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): KeptPage {
   const messages = t.messages.slice(-MAX_PAGE_MESSAGES);
   const since = messages[0]?.ts ?? 0;
   const elsewhere = t.elsewhere?.length ? t.elsewhere.filter((e) => e.ts >= since).slice(-60) : undefined;
@@ -86,21 +108,32 @@ export function pageText(key: string, t: LiveTimeline, identities: Map<string, P
     const i = identities.get(id);
     if (i) ids.push(i);
   }
-  const page: KeptPage = { key, messages, ...(elsewhere?.length ? { elsewhere } : {}), ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted: q };
-  return JSON.stringify(page);
+  return { key, messages, ...(elsewhere?.length ? { elsewhere } : {}), ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted: q };
+}
+
+export function pageText(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): string {
+  return JSON.stringify(keptPage(key, t, identities, quoted));
 }
 
 const epochOf = (s: P.SyncPosition | undefined) => (s ? `${s.v}:${s.epoch}` : '');
 
+interface Written {
+  msgs: P.MessageView[];
+  ew: P.ElsewhereView[] | undefined;
+  convs: string;
+  epoch: string;
+  rooms: string[];
+}
+
 export class PageCache {
   /** When each page was last opened or fetched ahead: what to keep, the most recent first. */
-  private at = new Map<string, number>();
+  private at = new Map<string, number | null>(); // null until the saved index arrives
   /** Records read at start and not yet opened: their text, parsed when opened. */
   private unread = new Map<string, PageRecord>();
-  /** What the store holds: each record's size in characters. */
+  /** Bytes of each saved record. Infinity marks a discarded record awaiting deletion. */
   private stored = new Map<string, number>();
   /** What each stored record was written from, to tell a page that changed from one that did not. */
-  private wrote = new Map<string, { msgs: P.MessageView[]; ew: P.ElsewhereView[] | undefined; convs: string; epoch: string }>();
+  private wrote = new Map<string, Written>();
   /** Records to write that were not made from a timeline in memory (an older snapshot's pages). */
   private loose = new Map<string, string>();
 
@@ -112,8 +145,13 @@ export class PageCache {
   /** Stored page count and total serialized UTF-8 bytes (for Settings → Storage). */
   stats(): { count: number; chars: number } {
     let chars = 0;
-    for (const sz of this.stored.values()) if (Number.isFinite(sz)) chars += sz;
-    return { count: this.stored.size, chars };
+    let count = 0;
+    for (const sz of this.stored.values()) {
+      if (!Number.isFinite(sz)) continue;
+      count++;
+      chars += sz;
+    }
+    return { count, chars };
   }
 
   /** Clear in-memory bookkeeping after wiping the `pages` store. */
@@ -131,17 +169,18 @@ export class PageCache {
   ) {}
 
   /** What the store held at start. Records of another schema are left out, and go at the next save. */
-  adopt(records: (PageRecord | IndexRecord)[]) {
+  adopt(records: (PageRecord | IndexRecord)[], gone?: Set<string>) {
     let index: IndexRecord | undefined;
     for (const r of records) {
       if ('at' in r) index = r;
-      else if (r.schema === this.schema) {
+      // Discard only the incoming record. A fresh page may already have been opened under this key.
+      else if (r.schema === this.schema && !(gone?.size && referencesRoom(r, gone))) {
         this.unread.set(r.key, r);
-        this.stored.set(r.key, utf8Bytes(r.text));
-        this.at.set(r.key, 0);
+        this.stored.set(r.key, recordBytes(r.text, r.rooms));
+        if (!this.at.has(r.key)) this.at.set(r.key, null);
       } else this.stored.set(r.key, Infinity);
     }
-    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.has(k)) this.at.set(k, t);
+    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.get(k) === null) this.at.set(k, t);
   }
 
   /** Pages from a snapshot of before this store (they were part of its rest), kept as they were. */
@@ -169,7 +208,10 @@ export class PageCache {
     try {
       const page = JSON.parse(r.text) as KeptPage;
       // The messages shown are these objects: if nothing changes them, the record stays as it is.
-      this.wrote.set(key, { msgs: page.messages.slice(-MAX_PAGE_MESSAGES), ew: page.elsewhere, convs: (page.conversationIds ?? []).join(','), epoch: epochOf(page.sync) });
+      this.wrote.set(key, {
+        msgs: page.messages.slice(-MAX_PAGE_MESSAGES), ew: page.elsewhere, convs: (page.conversationIds ?? []).join(),
+        epoch: epochOf(page.sync), rooms: r.rooms ?? roomsOf(page),
+      });
       return page;
     } catch {
       this.forget(key);
@@ -179,12 +221,22 @@ export class PageCache {
 
   /** Has a page for it: one not yet opened since the start, or one kept from memory. */
   has(key: string): boolean {
-    return this.unread.has(key) || this.stored.has(key);
+    return this.unread.has(key) || Number.isFinite(this.stored.get(key));
   }
 
   /** Keys of the pages not yet opened since the start. */
   unopened(): string[] {
     return [...this.unread.keys()];
+  }
+
+  /** Check the bounded cache once per removal batch. A malformed record cannot vouch for its contents. */
+  forgetRooms(gone: Set<string>) {
+    for (const id of gone) {
+      this.forget('c:' + id);
+      this.forget('k:' + id);
+    }
+    for (const [key, page] of this.wrote) if (page.rooms.some((id) => gone.has(id))) this.forget(key);
+    for (const [key, r] of this.unread) if (referencesRoom(r, gone)) this.forget(key);
   }
 
   /** Gone from the hub (a conversation removed, an account left): never shown again, and deleted at the next save. */
@@ -193,6 +245,8 @@ export class PageCache {
     this.unread.delete(key);
     this.loose.delete(key);
     this.wrote.delete(key);
+    // A re-open can touch this key before the next save. Never reuse its old bytes.
+    if (this.stored.has(key)) this.stored.set(key, Infinity);
   }
 
   /**
@@ -205,7 +259,7 @@ export class PageCache {
     const maxChars = o.maxChars ?? MAX_PAGES_CHARS;
     const maxPages = o.maxPages ?? MAX_PAGES;
     for (const k of [...this.at.keys()]) if (!o.exists(k)) this.forget(k);
-    const order = [...this.at.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
+    const order = [...this.at.entries()].sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0) || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
     const put: PageRecord[] = [];
     let chars = 0;
     let n = 0;
@@ -216,27 +270,28 @@ export class PageCache {
       // A live arrival outside the loaded span must not become a saved page boundary.
       const usable = t && !t.detached && !t.before && !t.loading && t.messages.length > 0;
       let text: string | null = null;
-      let made: { msgs: P.MessageView[]; ew: P.ElsewhereView[] | undefined; convs: string; epoch: string } | null = null;
+      let made: Written | null = null;
       if (usable) {
         const msgs = t.messages.slice(-MAX_PAGE_MESSAGES);
-        const convs = (t.conversationIds ?? []).join(',');
+        const convs = (t.conversationIds ?? []).join();
         const epoch = epochOf(t.sync);
         const w = this.wrote.get(key);
-        const same = !!w && this.stored.has(key) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
+        const same = !!w && Number.isFinite(this.stored.get(key)) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
         if (!same) {
-          text = pageText(key, t, o.identities, o.quoted);
-          made = { msgs, ew: t.elsewhere, convs, epoch };
+          const page = keptPage(key, t, o.identities, o.quoted);
+          text = JSON.stringify(page);
+          made = { msgs, ew: t.elsewhere, convs, epoch, rooms: roomsOf(page) };
         }
       } else if (this.loose.has(key)) text = this.loose.get(key)!;
       // Nothing to keep for it: not in memory and never stored (one opened and left before it loaded).
-      const size = text !== null ? utf8Bytes(text) : this.stored.get(key);
-      if (size === undefined) continue;
+      const size = text !== null ? recordBytes(text, made?.rooms) : this.stored.get(key);
+      if (size === undefined || !Number.isFinite(size)) continue;
       if (n + 1 > maxPages || chars + size > maxChars) continue;
       n++;
       chars += size;
       keep.add(key);
       if (text !== null) {
-        put.push({ schema: this.schema, key, text });
+        put.push({ schema: this.schema, key, text, rooms: made?.rooms });
         this.stored.set(key, size);
         this.loose.delete(key);
         if (made) this.wrote.set(key, made);
@@ -252,6 +307,6 @@ export class PageCache {
     }
     // What fell out of the bounds stays out: it is not in memory any more than in the store.
     for (const k of [...this.at.keys()]) if (!keep.has(k) && !o.live(k)) this.at.delete(k);
-    return { put, del, index: { schema: this.schema, at: order.filter((k) => keep.has(k)).map((k) => [k, this.at.get(k)!] as [string, number]) } };
+    return { put, del, index: { schema: this.schema, at: order.filter((k) => keep.has(k)).map((k) => [k, this.at.get(k) ?? 0] as [string, number]) } };
   }
 }

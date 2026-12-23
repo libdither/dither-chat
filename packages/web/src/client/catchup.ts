@@ -187,7 +187,9 @@ function resync() {
     if (!loaded.value || !pos || pos.v !== SYNC_VERSION) return void ((catchingUp.value = null), release(), bootstrap());
     // A snapshot after all (index.html could not tell): the bootstrap it asked for is not wanted.
     takeEarly(gen)?.abort();
-    const pages = timelineResume(pos);
+    // The socket may replay a purge older than the snapshot read during startup.
+    const sr = resume?.gen === gen && resume.sock.protocol === LIVE_RESUME && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
+    const pages = timelineResume(sr?.from ?? pos);
     const batch = (start: number) => pages.requests.slice(start, start + MAX_SYNC_TIMELINES);
     let r: P.SyncResponse | null = null;
     let asked = Date.now();
@@ -198,7 +200,6 @@ function resync() {
     try {
       // The socket's own catch-up, asked from this copy's position or one before it, came as its first frame (docs/sync.md
       // "On the socket"): no request, no round trip. Timelines are not in it; they are asked for beside it.
-      const sr = resume?.gen === gen && resume.sock.protocol === LIVE_RESUME && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
       let side: Promise<P.SyncResponse> | null = null;
       if (sr) {
         if (tlAsk.length) (side = ask({ v: pos.v, epoch: pos.epoch, timelines: tlAsk })).catch(() => {});
@@ -242,8 +243,7 @@ function resync() {
     }
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
     dropArrived();
-    pages.apply(r);
-    applySync(r);
+    applySync(r, pages);
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
     sawHub(r.boot, r.build);
     freshFromHub();

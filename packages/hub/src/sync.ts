@@ -90,7 +90,9 @@ function changedSince(ctx: SyncContext, rows: ChangeRow[]): P.ClientEvent[] {
   const of = (kind: string) => ids.get(kind) ?? [];
   const list = (kind: string) => ids.has(kind);
   const inList = (table: string, xs: string[]) => (xs.length ? store.raw(`SELECT * FROM ${table} WHERE id IN (SELECT value FROM json_each(?))`, JSON.stringify(xs)) : []);
-  const out: P.ClientEvent[] = [];
+  // Retire the old history before publishing a new conversation with the same ID.
+  const purged = new Set(of('purged'));
+  const out: P.ClientEvent[] = Array.from(purged, (id) => ({ t: 'conversation.removed', id }));
   const removed: P.ClientEvent[] = [];
 
   const accounts = new Map(inList('account', of('account')).map((r) => [r.id, r]));
@@ -117,7 +119,7 @@ function changedSince(ctx: SyncContext, rows: ChangeRow[]): P.ClientEvent[] {
   for (const id of of('conversation')) {
     const c = convs.get(id);
     if (c) out.push({ t: 'conversation', conversation: c });
-    else removed.push({ t: 'conversation.removed', id });
+    else if (!purged.has(id)) removed.push({ t: 'conversation.removed', id });
   }
   out.push(...removed);
 
@@ -231,7 +233,7 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   const j = store.journal;
   const person = t.key.startsWith('p:');
   // A channel's stream (`k:<channel>`): the channel and its threads. A thread new since keeps the copy: its messages
-  // are newer than what is held, or come as changes; one moved out of a thread asks for a fresh page (movedOut below).
+  // are newer than what is held, or come as changes; one moved out of a thread asks for a fresh page (lostHistory below).
   const stream = t.key.startsWith('k:');
   const id = t.key.slice(2);
   const convs = person ? store.personDirects(id) : stream ? store.channelStream(id) : [id];
@@ -254,15 +256,15 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
     (person && (!Array.isArray(t.conversationIds) || [...t.conversationIds].sort().join() !== [...convs].sort().join())) ||
     // A stream whose copy spans a thread no longer under the channel (gone, or moved to another): a fresh page.
     (stream && Array.isArray(t.conversationIds) && ((under) => t.conversationIds!.some((c) => !under.has(c)))(new Set(convs)));
-  // A message that moved out since (a Zulip topic renamed): a delta cannot take it away, a fresh page does.
+  // A delta cannot take away a message that moved out or a room's purged history. A fresh page does.
   // Drive both journal reads from these distinct conversation IDs. With an IN subquery SQLite
   // can walk every change of that kind since the cursor once for each held timeline.
-  const movedOut = () => !!store.one(
+  const lostHistory = () => !!store.one(
     `SELECT 1 FROM json_each(?) AS rooms CROSS JOIN sync_change c ON c.id = rooms.value
-     WHERE c.kind = 'movedOut' AND c.seq > ? LIMIT 1`,
+     WHERE c.kind IN ('movedOut', 'purged') AND c.seq > ? LIMIT 1`,
     list, t.seq,
   );
-  let behind = typeof t.seq !== 'number' || t.seq < j.floor || t.seq > j.seq || regrouped || movedOut();
+  let behind = typeof t.seq !== 'number' || t.seq < j.floor || t.seq > j.seq || regrouped || lostHistory();
   if (!behind && t.newer !== false) {
     newer = latest(PAGE + 1);
     behind = newer.length > PAGE;

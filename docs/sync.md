@@ -20,6 +20,10 @@ objects that changed, not with the number of changes.
   and the lists kept whole, under id
   `*`: `folders`, `placePrefs`, `categories`, `rules`, `arrange`, and `attention:*` / `usage:*` for "all of them".
   Typing, notifications (and `cleared`, which closes them) and mark-all-read progress are of the moment and not kept.
+- A room's removal has its own `purged` row. Rejoining reuses the conversation ID, so a later `conversation`
+  update must leave that row intact. Live and resumed clients receive the removal before the new view of the
+  same ID, including when both changes share a frame. A timeline spanning the room gets a fresh page if its
+  position predates the purge, even in a request without `since`.
 - **Epoch**: a random id for the journal. Every position belongs to one; a position from another epoch is void.
   The epoch changes when the journal cannot vouch for what happened: the hub did not stop cleanly last time (a crash
   or a kill can lose the last 80 ms of changes, which were in the database but not yet in a frame), the demo world was
@@ -167,12 +171,20 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   answer was read, gives it up.
 - **Timelines**: the client asks about up to 100 held pages per request, starting with the ones on screen.
   The first batch travels with the inbox request or alongside the socket's answer. Further batches ask only
-  about pages. A page keeps its own journal position until the hub answers for that same copy. If the client is
-  paging through history during a reconnect, it checks the expanded range once the load finishes. An unanswered
-  page keeps its earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
+  about pages. When the socket goes away, the client cancels its pending batch prefetch and includes those
+  pages in the reconnect request. Each keeps the earlier cursor from the prefetch or an overlapping sync.
+  If the first page never arrived, a live message alone cannot stand in for it. The reconnect asks for the
+  whole page. A late prefetch answer cannot replace the result or start more requests.
+  The page and inbox can be saved at different times. Reconnect asks from the earlier of the
+  page's journal position and the one used for the inbox, including an early socket's request. This covers
+  every purge the inbox can replay. After a history load the client checks the expanded range. It also checks
+  a page opened during reconnect if a replayed purge touched it. Even before the first page arrives, the
+  rejoined room identifies its channel stream or person chat. Until the hub answers for the same page, the
+  client keeps the earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
-  message and reapplies changes newer than the answer, including moves out of the page. A pull to refresh
-  still reloads everything.
+  message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
+  stays pending until the next journal position covers it. Edits, moves and purges share that position so a
+  delayed answer cannot replay a change the hub already accounted for. A pull to refresh reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a
@@ -502,11 +514,22 @@ may still show its old copy.
   moving the position along is not a change: the page keeps its older position, which is still right (catching up
   from it asks for a little more). One loading, a window around an old message, or one never opened or fetched ahead
   (a page fetched ahead) is not written.
-- **Reads**: at start every record is read as text in the snapshot's transaction, and a page is parsed only when it
-  is opened. Who wrote it and what it quotes go into the client's state then, where it holds no copies of its own.
-- **Removal**: a conversation or person the hub removes (an account removed takes what only it saw) takes its page
-  along, and every save drops the pages of conversations the hub no longer lists. A start that cannot render the
-  snapshot drops all of them.
+- **Reads**: the snapshot can include the page named in the URL. After first paint the client reads all saved
+  pages as text in the background. Opening a page sooner can trigger an individual read. Whichever read finishes
+  first, the client hands out each page at most once and ignores late copies of purged pages. It parses the text
+  only when the page opens and adds its authors and quotes to the client's state.
+- **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams
+  and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that
+  room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one
+  removal batch can check the cache without parsing every page. Older records build that list at their first
+  removal. Direct chats also drop activity from removed groups. A sync reply that predates a purge loses
+  the old rows. Pending reads share the IDs of removed messages and quotes. A live message's latest room
+  is remembered until the reads that predate it finish, even if that room is closed. An old reply therefore
+  cannot restore a message under its previous thread after a move. If the reply predates the rejoin,
+  the live page supplies the new messages and room membership.
+  Replies that already cover both changes keep their full contents. Reads without a journal position
+  exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
+  conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.
 - Before 2026-11-11 the snapshot's rest held the 12 most recently opened timelines. A build with the page store
   reads those once as kept pages and writes them as records; an older build cannot open the database (version 2) and
   starts from the hub.
