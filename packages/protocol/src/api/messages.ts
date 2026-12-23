@@ -367,6 +367,16 @@ export interface InboxItem {
   conversationId: HubId;
 }
 
+/** The chat inbox reserves space for each group independently. Push and quiet share the newest slots. */
+export const INBOX_LIMITS = { notified: 150, digest: 300, drop: 40 } as const;
+export const INBOX_DAYS = 7;
+export const BELOW_DAYS = 2;
+
+export function inboxGroup(d: TriageView['decision'] | null | undefined): keyof typeof INBOX_LIMITS | null {
+  if (!d || d === 'silent') return null;
+  return d === 'push' || d === 'quiet' ? 'notified' : d;
+}
+
 export interface InboxPage {
   items: InboxItem[];
   identities: IdentityView[];

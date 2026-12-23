@@ -172,7 +172,8 @@ function apply() {
   // Not over a copy the inbox already has from the hub.
   const inboxed = fresh.filter((m) => !inbox.value.some((x) => x.id === m.id));
   if (inboxed.length) {
-    const next = mergeInbox(inbox.value, inboxed);
+    // Only the overlay changes here. Expiry belongs to the live inbox after the hub answers.
+    const next = mergeInbox(inbox.value, inboxed, -Infinity);
     bumped.push(...inbox.value.filter((m) => !next.includes(m)));
     inbox.value = next;
   }
@@ -211,7 +212,7 @@ export function dropArrived() {
   yielded.clear();
   if (shown.length || restored.size) {
     for (const t of timelines.values()) if (!t.loading) stripArrived(t);
-    if (inbox.value.some((m) => copies.has(m)) || bumped.length) inbox.value = mergeInbox(inbox.value.filter((m) => !copies.has(m)), bumped);
+    if (inbox.value.some((m) => copies.has(m)) || bumped.length) inbox.value = mergeInbox(inbox.value.filter((m) => !copies.has(m)), bumped, -Infinity);
     changed('list', restored.size ? restored : undefined);
   }
   shown = [];

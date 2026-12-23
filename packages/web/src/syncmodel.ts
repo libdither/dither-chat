@@ -8,6 +8,8 @@
 import { batch } from '@preact/signals';
 import { ObservableTable } from './client/observable-table.ts';
 import type * as P from '@dither-chat/protocol';
+import { inboxGroup, INBOX_LIMITS } from '@dither-chat/protocol';
+import { byImportance, expiresAt, newest } from './board.ts';
 import { applyMailBootstrap, applyMailEvent, emptyMail } from './mail/model.ts';
 import { applyPresence } from './presence.ts';
 
@@ -584,14 +586,38 @@ export function applyTimelineDelta(t: TimelineCopy, tl: P.SyncTimeline) {
   if (tl.conversationIds) t.conversationIds = tl.conversationIds;
 }
 
-const INBOX_MAX = 300;
+type Group = keyof typeof INBOX_LIMITS;
+function groupOf(m: P.MessageView): Group | null {
+  return m.deleted ? null : inboxGroup(m.triage?.decision);
+}
 
-/** The inbox list, newest first, with these messages in it; a deleted or silenced one leaves. */
-export function mergeInbox(list: P.MessageView[], ms: P.MessageView[]): P.MessageView[] {
-  const ids = new Set(ms.map((m) => m.id));
-  const out = list.filter((x) => !ids.has(x.id));
-  for (const m of ms) if (!m.deleted && m.triage && m.triage.decision !== 'silent' && m.triage.decision !== 'drop') out.push(m);
-  return out.sort((a, b) => b.ts - a.ts).slice(0, INBOX_MAX);
+/** The client can rank additions locally. Losing or demoting a member of a full group can expose
+ * a message it never received. Ask for the authoritative page only in that case. */
+export function inboxWindow(list: P.MessageView[], ms: P.MessageView[], now: number, removed: string[] = []) {
+  const entries = new Map(list.map((m) => [m.id, m]));
+  for (const m of ms) entries.set(m.id, m);
+  for (const id of removed) entries.delete(id);
+  const groups: Record<Group, P.MessageView[]> = { notified: [], digest: [], drop: [] };
+  for (const m of entries.values()) {
+    const group = groupOf(m);
+    if (group && expiresAt(m) > now) groups[group].push(m);
+  }
+  let refill = false;
+  const items: P.MessageView[] = [];
+  for (const group of Object.keys(groups) as Group[]) {
+    const rank = group === 'notified' ? newest : byImportance;
+    const limit = INBOX_LIMITS[group];
+    const kept = groups[group].sort(rank).slice(0, limit);
+    const old = list.filter((m) => groupOf(m) === group);
+    // Outside candidates could only have ranked below the old cutoff.
+    if (old.length >= limit && (kept.length < limit || rank(kept[limit - 1], old.sort(rank)[limit - 1]) > 0)) refill = true;
+    items.push(...kept);
+  }
+  return { items: items.sort(newest), refill };
+}
+
+export function mergeInbox(list: P.MessageView[], ms: P.MessageView[], now = Date.now(), removed?: string[]): P.MessageView[] {
+  return inboxWindow(list, ms, now, removed).items;
 }
 
 /** The hub's usage totals after a `usage` or `arrange` event; the same object when the event is about neither. */

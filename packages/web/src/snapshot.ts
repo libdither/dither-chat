@@ -16,6 +16,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { messageOrder } from './syncmodel.ts';
+import { restoreInbox } from './client/inbox.ts';
 import { hasArrivedOverlay } from './arrived.ts';
 import { afterContent } from './boot.ts';
 import { openAppDb, PAGES_STORE as PAGES, resetAppDbForTest, SNAPSHOT_STORE as STORE } from './idb.ts';
@@ -417,7 +418,7 @@ export function restore(s: Snapshot, apply: (b: P.Bootstrap) => void, putIdentit
   apply(JSON.parse(s.bootstrap) as P.Bootstrap);
   putIdentities(rest.identities);
   rest.quoted.forEach((m) => quoted.set(m.id, m));
-  inbox.value = rest.inbox;
+  restoreInbox(rest.inbox);
   mailTriage.value = rest.mailTriage ?? [];
   for (const d of rest.mail?.details ?? []) mailDetails.set(d.thread.id, d);
   for (const b of rest.mail?.bodies ?? []) mailBodies.set(b.messageId, b);

@@ -97,7 +97,7 @@ function applyLive(c: Client, events: P.ClientEvent[]) {
       const conv = c.db.conversations.get(m.conversationId);
       const pt = conv?.shape === 'direct' && conv.peerPersonId ? c.timelines.get('p:' + conv.peerPersonId) : undefined;
       if (pt) upsertInto(pt.messages, m);
-      if (m.triage) c.inbox = mergeInbox(c.inbox, [m]);
+      c.inbox = mergeInbox(c.inbox, [m]);
     }
     if (ev.t === 'sync' && c.db.sync) c.db.sync = { ...c.db.sync, seq: ev.seq };
     if (ev.t === 'person' || ev.t === 'person.removed') {
@@ -178,7 +178,7 @@ function applyResync(c: Client, r: P.SyncResponse, side?: P.SyncResponse) {
   for (const tl of r.timelines) applyTimelineDelta(c.timelines.get(tl.key)!, tl);
   applySyncTo(c.db, r);
   for (const ev of r.events) c.usage = applyUsageEvent(c.usage, ev);
-  if (r.inbox) c.inbox = mergeInbox(c.inbox, r.inbox);
+  if (r.inbox) c.inbox = r.inboxReplace ? r.inbox : mergeInbox(c.inbox, r.inbox, Date.now(), r.inboxRemoved);
   return r;
 }
 

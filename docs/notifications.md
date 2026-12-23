@@ -658,9 +658,9 @@ learns from ([What it learns from](#what-it-learns-from)).
   and **Should have alerted** on a list row.
 - **On How it sorts** (`#/model`; from For you's header, the inbox button's menu and Settings → Notifications),
   which lists the last week under Alerts, Conversations, List and Below the list, one line per conversation with
-  its importance, the two toggles and *Why*. The hub gives it the alerts and Conversations, newest first, the list
-  by importance, and the 40 most important of the last two days that fell below it (`GET /api/inbox`, `store.ts`
-  `inboxQueries`). Under the lists it shows what was learned.
+  its importance, the two toggles and *Why*. The [chat inbox](sync.md#keeping-the-chat-inbox-in-sync) keeps the
+  newest 150 Alerts and Conversations together, the 300 most important list messages and the 40 most important
+  messages of the last two days that fell below the list. Under the lists it shows what was learned.
 
 One route takes them: `POST /api/messages/:id/feedback`, with `{ alert: true | false | null }`,
 `{ less: true | false | null }` or both. Each key given is set and the other stays; `null` (or `less: false`) takes
