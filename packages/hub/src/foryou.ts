@@ -469,7 +469,9 @@ export class ForYou {
         if (log) put.run(id, snap.epoch, p.c.id, p.c.conv, p.c.author, p.position, p.slot, p.propensity, p.score, p.c.prior, snap.at - p.c.ts, burst, p.c.chars, p.c.replyTo ? 1 : 0, now);
       }
     };
-    if (log) this.db.transaction(write)();
+    // Reserve the writer before counting a burst. A deferred read cannot wait for another
+    // writer when it upgrades to insert the served item, even with busy_timeout set.
+    if (log && rows.some((m) => !m.deleted)) this.db.transaction(write).immediate();
     else write();
     return { items, quoted, identities: this.store.identitiesOf([...items.map((i) => i.message), ...quoted]) };
   }
@@ -491,25 +493,28 @@ export class ForYou {
 
   /** Events from a device. Only items the hub served (and logged) count; each device's first of a kind stays, a shown's time on screen grows. */
   events(list: Partial<P.ForYouEvent>[], now = this.now()): number {
-    if (!(this.o.logging?.() ?? false)) return 0;
+    if (!this.o.logging?.()) return 0;
+    const batch = list.slice(0, 500).filter((e): e is Partial<P.ForYouEvent> & Pick<P.ForYouEvent, 'itemId' | 'device' | 'kind'> =>
+      typeof e?.itemId === 'string' && e.itemId.length > 0 && e.itemId.length <= 80 &&
+      typeof e.device === 'string' && e.device.length > 0 && e.device.length <= 64 &&
+      e.kind !== undefined && FORYOU_EVENTS.includes(e.kind));
+    if (!batch.length) return 0;
     const known = this.db.query('SELECT created_at FROM foryou_item WHERE id = ?');
     const put = this.db.query(
       `INSERT INTO foryou_event (item_id, device, kind, at, ms) VALUES (?, ?, ?, ?, ?)
        ON CONFLICT (item_id, device, kind) DO UPDATE SET at = MIN(at, excluded.at), ms = MAX(COALESCE(ms, 0), COALESCE(excluded.ms, 0))`,
     );
     let n = 0;
+    // As in serve(), take the write lock before the first served-item lookup.
     this.db.transaction(() => {
-      for (const e of list.slice(0, 500)) {
-        const id = typeof e?.itemId === 'string' && e.itemId.length <= 80 ? e.itemId : null;
-        const device = typeof e?.device === 'string' && e.device && e.device.length <= 64 ? e.device : null;
-        if (!id || !device || !FORYOU_EVENTS.includes(e.kind as P.ForYouEventKind)) continue;
-        const item = known.get(id) as Row | null;
+      for (const e of batch) {
+        const item = known.get(e.itemId) as Row | null;
         if (!item) continue;
         const at = Math.min(Math.max(Number(e.at) || now, item.created_at), now + MIN);
         const ms = e.kind === 'shown' ? Math.min(Math.max(Math.floor(Number(e.ms) || 0), 0), DAY) : null;
-        n += put.run(id, device, e.kind!, at, ms).changes;
+        n += put.run(e.itemId, e.device, e.kind, at, ms).changes;
       }
-    })();
+    }).immediate();
     return n;
   }
 

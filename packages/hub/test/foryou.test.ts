@@ -3,14 +3,15 @@
  * slots and their exact chances, snapshots that stay put, logging only while the activity log is on, and the label a
  * later ranker learns from (labels.ts foryouLabel). Invented data only.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ActivityStore } from '../src/activity.ts';
 import { BURST_GAP, BURST_SPAN, bursts, EXPLORE_AT, EXPLORE_OUTSIDE, fold, ForYou, freshness, HALF_LIFE, place, type Candidate, type Scored } from '../src/foryou.ts';
 import { foryouLabel, type ForYouOutcome } from '../src/labels.ts';
-import { Store } from '../src/store.ts';
+import { BUSY_MS, Store } from '../src/store.ts';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -199,6 +200,84 @@ describe('the hub', () => {
     expect(p.items.map((i) => i.message.id)).toEqual([r]);
     expect(p.quoted.map((m) => m.id)).toEqual([q]);
     expect(p.items[0].burst.count).toBe(3);
+  });
+
+  for (const step of ['page', 'event'] as const) {
+    test(`logging a For You ${step} reserves the writer before its lookup`, async () => {
+      const id = msg('general', 'ann');
+      const feed = make();
+      const other = new Database(join(dir, 'hub.sqlite'));
+      const views = step === 'page' ? spyOn(store, 'messageViews') : null;
+      try {
+        other.exec('PRAGMA busy_timeout = 0');
+        // Compete at the burst check or just after the served-item lookup. A deferred reader
+        // cannot upgrade to a writer once another connection holds the write lock.
+        let blocked = false;
+        const compete = () => {
+          try {
+            other.exec('BEGIN IMMEDIATE');
+          } catch (e) {
+            if ((e as { code?: string }).code !== 'SQLITE_BUSY') throw e;
+            blocked = true;
+          }
+        };
+        if (views) {
+          const view = store.messageView(id)!;
+          views.mockReturnValueOnce([{ ...view, get deleted() { compete(); return view.deleted; } }]);
+        }
+        const [item] = (await feed.page(null)).items;
+        expect(item.message.id).toBe(id);
+        if (step === 'event') {
+          expect(feed.events([{
+            itemId: item.id, device: 'phone', kind: 'shown',
+            get at() { compete(); return NOW; },
+          }])).toBe(1);
+        }
+        expect(blocked).toBe(true);
+        expect(feed.stats(0)).toMatchObject({ served: 1, shown: step === 'event' ? 1 : 0 });
+      } finally {
+        views?.mockRestore();
+        other.close();
+      }
+    });
+  }
+
+  async function withOtherWriter(read: () => Promise<void>) {
+    const other = new Database(join(dir, 'hub.sqlite'));
+    try {
+      store.db.exec('PRAGMA busy_timeout = 0');
+      other.exec('BEGIN IMMEDIATE');
+      await read();
+    } finally {
+      other.close();
+      store.db.exec(`PRAGMA busy_timeout = ${BUSY_MS}`);
+    }
+  }
+
+  test('disabled logging, empty batches and invalid events need no writer', async () => {
+    msg('general', 'ann');
+    await withOtherWriter(async () => {
+      const off = make({ logging: false });
+      const [item] = (await off.page(null)).items;
+      expect(off.events([{ itemId: item.id, device: 'phone', kind: 'shown' }])).toBe(0);
+      const on = make({ logging: true });
+      expect((await on.page(null, 0, 0)).items).toEqual([]);
+      expect(on.events([])).toBe(0);
+      expect(on.events([{}, { itemId: item.id, device: 'phone', kind: 'bad' as never }, { itemId: '', device: 'phone', kind: 'shown' }])).toBe(0);
+      expect(on.stats(0)).toMatchObject({ served: 0, shown: 0 });
+    });
+  });
+
+  test('a cached page that lost all its messages needs no writer', async () => {
+    const id = msg('general', 'ann');
+    const feed = make();
+    const snapshot = await feed.page(null, 0, 0);
+    expect(snapshot.next).toBe(0);
+    store.db.query('UPDATE message SET deleted = 1 WHERE id = ?').run(id);
+    await withOtherWriter(async () => {
+      expect((await feed.page(snapshot.epoch)).items).toEqual([]);
+      expect(feed.stats(0).served).toBe(0);
+    });
   });
 
   test('served items and events are logged while the activity log is on, ids and numbers only; never when off', async () => {
