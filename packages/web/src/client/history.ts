@@ -6,17 +6,20 @@ import { mergeMessages } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { waitDone } from '../waits.ts';
 
+export type FramePosition = Pick<P.SyncPosition, 'seq'>;
+type Purges = Map<string, FramePosition>;
+
 // Only reads already in flight can return the old room. A new read of the same ID
 // after rejoining must see the new history. No list of past removals survives the reads.
-const readers = new Set<Map<string, number>>();
+const readers = new Set<Purges>();
 export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number) {
-  const purged = new Map<string, number>();
+  const purged: Purges = new Map();
   readers.add(purged);
   try {
     const page = await request;
     const gone = new Set<string>();
     const seq = position?.(page) ?? -1;
-    for (const [id, at] of purged) if (at > seq) gone.add(id);
+    for (const [id, at] of purged) if (at.seq > seq) gone.add(id);
     return { page, gone, purged };
   } finally {
     readers.delete(purged);
@@ -50,9 +53,10 @@ export function stripRooms(t: LiveTimeline, gone: Set<string>, single = false) {
 
 /** A reply from before the purge contains stale rows. One between purge and rejoin
  * omits the room entirely. In both cases the live page holds only its new messages. */
-export function reconcileRooms(t: Timeline, tl: P.SyncTimeline, { gone, purged }: Awaited<ReturnType<typeof readSync>>) {
-  if (!purged.size || t.key.startsWith('c:')) return;
+export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boolean }, { gone, purged }: { gone: Set<string>; purged: Purges }) {
+  if (!purged.size) return;
   stripRooms(tl, gone);
+  if (t.key.startsWith('c:')) return;
   const rooms = new Set(tl.conversationIds);
   const fresh = t.messages.filter((m) => purged.has(m.conversationId) && !rooms.has(m.conversationId));
   if (tl.replace) mergeMessages(tl.messages, fresh);
@@ -61,7 +65,7 @@ export function reconcileRooms(t: Timeline, tl: P.SyncTimeline, { gone, purged }
 }
 
 /** A space can take thousands of rooms with it. Walk the held and saved pages once per frame. */
-export function retireRooms(events: P.ClientEvent[], seq?: number) {
+export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   if (!events.some((e) => e.t === 'conversation.removed')) return;
   const gone = new Set<string>();
   const back = new Set<string>();
@@ -73,8 +77,6 @@ export function retireRooms(events: P.ClientEvent[], seq?: number) {
     if (ev.t === 'conversation' && gone.has(ev.conversation.id)) back.add(ev.conversation.id);
   }
   forgetRooms(gone);
-  const end = events.at(-1);
-  const at = seq ?? (end?.t === 'sync' ? end.seq : Infinity);
   for (const read of readers) for (const id of gone) read.set(id, at);
   const rejoined = new Map<Timeline, Timeline>();
   for (const [key, t] of timelines) {

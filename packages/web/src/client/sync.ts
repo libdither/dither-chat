@@ -13,7 +13,7 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { retireRooms } from './history.ts';
+import { retireRooms, type FramePosition } from './history.ts';
 import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
@@ -52,6 +52,8 @@ function rebuildSelfAccounts() {
   selfAccountByIdentity = m;
 }
 
+let unnumbered: FramePosition | undefined;
+
 /** A refused resume or a new journal invalidates the device's older timeline pages. */
 export function applyBootstrap(b: P.Bootstrap, refused = false) {
   return batch(() => applyBootstrapBatch(b, refused || (!!db.sync && !!b.sync && db.sync.epoch !== b.sync.epoch)));
@@ -59,6 +61,7 @@ export function applyBootstrap(b: P.Bootstrap, refused = false) {
 
 function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
+    unnumbered = undefined;
     void dropPages();
     quoted.clear();
     inbox.value = [];
@@ -111,17 +114,28 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
   return { shown, unasked };
 }
 
+// A failed journal write leaves the frame unnumbered. Its changes go into the
+// next successful frame. Pending page reads share that position until it is known.
+function framePosition(position?: FramePosition): FramePosition {
+  if (!position) return unnumbered ??= { seq: Infinity };
+  if (unnumbered) {
+    unnumbered.seq = position.seq;
+    unnumbered = undefined;
+  }
+  return position;
+}
+
 export function applyEvents(events: P.ClientEvent[]) {
   batch(() => {
-    retireRooms(events);
-    applyEventsBatch(events);
+    const end = events.at(-1);
+    const at = framePosition(end?.t === 'sync' ? end : undefined);
+    retireRooms(events, at);
+    applyEventsBatch(events, at);
     liveInbox(events);
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[]) {
-  const end = events.at(-1);
-  const seq = end?.t === 'sync' ? end.seq : undefined;
+function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -417,16 +431,16 @@ function applyEventsBatch(events: P.ClientEvent[]) {
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
         // topic): whatever timeline still holds it from before lets it go, even where a page loaded since holds it here.
         const ch = streamChannelOf(db, m.conversationId);
-        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, seq, true);
+        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, at, true);
         // A detached window only takes updates to what it holds: a new message would leave a silent gap.
-        if (t && (!t.detached || held)) liveMessage(t, m, seq);
+        if (t && (!t.detached || held)) liveMessage(t, m, at);
         // Its channel's stream, every thread's messages together (docs/threads.md "The channel stream").
         const kt = ch && timelines.get('k:' + ch);
-        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) liveMessage(kt, m, seq);
+        if (kt && (!kt.detached || kt.messages.some((x) => x.id === m.id))) liveMessage(kt, m, at);
         const conv = db.conversations.peek(m.conversationId);
         if (conv?.shape === 'direct' && conv.peerPersonId) {
           const pt = timelines.get('p:' + conv.peerPersonId);
-          if (pt) liveMessage(pt, m, seq);
+          if (pt) liveMessage(pt, m, at);
         }
         if (quoted.peekHas(m.id)) {
           quoted.set(m.id, m);
@@ -525,7 +539,8 @@ export async function loadInbox() {
 /** Retire purged history before installing the current pages, then reconcile the inbox and metadata. */
 export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?: ReturnType<typeof timelineResume>) {
   batch(() => {
-    const rejoined = retireRooms(r.events, r.sync.seq);
+    const at = framePosition(r.sync);
+    const rejoined = retireRooms(r.events, at);
     resume?.apply(r, rejoined);
     const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
     applySyncTo(db, { ...r, events: [], identities: [] });
@@ -536,7 +551,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
-    applyEventsBatch(r.events);
+    applyEventsBatch(r.events, at);
     resumeInbox(r);
   });
 }

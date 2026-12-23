@@ -1188,7 +1188,19 @@ test('a purge followed by rejoining while offline keeps only the new room and it
     sync: { ...state.db.sync, seq: 14 }, events: [removeRoom, rejoinRoom], identities: [], quoted: [quote],
     timelines: [{ key, replace: true, messages: [reply], hasMore: true }],
   });
-  await reconnectFrom(10);
+  const seen: string[][] = [];
+  const stop = effect(() => {
+    state.timelineRev(key).value;
+    seen.push(state.timelines.get(key)?.messages.map((m) => m.id) ?? []);
+  });
+  try {
+    await reconnectFrom(10);
+    flush();
+    expect(seen).toContainEqual([reply.id]);
+    expect(seen).not.toContainEqual([]);
+  } finally {
+    stop();
+  }
   expect(state.timelines.get(key)).not.toBe(old);
   expect(state.timelines.get(key)?.messages).toEqual([reply]);
   expect(state.quoted.get(quote.id)).toEqual(quote);
@@ -1333,6 +1345,64 @@ test('a purge during a person delta also retires edits buffered for replay', asy
   expect(state.quoted.has(head.id)).toBe(false);
 });
 
+for (const update of ['edit', 'move', 'purge', 'later edit'] as const) {
+  test(`stream sync reconciles an unnumbered ${update} across a purge`, async () => {
+    const { catchUp } = await import('../src/client/timelines.ts');
+    const b = makeBootstrap(10);
+    const thread = { ...makeConv('cnv_1'), shape: 'thread' as const, parentId: 'channel' };
+    b.conversations = [thread, makeConv('channel'), makeConv('other')];
+    state.applyBootstrap(b);
+    const key = 'k:channel';
+    const page = { key, messages: [head], conversationIds: ['channel', 'cnv_1'], loading: false, hasMore: true };
+    state.timelines.set(key, page);
+    const delayed = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+    const pending = catchUp(key);
+    await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+    // An uncommitted frame has no sync event. Its changes are committed with the next numbered frame.
+    const old = { ...head, body: 'old edit', conversationId: update === 'move' ? 'other' : head.conversationId };
+    state.applyEvents([messageEvent(old)]);
+    expect(page.messages).toEqual(update === 'move' ? [] : [old]);
+    state.applyEvents(update === 'purge' ? [removeRoom] : [removeRoom, { t: 'sync', seq: 12 }]);
+    const fresh = { ...head, body: 'current' };
+    const messages = update === 'edit' ? [] : [fresh];
+    const conversationIds = update === 'edit' ? ['channel'] : ['channel', 'cnv_1'];
+    if (update !== 'edit') state.applyEvents([{ t: 'conversation', conversation: thread }, { t: 'sync', seq: 13 }]);
+    // An unnumbered edit *after* the rejoin is still pending and must win over this answer.
+    const live = { ...fresh, body: 'later' };
+    if (update === 'later edit') state.applyEvents([messageEvent(live)]);
+    delayed.resolve(Response.json({
+      sync: { ...state.db.sync, seq: update === 'edit' ? 12 : 13 }, events: [], identities: [], quoted: [],
+      timelines: [{ key, replace: true, messages, conversationIds }],
+    }));
+    await pending;
+    expect(page.messages).toEqual(update === 'later edit' ? [live] : messages);
+    expect(page.conversationIds).toEqual(conversationIds);
+  });
+}
+
+test('a cold stream page keeps membership for a thread that rejoined during the read', async () => {
+  const thread = { ...makeConv('cnv_1'), shape: 'thread' as const, parentId: 'channel' };
+  const b = makeBootstrap(10);
+  b.conversations = [thread, makeConv('channel')];
+  hub!.bootstrapHandler = () => Response.json(b);
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const path = '/api/conversations/channel/stream';
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, p) => p === path ? delayed.promise : null;
+  const key = 'k:channel';
+  const open = state.loadTimeline(key, false, { glance: true });
+  await hub!.waitReq((r) => r.path.startsWith(path + '?'));
+  state.applyEvents([removeRoom, { t: 'sync', seq: 11 }]);
+  const fresh = { ...head, id: 'fresh' };
+  state.applyEvents([{ t: 'conversation', conversation: thread }, messageEvent(fresh), { t: 'sync', seq: 12 }]);
+  delayed.resolve(Response.json({ messages: [head], conversationIds: ['channel', 'cnv_1'], identities: [], hasMore: false }));
+  await open;
+  expect(state.timelines.get(key)?.messages).toEqual([fresh]);
+  expect(state.timelines.get(key)?.conversationIds).toEqual(['channel', 'cnv_1']);
+});
+
 test('a speculative person page from between purge and rejoin keeps the live DM', async () => {
   state.connect();
   await waitUntil(() => state.loaded.value && state.connected.value);
@@ -1393,6 +1463,26 @@ test('a purge and recreation on reconnect invalidate a saved page even during it
   pages.clear();
   await resetSnapshotForTest();
   expect(await cachedTimelineAsync(key)).toBeUndefined();
+});
+
+test('background hydration drops the old record but keeps a rejoined page opened since the purge', async () => {
+  const { cachedTimelineAsync, persistNow, touchTimeline } = await import('../src/snapshot.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [head], loading: false, hasMore: false, fetchedAt: 1 });
+  touchTimeline(key);
+  await persistNow();
+  pages.clear();
+  state.timelines.clear();
+  await resetSnapshotForTest();
+  const fresh = { ...head, id: 'fresh' };
+  state.applyEvents([removeRoom, rejoinRoom]);
+  state.timelines.set(key, { key, messages: [fresh], loading: false, hasMore: false, fetchedAt: 2 });
+  touchTimeline(key);
+  await persistNow();
+  pages.clear();
+  await resetSnapshotForTest();
+  expect((await cachedTimelineAsync(key))?.messages).toEqual([fresh]);
 });
 
 for (const rejoined of [false, true]) {

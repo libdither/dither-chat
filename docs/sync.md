@@ -175,8 +175,9 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   paging through history during a reconnect, it checks the expanded range once the load finishes. An unanswered
   page keeps its earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
-  message and reapplies changes newer than the answer, including moves out of the page. A pull to refresh
-  still reloads everything.
+  message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
+  stays pending until the next journal position covers it. Edits, moves and purges share that position so a
+  delayed answer cannot replay a change the hub already accounted for. A pull to refresh reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a

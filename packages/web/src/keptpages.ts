@@ -75,6 +75,16 @@ export function roomsOf(page: KeptPage): string[] {
   return [...ids];
 }
 
+function referencesRoom(r: PageRecord, gone: Set<string>): boolean {
+  if (!r.key.startsWith('p:') && gone.has(r.key.slice(2))) return true;
+  try {
+    r.rooms ??= roomsOf(JSON.parse(r.text));
+    return r.rooms.some((id) => gone.has(id));
+  } catch {
+    return true; // A malformed record cannot vouch for its contents.
+  }
+}
+
 /** The newest messages, with the people and quoted messages they name. */
 function keptPage(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): KeptPage {
   const messages = t.messages.slice(-MAX_PAGE_MESSAGES);
@@ -159,17 +169,18 @@ export class PageCache {
   ) {}
 
   /** What the store held at start. Records of another schema are left out, and go at the next save. */
-  adopt(records: (PageRecord | IndexRecord)[]) {
+  adopt(records: (PageRecord | IndexRecord)[], gone?: Set<string>) {
     let index: IndexRecord | undefined;
     for (const r of records) {
       if ('at' in r) index = r;
-      else if (r.schema === this.schema) {
+      // Discard only the incoming record. A fresh page may already have been opened under this key.
+      else if (r.schema === this.schema && !(gone?.size && referencesRoom(r, gone))) {
         this.unread.set(r.key, r);
         this.stored.set(r.key, recordBytes(r.text, r.rooms));
-        this.at.set(r.key, 0);
+        if (!this.at.has(r.key)) this.at.set(r.key, 0);
       } else this.stored.set(r.key, Infinity);
     }
-    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.has(k)) this.at.set(k, t);
+    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.get(k) === 0) this.at.set(k, t);
   }
 
   /** Pages from a snapshot of before this store (they were part of its rest), kept as they were. */
@@ -225,14 +236,7 @@ export class PageCache {
       this.forget('k:' + id);
     }
     for (const [key, page] of this.wrote) if (page.rooms.some((id) => gone.has(id))) this.forget(key);
-    for (const [key, r] of this.unread) {
-      try {
-        r.rooms ??= roomsOf(JSON.parse(r.text));
-        if (r.rooms.some((id) => gone.has(id))) this.forget(key);
-      } catch {
-        this.forget(key);
-      }
-    }
+    for (const [key, r] of this.unread) if (referencesRoom(r, gone)) this.forget(key);
   }
 
   /** Gone from the hub (a conversation removed, an account left): never shown again, and deleted at the next save. */

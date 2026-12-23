@@ -282,8 +282,7 @@ async function adoptPages(key?: string) {
     .catch(() => []);
   if (generation !== pageGeneration || pagesHydrated) return;
   // A page already taken during the read must not be handed out twice.
-  pages.adopt(kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)));
-  if (earlyRemovals.size) pages.forgetRooms(earlyRemovals);
+  pages.adopt(kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)), earlyRemovals);
   if (key === undefined) {
     pagesHydrated = true;
     earlyRemovals.clear();
@@ -329,10 +328,7 @@ export async function readSnapshot(): Promise<Snapshot | null> {
       .catch(() => [undefined, undefined, undefined] as const);
   }
   if (generation !== pageGeneration) return null;
-  if (earlyPage && !('at' in earlyPage)) {
-    pages.adopt([earlyPage]);
-    if (earlyRemovals.size) pages.forgetRooms(earlyRemovals);
-  }
+  if (earlyPage && !('at' in earlyPage)) pages.adopt([earlyPage], earlyRemovals);
   // Hydrate all kept pages strictly after first content paint so relaunch paints without competing IDB getAll() traffic.
   afterContent(() => void hydratePages());
   if (!s || s.schema !== SCHEMA) return null;

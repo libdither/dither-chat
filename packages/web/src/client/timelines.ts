@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import type { KeptPage } from '../keptpages.ts';
-import { pageRead, readKept, readSync, reconcileRooms, stripRooms } from './history.ts';
+import { pageRead, readKept, readSync, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -190,14 +190,15 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (caught === 'refused') {
       if (delta) withdraw?.();
       const request = api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
-      const { page, gone } = await pageRead(mail || kind === 'p' ? withMailMarks(request) : request);
+      const result = await pageRead(mail || kind === 'p' ? withMailMarks(request) : request);
+      const { page, gone } = result;
       if (!current()) return null;
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
       absorbQuotes(page.quoted, false, gone);
-      stripRooms(page, gone);
+      reconcileRooms(t, page, result);
       const first = page.messages[0];
       if (stale) {
         // Keep live arrivals. A refused delta invalidates the entire saved page. Other page loads
@@ -574,14 +575,14 @@ export function removeMoved(tl: P.SyncTimeline) {
 }
 
 type PageResult = 'ok' | 'refused' | 'failed';
-type PageChanges = Map<string, { seq: number; message?: P.MessageView }>;
+type PageChanges = Map<string, { at: FramePosition; message?: P.MessageView }>;
 const syncing = new WeakMap<Timeline, { from?: P.SyncPosition; changes: PageChanges; result: Promise<PageResult> }>();
 
 /** Unlike a reconnect, a single-page request doesn't hold socket frames. Retain just the latest
  * change per affected message until the answer arrives. A move out leaves no message here. */
-export function liveMessage(t: Timeline, m: P.MessageView, seq = Infinity, left = false) {
+export function liveMessage(t: Timeline, m: P.MessageView, at: FramePosition, left = false) {
   if (!left) receive(t, m);
-  syncing.get(t)?.changes.set(m.id, { seq, message: left ? undefined : m });
+  syncing.get(t)?.changes.set(m.id, { at, message: left ? undefined : m });
   timelineChanged(t.key);
 }
 
@@ -623,9 +624,9 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   reconcileRooms(t, tl, result);
   // A delta leaves newer socket messages in place. A replacement gets them back after
   // installing its new window. Neither can bring back a message that moved out meanwhile.
-  for (const [id, { seq, message }] of changes) {
+  for (const [id, { at, message }] of changes) {
     // Rejoined rooms were reconciled from the live page above, including any withdrawn edits.
-    if (seq <= r.sync.seq || (message && gone.has(message.conversationId))) changes.delete(id);
+    if (at.seq <= r.sync.seq || (message && gone.has(message.conversationId))) changes.delete(id);
   }
   if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
   applyTimeline(t, tl);
