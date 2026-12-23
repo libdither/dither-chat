@@ -4,12 +4,14 @@
  * to the next start in pending-events.ndjson, which that start applies before anything newer, then removes.
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { Store, type AccountRow } from '../src/store.ts';
 import { EVENTS_STEP, PENDING_EVENTS, Supervisor } from '../src/supervisor.ts';
+import { FakeClock } from './fixtures/clock.ts';
 
 let dir: string;
 let store: Store;
@@ -48,7 +50,7 @@ const msgs = (a: AccountRow, from: number, to: number) => Array.from({ length: t
 const stored = (a: AccountRow) => store.one<{ n: number }>(`SELECT count(*) AS n FROM message WHERE native_id LIKE ?`, `${a.label}-%`)!.n;
 const pending = () => join(dir, PENDING_EVENTS);
 /** A run of the hub: a supervisor of its own on the same data. */
-const run = () => new Supervisor(store, { hubAdapterUrl: '', dataDir: dir, repoRoot: dir, inproc: () => null, onFresh: () => {} });
+const run = () => new Supervisor(store, { clock: new FakeClock(), hubAdapterUrl: '', dataDir: dir, repoRoot: dir, inproc: () => null, onFresh: () => {} });
 /** A backlog part-way through, as the live hub's was at its restart: the first slice in, the next one's turn never comes. */
 function stuckMidBacklog(s: Supervisor) {
   s.slices = { clock: () => 0, budgetMs: 0, pause: () => new Promise(() => {}) };
@@ -107,6 +109,59 @@ describe('a stop in the middle of a backlog', () => {
     const annOrder = order.filter((n) => n.startsWith('ann-'));
     expect(annOrder).toEqual([...msgs(ann, 0, 110), msg(ann, 999)].map((e) => (e as Extract<P.AdapterEvent, { t: 'message' }>).message.nativeId));
   });
+});
+
+for (const restart of [false, true]) {
+  test(`a locked original stays ahead of another account's edit and deletion on ${restart ? 'restart' : 'retry'}`, async () => {
+    const writer = new Database(join(dir, 'hub.sqlite'));
+    const first = run();
+    const shared = (nativeId: string, edit = false): P.AdapterEvent => ({
+      t: 'message',
+      message: { nativeId, conversation: 'shared', author: 'peer', ts: 10, body: edit ? 'after' : 'before', ...(edit ? { editedTs: 20 } : {}) },
+    });
+    try {
+      store.db.exec('PRAGMA busy_timeout = 0');
+      writer.exec('BEGIN IMMEDIATE');
+      first.apply(ann.id, [shared('first'), shared('second')]);
+      first.retryHeld();
+      await first.drained();
+      expect(first.heldEvents).toBe(2);
+      writer.exec('ROLLBACK');
+      first.apply(bob.id, [msg(bob, 1), shared('first', true), { t: 'delete', conversation: 'shared', nativeId: 'second' }]);
+      await first.drained();
+      expect(stored(bob)).toBe(1);
+      expect(first.backlog).toBe(4);
+      expect(store.droppedTargets()).toHaveLength(0);
+      const next = restart ? run() : first;
+      if (restart) {
+        expect(first.settle(0)).toEqual({ applied: 0, carried: 4, lost: 0 });
+        expect(next.resume()).toBe(4);
+      } else next.retryHeld();
+      await next.drained();
+      expect(next.backlog).toBe(0);
+      expect(store.one("SELECT body, edited_ts FROM message WHERE native_id = 'first'")).toEqual({ body: 'after', edited_ts: 20 });
+      expect(store.one("SELECT body, deleted FROM message WHERE native_id = 'second'")).toEqual({ body: '', deleted: 1 });
+    } finally {
+      writer.close();
+    }
+  });
+}
+
+test('a later frame for a held account stays behind a dependent frame from another account on restart', async () => {
+  const s = run();
+  let locked = true;
+  const order = watchOrder(() => locked);
+  s.apply(ann.id, [msg(ann, 1)]);
+  locked = false;
+  s.apply(bob.id, [msg(ann, 1), msg(bob, 2)]);
+  s.apply(ann.id, [{ t: 'delete', conversation: room(bob), nativeId: 'bob-2' }]);
+  await s.drained();
+  expect(s.settle(0)).toEqual({ applied: 0, carried: 4, lost: 0 });
+  const next = run();
+  expect(next.resume()).toBe(4);
+  expect(order).toEqual(['ann-1', 'ann-1', 'bob-2']);
+  expect(store.one("SELECT deleted FROM message WHERE native_id = 'bob-2'")).toEqual({ deleted: 1 });
+  expect(store.droppedTargets()).toHaveLength(0);
 });
 
 describe('a locked database at the stop', () => {
@@ -198,17 +253,21 @@ test('an event the full disk refuses is held, not skipped as a bad record, even 
   expect(order).toEqual(['ann-0', 'ann-1', 'ann-2']);
 });
 
-test('a database locked past every try keeps its events and saves them, instead of dropping them', () => {
+test('a database locked past every try keeps its events and saves them, instead of dropping them', async () => {
   let locked = true;
   watchOrder(() => locked);
   const s = run();
   s.apply(ann.id, msgs(ann, 0, 4));
-  for (let i = 0; i < 60; i++) s.retryHeld();
+  for (let i = 0; i < 60; i++) {
+    s.retryHeld();
+    await s.drained();
+  }
   expect(s.heldEvents).toBe(4);
   expect(existsSync(pending())).toBe(true);
   expect(logged.some((l) => l.includes('stayed locked') && l.includes('4 events'))).toBe(true);
   locked = false;
   s.retryHeld();
+  await s.drained();
   expect(stored(ann)).toBe(4);
   expect(existsSync(pending())).toBe(false);
 });

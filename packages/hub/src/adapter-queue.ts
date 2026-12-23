@@ -88,7 +88,7 @@ export class AdapterQueue {
   private owners = new Map<string, Batch | Map<Batch, number>>();
   readonly batches = new Set<Batch>();
 
-  constructor(private lookup: (id: string) => string | undefined) {}
+  constructor(private lookup: (id: string) => string | undefined, private held: (id: string) => boolean = () => false) {}
 
   private network(id: string) {
     let network = this.networks.get(id);
@@ -131,19 +131,31 @@ export class AdapterQueue {
     }
   }
 
-  /** A failed transaction takes its account's whole tail with it, before the worker yields. */
-  hold(account: string, held: AdapterEvent[], taken: number) {
-    for (const b of this.ready.get(account) ?? []) {
-      // The caller already has the failed suffix of the current turn.
-      for (const e of b.events) {
-        if (taken) taken--;
-        else held.push(e);
-      }
-      this.release(b, b.events);
+  waiting(account: string) {
+    return this.ready.get(account) ?? [];
+  }
+
+  /** Remove only the committed prefix. A held suffix keeps its owners and its place in the replay file. */
+  commit(account: string, left: number) {
+    const queue = this.ready.get(account)!;
+    while (left) {
+      const b = queue[0];
+      const done = b.events.splice(0, left);
+      this.release(b, done);
+      left -= done.length;
+      if (b.events.length) break;
       this.batches.delete(b);
+      queue.shift();
     }
-    this.ready.delete(account);
-    this.networks.delete(account);
+    if (!queue.length) {
+      this.ready.delete(account);
+      this.networks.delete(account);
+    }
+  }
+
+  /** An earlier roster coming off hold may undo another account's partial snapshot of the same place. */
+  restartBlockedRosters() {
+    for (const [b] of this.ready.values()) if (b.roster && this.blocked(b, b.events[0])) b.roster = undefined;
   }
 
   private release(b: Batch, events: AdapterEvent[]) {
@@ -168,8 +180,10 @@ export class AdapterQueue {
       for (const earlier of q.keys()) {
         if (earlier === b) break;
         if (earlier.account === b.account) continue;
-        // Look up networks only on a native ID collision. If reads are blocked too, keep the
-        // arrival order until the earlier transaction has committed or gone on hold.
+        // A held roster can yield the place to another snapshot. Message changes and
+        // reads must still wait for their originals, even across a failed commit.
+        if (this.held(earlier.account) && e.t !== 'read' && !key.startsWith('message:')) continue;
+        // If network lookup also fails, conservatively preserve arrival order.
         try {
           if (this.network(earlier.account) === this.network(b.account)) return true;
         } catch {
@@ -180,7 +194,12 @@ export class AdapterQueue {
     return false;
   }
 
-  private next(): Batch {
+  /** No runnable batch means the worker can sleep until an arrival or a retry. */
+  get runnable(): Batch | undefined {
+    for (const [id, [b]] of this.ready) if (!this.held(id) && !this.blocked(b, b.events[0])) return b;
+  }
+
+  private next(): Batch | undefined {
     // Rotate here so accounts arriving during the yield also get a turn before the last one repeats.
     if (this.last && this.ready.size > 1) {
       const previous = this.ready.get(this.last);
@@ -189,19 +208,16 @@ export class AdapterQueue {
         this.ready.set(this.last, previous);
       }
     }
-    for (const [id, queue] of this.ready) {
-      const b = queue[0];
-      if (this.blocked(b, b.events[0])) continue;
-      this.last = id;
-      return b;
-    }
-    throw new Error('No runnable adapter account');
+    const first = this.runnable;
+    if (first) this.last = first.account;
+    return first;
   }
 
   /** Fill a turn across batch boundaries. Only remove work after apply returns, so an
    * interrupted worker leaves the original events available for shutdown or a later run. */
   step(apply: (account: string, events: AdapterEvent[], roster?: RosterProgress) => boolean | void): number {
     const first = this.next();
+    if (!first) return 0;
     const queue = this.ready.get(first.account)!;
     const part: AdapterEvent[] = [];
     let weight = 0;
@@ -223,23 +239,7 @@ export class AdapterQueue {
     if (apply(first.account, part, roster)) {
       // Only a large roster can require another chunk. Keep the original event for replay.
       first.roster = roster;
-    } else if (this.batches.has(first)) {
-      // A hold has already taken the whole account off the ready queue.
-      let left = part.length;
-      while (left) {
-        const b = queue[0];
-        const done = b.events.splice(0, left);
-        this.release(b, done);
-        left -= done.length;
-        if (b.events.length) break;
-        this.batches.delete(b);
-        queue.shift();
-      }
-      if (!queue.length) {
-        this.ready.delete(first.account);
-        this.networks.delete(first.account);
-      }
-    }
+    } else if (!this.held(first.account)) this.commit(first.account, part.length);
     return part.length;
   }
 }
