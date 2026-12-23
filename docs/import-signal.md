@@ -290,6 +290,10 @@ the backup's the same way: a fact with `gone: { how, at }` goes in as a kept del
   messages) gets the backup's words and files, still deleted. A message the hub has as normal and the backup has as
   disappeared or deleted (the timer ran out on the phone, or the hub missed the delete) is marked gone, and keeps the
   hub's words. Both count as `filled`. A run's `kept` counts every message that is now kept as gone, new or filled.
+- **After Forget.** The hub skips a message explicitly forgotten in Message history, including its files and
+  conflicting text. A preview and a real import both count it as `same`, including after undo. Older hubs recorded
+  no such decision. Their empty messages stay empty during network sync, but an explicit backup import can still
+  fill them. Running an older hub also bypasses this protection.
 - **Nothing kept, nothing imported.** A stock-deleted message (empty) isn't brought in ("deleted, nothing kept").
 - The per-chat "stop keeping" opt-out doesn't travel in a backup. A chat that was set to stop keeping has nothing
   kept in it, so nothing comes in from it.

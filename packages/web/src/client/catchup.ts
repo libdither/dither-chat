@@ -121,7 +121,7 @@ function bootstrap() {
       const b = JSON.parse(text) as P.Bootstrap;
       // What pushes laid over the snapshot goes in the same task as the hub's state comes (arrived.ts).
       dropArrived();
-      applyBootstrap(b);
+      const reset = applyBootstrap(b);
       synced = !!b.sync && ws?.readyState === WebSocket.OPEN && gen === socketGen;
       sawHub(b.boot, b.build);
       freshFromHub();
@@ -134,8 +134,8 @@ function bootstrap() {
         loadInbox().catch(() => {});
         void loadCalls();
       });
-      // Timelines asked for before this socket may have missed anything: their newest pages again.
-      for (const [key, t] of [...timelines]) if (!t.fetchedAt || t.fetchedAt < since) void reload(key);
+      // A new journal can mean Forget. Even this socket's pages may contain an erased older message.
+      for (const [key, t] of [...timelines]) if (reset || !t.fetchedAt || t.fetchedAt < since) void reload(key, reset);
       persistSoon(text);
       void flushOutgoing();
     } catch (e: any) {
@@ -239,7 +239,7 @@ function resync() {
       t.from = undefined;
       t.fetchedAt = syncedAt;
     }
-    for (const t of mine) if (!tls.includes(t)) void reload(t.key);
+    for (const t of mine) if (!tls.includes(t)) void reload(t.key, true);
     applySync(r);
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
     sawHub(r.boot, r.build);

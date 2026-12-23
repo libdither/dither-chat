@@ -160,6 +160,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     let got = t.messages.length;
     if (caught === 'refused') {
       const page = await api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
+      if (timelines.get(key) !== t) return { status: 'failed', got: 0 };
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
@@ -366,15 +367,16 @@ export function mailMoved(keys: string[]) {
   }, 150);
 }
 
-/** Load a timeline's newest page again, keeping what it held. */
-export function reload(key: string) {
+/** Keep older history only while the same journal still vouches for it. */
+export function reload(key: string, reset = false) {
+  const epoch = db.sync?.epoch;
   const t = timelines.get(key);
   if (!t) return Promise.resolve();
   timelines.delete(key);
   // A glance stays one: only opening it asks the network.
   return loadTimeline(key, false, { glance: t.glance }).then(() => {
     const fresh = timelines.get(key);
-    if (fresh) for (const m of t.messages) if (!isArrivedCopy(m) && !fresh.messages.some((x) => x.id === m.id)) upsertInto(fresh.messages, m);
+    if (fresh && !reset && epoch === db.sync?.epoch) for (const m of t.messages) if (!isArrivedCopy(m) && !fresh.messages.some((x) => x.id === m.id)) upsertInto(fresh.messages, m);
     timelineChanged(key);
   });
 }
@@ -463,6 +465,7 @@ async function syncTimelines(list: Timeline[], posOf: (t: Timeline) => P.SyncPos
     } catch (e) {
       return e instanceof TypeError ? 'failed' : 'refused';
     }
+    if (db.sync && epoch !== db.sync.epoch) return 'failed';
     if (r.full) return 'refused';
     applyTimelines(r);
   }

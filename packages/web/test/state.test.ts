@@ -13,7 +13,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
-import { dropPages, pages, resetSnapshotForTest } from '../src/snapshot.ts';
+import { cachedTimeline, dropPages, pages, resetSnapshotForTest } from '../src/snapshot.ts';
 import { emptyDb } from '../src/syncmodel.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
@@ -544,6 +544,52 @@ test('reconnect performs incremental /api/sync, flushes queued offline sends, an
   });
   expect(state.db.sync?.seq).toBe(50);
   expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(5);
+});
+
+test('a resync after Forget drops older messages, quoted copies and saved pages from the last journal', async () => {
+  state.connect();
+  const ws = await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const m = makeMsg('old', 'cnv_1', 'peer', 'before erasure', 1000);
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [m], hasMore: true, loading: false, fetchedAt: Date.now() });
+  state.quoted.set(m.id, m);
+  // An older page was requested before the reset. It can still carry a quote of the forgotten text.
+  const old = Promise.withResolvers<Response>();
+  const context = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => {
+    if (path === '/api/conversations/cnv_1/messages') return old.promise;
+    if (path === '/api/messages/target/context') return context.promise;
+    return null;
+  };
+  const older = state.loadTimeline(key, true);
+  const jump = state.jumpTo('cnv_1', 'target');
+  await hub!.waitReq((r) => r.path.startsWith('/api/conversations/cnv_1/messages?'));
+  await hub!.waitReq((r) => r.path === '/api/messages/target/context');
+  hub!.routeHandler = null;
+  const saved = { key: 'p:per_alice', messages: [m], identities: [], quoted: [m], sync: state.db.sync };
+  pages.adopt([{ schema: pages.schema, key: saved.key, text: JSON.stringify(saved) }]);
+  hub!.bootstrapHandler = () => Response.json(makeBootstrap(50, 'after-forget'));
+  ws.send(JSON.stringify([{ t: 'resync' }]));
+  await waitUntil(() => {
+    state.rev.value;
+    state.caught.value;
+    return state.db.sync?.epoch === 'after-forget';
+  });
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return state.timelines.get(key)?.loading === false;
+  });
+  old.resolve(Response.json({ messages: [], quoted: [m], identities: [], hasMore: true }));
+  await older;
+  context.resolve(Response.json({ messages: [m], identities: [], hasMore: false, hasNewer: false }));
+  await jump;
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+  expect(state.quoted.has(m.id)).toBe(false);
+  expect(pages.take(saved.key)).toBeUndefined();
+  // A read from storage that finished after the reset cannot put the previous page back on screen.
+  pages.adopt([{ schema: pages.schema, key: saved.key, text: JSON.stringify(saved) }]);
+  expect(cachedTimeline(saved.key)).toBeUndefined();
 });
 
 test('applyEvents isolates scoped signals: usage stays off rev, conv/rule updates stay scoped, and removals evict', () => {

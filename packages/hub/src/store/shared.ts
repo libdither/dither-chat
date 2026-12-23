@@ -18,6 +18,12 @@ export function query<R>(db: Database, sql: string) {
 
 export type Row = Record<string, any>;
 
+/** A late acknowledgement or a saved-list refresh must not add a new copy after deletion or import undo. */
+export function messageGone(db: Database, messageId: string): boolean {
+  return !!db.query(`SELECT 1 FROM message WHERE id = ?1 AND deleted = 1
+                     UNION ALL SELECT 1 FROM message_forget WHERE message_id = ?1`).get(messageId);
+}
+
 /**
  * Message predicates for conversation recency and default route selection:
  * explicitly deleted messages (including legacy rows with NULL gone_how) do not count,
@@ -82,6 +88,7 @@ export class Dirty {
   conversations = new Set<string>();
   /** live message id -> true; backfill only dirties the conversation */
   messages = new Map<string, boolean>();
+  sends = false;
   removed: P.ClientEvent[] = [];
   extra: P.ClientEvent[] = [];
   get empty() {
@@ -92,6 +99,7 @@ export class Dirty {
       !this.spaces.size &&
       !this.conversations.size &&
       !this.messages.size &&
+      !this.sends &&
       !this.removed.length &&
       !this.extra.length
     );

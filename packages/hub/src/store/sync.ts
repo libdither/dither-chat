@@ -244,6 +244,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
   host.dirty.spaces.clear();
   host.dirty.conversations.clear();
   host.dirty.messages.clear();
+  host.dirty.sends = false;
   host.dirty.removed = [];
   host.dirty.extra = [];
   return out;

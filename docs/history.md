@@ -139,12 +139,26 @@ went and how long ago that was. A mention of you keeps a faint amber, the whole 
 place, files and all, and another folds it; its menu is still on a right-click or a long press.
 
 An adapter's `delete` event carries `reason: 'expired'` when a disappearing timer ran out (Signal's and WhatsApp's own
-sweeps), else it is a deletion. When the source keeps that kind, the body and attachments stay; else they are emptied,
-as before. A message you deleted yourself is always emptied: you meant it. A kept message the network sends again
-empty (Matrix sends a redacted event's shell) keeps what was kept. Deleting a conversation's latest message rewinds
+sweeps). Otherwise it is a deletion. The hub keeps the body, previews and attachments only when the source keeps
+that kind. It always empties a message you deleted yourself. Emptying a message clears its earlier edits even if
+edit history is on. It also clears the linked copies listed below. Later network copies, including another account's
+history and empty redactions, leave both empty and retained messages as they are. Deleting the latest message rewinds
 `conversation.last_message_id` and `conversation.last_message_at` to the newest remaining non-deleted message (so it
 does not steer default send or sidebar previews); expired disappearing messages keep their place.
 Both kinds drop out of the [reply timer](inbox.md#owed-reply) even if the hub keeps a copy.
+
+**Forget deleted or disappeared messages** removes the words, earlier edits, previews, file references, poll
+details, forwarded content on that message and conflicting versions from imports. It updates search, clears
+notification text and saved-message summaries linked to that ID, and replaces a matching sent entry with a
+receipt. The saved reminder, its due time and your own note remain. Messages of the other kind and their
+earlier edits stay as they were. The same transaction records the message ID and its
+conversation in `message_forget`. The decision survives restart, changes to retention, undoing an import and
+importing the same message again. Deleting the conversation removes its decisions.
+
+This clears the hub's message history. Devices reload on sync. It cannot recall notifications already delivered
+or erase offline copies immediately. Separate copies such as quotes in other messages, grouped notifications
+linked to another ID, drafts, schedules, unconfirmed sends, exported backups and files on disk have their own
+lifetimes. The hub only matches by message ID. See [Signal imports](import-signal.md) for older empty messages.
 
 Files: what the hub keeps is the attachment's address. Signal's adapter removes its downloaded copy of an expired or
 deleted message's files, as Signal clients do, so for Signal the words stay and the files may not open.

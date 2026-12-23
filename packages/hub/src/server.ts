@@ -1019,7 +1019,10 @@ export class HubServer {
 
   /** What changed since the last flush: the store's, mail's, and the scores they move. */
   private gather(all = false): { events: P.ClientEvent[]; rules: boolean } {
+    // Deletion can retire a sent payload outside the queue worker. Publish even an empty list.
+    const sends = this.store.dirty.sends;
     const events = this.store.flush(all);
+    if (sends) events.push(this.queue.event());
     if (events.length) noteWork('flush');
     if (this.store.sizelessPictures) {
       this.store.sizelessPictures = false;

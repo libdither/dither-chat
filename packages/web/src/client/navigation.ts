@@ -247,10 +247,13 @@ export async function jumpTo(conversationId: string, messageId: string) {
     if (!(await jumpInChat(key, messageId))) toast({ kind: 'error', title: 'Message not found', body: 'It may have been moved or deleted.' });
     return;
   }
+  const epoch = db.sync?.epoch;
+  const fetchedAt = Date.now();
   const page = await api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null);
+  if (epoch !== db.sync?.epoch) return;
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
   absorbIdentities(page.identities);
-  timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, detached: page.hasNewer });
+  timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
   timelineChanged(key);
 }
 
