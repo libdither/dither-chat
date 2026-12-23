@@ -50,7 +50,7 @@ interface Env {
     corruptNextWeb: boolean;
     notices: { id: string; title: string; body: string; urgency: string }[];
     calls: number;
-    noticesStatus: number;
+    noticesProbe?: { release: string; status: number; hit: boolean };
     healthOnlineAccounts: number | null;
     bootstrapCalls: number;
     failRestarts: number;
@@ -191,7 +191,6 @@ beforeAll(async () => {
     corruptNextWeb: false,
     notices: [],
     calls: 0,
-    noticesStatus: 200,
     healthOnlineAccounts: null,
     bootstrapCalls: 0,
     failRestarts: 0,
@@ -220,7 +219,11 @@ beforeAll(async () => {
         return Response.json({ accounts: [{ status: 'online' }] });
       }
       if (url.pathname === '/api/notices') {
-        if (state.noticesStatus !== 200 && url.searchParams.get('limit') === '1') return new Response('status', { status: state.noticesStatus });
+        const probe = state.noticesProbe;
+        if (probe?.release === state.activeRelease && url.searchParams.get('limit') === '1') {
+          probe.hit = true;
+          return new Response('status', { status: probe.status });
+        }
         return Response.json({ access: 'granted', items: state.notices });
       }
       if (url.pathname === '/api/web' && req.method === 'POST') {
@@ -645,36 +648,33 @@ describe('deployer end-to-end', () => {
     shaE = shaI;
   });
 
-  test('hubLinked fails on 500 from /api/notices and allows 404 and 501', async () => {
-    // 500 on /api/notices -> hubLinked returns false -> times out and rolls back.
-    const sha500 = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 7;\n' }, 'Hub: notices 500 (#10)');
-    setGhChecks(env, { [sha500]: { check: 'success' } });
-    env.state.noticesStatus = 500;
-    try {
-      const r500 = await runDeployer(env);
-      expect(r500.exitCode).toBe(0);
-      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
-      const st = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
-      expect(st.failed.chat[sha500]).toContain('dither-accounts');
-    } finally {
-      env.state.noticesStatus = 200;
-    }
-
-    // 404 and 501 on /api/notices -> notices off -> treated as linked ok.
-    for (const code of [404, 501] as const) {
-      const shaOk = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = ${code};\n` }, `Hub: notices ${code} (#${code})`);
-      setGhChecks(env, { [shaOk]: { check: 'success' } });
-      env.state.noticesStatus = code;
+  // Each status requires a full deploy. Keep the rollback and the two successful releases in separate tests.
+  for (const code of [500, 404, 501]) {
+    const outcome = code === 500 ? 'rolls back' : 'allows notices to be off';
+    test(`hubLinked ${outcome} on ${code} from /api/notices`, async () => {
+      const previous = env.state.activeRelease;
+      const release = commitFiles(env, { 'packages/hub/src/server.ts': `export const VER = ${code};\n` }, `Hub: notices ${code} (#${code})`);
+      setGhChecks(env, { [release]: { check: 'success' } });
+      const probe = { release, status: code, hit: false };
+      env.state.noticesProbe = probe;
       try {
         const r = await runDeployer(env);
         expect(r.exitCode).toBe(0);
-        expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaOk}`);
-        shaE = shaOk;
+        expect(probe.hit).toBe(true);
+        const expected = code === 500 ? previous : release;
+        expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${expected}`);
+        expect(env.state.activeRelease).toBe(expected);
+        if (code === 500) {
+          const st = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
+          expect(st.failed.chat[release]).toContain('dither-accounts');
+        } else {
+          shaE = release;
+        }
       } finally {
-        env.state.noticesStatus = 200;
+        delete env.state.noticesProbe;
       }
-    }
-  });
+    });
+  }
 
   test('failed systemctl restart triggers immediate rollback; rollback restart failure still clears pending and sends notice', async () => {
     // Case A: forward restart fails (exit 1), rollback restart succeeds.
