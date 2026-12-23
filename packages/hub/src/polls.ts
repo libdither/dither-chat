@@ -73,7 +73,7 @@ export function pollSeen(db: Database, messageId: string, extra: Record<string, 
 /** Apply one pollUpdate. False when the poll's message is not stored (as with a reaction to one). */
 export function applyPollUpdate(db: Database, network: P.Network, voterId: (native: string) => string, ev: P.PollUpdate): boolean {
   const mid = hubId('msg', network, ev.message);
-  const msg = db.query('SELECT extra FROM message WHERE id = ?').get(mid) as Row | null;
+  const msg = db.query('SELECT extra FROM message WHERE id = ? AND (deleted = 0 OR extra IS NOT NULL)').get(mid) as Row | null;
   if (!msg) return false;
   const now = ev.ts ?? Date.now();
   const cur = (db.query('SELECT * FROM poll_state WHERE message_id = ?').get(mid) as Row | null) ?? null;

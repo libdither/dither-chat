@@ -202,6 +202,14 @@ CREATE INDEX IF NOT EXISTS message_reply_to ON message(reply_to_id) WHERE reply_
 -- Logged feed posts by native post id (posts.ts), avoiding full table scan of message.
 CREATE INDEX IF NOT EXISTS message_feed_post ON message(network, json_extract(extra, '$.feed.post.id'), ts DESC) WHERE json_extract(extra, '$.feed.post.id') IS NOT NULL;
 
+-- An explicit Forget outlives undoing an import, which can delete the message itself.
+-- Keep just the network-scoped message ID and the conversation that owns the decision.
+CREATE TABLE IF NOT EXISTS message_forget (
+  message_id      TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS message_forget_conv ON message_forget(conversation_id);
+
 -- Full-text search over bodies, kept current by triggers. Store backfills it once for older databases.
 -- It follows message.rowid, so after a VACUUM run: INSERT INTO message_fts(message_fts) VALUES ('rebuild');
 CREATE VIRTUAL TABLE IF NOT EXISTS message_fts USING fts5(body, content = 'message', content_rowid = 'rowid', tokenize = "unicode61 remove_diacritics 2");
@@ -1490,6 +1498,7 @@ CREATE TABLE IF NOT EXISTS send_queue (
 CREATE INDEX IF NOT EXISTS send_queue_open ON send_queue(conversation_id, seq) WHERE state NOT IN ('sent', 'cancelled');
 CREATE INDEX IF NOT EXISTS send_queue_state ON send_queue(state, updated_at);
 CREATE INDEX IF NOT EXISTS send_queue_seq ON send_queue(seq);
+CREATE INDEX IF NOT EXISTS send_queue_sent_message ON send_queue(message_id) WHERE state = 'sent';
 
 -- Long-offline devices may retry after the queue has discarded the body, upload IDs and file names.
 CREATE TABLE IF NOT EXISTS send_receipt (
@@ -1512,6 +1521,14 @@ WHEN old.state IN ('sent', 'cancelled') AND EXISTS (SELECT 1 FROM conversation W
   INSERT INTO send_receipt (client_id, conversation_id, state, sent_by, native_id, message_id, seq, pressed_at, updated_at)
   VALUES (old.client_id, old.conversation_id, old.state, (SELECT id FROM account WHERE id = COALESCE(old.sent_by, old.account_id)),
           old.native_id, old.message_id, old.seq, old.pressed_at, old.updated_at);
+END;
+
+-- The echo may have been deleted before the sender reported its ID. Settle through the same
+-- receipt trigger even if undoing an import has removed the forgotten message itself.
+CREATE TRIGGER IF NOT EXISTS send_queue_forgotten AFTER UPDATE OF state ON send_queue
+WHEN new.state = 'sent' AND (EXISTS (SELECT 1 FROM message WHERE id = new.message_id AND deleted = 1)
+  OR EXISTS (SELECT 1 FROM message_forget WHERE message_id = new.message_id)) BEGIN
+  DELETE FROM send_queue WHERE client_id = new.client_id;
 END;
 
 -- Frozen places (docs/servers.md "Frozen archives"): spaces or conversations with no live vantage whose stored
@@ -1721,6 +1738,7 @@ CREATE TABLE IF NOT EXISTS saved_message (
   summary         TEXT,
   PRIMARY KEY (account_id, message_id)
 );
+CREATE INDEX IF NOT EXISTS saved_message_msg ON saved_message(message_id);
 
 -- ------------------------------------------------------------------ send later (sendlater.ts)
 CREATE TABLE IF NOT EXISTS send_later (

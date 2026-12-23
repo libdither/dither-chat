@@ -32,6 +32,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     if (timelines.has(key)) continue;
     let c = cachedTimeline(key);
     if (!c && !pagesReady()) c = await cachedTimelineAsync(key);
+    if (db.sync?.epoch !== syncPos.epoch) break;
     if (timelines.has(key)) continue;
     if (c) {
       absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
@@ -59,11 +60,13 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     let refused = false;
     try {
       await socketOpen();
+      if (db.sync?.epoch !== syncPos.epoch) return;
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
       const r = await api<P.SyncResponse>('/api/sync?ahead=1', {
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
       });
+      if (db.sync?.epoch !== syncPos.epoch) return;
       if (r.full) {
         refused = true;
       } else {
@@ -102,6 +105,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
     }
     if (refused) {
       for (const a of active) {
+        if (timelines.get(a.key) !== a.t) continue;
         timelines.delete(a.key);
         await loadTimeline(a.key, false, { glance: true }).catch(() => {});
       }

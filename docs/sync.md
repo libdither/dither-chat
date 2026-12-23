@@ -217,8 +217,10 @@ a slow send) can land after what made it wrong.
   and its state, error, tries, why it is held and the countdown's end.
 - **Receipts after cleanup.** After 14 days the hub replaces sent and cancelled queue entries with
   `send_receipt` records in the same database write. These retain the send ID, chat, outcome, sender, message
-  IDs, sequence and times. A retry gets the original outcome with an empty body and file list. Receipts stay
-  out of the queue and sync lists. Deleting the chat removes its receipts. Removing an account clears the
+  IDs, sequence and times. Emptying a message on deletion, expiry or Forget does this immediately for a
+  matching sent entry. The hub also keeps only a receipt if the network reports the sent message ID after
+  deletion. A retry gets the original outcome with an empty body and file list. Receipts stay out of the
+  queue and sync lists. Deleting the chat removes its receipts. Removing an account clears the
   sender and cancels queued, held and failed entries. A call already in flight can still record its answer.
   A send in doubt stays in doubt. Check the chat before discarding it or composing a new send on another account.
   If an older hub already discarded a record, a device copy with an unknown ID and a `pressedAt`
@@ -442,6 +444,10 @@ reactions inside it. A page too far behind (more than a page new, or a position 
 epoch) is replaced by the hub's newest page; when the hub cannot say at all, the page is fetched and kept messages the
 hub no longer has in its range go. A catch-up that got no answer while the socket stayed up is tried again by itself
 (2 s, then twice as long each time, up to 30 s), unless a reconnect's sync caught it up first.
+
+A new journal epoch can mean someone chose **Forget**. When a device sees that change it drops saved pages,
+cached quotes and inbox messages, then reloads the timelines it holds. A message outside the newest page stays
+off the device until fetched again. A device that has yet to reconnect may still show its old copy.
 
 - **Bounds**: capped dynamically by the kept-pages pool (15% of the device's storage limit in Settings → Storage on this
   device, `packages/web/src/storage.ts`, falling back to 60 pages and 3 million characters of JSON), the least recently

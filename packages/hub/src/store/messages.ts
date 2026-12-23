@@ -29,6 +29,7 @@ import {
   sizeless,
   SYSTEM_LEAD,
   SYSTEM_TAIL,
+  messageGone,
   triageView,
   unreactView,
   writeTx,
@@ -48,17 +49,36 @@ type MessagesHost = Pick<Store,
 
 // ------------------------------------------------------------ message ingest
 
+function forgotten(host: MessagesHost, id: string): boolean {
+  return !!host.db.query('SELECT 1 FROM message_forget WHERE message_id = ?').get(id);
+}
+
 export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false, recovered = false): string | null {
-  const cid = host.ensureConversation(acc, f.conversation);
   const id = hubId('msg', acc.network, f.nativeId);
-  const author = host.ensureIdentity(acc, f.author);
   const old = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(id);
-  const existed = !!old;
+  // Undo can remove an imported row. Its forgotten ID still counts as seen for history pagination.
+  const erased = !old && forgotten(host, id);
+  const existed = !!old || erased;
+  if (host.taps.size && !live) {
+    for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
+  }
+  if (erased) return null;
+  const cid = host.ensureConversation(acc, f.conversation);
+  // A replay can add a second account to the list of accounts that saw the original.
+  // Keep a retained copy intact even if a network now supplies only an empty redaction.
+  if (old?.deleted) {
+    const seen = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id);
+    if (seen.changes) host.dirty.conversations.add(cid);
+    if (old.imported) host.db.query('UPDATE message SET imported = 0 WHERE id = ?').run(id);
+    if ((seen.changes || old.imported) && !host.dirty.messages.has(id)) host.dirty.messages.set(id, false);
+    return null;
+  }
+  const author = host.ensureIdentity(acc, f.author);
   const replyTo = f.replyTo ? hubId('msg', acc.network, f.replyTo) : null;
   const thread = f.threadRoot ? hubId('cnv', acc.network, f.threadRoot) : null;
   const reworded = old && [old.kind, f.kind].some((k) => k === 'system' || k === 'sticker' || k === 'call');
   let editsAdded = false;
-  if (old && !old.deleted && old.body && f.body !== old.body && !reworded && host.keeps('edits', acc)) {
+  if (old?.body && f.body !== old.body && !reworded && host.keeps('edits', acc)) {
     messageEvent(host, id, 'edit', { body: old.body }, author, acc.id, f.editedTs ?? Date.now());
     editsAdded = true;
   }
@@ -69,7 +89,6 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   const nextExtra = f.extra || f.forward || f.silent ? JSON.stringify({ ...scrubEventGuests(f.extra), ...(f.forward ? { forward: f.forward } : {}), ...(f.silent ? { silent: true } : {}) }) : null;
   // Compute post-conflict columns directly so we detect changes in O(1) without materializing 2x messageViews() (~24 SQL queries).
   const nextEditedTs = f.editedTs ?? old?.edited_ts ?? null;
-  const nextBody = old?.deleted && f.body === '' ? old.body : f.body;
   const nextReplyTo = replyTo ?? old?.reply_to_id ?? null;
   const nextThread = thread ?? old?.thread_id ?? null;
   const nextMentionsSelf = old ? Math.max(old.mentions_self, mentionsSelf) : mentionsSelf;
@@ -81,7 +100,7 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
     old.edited_ts !== nextEditedTs ||
     old.kind !== kind ||
     old.imported !== 0 ||
-    old.body !== nextBody ||
+    old.body !== f.body ||
     old.reply_to_id !== nextReplyTo ||
     old.thread_id !== nextThread ||
     old.mentions_self !== nextMentionsSelf ||
@@ -96,7 +115,7 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (network, native_id) DO UPDATE SET
            edited_ts = COALESCE(excluded.edited_ts, edited_ts), kind = excluded.kind, imported = 0,
-           body = CASE WHEN deleted = 1 AND excluded.body = '' THEN body ELSE excluded.body END,
+           body = excluded.body,
            reply_to_id = COALESCE(excluded.reply_to_id, reply_to_id), thread_id = COALESCE(excluded.thread_id, thread_id),
            mentions_self = MAX(mentions_self, excluded.mentions_self),
            mentions_all = CASE WHEN excluded.mentions_self = 1 THEN excluded.mentions_all ELSE mentions_all END,
@@ -116,7 +135,7 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
     host.journal.movedOut(old.conversation_id as string);
   }
   let attsChanged = false;
-  if (f.attachments && !(old?.deleted && !f.attachments.length)) {
+  if (f.attachments) {
     const incoming = f.attachments.map((a, i) => ({
       id: hubId('att', acc.network, `${f.nativeId}#${a.nativeId ?? i}`),
       kind: a.kind as P.AttachmentKind,
@@ -175,16 +194,12 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
     pollChanged = rowChanged;
   }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
-  if (host.taps.size && !live) {
-    for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
-  }
   const newForAccount = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id).changes > 0;
 
   const conv = query<TableRow<'conversation', 'last_message_at' | 'last_message_id' | 'variant'>>(host.db, 'SELECT last_message_at, last_message_id, variant FROM conversation WHERE id = ?').get(cid)!;
-  const isDeleted = !!old?.deleted && old.gone_how !== 'disappeared';
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
-  if (!isDeleted && (conv.last_message_at == null || f.ts >= conv.last_message_at)) {
+  if (conv.last_message_at == null || f.ts >= conv.last_message_at) {
     if (conv.last_message_id !== id || conv.last_message_at !== f.ts) {
       host.db.query('UPDATE conversation SET last_message_id = ?, last_message_at = ? WHERE id = ?').run(id, f.ts, cid);
       convChanged = true;
@@ -276,6 +291,11 @@ export function importBatch(
       let needRefreshLast = false;
       for (const f of b.messages) {
         const mid = hubId('msg', acc.network, f.nativeId);
+        // A backup can fill a shell left by a retention setting, but never undo an explicit Forget.
+        if (forgotten(host, mid)) {
+          counts.same++;
+          continue;
+        }
         const row = host.db
           .query('SELECT body, kind, deleted, gone_how, author_id, edited_ts, reply_to_id, (SELECT COUNT(*) FROM attachment WHERE message_id = m.id) AS atts FROM message m WHERE id = ?')
           .get(mid) as Row | null;
@@ -620,6 +640,20 @@ function invalidateRemovedMessage(host: MessagesHost, cid: string, id: string) {
     AND (cursor_ts, cursor_rid) >= (SELECT ts, rowid FROM message WHERE id = ? AND kind != 'system')`).run(cid, id);
 }
 
+// Deleting without retention and explicitly forgetting a retained message remove the same related
+// content. Only Forget records a decision that also blocks an intentional backup import.
+function clearMessageCopies(host: MessagesHost, idsJson: string) {
+  for (const table of ['attachment', 'forward_sent', 'poll_state', 'poll_vote', 'import_conflict']) {
+    host.db.query(`DELETE FROM ${table} WHERE message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+  }
+  host.db.query(`DELETE FROM message_event WHERE kind = 'edit' AND message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+  host.db.query('UPDATE notification SET title = NULL, body = NULL, look = NULL WHERE message_id IN (SELECT value FROM json_each(?))').run(idsJson);
+  // Keep the retry outcome without the sent payload (send_queue_settled).
+  const removed = host.db.query(`DELETE FROM send_queue WHERE state = 'sent' AND message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+  if (removed.changes) host.dirty.sends = true;
+  host.db.query('UPDATE saved_message SET summary = NULL WHERE message_id IN (SELECT value FROM json_each(?))').run(idsJson);
+}
+
 export function goneMessage(host: MessagesHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
   const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id);
   if (!m || m.deleted) return;
@@ -627,8 +661,8 @@ export function goneMessage(host: MessagesHost, acc: AccountRow, id: string, how
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
   if (keep) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(how, Date.now(), id);
   else {
-    host.db.query(`UPDATE message SET deleted = 1, body = '', gone_how = ?, gone_at = ? WHERE id = ?`).run(how, Date.now(), id);
-    host.db.query('DELETE FROM attachment WHERE message_id = ?').run(id);
+    host.db.query(`UPDATE message SET deleted = 1, body = '', extra = NULL, gone_how = ?, gone_at = ? WHERE id = ?`).run(how, Date.now(), id);
+    clearMessageCopies(host, JSON.stringify([id]));
   }
   if (how === 'deleted') {
     const conv = query<TableRow<'conversation', 'last_message_id' | 'last_message_at'>>(host.db, 'SELECT last_message_id, last_message_at FROM conversation WHERE id = ?').get(m.conversation_id);
@@ -772,9 +806,19 @@ export function reactorsView(host: MessagesHost, messageId: string, key: string,
   };
 }
 
+// The settings indicator and the action must find exactly the same messages, including preview-only rows.
+const KEPT_GONE = `deleted = 1 AND gone_how = ? AND (body != '' OR extra IS NOT NULL
+  OR EXISTS (SELECT 1 FROM attachment WHERE message_id = message.id)
+  OR EXISTS (SELECT 1 FROM forward_sent WHERE message_id = message.id)
+  OR EXISTS (SELECT 1 FROM import_conflict WHERE message_id = message.id)
+  OR EXISTS (SELECT 1 FROM notification WHERE message_id = message.id AND (title IS NOT NULL OR body IS NOT NULL OR look IS NOT NULL))
+  OR EXISTS (SELECT 1 FROM send_queue WHERE message_id = message.id AND state = 'sent')
+  OR EXISTS (SELECT 1 FROM saved_message WHERE message_id = message.id AND summary IS NOT NULL)
+  OR EXISTS (SELECT 1 FROM message_event WHERE message_id = message.id AND kind = 'edit'))`;
+
 export function keptKinds(host: MessagesHost): Record<P.KeptKind, boolean> {
   const any = (sql: string, ...args: string[]) => (host.db.query(`SELECT EXISTS (${sql}) AS hit`).get(...args) as Row).hit === 1;
-  const gone = `SELECT 1 FROM message WHERE gone_how = ? AND deleted = 1 AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`;
+  const gone = `SELECT 1 FROM message WHERE ${KEPT_GONE}`;
   const logged = `SELECT 1 FROM change_log WHERE target_kind = 'identity' AND field = ?`;
   return {
     deleted: any(gone, 'deleted'),
@@ -823,12 +867,16 @@ export function eraseKept(host: MessagesHost, what: P.KeptKind): number {
         host.db.query('UPDATE identity SET status = NULL WHERE status IS NOT NULL').run();
         return pins + host.db.query('DELETE FROM change_log').run().changes;
       }
-      const ids = query<TableRow<'message', 'id'>>(host.db, `SELECT id FROM message WHERE deleted = 1 AND gone_how = ? AND (body != '' OR EXISTS (SELECT 1 FROM attachment a WHERE a.message_id = message.id))`).all(what).map((r) => r.id);
+      const ids = query<TableRow<'message', 'id'>>(host.db, `SELECT id FROM message WHERE ${KEPT_GONE}`).all(what).map((r) => r.id);
       if (ids.length) {
         const idsJson = JSON.stringify(ids);
-        host.db.query(`UPDATE message SET body = '' WHERE id IN (SELECT value FROM json_each(?))`).run(idsJson);
-        host.db.query('DELETE FROM attachment WHERE message_id IN (SELECT value FROM json_each(?))').run(idsJson);
-        dirtyMsgs.push(...ids);
+        // Commit the decision with the payload removal. Updating body and extra and deleting attachments
+        // also refreshes all three full-text indexes through the normal search triggers.
+        host.db.query(`INSERT OR IGNORE INTO message_forget (message_id, conversation_id)
+                       SELECT id, conversation_id FROM message WHERE id IN (SELECT value FROM json_each(?))`).run(idsJson);
+        host.db.query(`UPDATE message SET body = '', extra = NULL WHERE id IN (SELECT value FROM json_each(?))`).run(idsJson);
+        clearMessageCopies(host, idsJson);
+        for (const id of ids) dirtyMsgs.push(id);
       }
       return ids.length;
     })
@@ -1230,9 +1278,9 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       if (x.at != null) (x.at_exact ? (e.at ??= {}) : (e.seenAt ??= {}))[x.identity_id] = x.at;
     }
     const t = T.get(r.id);
-    const extra = json<StoredExtra & { encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(r.extra, {});
+    const extra = json<StoredExtra & { encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(sealed ? null : r.extra, {});
     const encryptionWarning = extra.encryptionWarning;
-    const forward = sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
+    const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
     const fi = extra.feed ? feedItemOf(extra) : null;
@@ -1266,7 +1314,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       threadId: r.thread_id,
       mentionsSelf: !!r.mentions_self,
       deleted: !!r.deleted,
-      ...(r.deleted && r.gone_how ? { gone: { how: r.gone_how, at: r.gone_at, kept: !sealed && (!!r.body || !!A.get(r.id)?.length) } } : {}),
+      ...(r.deleted && r.gone_how ? { gone: { how: r.gone_how, at: r.gone_at, kept: !sealed && (!!r.body || !!r.extra || !!forward || !!A.get(r.id)?.length) } } : {}),
       ...(E.get(r.id) ? { edits: E.get(r.id) } : {}),
       ...(!sealed && PREV.has(r.id) ? { prevBody: PREV.get(r.id) } : {}),
       ...(!sealed && PREVS.has(r.id) ? { prevBodies: PREVS.get(r.id) } : {}),
@@ -1319,6 +1367,8 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
 }
 
 export function recordForward(host: MessagesHost, messageId: string, view: P.ForwardView, now = Date.now()): void {
+  // A forward acknowledgement can arrive after its echo was deleted or forgotten.
+  if (messageGone(host.db, messageId)) return;
   host.db.query('INSERT OR REPLACE INTO forward_sent (message_id, data, created_at) VALUES (?, ?, ?)').run(messageId, JSON.stringify(view), now);
   if (host.db.query('SELECT 1 FROM message WHERE id = ?').get(messageId)) host.dirty.messages.set(messageId, false);
 }

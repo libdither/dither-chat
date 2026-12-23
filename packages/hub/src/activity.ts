@@ -447,7 +447,9 @@ export class ActivityStore {
    */
   composed(id: string, c: { title: string; body: string; look: ComposedLook; computerInUse: boolean | null }) {
     this.db
-      .query('UPDATE notification SET title = ?, body = ?, look = ?, computer_in_use = ? WHERE id = ?')
+      .query(`UPDATE notification SET title = ?, body = ?, look = ?, computer_in_use = ? WHERE id = ?
+              AND NOT EXISTS (SELECT 1 FROM message WHERE id = notification.message_id AND deleted = 1)
+              AND NOT EXISTS (SELECT 1 FROM message_forget WHERE message_id = notification.message_id)`)
       .run(c.title.slice(0, 200), c.body.slice(0, 1000), JSON.stringify(c.look), c.computerInUse === null ? null : +c.computerInUse, id);
   }
 

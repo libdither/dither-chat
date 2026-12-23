@@ -259,47 +259,45 @@ function forgetRemoved() {
 
 /** Whether all kept pages from IndexedDB have been adopted into `pages`. */
 let pagesHydrated = false;
+// Reads begun before a clear may finish afterwards, even for older pages without a sync position.
+let pageGeneration = 0;
 let pagesHydratePromise: Promise<void> | null = null;
 /** Keys already taken or read individually before the background `PAGES.getAll()` finishes. */
 const earlyTakenPages = new Set<string>();
 
 export const pagesReady = () => pagesHydrated;
 
-function hydratePages(): Promise<void> {
-  if (pagesHydrated) return Promise.resolve();
-  if (pagesHydratePromise) return pagesHydratePromise;
-  if (typeof indexedDB === 'undefined') {
-    pagesHydrated = true;
-    return Promise.resolve();
-  }
-  pagesHydratePromise = idb()
+// One key for an early open, or every record for background hydration. Both can race a clear.
+async function adoptPages(key?: string) {
+  const generation = pageGeneration;
+  const kept = await idb()
     .then(
       (d) =>
         new Promise<(PageRecord | IndexRecord)[]>((resolve, reject) => {
           const t = d.transaction(PAGES, 'readonly');
-          const c = t.objectStore(PAGES).getAll();
-          t.oncomplete = () => resolve(c.result);
+          const req = t.objectStore(PAGES).getAll(key);
+          t.oncomplete = () => resolve(req.result);
           t.onerror = t.onabort = () => reject(t.error);
         }),
     )
-    .then(
-      (kept) => {
-        // Filter out any page already taken before bulk hydration finished so `take()` never hands it out twice.
-        const filtered = earlyTakenPages.size ? kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)) : kept;
-        pages.adopt(filtered);
-        pagesHydrated = true;
-      },
-      () => {
-        pagesHydrated = true;
-      },
-    );
-  return pagesHydratePromise;
+    .catch(() => []);
+  if (generation !== pageGeneration || pagesHydrated) return;
+  // A page already taken during the read must not be handed out twice.
+  pages.adopt(kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)));
+  if (key === undefined) pagesHydrated = true;
+}
+
+function hydratePages(): Promise<void> {
+  if (typeof indexedDB === 'undefined') pagesHydrated = true;
+  if (pagesHydrated) return Promise.resolve();
+  return (pagesHydratePromise ??= adoptPages());
 }
 
 /** The snapshot, if one of this schema is kept; kept pages hydrate in the background without blocking first paint. */
 export async function readSnapshot(): Promise<Snapshot | null> {
   forgetRemoved();
   if (typeof indexedDB === 'undefined') return null;
+  const generation = pageGeneration;
   type EarlySnap = { s?: Snapshot; r?: RestRecord; page?: PageRecord };
   const earlyHost = (globalThis as { __ditherEarly?: { snap?: Promise<EarlySnap | null> | null } }).__ditherEarly;
   let s: Snapshot | undefined;
@@ -328,6 +326,7 @@ export async function readSnapshot(): Promise<Snapshot | null> {
       )
       .catch(() => [undefined, undefined, undefined] as const);
   }
+  if (generation !== pageGeneration) return null;
   if (earlyPage && !('at' in earlyPage)) pages.adopt([earlyPage]);
   // Hydrate all kept pages strictly after first content paint so relaunch paints without competing IDB getAll() traffic.
   afterContent(() => void hydratePages());
@@ -346,6 +345,9 @@ export const dropSnapshot = () => (
 
 /** Every kept page too: what a start that could not render drops (main.tsx), or Settings → Clear cached data. */
 export const dropPages = () => {
+  pageGeneration++;
+  pagesHydrated = true;
+  earlyTakenPages.clear();
   pages.clear();
   lastIndex = '';
   return idb()
@@ -378,6 +380,11 @@ export let copyAt = 0;
 export function cachedTimeline(key: string): KeptPage | undefined {
   const page = pages.take(key);
   if (page && !pagesHydrated) earlyTakenPages.add(key);
+  // Another tab may have saved a page from its own earlier copy of the journal.
+  if (page?.sync && db.sync && page.sync.epoch !== db.sync.epoch) {
+    pages.forget(key);
+    return undefined;
+  }
   return page;
 }
 
@@ -385,22 +392,8 @@ export function cachedTimeline(key: string): KeptPage | undefined {
 export async function cachedTimelineAsync(key: string): Promise<KeptPage | undefined> {
   const already = cachedTimeline(key);
   if (already || pagesHydrated || typeof indexedDB === 'undefined') return already;
-  const rec = await idb()
-    .then(
-      (d) =>
-        new Promise<PageRecord | undefined>((resolve, reject) => {
-          const t = d.transaction(PAGES, 'readonly');
-          const req = t.objectStore(PAGES).get(key);
-          t.oncomplete = () => resolve(req.result);
-          t.onerror = t.onabort = () => reject(t.error);
-        }),
-    )
-    .catch(() => undefined);
-  if (rec && !('at' in rec)) {
-    pages.adopt([rec]);
-    return cachedTimeline(key);
-  }
-  return undefined;
+  await adoptPages(key);
+  return cachedTimeline(key);
 }
 
 /** A timeline was opened: it goes first in what is kept. */
@@ -696,6 +689,7 @@ export async function resetSnapshotForTest(): Promise<void> {
   rerunFull = false;
   lastIndex = '';
   lastRestKey = '';
+  pageGeneration++;
   pagesHydrated = false;
   pagesHydratePromise = null;
   earlyTakenPages.clear();
