@@ -36,8 +36,8 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 697344, "reason": "Sync: share quote targets across inbox and timeline replies and track edits on saved pages" },
-    "startup.gzip": { "budget": 226560, "reason": "Sync: validate quoted messages across held timelines, concurrent reads and saved pages" },
+    "startup.bytes": { "budget": 697600, "reason": "Sync: share quote targets across inbox and timeline replies and retain shared saved copies on a page refusal" },
+    "startup.gzip": { "budget": 226688, "reason": "Sync: use journal positions to reconcile shared quotes across saved pages and inbox previews" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "total.gzip": { "budget": 2281216, "reason": "Sync: track replies to messages outside the saved page and reconcile quote updates" },

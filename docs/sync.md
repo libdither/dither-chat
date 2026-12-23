@@ -527,7 +527,10 @@ may still show its old copy.
 - **Reads**: the snapshot can include the page named in the URL. After first paint the client reads all saved
   pages as text in the background. Opening a page sooner can trigger an individual read. Whichever read finishes
   first, the client hands out each page at most once and ignores late copies of purged pages. It parses the text
-  only when the page opens and adds its authors and quotes to the client's state.
+  only when the page opens and adds its authors and quotes to the client's state. Where pages share
+  a quote, the newest saved copy wins regardless of opening order. Refusing one page leaves the quote
+  available to other pages that supplied it. The inbox preview saves each quote's
+  journal position because it can be written separately from both the bootstrap and the pages.
 - **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams
   and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that
   room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one

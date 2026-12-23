@@ -45,13 +45,44 @@ export function absorbQuotes(answers: (Answer | (P.MessagePage & { quoted?: P.Me
   if (redraw) timelineChanged();
 }
 
-/** A saved quote can be shared with other timelines. Withdraw only the cached copy we supplied. */
+// Refusing one page must not withdraw another page's quote. Saved copies
+// share a count across upgrades. A live copy has its own object and is never
+// withdrawn, even if the refusal arrives after the update.
+type SavedQuote = { copy: P.MessageView; pages: number };
+const saved = new WeakMap<P.MessageView, SavedQuote>();
+
 export function showKept(c: KeptPage) {
   absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
-  const quotes = c.quoted ?? [];
-  for (const m of quotes) if (!quoted.known(m.id)) quoted.apply(m.id, m, c.sync ?? { seq: -1 });
+  const supplied: SavedQuote[] = [];
+  const at = c.sync ?? { seq: -1 };
+  let redraw = false;
+  for (const m of c.quoted ?? []) {
+    // An unchanged delta assumes we already have this copy, even if an
+    // older page supplied the first one we saw.
+    const current = quoted.peek(m.id);
+    let entry = current && saved.get(current);
+    const known = quoted.known(m.id);
+    if (!known || at.seq > (quoted.sequence(m.id) ?? Infinity)) {
+      entry ??= { copy: m, pages: 0 };
+      entry.copy = m;
+      saved.set(m, entry);
+      quoted.apply(m.id, m, at);
+      redraw ||= known;
+    }
+    if (entry) {
+      entry.pages++;
+      supplied.push(entry);
+    }
+  }
+  if (redraw) timelineChanged();
   return () => {
-    for (const m of quotes) if (quoted.peek(m.id) === m) quoted.delete(m.id);
-    if (quotes.length) timelineChanged();
+    let removed = false;
+    for (const entry of supplied) {
+      const { copy } = entry;
+      if (--entry.pages || quoted.peek(copy.id) !== copy) continue;
+      quoted.delete(copy.id);
+      removed = true;
+    }
+    if (removed) timelineChanged();
   };
 }

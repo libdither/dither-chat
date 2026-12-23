@@ -90,8 +90,13 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     return this.peekHas(id) || this.positions.has(id);
   }
 
+  sequence(id: string) {
+    return this.positions.get(id)?.seq;
+  }
+
   apply(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
-    if ((this.positions.get(id)?.seq ?? -1) > at.seq || (!m && !this.known(id))) return false;
+    // Even a first report of absence must outrank a page we have yet to open.
+    if ((this.sequence(id) ?? -1) > at.seq) return false;
     this.positions.set(id, at);
     if (!m) return super.delete(id);
     this.set(id, m);

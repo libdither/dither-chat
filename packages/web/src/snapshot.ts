@@ -66,6 +66,8 @@ interface SnapshotRest {
   identities: P.IdentityView[];
   /** Messages the ones above reply to, when they are not loaded themselves. */
   quoted: P.MessageView[];
+  /** Journal positions alongside the inbox quotes, which can come from different saved pages. */
+  quoteSeq?: (number | null)[];
   /** The last mail threads and bodies the reader opened. */
   mail?: { details: P.MailThreadDetail[]; bodies: P.MailBodyView[] };
   /** The week's mail decisions (How it sorts' mail), newest first (slice 9). */
@@ -87,7 +89,7 @@ interface Snapshot {
 export function buildRest(input: {
   inbox: P.MessageView[];
   identities: Map<string, P.IdentityView>;
-  quoted: Map<string, P.MessageView>;
+  quoted: Map<string, P.MessageView> & { sequence?(id: string): number | undefined };
   mail?: { details: P.MailThreadDetail[]; bodies: P.MailBodyView[] };
   mailTriage?: P.MailTriageItem[];
 }): string {
@@ -109,6 +111,7 @@ export function buildRest(input: {
     const i = input.identities.get(id);
     if (i) out.identities.push(i);
   }
+  if (out.quoted.length) out.quoteSeq = out.quoted.map((m) => input.quoted.sequence?.(m.id) ?? null);
   if (input.mail) out.mail = mailRest(input.mail);
   if (input.mailTriage?.length) out.mailTriage = input.mailTriage.slice(0, MAX_INBOX);
   return JSON.stringify(out);
@@ -423,7 +426,12 @@ export function restore(s: Snapshot, apply: (b: P.Bootstrap) => void, putIdentit
   copyAt = Math.max(s.savedAt, s.restAt ?? 0);
   apply(JSON.parse(s.bootstrap) as P.Bootstrap);
   putIdentities(rest.identities);
-  rest.quoted.forEach((m) => quoted.set(m.id, m));
+  rest.quoted.forEach((m, i) => {
+    // Legacy previews written separately have no known journal position.
+    const seq = rest.quoteSeq ? rest.quoteSeq[i] : s.restAt ? undefined : db.sync?.seq;
+    if (seq == null) quoted.set(m.id, m);
+    else quoted.apply(m.id, m, { seq });
+  });
   restoreInbox(rest.inbox);
   mailTriage.value = rest.mailTriage ?? [];
   for (const d of rest.mail?.details ?? []) mailDetails.set(d.thread.id, d);
@@ -580,20 +588,13 @@ async function runPersist(full = true) {
   // Both writes are on their way before anything is awaited: on pagehide the page can be gone before one finishes.
   const pagesSaved = savePages();
   const restKey = currentRestKey();
-  const restChanged = text !== null || restKey !== lastRestKey;
-  if (text === null) {
-    if (!restChanged) return void (await pagesSaved);
-    const mail = { details: [...mailDetails.values()].filter((d) => !d.loading && !d.error && d.messages.length), bodies: [...mailBodies.values()] };
-    const rest = buildRest({ inbox: inbox.value, identities: db.identities, quoted, mail, mailTriage: mailTriage.value });
-    lastRestKey = restKey;
-    return void (await Promise.all([pagesSaved, patchRest(rest)]));
-  }
+  if (text === null && restKey === lastRestKey) return void (await pagesSaved);
   const mail = { details: [...mailDetails.values()].filter((d) => !d.loading && !d.error && d.messages.length), bodies: [...mailBodies.values()] };
   const rest = buildRest({ inbox: inbox.value, identities: db.identities, quoted, mail, mailTriage: mailTriage.value });
   lastRestKey = restKey;
-  if (text.length > MAX_BOOTSTRAP_CHARS) {
-    // The one stored stays, with the rest beside it: it is caught up from its own position like any older one.
-    console.warn(`snapshot: the bootstrap is ${text.length} characters, over ${MAX_BOOTSTRAP_CHARS}; the stored one stays`);
+  if (text === null || text.length > MAX_BOOTSTRAP_CHARS) {
+    // The stored bootstrap stays, with the rest beside it. It catches up from its own position.
+    if (text !== null) console.warn(`snapshot: the bootstrap is ${text.length} characters, over ${MAX_BOOTSTRAP_CHARS}; the stored one stays`);
     return void (await Promise.all([pagesSaved, patchRest(rest)]));
   }
   const s: Snapshot = { schema: SCHEMA, savedAt: Date.now(), bootstrap: text, rest };
