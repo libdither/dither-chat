@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import type { KeptPage } from '../keptpages.ts';
-import { pageRead, readKept, readSync, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
+import { pageRead, readKept, readSync, reconcileRooms, stripRooms, type FramePosition, type Removed } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -80,11 +80,11 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
 }
 
 /** New quotes render with their page. A delta can supply missing quotes to rows already on screen. */
-export function absorbQuotes(messages: P.MessageView[] = [], delta = false, gone?: Set<string>) {
+export function absorbQuotes(messages: P.MessageView[] = [], delta = false, gone?: Removed) {
   if (!messages.length) return;
   let redraw = delta;
   for (const m of messages) {
-    if (gone?.has(m.conversationId)) continue;
+    if (gone?.has(m)) continue;
     if (quoted.has(m.id)) redraw = true;
     quoted.set(m.id, m);
   }
@@ -327,8 +327,9 @@ export async function loadNewer(key: string) {
   const over = underWay.begin(key);
   const id = key.slice(2);
   try {
-    const page = await api<P.MessagePage>(`/api/conversations/${id}/messages?after=${messageCursor(last)}&limit=60`);
+    const { page, gone } = await pageRead(api<P.MessagePage>(`/api/conversations/${id}/messages?after=${messageCursor(last)}&limit=60`));
     if (timelines.get(key) !== t) return;
+    stripRooms(page, gone);
     absorbIdentities(page.identities);
     mergeMessages(t.messages, page.messages);
     t.detached = page.hasMore;
@@ -427,7 +428,7 @@ export function reload(key: string, reset = false) {
   return pageRead(loadTimeline(key, false, { glance: t.glance })).then(({ gone }) => {
     const fresh = timelines.get(key);
     if (fresh && !reset && generation === pageGeneration) {
-      const history = t.messages.filter((m) => !isArrivedCopy(m) && !gone.has(m.conversationId));
+      const history = t.messages.filter((m) => !isArrivedCopy(m) && !gone.has(m));
       mergeMessages(history, fresh.messages);
       fresh.messages = history;
       timelineChanged(key);
@@ -621,16 +622,15 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
   absorbQuotes(r.quoted, true, gone);
-  reconcileRooms(t, tl, result);
-  // A delta leaves newer socket messages in place. A replacement gets them back after
-  // installing its new window. Neither can bring back a message that moved out meanwhile.
-  for (const [id, { at, message }] of changes) {
-    // Rejoined rooms were reconciled from the live page above, including any withdrawn edits.
-    if (at.seq <= r.sync.seq || (message && gone.has(message.conversationId))) changes.delete(id);
-  }
+  // A move supersedes the old copy even if its destination was subsequently purged.
+  // Filter the answer first, then recover rejoined rooms only from the live page.
+  for (const [id, { at }] of changes) if (at.seq <= r.sync.seq) changes.delete(id);
   if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
+  reconcileRooms(t, tl, result);
   applyTimeline(t, tl);
-  if (tl.replace || tl.conversationIds) for (const { message } of changes.values()) if (message) receive(t, message);
+  if (tl.replace || tl.conversationIds) {
+    for (const { message } of changes.values()) if (message && !gone.rooms.has(message.conversationId)) receive(t, message);
+  }
   return 'ok';
 }
 

@@ -67,7 +67,7 @@ export interface LiveTimeline {
 }
 
 // Quotes and activity elsewhere can reference rooms outside the page's own messages.
-export function roomsOf(page: KeptPage): string[] {
+function roomsOf(page: KeptPage): string[] {
   const ids = new Set(page.conversationIds);
   for (const m of page.messages) ids.add(m.conversationId);
   for (const q of page.quoted ?? []) ids.add(q.conversationId);
@@ -276,7 +276,7 @@ export class PageCache {
         const convs = (t.conversationIds ?? []).join();
         const epoch = epochOf(t.sync);
         const w = this.wrote.get(key);
-        const same = !!w && this.stored.has(key) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
+        const same = !!w && Number.isFinite(this.stored.get(key)) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
         if (!same) {
           const page = keptPage(key, t, o.identities, o.quoted);
           text = JSON.stringify(page);

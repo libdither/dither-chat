@@ -516,7 +516,9 @@ may still show its old copy.
   room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one
   removal batch can check the cache without parsing every page. Older records build that list at their first
   removal. Direct chats also drop activity from removed groups. A sync reply that predates a purge loses
-  the old rows. If it predates the rejoin, the live page supplies the new messages and room membership.
+  the old rows. Pending reads share the IDs of messages and quotes removed from memory, so an older
+  reply cannot restore a message under its previous thread after a move. If the reply predates the rejoin,
+  the live page supplies the new messages and room membership.
   Replies that already cover both changes keep their full contents. Reads without a journal position
   exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
   conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.

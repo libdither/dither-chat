@@ -1345,6 +1345,54 @@ test('a purge during a person delta also retires edits buffered for replay', asy
   expect(state.quoted.has(head.id)).toBe(false);
 });
 
+for (const mode of ['delta', 'replacement', 'rejoin', 'history', 'prefetch', 'quote', 'second purge'] as const) {
+  test(`a message moved into a purged thread stays gone after a delayed reply (${mode})`, async () => {
+    const { catchUp } = await import('../src/client/timelines.ts');
+    const b = makeBootstrap(10);
+    const thread = (id: string) => ({ ...makeConv(id), shape: 'thread' as const, parentId: 'channel' });
+    const target = thread('target');
+    b.conversations = [makeConv('channel'), thread(head.conversationId), target];
+    hub!.bootstrapHandler = () => Response.json(b);
+    state.connect();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'k:channel';
+    const conversationIds = ['channel', head.conversationId, target.id];
+    const other = { ...head, id: 'other', ts: head.ts + 1, replyToId: mode === 'quote' ? head.id : null };
+    const rejoined = mode === 'rejoin' || mode === 'second purge';
+    if (mode !== 'prefetch') {
+      state.timelines.set(key, { key, messages: mode === 'history' || mode === 'quote' ? [other] : [head, other], conversationIds, loading: false, hasMore: true });
+    }
+    if (mode === 'quote') state.quoted.set(head.id, head);
+    const delayed = Promise.withResolvers<Response>();
+    const path = mode === 'history' ? '/api/conversations/channel/stream' : '/api/sync';
+    hub!.routeHandler = (_, p) => p === path ? delayed.promise : null;
+    const pending = mode === 'history' ? state.loadTimeline(key, true)
+      : mode === 'prefetch' ? state.glanceBatch([key, 'c:other']) : catchUp(key);
+    await hub!.waitReq((r) => r.path.split('?')[0] === path);
+    const page = state.timelines.get(key)!;
+    const moved = { ...head, conversationId: target.id };
+    state.applyEvents([messageEvent(moved), { t: 'sync', seq: 11 }]);
+    expect(page.messages).toContainEqual(moved);
+    state.applyEvents([{ t: 'conversation.removed', id: target.id }, { t: 'sync', seq: 12 }]);
+    expect(page.messages).not.toContainEqual(moved);
+    expect(state.quoted.has(head.id)).toBe(false);
+    const fresh = { ...moved, body: 'after rejoining' };
+    if (rejoined) state.applyEvents([{ t: 'conversation', conversation: target }, messageEvent(fresh), { t: 'sync', seq: 13 }]);
+    // The reply can include the rejoined target but predate a second purge of the source.
+    const covered = mode === 'second purge';
+    if (covered) state.applyEvents([removeRoom, { t: 'sync', seq: 14 }]);
+    const messages = covered ? [fresh, other] : mode === 'quote' ? [other] : [head, other];
+    delayed.resolve(Response.json(mode === 'history' ? { messages: [head], conversationIds, hasMore: false, identities: [] } : {
+      identities: [], quoted: mode === 'quote' ? [head] : [], sync: { ...state.db.sync, seq: covered ? 13 : 10 }, events: [],
+      timelines: [{ key, replace: mode !== 'delta', messages, conversationIds }],
+    }));
+    await pending;
+    expect(page.messages).toEqual(covered ? [fresh] : rejoined ? [fresh, other] : [other]);
+    expect(page.conversationIds).toEqual(covered ? ['channel', target.id] : rejoined ? conversationIds : ['channel', head.conversationId]);
+    expect(state.quoted.has(head.id)).toBe(false);
+  });
+}
+
 for (const update of ['edit', 'move', 'purge', 'later edit'] as const) {
   test(`stream sync reconciles an unnumbered ${update} across a purge`, async () => {
     const { catchUp } = await import('../src/client/timelines.ts');

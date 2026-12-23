@@ -1,5 +1,5 @@
 import type * as P from '@dither-chat/protocol';
-import { roomsOf, type LiveTimeline } from '../keptpages.ts';
+import type { LiveTimeline } from '../keptpages.ts';
 import { cachedTimeline, cachedTimelineAsync, forgetRooms, pageGeneration, pagesReady, touchTimeline } from '../snapshot.ts';
 import { db, quoted, timelines, type Timeline } from '../store.ts';
 import { mergeMessages } from '../syncmodel.ts';
@@ -7,22 +7,49 @@ import { timelineChanged } from '../versions.ts';
 import { waitDone } from '../waits.ts';
 
 export type FramePosition = Pick<P.SyncPosition, 'seq'>;
-type Purges = Map<string, FramePosition>;
 
-// Only reads already in flight can return the old room. A new read of the same ID
-// after rejoining must see the new history. No list of past removals survives the reads.
-const readers = new Set<Purges>();
+/** A delayed answer may name a message's previous thread, before it moved into a purged room. */
+export class Removed {
+  readonly rooms = new Set<string>();
+  readonly ids = new Set<string>();
+
+  has(m: P.MessageView) {
+    return this.rooms.has(m.conversationId) || this.ids.has(m.id);
+  }
+
+  activity(e: P.ElsewhereView) {
+    return this.rooms.has(e.place) || this.ids.has(e.messageId);
+  }
+}
+
+const none = new Removed();
+type Purge = { at: FramePosition; removed: Removed };
+
+// Share each purge across only the reads already in flight. A request begun after
+// rejoining must see the new history, even when the same IDs are reused.
+const readers = new Set<Purge[]>();
 export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number) {
-  const purged: Purges = new Map();
-  readers.add(purged);
+  const during: Purge[] = [];
+  readers.add(during);
   try {
     const page = await request;
-    const gone = new Set<string>();
     const seq = position?.(page) ?? -1;
-    for (const [id, at] of purged) if (at.seq > seq) gone.add(id);
+    // The usual case needs no copies, even with many reads spanning one large purge.
+    if (during.length <= 1) {
+      const p = during[0];
+      return { page, gone: p && p.at.seq > seq ? p.removed : none, purged: p?.removed.rooms ?? none.rooms };
+    }
+    const purged = new Set<string>();
+    const gone = new Removed();
+    for (const { at, removed } of during) {
+      for (const room of removed.rooms) purged.add(room);
+      if (at.seq <= seq) continue;
+      for (const room of removed.rooms) gone.rooms.add(room);
+      for (const id of removed.ids) gone.ids.add(id);
+    }
     return { page, gone, purged };
   } finally {
-    readers.delete(purged);
+    readers.delete(during);
   }
 }
 
@@ -38,22 +65,27 @@ export function readKept(key: string) {
   const generation = pageGeneration;
   return pageRead(cachedTimelineAsync(key)).then(({ page, gone }) => {
     const id = key.slice(2);
-    if (!key.startsWith('p:') && gone.has(id)) return db.conversations.has(id) ? undefined : null;
-    if (generation === pageGeneration && page && (!gone.size || !roomsOf(page).some((id) => gone.has(id)))) return page;
+    if (!key.startsWith('p:') && gone.rooms.has(id)) return db.conversations.has(id) ? undefined : null;
+    if (generation !== pageGeneration || !page) return;
+    if (gone.rooms.size && (
+      page.conversationIds?.some((id) => gone.rooms.has(id)) || page.elsewhere?.some((e) => gone.activity(e)) ||
+      page.messages.some((m) => gone.has(m)) || page.quoted?.some((m) => gone.has(m))
+    )) return;
+    return page;
   });
 }
 
 /** Apply the same exclusions to held windows and to late answers, without disturbing other rooms. */
-export function stripRooms(t: LiveTimeline, gone: Set<string>, single = false) {
-  if (!gone.size) return;
-  if (!single && t.messages.some((m) => gone.has(m.conversationId))) t.messages = t.messages.filter((m) => !gone.has(m.conversationId));
-  if (t.conversationIds?.some((id) => gone.has(id))) t.conversationIds = t.conversationIds.filter((id) => !gone.has(id));
-  if (t.elsewhere?.some((e) => gone.has(e.place))) t.elsewhere = t.elsewhere.filter((e) => !gone.has(e.place));
+export function stripRooms(t: LiveTimeline, gone: Removed, single = false) {
+  if (!gone.rooms.size) return;
+  if (!single && t.messages.some((m) => gone.has(m))) t.messages = t.messages.filter((m) => !gone.has(m));
+  if (t.conversationIds?.some((id) => gone.rooms.has(id))) t.conversationIds = t.conversationIds.filter((id) => !gone.rooms.has(id));
+  if (t.elsewhere?.some((e) => gone.activity(e))) t.elsewhere = t.elsewhere.filter((e) => !gone.activity(e));
 }
 
 /** A reply from before the purge contains stale rows. One between purge and rejoin
  * omits the room entirely. In both cases the live page holds only its new messages. */
-export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boolean }, { gone, purged }: { gone: Set<string>; purged: Purges }) {
+export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boolean }, { gone, purged }: { gone: Removed; purged: Set<string> }) {
   if (!purged.size) return;
   stripRooms(tl, gone);
   if (t.key.startsWith('c:')) return;
@@ -67,7 +99,8 @@ export function reconcileRooms(t: Timeline, tl: LiveTimeline & { replace?: boole
 /** A space can take thousands of rooms with it. Walk the held and saved pages once per frame. */
 export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   if (!events.some((e) => e.t === 'conversation.removed')) return;
-  const gone = new Set<string>();
+  const removed = new Removed();
+  const gone = removed.rooms;
   const back = new Set<string>();
   for (const ev of events) {
     if (ev.t === 'conversation.removed') {
@@ -77,12 +110,17 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
     if (ev.t === 'conversation' && gone.has(ev.conversation.id)) back.add(ev.conversation.id);
   }
   forgetRooms(gone);
-  for (const read of readers) for (const id of gone) read.set(id, at);
+  const purge = { at, removed };
+  for (const read of readers) read.push(purge);
   const rejoined = new Map<Timeline, Timeline>();
   for (const [key, t] of timelines) {
     const id = key.slice(2);
+    const single = key.startsWith('c:');
+    if (readers.size && (!single || gone.has(id))) {
+      for (const m of t.messages) if (gone.has(m.conversationId)) removed.ids.add(m.id);
+    }
     if (key.startsWith('p:') || !gone.has(id)) {
-      stripRooms(t, gone, key.startsWith('c:'));
+      stripRooms(t, removed, single);
       continue;
     }
     // Detach the object that existing requests belong to. If the same frame also
@@ -95,7 +133,10 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
       if (!t.glance) touchTimeline(key);
     } else timelines.delete(key);
   }
-  for (const [id, m] of quoted) if (gone.has(m.conversationId)) quoted.delete(id);
+  for (const [id, m] of quoted.peekEntries()) if (gone.has(m.conversationId)) {
+    if (readers.size) removed.ids.add(id);
+    quoted.delete(id);
+  }
   timelineChanged();
   return rejoined;
 }
