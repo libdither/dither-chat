@@ -1400,6 +1400,12 @@ interface Tables {
     last_sent_at: number | null;
     trigger_msg_id: string | null;
   };
+  send_later_arrival: {
+    message_id: string;
+    schedule_id: string;
+    received_at: number;
+    recovered: number;
+  };
   send_queue: {
     client_id: string;
     seq: number;

@@ -871,6 +871,7 @@ export class HubServer {
       this.queue.prune();
     }, 3_600_000);
     this.sendExtras.later.start();
+    void this.sendExtras.later.drainArrivals().catch((e) => jobFailed('sendlater: recovery', e));
     this.queue.start();
     this.timelines.start();
     this.follows.start();
@@ -1007,10 +1008,10 @@ export class HubServer {
     } catch (e) {
       console.error('flush: presence not written; again next time', e);
     }
-    // Notify auto/conditional sends of live incoming messages and presence changes outside the flush transaction.
+    // The scheduler tracks new arrivals in the ingest transaction. UI updates also include edits and feedback.
+    if (!this.stopped) void this.sendExtras.later.drainArrivals().catch((e) => jobFailed('sendlater: message', e));
     for (const ev of events) {
-      if (ev.t === 'message' && ev.live) void this.sendExtras.later.onMessage(ev.message).catch((e) => jobFailed('sendlater: message', e));
-      else if (ev.t === 'presence' && ev.items.length) void this.sendExtras.later.onPresence(ev.items).catch((e) => jobFailed('sendlater: presence', e));
+      if (ev.t === 'presence' && ev.items.length) void this.sendExtras.later.onPresence(ev.items).catch((e) => jobFailed('sendlater: presence', e));
     }
     if (rules && this.opts.attention) this.scheduleRulesRescore(this.opts.attention);
     if (!events.length) s.drop();

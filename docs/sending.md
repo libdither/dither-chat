@@ -93,7 +93,8 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
   - **When they message** (`kind: 'message'`): auto-reply on live incoming messages in that chat, with optional
     case-insensitive text or safe regex filter (`match`, `matchMode`), optional direct reply (`replyToTrigger`), optional
     repeat (`repeat: { unit: 'each' }`) with a cooldown (default 1 hour, floor 1 minute), and optional expiry. Always
-    ignores your own messages, bots, and historical backfill messages before the rule was armed.
+    ignores your own messages and bots. Only the first live arrival can trigger a reply. History, late mentions,
+    moves, edits, delivery receipts, feedback and copies from another account never trigger one.
   - **When online** (`kind: 'online'`): fires when the target person/identity comes `online` in `PresenceNow` (offered
     only on networks with presence — Discord, Matrix, Telegram, Zulip — or a DM whose merged person has one).
   - **When chat goes quiet** (`kind: 'quiet'`): fires once no messages have arrived in the chat for `quietMs`.
@@ -110,15 +111,23 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
   - Guards checked before sending: **only if nobody replies first** (`noReply`), **only if I haven't messaged here**
     (`noSelfMessage`), **only if quiet for N** (`quiet`), **only when they're online** (`online`), and **only during
     local hours** (`window`, supporting overnight spans).
+    Reply, self-message and keyword checks include all stored messages dated after the rule was armed, even
+    history learned late. They exclude the rule's own last send. A matching stop takes precedence over a new
+    automatic reply, including between timer checks.
   - `onMiss`: `stop` (default for `noReply`/`noSelfMessage` — stops immediately as soon as a reply lands, e.g. "nudge
     every 2 days until they reply"), `skip` (skip that occurrence of a repeat and advance), or `defer` (keep waiting up
     to `expiresAt` or the late window).
   - **Ask me before sending** (`confirm: true`): when the trigger and conditions fire, the rule moves to `held` and
     notifies your devices (`onSendHeld`) instead of sending automatically, waiting for your manual Send now or Cancel.
-- It waits in `send_later`. Every 10 seconds the
-  hub checks due/expiring rules, and live messages, reactions, and presence updates from `HubServer.flush` / `store` wake
-  `onMessage`, `onReaction`, and `onPresence` immediately. Every send goes through the ordinary send (`sendOnce`) with
+- It waits in `send_later`. The hub checks due and expiring rules every 10 seconds. Live messages, reactions
+  and presence updates wake the scheduler directly. Every send goes through the ordinary send (`sendOnce`) with
   all its refusals, under its per-occurrence `clientId`, so a retry never sends it twice.
+- In the transaction that stores a new live message, the hub records its ID and arrival time for each waiting
+  rule with a trigger, condition or stop in `send_later_arrival`. After commit, the scheduler consumes each pair
+  once in arrival order within each conversation. Edits, moves and deletions withdraw pending arrivals, as does
+  pausing, rearming or changing the timing of a rule. Every timer check also picks up arrivals left pending
+  by a failed flush. After a restart, the hub checks stops and asks for confirmation before sending a reply
+  to a message pending in the database or carried over from shutdown.
 - Until a send starts, you can cancel, pause or edit it, even while an earlier network call is pending.
   The hub loads each schedule again when its turn comes and checks the current rules and time. Automatic
   sends and **Send now** must both mark the occurrence as sending before calling the network. While it

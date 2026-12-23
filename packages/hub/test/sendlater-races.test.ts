@@ -106,12 +106,17 @@ test('another tick advancing a repeat leaves the next occurrence waiting, even o
   expect(calls.map((b) => b.clientId)).toEqual([first.id, `${repeat.id}@0`]);
 });
 
+function arrive(ts = clock.now()) {
+  store.ingest(store.account(accountId)!, { t: 'message', live: true, message: { nativeId: 'question', conversation: 'room', author: 'peer', ts, body: 'hi' } });
+  return later.drainArrivals();
+}
+
 test('a remote clock ahead of the hub cannot trigger a rule rearmed after message receipt', async () => {
   first = schedule('first', 0, { kind: 'message' });
   await clock.advance(1);
   const rule = schedule('reply', 0, { kind: 'message', match: 'other' });
   await clock.advance(1);
-  const event = later.onMessage({ id: 'early', conversationId, authorId: peer, ts: clock.now() + 500, body: 'hi' });
+  const event = arrive(clock.now() + 500);
   await started.promise;
   await clock.advance(100);
   later.edit(rule.id, { trigger: { kind: 'message', match: 'hi' } });
@@ -129,7 +134,7 @@ test('message rules use the latest text and confirmation setting, skipping cance
   const held = schedule('ask', 0, trigger);
   const cancelled = schedule('cancel', 0, trigger);
   await clock.advance(1);
-  const event = later.onMessage({ id: 'question', conversationId, authorId: peer, ts: clock.now(), body: 'hi' });
+  const event = arrive();
   await started.promise;
   later.edit(edited.id, { body: 'new' });
   later.edit(held.id, { confirm: true });
@@ -185,11 +190,52 @@ test('waiting behind an earlier send cannot turn an early message into an eligib
   await clock.advance(1);
   const future = schedule('future', 2, trigger);
   await clock.advance(1);
-  const event = later.onMessage({ id: 'early', conversationId, authorId: peer, ts: clock.now(), body: 'hi' });
+  const event = arrive();
   await started.promise;
   await clock.advance(3 * minute);
   release.resolve();
   await event;
   expect(calls.map((b) => b.clientId)).toEqual([first.id]);
   expect(later.get(future.id)?.state).toBe('waiting');
+});
+
+test('the earliest matching message wins for each rule across overlapping drains, independently per chat', async () => {
+  const trigger = { kind: 'message', replyToTrigger: true } as const;
+  first = schedule('slow', 0, trigger);
+  await clock.advance(1);
+  const second = schedule('next', 0, trigger);
+  const acc = store.account(accountId)!;
+  store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'other', shape: 'group' } });
+  const other = later.create({ conversationId: hubId('cnv', 'discord', 'other'), accountId, body: 'other', trigger });
+  await clock.advance(1);
+  function receive(nativeId: string, conversation = 'room') {
+    store.ingest(acc, { t: 'message', live: true, message: { nativeId, conversation, author: 'peer', ts: clock.now(), body: 'hi' } });
+  }
+  receive('earliest');
+  receive('second');
+  const drain = later.drainArrivals();
+  await started.promise;
+  receive('third');
+  receive('independent', 'other');
+  const overlap = later.drainArrivals();
+  const dispatched = calls.map((b) => b.clientId);
+  release.resolve();
+  await Promise.all([drain, overlap]);
+  expect(dispatched).toEqual([first.id, other.id]);
+  expect(calls.find((b) => b.clientId === second.id)?.replyTo).toBe(hubId('msg', 'discord', 'earliest'));
+});
+
+test('editing the triggering message while an earlier rule is sending withdraws it from the next rule', async () => {
+  const trigger = { kind: 'message' } as const;
+  first = schedule('first', 0, trigger);
+  await clock.advance(1);
+  const next = schedule('second', 0, trigger);
+  await clock.advance(1);
+  const event = arrive();
+  await started.promise;
+  store.ingest(store.account(accountId)!, { t: 'message', live: true, message: { nativeId: 'question', conversation: 'room', author: 'peer', ts: clock.now(), body: 'changed' } });
+  release.resolve();
+  await event;
+  expect(calls.map((b) => b.clientId)).toEqual([first.id]);
+  expect(later.get(next.id)?.state).toBe('waiting');
 });

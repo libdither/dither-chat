@@ -1731,6 +1731,29 @@ CREATE TABLE IF NOT EXISTS send_later (
 CREATE INDEX IF NOT EXISTS send_later_due ON send_later (state, due_at);
 CREATE INDEX IF NOT EXISTS send_later_conv ON send_later (state, conversation_id);
 
+-- One pending delivery per waiting rule and first live arrival. Never copy the message body.
+CREATE TABLE IF NOT EXISTS send_later_arrival (
+  message_id   TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+  schedule_id  TEXT NOT NULL REFERENCES send_later(id) ON DELETE CASCADE,
+  received_at  INTEGER NOT NULL,
+  recovered    INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (message_id, schedule_id)
+);
+CREATE INDEX IF NOT EXISTS send_later_arrival_rule ON send_later_arrival(schedule_id);
+-- A rule that left waiting or was rearmed cannot consume its previous arrivals, even within one clock tick.
+CREATE TRIGGER IF NOT EXISTS send_later_disarm AFTER UPDATE ON send_later
+WHEN new.state <> 'waiting' OR new.armed_at IS NOT old.armed_at OR new.due_at <> old.due_at
+  OR new.expires_at IS NOT old.expires_at OR new.repeat_json IS NOT old.repeat_json
+  OR new.trigger_json IS NOT old.trigger_json OR new.conditions_json IS NOT old.conditions_json
+  OR new.stop_on_json IS NOT old.stop_on_json BEGIN
+  DELETE FROM send_later_arrival WHERE schedule_id = old.id;
+END;
+-- Drop a pending trigger if the message changes before the scheduler sees it.
+CREATE TRIGGER IF NOT EXISTS send_later_withdraw AFTER UPDATE OF body, edited_ts, conversation_id, deleted ON message
+WHEN new.body IS NOT old.body OR new.edited_ts IS NOT old.edited_ts OR new.conversation_id <> old.conversation_id OR new.deleted = 1 BEGIN
+  DELETE FROM send_later_arrival WHERE message_id = old.id;
+END;
+
 -- ------------------------------------------------------------------ scheduled events and space gates (servers.ts)
 CREATE TABLE IF NOT EXISTS scheduled_event (
   id         TEXT NOT NULL,

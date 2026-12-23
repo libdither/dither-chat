@@ -29,9 +29,12 @@ import {
 import { hubId } from '@dither-chat/protocol/ids';
 import { defaultOnMiss, durationWords, inTimeWindow, nextOccurrence, safeRegex, validateScheduleSpec } from '@dither-chat/protocol/schedule';
 import { type Clock, realClock } from './clock.ts';
+import { jobFailed } from './errors.ts';
+import { isFreshLive } from './latenews.ts';
 import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
+type RuleMessage = Pick<P.MessageView, 'authorId' | 'body'> & { personId: string | null; isBot: number | null };
 
 /** How often waiting messages are looked at. */
 const TICK_MS = 10_000;
@@ -112,12 +115,26 @@ const normEmoji = (s: string) => s.replace(/\ufe0f/g, '').trim();
 export class SendLater {
   private clock: Clock;
   private timer: Timer | null = null;
+  private stopped = false;
+  private readonly draining = new Map<string, { ids: Set<string>; done: Promise<void> }>();
 
   constructor(
     private store: Store,
     private d: SendLaterDeps,
   ) {
     this.clock = d.clock ?? realClock;
+    // Arrivals committed before a restart can still stop a rule. Ask before sending a delayed reply.
+    store.db.query('UPDATE send_later_arrival SET recovered = 1').run();
+    store.onLiveMessage = (id, conversationId, ts, recovered) => {
+      const now = this.clock.now();
+      if (!isFreshLive(ts, now)) return;
+      store.db
+        .query(`INSERT INTO send_later_arrival (message_id, schedule_id, received_at, recovered)
+                SELECT ?, id, ?, ? FROM send_later WHERE state = 'waiting' AND conversation_id = ?
+                  AND COALESCE(armed_at, created_at) < ?
+                  AND (trigger_json IS NOT NULL OR conditions_json IS NOT NULL OR stop_on_json IS NOT NULL)`)
+        .run(id, now, recovered ? 1 : 0, conversationId, ts);
+    };
     // Cut off mid-send by a restart: whether it went out is unknown, so it is not sent again by itself.
     store.db
       .query(`UPDATE send_later SET state = 'failed', note = ? WHERE state = 'sending'`)
@@ -125,10 +142,12 @@ export class SendLater {
   }
 
   start() {
-    this.timer ??= setInterval(() => void this.tick(), TICK_MS);
+    this.stopped = false;
+    this.timer ??= setInterval(() => void this.tick().catch((e) => jobFailed('sendlater: tick', e)), TICK_MS);
   }
 
   stop() {
+    this.stopped = true;
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -355,22 +374,69 @@ export class SendLater {
     }
   }
 
-  /**
-   * Live incoming message hook (called from HubServer after flush commits):
-   * - Fires matching `message`-triggered auto-replies immediately (ignoring self, bots, and pre-armed messages).
-   * - Auto-stops `noReply` / `noSelfMessage` rules whose `onMiss` is `'stop'` as soon as a matching message lands.
-   */
-  async onMessage(msg: Pick<P.MessageView, 'id' | 'conversationId' | 'authorId' | 'ts' | 'body'>) {
+  /** Consult committed arrivals independently of what the UI needs to redraw. Never dispatch inside a write. */
+  async drainArrivals() {
+    if (this.stopped || this.store.db.inTransaction) return;
+    const pending = this.store.raw<{ id: string; conversation: string }>(
+      `SELECT a.message_id AS id, m.conversation_id AS conversation FROM send_later_arrival a
+       JOIN message m ON m.id = a.message_id GROUP BY a.message_id ORDER BY MIN(a.rowid)`,
+    );
+    // A slow send must not let later messages overtake it in this chat. Other chats can proceed independently.
+    const drains = new Set<Promise<void>>();
+    for (const { id, conversation } of pending) {
+      const active = this.draining.get(conversation);
+      if (active) {
+        active.ids.add(id);
+        drains.add(active.done);
+        continue;
+      }
+      const ids = new Set([id]);
+      const done = Promise.withResolvers<void>();
+      this.draining.set(conversation, { ids, done: done.promise });
+      drains.add(done.promise);
+      this.drainConversation(conversation, ids).then(done.resolve, done.reject);
+    }
+    await Promise.all(drains);
+  }
+
+  private async drainConversation(conversation: string, ids: Set<string>) {
+    try {
+      // Overlapping flushes append to the same Set while this loop is waiting on the network.
+      for (const id of ids) {
+        if (this.stopped) break;
+        await this.onMessage(id);
+        ids.delete(id);
+      }
+    } finally {
+      this.draining.delete(conversation);
+    }
+  }
+
+  private async onMessage(id: string) {
     const candidates = this.store.db
-      .query(`SELECT id FROM send_later WHERE state = 'waiting' AND conversation_id = ? ORDER BY created_at`)
-      .all(msg.conversationId) as { id: string }[];
-    if (!candidates.length) return;
-    const receivedAt = this.clock.now();
-    const fromSelf = this.store.isSelf(msg.authorId);
-    const isBot = msg.authorId ? this.isBot(msg.authorId) : false;
+      .query(`SELECT s.id FROM send_later_arrival a JOIN send_later s ON s.id = a.schedule_id
+              WHERE a.message_id = ? ORDER BY s.created_at`)
+      .all(id) as { id: string }[];
     let changed = false;
 
     for (const r of this.waiting(candidates)) {
+      if (this.stopped) break;
+      // An earlier dispatch may have yielded to a rearm or a message edit.
+      const arrival = this.store.one<{ received_at: number; recovered: number }>(
+        'DELETE FROM send_later_arrival WHERE message_id = ? AND schedule_id = ? RETURNING received_at, recovered',
+        id,
+        r.id,
+      );
+      if (!arrival) continue;
+      const msg = this.store.one<RuleMessage & { id: string; ts: number }>(
+        `SELECT m.id, m.ts, m.author_id AS authorId, m.body, i.person_id AS personId, i.is_bot AS isBot
+         FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?`,
+        id,
+      );
+      if (!msg) continue;
+      const fromSelf = this.store.isSelf(msg.authorId);
+      const isBot = msg.isBot === 1;
+      const receivedAt = arrival.received_at;
       const now = this.clock.now();
       if (this.expireIfPast(r, now)) {
         changed = true;
@@ -385,7 +451,7 @@ export class SendLater {
       const stopOn = stopOnOf(r);
 
       // Custom message-based endings (`stopOn`: keyword, reply, selfMessage) take priority.
-      const stopReason = this.matchMessageStop(stopOn, msg, fromSelf, isBot);
+      const stopReason = this.matchMessageStop(stopOn, msg, fromSelf);
       if (stopReason) {
         this.finishDone(r, `Stopped: ${stopReason}`, now);
         changed = true;
@@ -398,12 +464,18 @@ export class SendLater {
         if (!this.matchesMessageTrigger(trigger, msg)) continue;
         const cooldown = trigger.cooldownMs ?? SEND_LATER_COOLDOWN_DEFAULT_MS;
         if (r.last_sent_at && receivedAt - r.last_sent_at < cooldown) continue;
+        const missedStop = this.checkMessageStopsFallback(r);
+        if (missedStop) {
+          this.finishDone(r, `Stopped: ${missedStop}`, now);
+          changed = true;
+          continue;
+        }
         const cond = this.checkConditions(r, conditions, now);
         if (!cond.ok) {
           if (this.handleConditionMiss(r, conditions, cond, now)) changed = true;
           continue;
         }
-        if (r.confirm === 1) {
+        if (r.confirm === 1 || arrival.recovered) {
           const snippet = msg.body.trim().slice(0, 60);
           const who = this.authorLabel(msg.authorId);
           const note = `Ready: ${who} wrote ${snippet ? `“${snippet}”` : 'a message'} — send now or cancel`;
@@ -512,6 +584,11 @@ export class SendLater {
 
   /** Periodic tick: sends what is due, checks triggers/conditions/calendar endings/expiry, holds one-shots that are too late. */
   async tick() {
+    // A failed flush can leave arrivals pending. A slow reply must not delay unrelated timers.
+    await Promise.all([this.drainArrivals(), this.checkDue()]);
+  }
+
+  private async checkDue() {
     const now = this.clock.now();
     const due = this.store.db
       .query(`SELECT id FROM send_later WHERE state = 'waiting' AND (due_at <= ? OR (expires_at IS NOT NULL AND expires_at <= ?) OR stop_on_json LIKE '%"calendar"%') ORDER BY due_at`)
@@ -606,8 +683,8 @@ export class SendLater {
 
   private expireIfPast(r: Row, now: number): boolean {
     const repeat = repeatOf(r);
-    const deadline = r.expires_at ?? (repeat?.unit === 'each' ? repeat.until ?? null : null);
-    if (deadline !== null && now > deadline) {
+    const deadline = Math.min(r.expires_at ?? Infinity, repeat?.unit === 'each' ? repeat.until ?? Infinity : Infinity);
+    if (now > deadline) {
       this.finishDone(r, r.sent_count > 0 ? `Finished (${r.sent_count} sent)` : 'Expired before sending', now);
       return true;
     }
@@ -619,18 +696,27 @@ export class SendLater {
     const armedAt = armedOf(r);
     for (const c of conditions) {
       if (c.kind === 'noReply') {
-        const recent = this.store.db
-          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
-        const other = recent.find((m) => !this.store.isSelf(m.author_id) && !(m.author_id && this.isBot(m.author_id)));
+        const other = this.store.one<{ author_id: string | null }>(
+          `SELECT m.author_id FROM message m LEFT JOIN identity i ON i.id = m.author_id
+           WHERE m.conversation_id = ? AND m.ts > ? AND m.id IS NOT ? AND i.is_bot IS NOT 1
+             AND (m.author_id IS NULL OR m.author_id NOT IN (SELECT value FROM json_each(?)))
+           ORDER BY m.ts DESC LIMIT 1`,
+          r.conversation_id,
+          armedAt,
+          r.message_id,
+          JSON.stringify([...this.store.selfIdentities]),
+        );
         if (other) return { ok: false, permanent: true, reason: `${this.authorLabel(other.author_id)} replied` };
       } else if (c.kind === 'noSelfMessage') {
-        const recent = this.store.db
-          .query(`SELECT id, author_id FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-          .all(r.conversation_id, armedAt) as { id: string; author_id: string | null }[];
-        if (recent.some((m) => (!r.message_id || m.id !== r.message_id) && this.store.isSelf(m.author_id))) {
-          return { ok: false, permanent: true, reason: 'You already messaged here' };
-        }
+        const own = this.store.one(
+          `SELECT 1 FROM message WHERE conversation_id = ? AND ts > ? AND id IS NOT ?
+             AND author_id IN (SELECT value FROM json_each(?)) LIMIT 1`,
+          r.conversation_id,
+          armedAt,
+          r.message_id,
+          JSON.stringify([...this.store.selfIdentities]),
+        );
+        if (own) return { ok: false, permanent: true, reason: 'You already messaged here' };
       } else if (c.kind === 'quiet') {
         if (!this.isChatQuiet(r.conversation_id, c.quietMs, now)) return { ok: false, permanent: false, reason: `Waiting for ${durationWords(c.quietMs)} quiet` };
       } else if (c.kind === 'online') {
@@ -786,12 +872,9 @@ export class SendLater {
 
   // ------------------------------------------------------------------ condition & trigger helpers
 
-  private matchesMessageTrigger(t: Extract<P.ScheduledTrigger, { kind: 'message' }>, msg: Pick<P.MessageView, 'authorId' | 'body'>): boolean {
+  private matchesMessageTrigger(t: Extract<P.ScheduledTrigger, { kind: 'message' }>, msg: RuleMessage): boolean {
     if (t.fromIdentityId && msg.authorId !== t.fromIdentityId) return false;
-    if (t.fromPersonId) {
-      const pid = msg.authorId ? (this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', msg.authorId)?.person_id ?? null) : null;
-      if (pid !== t.fromPersonId) return false;
-    }
+    if (t.fromPersonId && msg.personId !== t.fromPersonId) return false;
     if (t.match) {
       const text = (msg.body ?? '').slice(0, 4000);
       if (t.matchMode === 'regex') {
@@ -868,15 +951,13 @@ export class SendLater {
     throw refuse(`${name} does not report online status`, 409);
   }
 
-  private matchMessageStop(stops: P.ScheduledStop[], msg: Pick<P.MessageView, 'authorId' | 'body'>, fromSelf: boolean, isBot: boolean): string | null {
+  private matchMessageStop(stops: P.ScheduledStop[], msg: RuleMessage, fromSelf: boolean, patterns = new Map<string, RegExp>()): string | null {
+    const isBot = msg.isBot === 1;
     for (const s of stops) {
       if (s.kind === 'reply') {
         if (fromSelf || isBot) continue;
         if (s.fromIdentityId && msg.authorId !== s.fromIdentityId) continue;
-        if (s.fromPersonId) {
-          const pid = msg.authorId ? (this.store.one<{ person_id: string | null }>('SELECT person_id FROM identity WHERE id = ?', msg.authorId)?.person_id ?? null) : null;
-          if (pid !== s.fromPersonId) continue;
-        }
+        if (s.fromPersonId && msg.personId !== s.fromPersonId) continue;
         return `${this.authorLabel(msg.authorId)} replied`;
       }
       if (s.kind === 'selfMessage' && fromSelf) return 'You already messaged here';
@@ -886,14 +967,15 @@ export class SendLater {
         if (who === 'self' && !fromSelf) continue;
         if (who !== 'self' && isBot) continue;
         const text = (msg.body ?? '').slice(0, 4000);
-        const hit =
-          s.matchMode === 'regex'
-            ? (() => {
-                const c = safeRegex(s.match);
-                return 're' in c && c.re.test(text);
-              })()
-            : text.toLowerCase().includes(s.match.toLowerCase());
-        if (hit) return `${this.authorLabel(msg.authorId)} matched “${s.match}”`;
+        if (s.matchMode === 'regex') {
+          if (!patterns.has(s.match)) {
+            const c = safeRegex(s.match);
+            if ('error' in c) continue;
+            patterns.set(s.match, c.re);
+          }
+          if (!patterns.get(s.match)!.test(text)) continue;
+        } else if (!text.toLowerCase().includes(s.match.toLowerCase())) continue;
+        return `${this.authorLabel(msg.authorId)} matched “${s.match}”`;
       }
     }
     return null;
@@ -926,14 +1008,16 @@ export class SendLater {
   private checkMessageStopsFallback(r: Row): string | null {
     const msgStops = stopOnOf(r).filter((s) => s.kind === 'reply' || s.kind === 'selfMessage' || s.kind === 'keyword');
     if (!msgStops.length) return null;
-    const armedAt = armedOf(r);
-    const recent = this.store.db
-      .query(`SELECT id, author_id, body FROM message WHERE conversation_id = ? AND ts > ? ORDER BY ts DESC LIMIT 20`)
-      .all(r.conversation_id, armedAt) as { id: string; author_id: string | null; body: string }[];
-    for (const m of recent) {
-      if (r.message_id && m.id === r.message_id) continue;
-      const isBot = m.author_id ? this.isBot(m.author_id) : false;
-      const hit = this.matchMessageStop(msgStops, { authorId: m.author_id, body: m.body }, this.store.isSelf(m.author_id), isBot);
+    // Walk the conversation/time index until the first match. Keep one row at a time and compile each regex once.
+    const patterns = new Map<string, RegExp>();
+    const body = msgStops.some((s) => s.kind === 'keyword') ? 'm.body' : "''";
+    const messages = this.store.db
+      .query(`SELECT m.author_id AS authorId, i.person_id AS personId, i.is_bot AS isBot, ${body} AS body
+              FROM message m LEFT JOIN identity i ON i.id = m.author_id
+              WHERE m.conversation_id = ? AND m.ts > ? AND m.id IS NOT ? ORDER BY m.ts DESC`)
+      .iterate(r.conversation_id, armedOf(r), r.message_id) as Iterable<RuleMessage>;
+    for (const m of messages) {
+      const hit = this.matchMessageStop(msgStops, m, this.store.isSelf(m.authorId), patterns);
       if (hit) return hit;
     }
     return null;

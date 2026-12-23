@@ -184,7 +184,6 @@ describe('Repeating, conditional and auto sends', () => {
   let sigCid = '';
   let peerId = '';
   let botId = '';
-  let selfId = '';
 
   beforeAll(() => {
     store = new Store(join(dir, 'auto.sqlite'), mediaSigner('s'));
@@ -195,7 +194,6 @@ describe('Repeating, conditional and auto sends', () => {
     store.ingest(a, { t: 'identity', identity: { nativeId: 'bot1', displayName: 'HelperBot', isBot: true } });
     store.ingest(a, { t: 'conversation', conversation: { nativeId: 'c1', shape: 'direct', participants: ['self1', 'peer1'] } });
     cid = hubId('cnv', 'discord', 'c1');
-    selfId = hubId('idn', 'discord', 'self1');
     peerId = hubId('idn', 'discord', 'peer1');
     botId = hubId('idn', 'discord', 'bot1');
 
@@ -208,7 +206,7 @@ describe('Repeating, conditional and auto sends', () => {
     later = new SendLater(store, {
       send: async (c, b) => {
         sends.push({ cid: c, b });
-        return Response.json({ ok: true, accountId: b.accountId, messageId: `msg_${sends.length}` });
+        return Response.json({ ok: true, accountId: b.accountId, messageId: hubId('msg', 'discord', `sent-${sends.length}`) });
       },
       online: () => online,
       files: (ids) => ids.map((i) => `${i}.png`),
@@ -219,6 +217,11 @@ describe('Repeating, conditional and auto sends', () => {
     });
   });
   afterAll(() => store.db.close());
+
+  function arrive(nativeId: string, author: string, ts: number, body: string) {
+    store.ingest(store.account(acc)!, { t: 'message', live: true, message: { nativeId, conversation: 'c1', author, ts, body } });
+    return later.drainArrivals();
+  }
 
   test('repeating schedule sends with distinct clientIds, keeps uploads until final run, then finishes done', async () => {
     const before = sends.length;
@@ -300,8 +303,7 @@ describe('Repeating, conditional and auto sends', () => {
 
     // Alice replies at 08:30
     t = Date.UTC(2026, 10, 20, 8, 30);
-    store.ingest(store.account(acc)!, { t: 'message', message: { nativeId: 'm_alice1', conversation: 'c1', author: 'peer1', ts: t, body: 'Got it, thanks!' } });
-    await later.onMessage({ id: hubId('msg', 'discord', 'm_alice1'), conversationId: cid, authorId: peerId, ts: t, body: 'Got it, thanks!' });
+    await arrive('m_alice1', 'peer1', t, 'Got it, thanks!');
 
     // One-shot stopped immediately
     expect(later.get(nudge.id)).toMatchObject({ state: 'done' });
@@ -333,8 +335,7 @@ describe('Repeating, conditional and auto sends', () => {
       conditions: [{ kind: 'noSelfMessage' }],
     });
     t += 10 * MIN;
-    store.ingest(store.account(acc)!, { t: 'message', message: { nativeId: 'm_self1', conversation: 'c1', author: 'self1', ts: t, body: 'Already handled' } });
-    await later.onMessage({ id: hubId('msg', 'discord', 'm_self1'), conversationId: cid, authorId: selfId, ts: t, body: 'Already handled' });
+    await arrive('m_self1', 'self1', t, 'Already handled');
     expect(later.get(v.id)).toMatchObject({ state: 'done', note: 'Stopped: You already messaged here' });
     t += 60 * MIN;
     await later.tick();
@@ -379,36 +380,36 @@ describe('Repeating, conditional and auto sends', () => {
     });
 
     // Old message (before armedAt) ignored
-    await later.onMessage({ id: 'msg_old', conversationId: cid, authorId: peerId, ts: t - 1000, body: 'whats the wifi?' });
+    await arrive('msg_old', 'peer1', t - 1000, 'whats the wifi?');
     // Self message ignored
-    await later.onMessage({ id: 'msg_self', conversationId: cid, authorId: selfId, ts: t + 1000, body: 'wifi check' });
+    await arrive('msg_self', 'self1', t + 1000, 'wifi check');
     // Bot message ignored
-    await later.onMessage({ id: 'msg_bot', conversationId: cid, authorId: botId, ts: t + 2000, body: 'wifi status' });
+    await arrive('msg_bot', 'bot1', t + 2000, 'wifi status');
     // Non-matching text ignored
-    await later.onMessage({ id: 'msg_other', conversationId: cid, authorId: peerId, ts: t + 3000, body: 'hello there' });
+    await arrive('msg_other', 'peer1', t + 3000, 'hello there');
     expect(sends.length).toBe(before);
 
     // Matching message from Alice fires and replies directly to it
     t += 1 * MIN;
-    await later.onMessage({ id: 'msg_ask1', conversationId: cid, authorId: peerId, ts: t, body: 'Hey what is the WiFi password?' });
+    await arrive('msg_ask1', 'peer1', t, 'Hey what is the WiFi password?');
     expect(sends.length).toBe(before + 1);
-    expect(sends.at(-1)!.b).toMatchObject({ body: 'Guest wifi is sunshine42', replyTo: 'msg_ask1', clientId: `${auto.id}@0` });
+    expect(sends.at(-1)!.b).toMatchObject({ body: 'Guest wifi is sunshine42', replyTo: hubId('msg', 'discord', 'msg_ask1'), clientId: `${auto.id}@0` });
 
     // Within 30m cooldown -> ignored
     t += 5 * MIN;
-    await later.onMessage({ id: 'msg_ask2', conversationId: cid, authorId: peerId, ts: t, body: 'wifi again?' });
+    await arrive('msg_ask2', 'peer1', t, 'wifi again?');
     expect(sends.length).toBe(before + 1);
 
     // Outside active window (19:00 UTC) -> ignored
     t = Date.UTC(2026, 10, 24, 19, 0);
-    await later.onMessage({ id: 'msg_ask3', conversationId: cid, authorId: peerId, ts: t, body: 'wifi?' });
+    await arrive('msg_ask3', 'peer1', t, 'wifi?');
     expect(sends.length).toBe(before + 1);
 
     // Next day inside window, past cooldown -> fires again
     t = Date.UTC(2026, 10, 25, 10, 0);
-    await later.onMessage({ id: 'msg_ask4', conversationId: cid, authorId: peerId, ts: t, body: 'wifi please' });
+    await arrive('msg_ask4', 'peer1', t, 'wifi please');
     expect(sends.length).toBe(before + 2);
-    expect(sends.at(-1)!.b).toMatchObject({ replyTo: 'msg_ask4', clientId: `${auto.id}@1` });
+    expect(sends.at(-1)!.b).toMatchObject({ replyTo: hubId('msg', 'discord', 'msg_ask4'), clientId: `${auto.id}@1` });
     later.cancel(auto.id);
 
     // Confirm-before-sending holds and notifies instead of auto-sending, then sendNow sends with replyToTrigger
@@ -422,14 +423,14 @@ describe('Repeating, conditional and auto sends', () => {
     const beforeConfirm = sends.length;
     const beforeReady = readies.length;
     t += 2 * MIN;
-    await later.onMessage({ id: 'msg_ready_q', conversationId: cid, authorId: peerId, ts: t, body: 'Are you READY?' });
+    await arrive('msg_ready_q', 'peer1', t, 'Are you READY?');
     expect(sends.length).toBe(beforeConfirm);
     expect(readies.length).toBe(beforeReady + 1);
     expect(later.get(confirmRule.id)).toMatchObject({ state: 'held' });
     expect(later.get(confirmRule.id)!.note).toContain('Alice wrote');
     await later.sendNow(confirmRule.id);
     expect(sends.length).toBe(beforeConfirm + 1);
-    expect(sends.at(-1)!.b).toMatchObject({ replyTo: 'msg_ready_q' });
+    expect(sends.at(-1)!.b).toMatchObject({ replyTo: hubId('msg', 'discord', 'msg_ready_q') });
   });
 
   test('quiet trigger waits until conversation has been silent for quietMs', async () => {
@@ -461,11 +462,11 @@ describe('Repeating, conditional and auto sends', () => {
     });
     // Self saying "done" ignored when who=others
     t += 5 * MIN;
-    await later.onMessage({ id: 'm_kw_self', conversationId: cid, authorId: selfId, ts: t, body: 'not done yet' });
+    await arrive('m_kw_self', 'self1', t, 'not done yet');
     expect(later.get(kw.id)!.state).toBe('waiting');
     // Alice saying "All DONE!" stops it immediately
     t += 5 * MIN;
-    await later.onMessage({ id: 'm_kw_peer', conversationId: cid, authorId: peerId, ts: t, body: 'All DONE!' });
+    await arrive('m_kw_peer', 'peer1', t, 'All DONE!');
     expect(later.get(kw.id)).toMatchObject({ state: 'done' });
     expect(later.get(kw.id)!.note).toContain('matched “done”');
     later.cancel(kw.id);
@@ -535,12 +536,8 @@ describe('Repeating, conditional and auto sends', () => {
     });
     t = Date.UTC(2026, 10, 28, 9, 0);
     await later.tick();
-    const sentId = later.get(rep.id)!.messageId!;
-    // Server echoes the rule's own message with +500ms clock skew, persisted in DB too
-    store.db
-      .query(`INSERT INTO message (id, network, native_id, conversation_id, author_id, ts, body) VALUES (?, 'discord', ?, ?, ?, ?, ?)`)
-      .run(sentId, `nat_${sentId}`, cid, selfId, t + 500, 'Daily standup ping');
-    await later.onMessage({ id: sentId, conversationId: cid, authorId: selfId, ts: t + 500, body: 'Daily standup ping' });
+    // Server echoes the rule's own message with +500ms clock skew.
+    await arrive(`sent-${sends.length}`, 'self1', t + 500, 'Daily standup ping');
     expect(later.get(rep.id)!.state).toBe('waiting');
     // Next day's tick still fires (DB fallback in checkConditions & checkMessageStopsFallback also skips r.message_id)
     const beforeNext = sends.length;
@@ -563,7 +560,7 @@ describe('Repeating, conditional and auto sends', () => {
         { kind: 'reaction', emoji: '✅', on: 'any', who: 'others' },
       ],
     });
-    await later.onMessage({ id: 'm_bot_1', conversationId: cid, authorId: botId, ts: t + 1000, body: 'done!' });
+    await arrive('m_bot_1', 'bot1', t + 1000, 'done!');
     await later.onReaction({ conversationId: cid, messageId: 'm_old', authorId: peerId, key: '✅', ts: t - 5000 });
     await later.onReaction({ conversationId: cid, messageId: 'm_bot_rx', authorId: botId, key: '✅', ts: t + 2000 });
     expect(later.get(botSafe.id)!.state).toBe('waiting');
