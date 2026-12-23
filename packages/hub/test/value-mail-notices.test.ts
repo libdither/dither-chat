@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { Facts } from '../src/learn.ts';
 import type { Participation } from '../src/loudness.ts';
-import { judgeMailContent, keywordSortJudge, sortBucket, SORT_INSTRUCT, SORT_QUESTIONS } from '../src/mail/sort.ts';
+import { judgeMailContent, keywordSortJudge, sortBucket, sortText, SORT_INSTRUCT, SORT_QUESTIONS } from '../src/mail/sort.ts';
 import { mailWaitVector, noticeWaitVector, scoreValue } from '../src/value.ts';
 
 const AWAY = { desk: false, inChat: false, hour: 14, weekend: false, sinceSoundMs: null };
@@ -174,6 +174,28 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
       noticeUrgency: 'low',
     });
     expect(low.band).toBe('unread');
+  });
+
+  test('the demo judge keeps generic code hints in the subject and distinguishes coupon and account expiry', async () => {
+    const texts = [
+      sortText({ subject: '482913 is your PIN', preview: 'Enter it in the app.' }),
+      sortText({ subject: 'Your Acme code', preview: 'Share a referral code for $10.' }),
+      sortText({ subject: 'Winter sale', preview: 'Sign in to apply your discount code.' }),
+      sortText({ subject: 'What is new', preview: 'Code examples inside.' }),
+      sortText({ subject: 'Account access', preview: 'Your verification code is 482913.' }),
+      sortText({ subject: 'Your promo codes expire tonight', preview: 'Enter them at checkout to claim this special price.' }),
+      sortText({ subject: 'Your card expires next week' }),
+      sortText({ subject: 'Turn off renewal before your plan expires' }),
+    ];
+    const answer = async (key: string) => {
+      const q = SORT_QUESTIONS.find((q) => q.key === key)!;
+      return (await keywordSortJudge(q.question, texts, SORT_INSTRUCT)).map((p) => p! > 0.5);
+    };
+    expect(await answer('code')).toEqual([true, true, false, false, true, false, false, false]);
+    expect((await answer('act')).slice(5)).toEqual([false, true, true]);
+    expect((await answer('promo'))[5]).toBe(true);
+    const content = await judgeMailContent(keywordSortJudge, [texts[5]]);
+    expect(content[0]!.interesting).toBeLessThan(0.2);
   });
 
   test('unified content judge and bulk sorter classify org invitations as act/personal', async () => {
