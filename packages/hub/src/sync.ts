@@ -229,17 +229,6 @@ function mailSince(mail: MailHub, of: (kind: string) => string[], list: (kind: s
   return out;
 }
 
-/** The direct conversations a person timeline merges (Store.personTimeline). */
-function personConversations(store: Store, personId: string): string[] {
-  return store
-    .raw<Row>(
-      `SELECT DISTINCT c.id FROM conversation c JOIN participant p ON p.conversation_id = c.id JOIN identity i ON i.id = p.identity_id
-       WHERE c.shape = 'direct' AND i.person_id = ?`,
-      personId,
-    )
-    .map((r) => r.id as string);
-}
-
 function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   const j = store.journal;
   const person = t.key.startsWith('p:');
@@ -247,7 +236,7 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   // are newer than what is held, or come as changes; one moved out of a thread asks for a fresh page (movedOut below).
   const stream = t.key.startsWith('k:');
   const id = t.key.slice(2);
-  const convs = person ? personConversations(store, id) : stream ? store.channelStream(id) : [id];
+  const convs = person ? store.personDirects(id) : stream ? store.channelStream(id) : [id];
   const list = JSON.stringify(convs);
   const extra = person || stream ? { conversationIds: convs } : {};
   const newest = Number(t.newest) || 0;
@@ -268,10 +257,13 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
     // A stream whose copy spans a thread no longer under the channel (gone, or moved to another): a fresh page.
     (stream && Array.isArray(t.conversationIds) && ((under) => t.conversationIds!.some((c) => !under.has(c)))(new Set(convs)));
   // A message that moved out since (a Zulip topic renamed): a delta cannot take it away, a fresh page does.
-  const movedOut = () =>
-    convs.length === 1
-      ? !!store.one(`SELECT 1 FROM sync_change WHERE kind = 'movedOut' AND id = ? AND seq > ? LIMIT 1`, convs[0]!, t.seq)
-      : !!store.one(`SELECT 1 FROM sync_change WHERE kind = 'movedOut' AND id IN (SELECT value FROM json_each(?)) AND seq > ? LIMIT 1`, list, t.seq);
+  // Drive both journal reads from these distinct conversation IDs. With an IN subquery SQLite
+  // can walk every change of that kind since the cursor once for each held timeline.
+  const movedOut = () => !!store.one(
+    `SELECT 1 FROM json_each(?) AS rooms CROSS JOIN sync_change c ON c.id = rooms.value
+     WHERE c.kind = 'movedOut' AND c.seq > ? LIMIT 1`,
+    list, t.seq,
+  );
   let behind = typeof t.seq !== 'number' || t.seq < j.floor || t.seq > j.seq || regrouped || movedOut();
   if (!behind && t.newer !== false) {
     newer = latest(PAGE + 1);
@@ -285,8 +277,9 @@ function timeline(store: Store, t: P.SyncTimelineRequest): P.SyncTimeline {
   // the earliest visible time but sort before its ID. The client keeps its paging cursor.
   const fixed = t.newer === false && lo;
   const changed = store.raw(
-    `SELECT m.* FROM sync_change c JOIN message m ON m.id = c.id
-     WHERE c.kind = 'message' AND c.conv IN (SELECT value FROM json_each(?)) AND c.seq > ?
+    `SELECT m.* FROM json_each(?) AS rooms CROSS JOIN sync_change c ON c.conv = rooms.value
+     JOIN message m ON m.id = c.id
+     WHERE c.kind = 'message' AND c.seq > ?
        AND ${fixed ? '(m.ts, m.id) >= (?, ?)' : 'm.ts >= ?'} AND ${hi ? '(m.ts, m.id) <= (?, ?)' : 'm.ts <= ?'}`,
     list, t.seq, oldest, ...(fixed ? [lo] : []), newest, ...(hi ? [hi] : []),
   );
