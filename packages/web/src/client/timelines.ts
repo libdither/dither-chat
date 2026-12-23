@@ -168,7 +168,6 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (caught === 'failed' || !current()) return null;
     let got = t.messages.length;
     if (caught === 'refused') {
-      if (delta) t.withdrawQuotes?.();
       const request = api<P.MessagePage & { conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
       const result = await readMessages(mail || kind === 'p' ? withMailMarks(request) : request);
       const { page } = result;
@@ -177,6 +176,9 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
+      // Until the replacement arrives, the saved replies and their quotes still
+      // belong together. A failed or superseded fetch may leave both in use.
+      if (delta) t.withdrawQuotes?.();
       absorbQuotes([page], { read: result, quiet: true });
       reconcileRooms(t, page, result);
       const first = page.messages[0];

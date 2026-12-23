@@ -3828,3 +3828,65 @@ test('a refresh rechecks the saved cursor and an earlier refusal cannot withdraw
   expect(state.timelines.get(key)?.from).toBeUndefined();
   expect(state.quoted.peek(target.id)).toEqual(target);
 });
+
+for (const outcome of ['failed', 'superseded']) {
+  test(`a ${outcome} fallback keeps a saved reply and its unchanged quote together`, async () => {
+    const { catchUp, reload } = await import('../src/client/timelines.ts');
+    state.connect();
+    await waitUntil(() => state.connected.value && state.loaded.value);
+    const key = 'c:cnv_1';
+    const target = { ...head, id: 'target', conversationId: 'source' };
+    const reply = { ...head, replyToId: target.id };
+    const sync = { ...state.db.sync!, seq: 3 };
+    const saved = { key, messages: [reply], identities: [], quoted: [target], sync };
+    pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+    const fallback = Promise.withResolvers<Response>();
+    hub!.syncHandler = () => new Response('unavailable', { status: 503 });
+    hub!.routeHandler = (_, path) => path === messagePath ? fallback.promise : null;
+    const opening = state.loadTimeline(key, false, { glance: true });
+    await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+    const during = state.quoted.peek(target.id);
+    let checked: P.SyncTimelineRequest | undefined;
+    hub!.syncHandler = (req) => {
+      checked = req.timelines?.[0];
+      return Response.json({ sync: state.db.sync, events: [], timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [] });
+    };
+    if (outcome === 'superseded') await reload(key);
+    fallback.resolve(outcome === 'failed' ? new Response('unavailable', { status: 503 }) : headPage());
+    await opening;
+    if (outcome === 'failed') {
+      expect(state.timelines.get(key)?.from).toEqual(sync);
+      await catchUp(key);
+    }
+    expect(checked).toMatchObject({ key, seq: sync.seq, quoteIds: [target.id] });
+    expect(state.timelines.get(key)?.from).toBeUndefined();
+    expect(state.timelines.get(key)?.messages).toEqual([reply]);
+    expect(state.quoted.peek(target.id)).toEqual(target);
+    expect(during).toEqual(target);
+  });
+}
+
+test('a temporary push cannot retain a quote after its saved reply leaves the page', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const key = 'c:cnv_1';
+  const target = { ...head, id: 'target', conversationId: 'source' };
+  const reply = { ...head, replyToId: target.id };
+  const saved = { key, messages: [reply], identities: [], quoted: [target] };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const ts = state.db.conversations.get('cnv_1')!.lastMessageAt! + 1;
+  const message = { ...reply, id: 'temporary', ts };
+  reopenArrived();
+  addArrived([{ key: 'm:temporary', kind: 'message', conv: 'cnv_1', at: Date.now(), arrived: { message, lastMessage: null, lastMessageAt: ts, vantages: [] } }]);
+  const page = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === messagePath ? page.promise : null;
+  const opening = state.loadTimeline(key, false, { glance: true });
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  dropArrived();
+  const pending = state.timelines.get(key)!.messages.some(isArrivedCopy);
+  page.resolve(headPage());
+  await opening;
+  expect(pending).toBe(true);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+  expect(state.quoted.has(target.id)).toBe(false);
+});

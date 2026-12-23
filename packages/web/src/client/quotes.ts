@@ -1,6 +1,7 @@
 /** Replies on different pages share a target. A live edit or a later sync may
  * already cover it by the time another page's answer arrives. */
 import type * as P from '@dither-chat/protocol';
+import { isArrivedCopy } from '../arrived.ts';
 import type { KeptPage } from '../keptpages.ts';
 import { absorbIdentities, quoted } from '../store.ts';
 import { externalQuoteIds } from '../syncmodel.ts';
@@ -85,7 +86,7 @@ export function showKept(c: KeptPage) {
   return (retained?: P.MessageView[]) => {
     // An ordinary page can replace only part of the saved window. Surviving
     // replies now own their targets independently of any other pending pages.
-    const keep = retained && supplied.length ? externalQuoteIds(retained) : undefined;
+    const keep = retained && supplied.length ? externalQuoteIds(retained, isArrivedCopy) : undefined;
     let removed = false;
     for (const entry of supplied.splice(0)) {
       const { copy, absentAt } = entry;
