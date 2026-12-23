@@ -56,6 +56,7 @@ import {
   type StoredLoud,
 } from './store/shared.ts';
 import { deleteAccountImpl } from './store/account-delete.ts';
+import { applyRead } from './store/reads.ts';
 import * as peopleMod from './store/people.ts';
 import * as convsMod from './store/conversations.ts';
 import * as msgsMod from './store/messages.ts';
@@ -442,7 +443,7 @@ export class Store {
             convsMod.ingestLeave(this, acc, ev.kind, ev.nativeId);
             break;
           case 'message': {
-            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, lateNews(ev), recovered);
+            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, { late: lateNews(ev), recovered });
             if (id) fresh.push(id);
             if (ev.live) this.typingStopped(hubId('cnv', acc.network, ev.message.conversation), hubId('idn', acc.network, ev.message.author));
             break;
@@ -528,13 +529,7 @@ export class Store {
             const cid = hubId('cnv', acc.network, ev.conversation);
             if (!this.db.query('SELECT 1 FROM conversation WHERE id = ?').get(cid)) break;
             convsMod.ensureVantage(this, acc.id, 'conversation', cid);
-            const v = query<TableRow<'vantage', 'last_read_ts'>>(this.db, `SELECT last_read_ts FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).get(acc.id, cid)!;
-            const upTo = ev.manual === true ? ev.upToTs : Math.max(v?.last_read_ts ?? 0, ev.upToTs);
-            const counts = ev.unread !== undefined ? this.networkCounts(acc, cid, upTo, ev) : this.countUnread(acc, cid, upTo);
-            this.db
-              .query(`UPDATE vantage SET last_read_ts = ?, unread = ?, mentions = ?, wildcards = ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`)
-              .run(upTo, counts.unread, counts.mentions, counts.wildcards, acc.id, cid);
-            this.dirty.conversations.add(cid);
+            if (applyRead(this, cid, acc.id, ev)) this.dirty.conversations.add(cid);
             break;
           }
           case 'typing': {
@@ -613,23 +608,6 @@ export class Store {
 
   droppedTargets() {
     return this.dropped.list();
-  }
-
-  private networkCounts(acc: AccountRow, cid: string, afterTs: number, ev: { unread?: number; mentions?: number; wildcards?: number }) {
-    const mentions = Math.max(0, ev.mentions ?? 0);
-    const wildcards = ev.wildcards ?? (mentions ? this.countUnread(acc, cid, afterTs).wildcards : 0);
-    return { unread: ev.unread ?? 0, mentions, wildcards: Math.max(0, Math.min(mentions, wildcards)) };
-  }
-
-  private countUnread(acc: AccountRow, cid: string, afterTs: number) {
-    const r = this.db
-      .query(
-        `SELECT COUNT(*) AS unread, COALESCE(SUM(m.mentions_self), 0) AS mentions, COALESCE(SUM(m.mentions_self * m.mentions_all), 0) AS wildcards FROM message m
-         JOIN message_seen s ON s.message_id = m.id AND s.account_id = ?
-         WHERE m.conversation_id = ? AND m.ts > ? AND m.deleted = 0 AND (m.author_id IS NULL OR m.author_id != ?)`,
-      )
-      .get(acc.id, cid, afterTs, acc.self_identity ?? '') as Row;
-    return { unread: r.unread as number, mentions: r.mentions as number, wildcards: r.wildcards as number };
   }
 
   private typingStopped(conversationId: string, identityId: string) {
@@ -845,8 +823,8 @@ export class Store {
   purgeArchive(kind: 'space' | 'conversation', id: string): boolean {
     return convsMod.purgeArchive(this, kind, id);
   }
-  markRead(conversationId: string, upToTs: number): { accountId: string; upTo: string | null }[] {
-    return convsMod.markRead(this, conversationId, upToTs);
+  markRead(conversationId: string, through: convsMod.LocalRead): { accountId: string; upTo: string | null }[] {
+    return convsMod.markRead(this, conversationId, through);
   }
   folders(): P.FolderView[] {
     return convsMod.folders(this);

@@ -20,18 +20,20 @@ import { jobFailed } from './errors.ts';
 export const READ_PACE: Record<P.Network, number> = { discord: 1500, matrix: 300, signal: 300, whatsapp: 1000, telegram: 500, gmessages: 500, messenger: 1000, instagram: 1000, x: 1000, email: 1000, calendar: 0, t3: 300, mastodon: 1000, reddit: 2000, lemmy: 1000, substack: 2000, bluesky: 1000, lesswrong: 2000, zulip: 300, luma: 2000, partiful: 2000, patreon: 2000 };
 const MAX_ATTEMPTS = 5;
 const BACKOFF = 30_000;
+const REQUEST = 'account_id = ? AND conversation_id = ? AND up_to = ? AND request_id IS ?';
 
 interface Link {
   online(accountId: string): boolean;
   command(accountId: string, cmd: { t: 'markRead'; conversation: string; upTo: string } | { t: 'markReadMany'; items: { conversation: string; upTo: string }[] }, timeoutMs?: number): Promise<unknown>;
 }
 
-type Row = { account_id: string; conversation_id: string; up_to: string; attempts: number };
+type Row = { account_id: string; conversation_id: string; up_to: string; attempts: number; request_id: string | null };
 
 export class ReadQueue {
   private busy = new Set<string>();
   private notBefore = new Map<string, number>();
   private failed = 0;
+  private reported = 0;
   private timer?: Timer;
 
   constructor(
@@ -58,15 +60,19 @@ export class ReadQueue {
     let marked = 0;
     for (const id of new Set(conversationIds)) {
       if (!s.one(`SELECT 1 FROM vantage WHERE target_kind = 'conversation' AND target_id = ? AND (unread > 0 OR mentions > 0)`, id)) continue;
+      const targets = s.markRead(id, { allAt: now });
+      if (!targets.length) continue;
       marked++;
-      for (const t of s.markRead(id, now)) {
+      if (isFeed(s.db, id) || requestHeld(s.db, id)) continue;
+      for (const t of targets) {
         if (!t.upTo) continue; // nothing stored here to point at, so the network keeps its own idea
         s.db
           .query(
-            `INSERT INTO read_queue (account_id, conversation_id, up_to, attempts, next_at, created_at) VALUES (?, ?, ?, 0, 0, ?)
-             ON CONFLICT (account_id, conversation_id) DO UPDATE SET up_to = excluded.up_to, attempts = 0, next_at = 0`,
+            `INSERT INTO read_queue (account_id, conversation_id, up_to, attempts, next_at, created_at, request_id) VALUES (?, ?, ?, 0, 0, ?, ?)
+             ON CONFLICT (account_id, conversation_id) DO UPDATE SET up_to = excluded.up_to, attempts = 0, next_at = 0,
+               created_at = excluded.created_at, request_id = excluded.request_id`,
           )
-          .run(t.accountId, id, t.upTo, now);
+          .run(t.accountId, id, t.upTo, now, crypto.randomUUID());
       }
     }
     if (marked) this.failed = 0;
@@ -76,7 +82,10 @@ export class ReadQueue {
 
   /** One read per account that is due. Returns when they have all answered, for tests. */
   async tick(now = Date.now()): Promise<void> {
-    const accounts = this.store.raw<{ account_id: string }>('SELECT DISTINCT account_id FROM read_queue');
+    // Mark Unread can cancel work without going through this worker, including on an offline account.
+    const accounts = this.store.raw<{ account_id: string; n: number }>('SELECT account_id, COUNT(*) AS n FROM read_queue GROUP BY account_id');
+    const pending = accounts.reduce((sum, a) => sum + a.n, 0);
+    if (pending !== this.reported) this.report(pending);
     const runs: Promise<void>[] = [];
     for (const { account_id: id } of accounts) {
       if (this.busy.has(id) || (this.notBefore.get(id) ?? 0) > now || !this.link.online(id)) continue;
@@ -92,32 +101,48 @@ export class ReadQueue {
     await Promise.all(runs);
   }
 
+  // A manual rewind can cancel this work and mark-all can replace it while a command is in flight.
+  // Check the request ID, even if both target the same message, before consuming the row or applying a failure to it.
+  private current(row: Row): boolean {
+    return !!this.store.one(`SELECT 1 FROM read_queue WHERE ${REQUEST}`,
+      row.account_id, row.conversation_id, row.up_to, row.request_id);
+  }
+
+  private remove(row: Row) {
+    this.store.db.query(`DELETE FROM read_queue WHERE ${REQUEST}`).run(row.account_id, row.conversation_id, row.up_to, row.request_id);
+  }
+
+  private defer(row: Row, attempts: number, next: number) {
+    this.store.db.query(`UPDATE read_queue SET attempts = ?, next_at = ? WHERE ${REQUEST}`)
+      .run(attempts, next, row.account_id, row.conversation_id, row.up_to, row.request_id);
+  }
+
   private async send(row: Row, now: number) {
     const s = this.store;
     const conv = s.nativeOf('conversation', row.conversation_id);
     const acc = s.account(row.account_id);
-    const del = () => s.db.query('DELETE FROM read_queue WHERE account_id = ? AND conversation_id = ?').run(row.account_id, row.conversation_id);
     // An open message request tells the sender nothing until it is accepted (add.ts).
     // Nor does a feed's (docs/feed.md): its reads stay on the hub.
     if (!conv || !acc || requestHeld(s.db, row.conversation_id) || isFeed(s.db, row.conversation_id)) {
-      del();
+      this.remove(row);
       return this.report();
     }
     this.busy.add(acc.id);
     this.notBefore.set(acc.id, now + this.pace[acc.network]);
     try {
       await this.link.command(acc.id, { t: 'markRead', conversation: conv.nativeId, upTo: row.up_to }, 20_000);
-      del();
+      this.remove(row);
     } catch (e) {
+      if (!this.current(row)) return this.report();
       const attempts = row.attempts + 1;
       if (attempts >= MAX_ATTEMPTS) {
         console.warn(`read queue: giving up on ${row.conversation_id} for ${acc.id}: ${(e as Error).message}`);
         jobFailed('read queue: mark read', e, { account: acc.id, network: acc.network, conversation: row.conversation_id });
-        del();
+        this.remove(row);
         this.failed++;
       } else {
         const wait = BACKOFF * 2 ** (attempts - 1);
-        s.db.query('UPDATE read_queue SET attempts = ?, next_at = ? WHERE account_id = ? AND conversation_id = ?').run(attempts, now + wait, row.account_id, row.conversation_id);
+        this.defer(row, attempts, now + wait);
         this.notBefore.set(acc.id, now + wait);
       }
     } finally {
@@ -138,13 +163,12 @@ export class ReadQueue {
   private async sendMany(accountId: string, rows: Row[], now: number) {
     const s = this.store;
     const acc = s.account(accountId);
-    const del = (r: Row) => s.db.query('DELETE FROM read_queue WHERE account_id = ? AND conversation_id = ?').run(r.account_id, r.conversation_id);
     const items: { conversation: string; upTo: string }[] = [];
     const sent: Row[] = [];
     for (const r of rows) {
       const conv = s.nativeOf('conversation', r.conversation_id);
       // An open message request tells the sender nothing until it is accepted (add.ts).
-      if (!conv || !acc || requestHeld(s.db, r.conversation_id)) del(r);
+      if (!conv || !acc || requestHeld(s.db, r.conversation_id) || isFeed(s.db, r.conversation_id)) this.remove(r);
       else {
         items.push({ conversation: conv.nativeId, upTo: r.up_to });
         sent.push(r);
@@ -155,16 +179,18 @@ export class ReadQueue {
     this.notBefore.set(acc.id, now + this.pace[acc.network]);
     try {
       await this.link.command(acc.id, { t: 'markReadMany', items }, 30_000);
-      for (const r of sent) del(r);
+      for (const r of sent) this.remove(r);
     } catch (e) {
-      const attempts = Math.max(...sent.map((r) => r.attempts)) + 1;
+      const current = sent.filter((r) => this.current(r));
+      if (!current.length) return this.report();
+      const attempts = Math.max(...current.map((r) => r.attempts)) + 1;
       if (attempts >= MAX_ATTEMPTS) {
-        console.warn(`read queue: giving up on ${sent.length} conversations for ${acc.id}: ${(e as Error).message}`);
-        for (const r of sent) del(r);
-        this.failed += sent.length;
+        console.warn(`read queue: giving up on ${current.length} conversations for ${acc.id}: ${(e as Error).message}`);
+        for (const r of current) this.remove(r);
+        this.failed += current.length;
       } else {
         const wait = BACKOFF * 2 ** (attempts - 1);
-        for (const r of sent) s.db.query('UPDATE read_queue SET attempts = ?, next_at = ? WHERE account_id = ? AND conversation_id = ?').run(attempts, now + wait, r.account_id, r.conversation_id);
+        for (const r of current) this.defer(r, attempts, now + wait);
         this.notBefore.set(acc.id, now + wait);
       }
     } finally {
@@ -173,7 +199,8 @@ export class ReadQueue {
     this.report();
   }
 
-  private report() {
-    this.store.dirty.extra.push({ t: 'readProgress', pending: this.pending(), failed: this.failed });
+  private report(pending = this.pending()) {
+    this.reported = pending;
+    this.store.dirty.extra.push({ t: 'readProgress', pending, failed: this.failed });
   }
 }

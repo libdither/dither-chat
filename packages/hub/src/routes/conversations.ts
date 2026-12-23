@@ -125,7 +125,8 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
     if (!ref) return bad('no such chat', 404);
     const convs = [...new Set(chatRoutes(s, ref).filter((r) => !isEmailRoute(r)).map((r) => r.conversationId))];
     const b = await json<{ upToTs?: number }>();
-    for (const c of convs) ctx.readConversation(c, b.upToTs ?? Date.now());
+    if (b.upToTs != null && !Number.isFinite(b.upToTs)) return bad('Invalid read position');
+    for (const c of convs) ctx.readConversation(c, b.upToTs);
     ctx.flush();
     return ok();
   });

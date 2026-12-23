@@ -962,6 +962,8 @@ interface Tables {
   message_seen: {
     message_id: string;
     account_id: string;
+    mention: number | null;
+    read_ahead: number | null;
   };
   message_sent_here: {
     message_id: string;
@@ -1331,6 +1333,7 @@ interface Tables {
     account_id: string;
     conversation_id: string;
     up_to: string;
+    request_id: string | null;
     attempts: number;
     next_at: number;
     created_at: number;
@@ -1575,6 +1578,7 @@ interface Tables {
     target_kind: string;
     target_id: string;
     last_read_ts: number | null;
+    import_read_run: string | null;
     unread: number;
     mentions: number;
     wildcards: number;

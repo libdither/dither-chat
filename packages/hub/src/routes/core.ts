@@ -123,6 +123,6 @@ export interface RouteHelpers {
   readonly queue: SendQueue;
   flush(all?: boolean): void;
   broadcast(events: P.ClientEvent[]): void;
-  readConversation(conversationId: string, upToTs: number): void;
+  readConversation(conversationId: string, upToTs?: number): void;
   queueSend(conversationId: string, b: QueueBody): Promise<Response>;
 }

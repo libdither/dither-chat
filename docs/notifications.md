@@ -1044,13 +1044,32 @@ arrives a little late.
   (capability `mute`, POST `/api/(conversations|spaces)/:id/native-mute`, `nativemute.ts`). It goes through every
   connected account that sees the place and can, and stops Discord's own apps too. dither's Mute is unchanged: it
   only decides what dither notifies, and the two are separate on purpose.
-- **Marked unread.** Mark Unread on someone's message (the message menu) moves the read point back to just before it
-  on every account that sees the chat, counts again, and tells each network that can (capability `markUnread`,
-  Discord's manual ack; POST `/api/messages/:id/unread`, `unread.ts`); the page goes back to the inbox, as the open
-  chat would read it again at once. Marked unread in Discord's own app, it comes the other way: a `read` with
-  `manual`, the one read event that moves the read point back.
+- **Read positions.** Each account has its own position in a conversation. A local read, a network receipt or
+  your own message advances it through the given timestamp, including ties. A partial read or an older message
+  of yours arriving in history leaves later messages unread. The hub counts the other people's messages that
+  account saw, excluding deleted messages and backup-only copies. Each account keeps its own mention flags.
+  Older network copies use the shared flags as they stood before any new delivery changed them.
+  Older backup copies stay excluded until the account receives them from the network. A backup initializes
+  the position for a new chat across import batches until a normal read or unread arrival takes over.
+  Browsing stored posts creates no unread messages. For a followed post, counting and Mark Unread both
+  use the time a check found the reply.
+- **Whole chats.** Without an explicit `upToTs`, Mark Read and Mark All Read cover all messages already
+  received by each account. When a sender's clock runs fast, the hub records those future-dated messages
+  individually. This keeps the position at the hub's current time or the account's existing position,
+  whichever is later, so the next reply can still count. A manual rewind makes those messages count again.
+- **Network totals.** A receipt with an unread total overrides the local tally at its position. Self history at that same
+  position preserves the total. An older positive position and its counts are stale. Matrix and WhatsApp
+  can send a count with position zero, which leaves the current position in place. Without a total the
+  hub counts locally. If the network omits the number of @everyone-style mentions, the hub counts them
+  up to the reported mention total.
+- **Marked unread.** Mark Unread on a message (POST `/api/messages/:id/unread`, `unread.ts`) moves the position
+  just before its timestamp on every account in the conversation, recounts, and cancels queued reads. The page
+  goes back to the inbox so the open chat cannot immediately mark it read. A network can also move its own
+  position back with an explicit `manual` read. The hub only sends message IDs the account saw on the network.
+  Mark Unread requires the `markUnread` capability. Reads of feeds and unaccepted requests stay local.
 - **Many read at once.** Mark all read's paced queue sends an account that can (capability `markReadMany`, Discord's
-  bulk ack) up to 50 conversations in one request instead of one each.
+  bulk ack) up to 50 conversations in one request. A reply to an earlier request cannot consume or penalize its
+  replacement. Commands already sent to a network cannot be recalled.
 
 ## The feed
 
