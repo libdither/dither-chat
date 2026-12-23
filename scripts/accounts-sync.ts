@@ -1,6 +1,6 @@
 /** bun scripts/accounts-sync.ts [--check] [--json] [path to dither-accounts] (docs/accounts.md). */
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import ts from 'typescript';
 
 interface Roots {
@@ -38,17 +38,94 @@ export function extractMailInterfaceDecls(source: string, required: string[] = [
   return types.map((t, i) => source.slice(t.getStart(tree, i > 0), t.end)).join('\n\n');
 }
 
-function mailUpdate({ chat, accounts }: Roots) {
-  const upstream = join(accounts, 'packages/interfaces/src/mail.ts');
-  const target = join(chat, 'packages/protocol/src/mail-iface.ts');
-  if (!existsSync(upstream)) return;
-  const local = existsSync(target) ? readFileSync(target, 'utf8') : '';
-  const { tree, types } = mailTypes(local, 'mail-iface.ts');
+const MAIL = 'src/mail-iface.ts';
+
+/** Only the generated mail declarations have one source of truth. Never replace either package's implementation. */
+function mailCopy(root: string, upstream: string) {
+  const path = join(root, MAIL);
+  if (!lstatSync(path).isFile()) throw new Error(`Expected an ordinary generated file at ${path}`);
+  const before = readFileSync(path, 'utf8');
+  const { tree, types } = mailTypes(before, path);
+  if (!types.length || tree.statements.length !== types.length) throw new Error(`${path} must contain only exported mail types`);
   const required = new Set(['MailAddress', ...types.map((t) => t.name.text)]);
-  const next = extractMailInterfaceDecls(readFileSync(upstream, 'utf8'), [...required]);
-  const header = types.length ? local.slice(0, types[0].getStart(tree)) : local;
-  const content = header + next + '\n';
-  if (local !== content) return { target, content };
+  const content = before.slice(0, types[0].getStart(tree)) + extractMailInterfaceDecls(upstream, [...required]) + '\n';
+  return { path, before, content };
+}
+
+type Copy = ReturnType<typeof mailCopy>;
+
+// Compile against each package's actual public entry points. No code from either checkout is executed.
+// The manager can accept more commands and advertise more capabilities (hello accepts a string array).
+// Its events must fit chat, and chat's commands must fit the manager.
+const contract = `
+import * as Chat from 'chat';
+import * as Manager from 'manager';
+import { linkHub as localLink } from 'chat/client';
+import type { MailAddress as LocalMail } from 'chat/mail-iface';
+import type { MailAddress as RemoteMail } from 'manager/mail-iface';
+import { linkHub, RefusalError } from 'manager/client';
+import { managerHandshake, exitWhenManagerGone, recordExitCode, reconnectDelay } from 'manager/outlive';
+import { htmlToMarkdown, htmlPreview } from 'manager/article';
+import { hubId } from 'manager/ids';
+import { readSecretFile, writeSecretFile } from 'manager/secret-file';
+declare const client: ReturnType<typeof linkHub>;
+client.ask('check');
+type Version<V extends number> = number extends V ? never : V;
+const version: Version<typeof Chat.PROTOCOL_VERSION> = Manager.PROTOCOL_VERSION;
+const otherVersion: Version<typeof Manager.PROTOCOL_VERSION> = Chat.PROTOCOL_VERSION;
+declare const command: Chat.AdapterCommand;
+const accepted: Manager.AdapterCommand = command;
+type Hello = Extract<Chat.AdapterEvent, { t: 'hello' }>;
+type Incoming = Exclude<Chat.AdapterEvent, Hello> | (Omit<Hello, 'capabilities'> & { capabilities: readonly string[] });
+declare const event: Manager.AdapterEvent;
+const received: Incoming = event;
+`;
+
+function entryPoints(root: string, alias: string) {
+  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  if (pkg.name !== '@dither-chat/protocol' || !pkg.exports?.['.']) throw new Error(`Invalid protocol package in ${root}`);
+  const paths: Record<string, string[]> = {};
+  for (const [key, file] of Object.entries(pkg.exports)) {
+    if ((key !== '.' && !key.startsWith('./')) || typeof file !== 'string' || !file.startsWith('./src/') || file.split('/').includes('..')) {
+      throw new Error(`Unsupported protocol export ${key} in ${root}`);
+    }
+    paths[alias + key.slice(1)] = [join(root, file)];
+  }
+  return paths;
+}
+
+// Only the standard library shipped with this compiler is immutable across checks.
+// Always read both packages and their dependencies again, including after a write.
+const libraries = new Map<string, ts.SourceFile>();
+
+function checkCandidate(source: string, target: string, copies: Copy[]): string[] {
+  const paths = { ...entryPoints(source, 'chat'), ...entryPoints(target, 'manager') };
+  const probe = join(source, 'check-contract.ts');
+  const overlay = new Map(copies.map((c) => [c.path, c.content]));
+  overlay.set(probe, contract);
+  // Resolve the workspace's ambient types, never those of an unrelated caller or parent directory.
+  const typeRoot = resolve(source, '../../node_modules/@types');
+  const options: ts.CompilerOptions = {
+    noEmit: true, strict: true, skipLibCheck: true, allowImportingTsExtensions: true, verbatimModuleSyntax: true,
+    target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler,
+    paths, lib: ['lib.es2022.d.ts'], typeRoots: [typeRoot], types: existsSync(join(typeRoot, 'bun')) ? ['bun'] : [],
+  };
+  const host = ts.createCompilerHost(options);
+  const read = host.readFile;
+  host.readFile = (path) => overlay.get(path) ?? read(path);
+  const lib = dirname(ts.getDefaultLibFilePath(options));
+  const load = host.getSourceFile;
+  host.getSourceFile = (file, ...rest) => {
+    if (dirname(file) !== lib || !file.endsWith('.d.ts')) return load(file, ...rest);
+    const sourceFile = libraries.get(file) ?? load(file, ...rest);
+    if (sourceFile) libraries.set(file, sourceFile);
+    return sourceFile;
+  };
+  const program = ts.createProgram([...Object.values(paths).flat(), ...overlay.keys()], options, host);
+  return ts.getPreEmitDiagnostics(program).map((d) => {
+    const file = d.file && d.file.fileName !== probe ? d.file.fileName : 'protocol contract';
+    return `${file}: ${ts.flattenDiagnosticMessageText(d.messageText, '\n')}`;
+  });
 }
 
 /** The manifest is the sorted wire package inventory itself. No generated files in either checkout. */
@@ -85,60 +162,101 @@ function adapterDrift({ chat, accounts }: Roots) {
 }
 
 function inspect(roots: Roots) {
-  if (!existsSync(join(roots.accounts, 'packages/chat-protocol'))) throw new Error(`no dither-accounts at ${roots.accounts}`);
-  return mailUpdate(roots);
+  const source = resolve(roots.chat, 'packages/protocol');
+  const target = resolve(roots.accounts, 'packages/chat-protocol');
+  if (!existsSync(target)) throw new Error(`no dither-accounts at ${roots.accounts}`);
+  const upstream = readFileSync(join(roots.accounts, 'packages/interfaces/src/mail.ts'), 'utf8');
+  const copies = [mailCopy(source, upstream), mailCopy(target, upstream)];
+  const protocol = protocolDrift(roots);
+  const issues = checkCandidate(source, target, copies);
+  const adapters = adapterDrift(roots);
+  const mailDiffers = copies.some((c) => c.content !== c.before);
+  return { copies, result: { compatible: !mailDiffers && !issues.length, mailDiffers, protocol, issues, adapters } };
 }
 
 export function checkAccounts(roots: Roots) {
-  const mailDiffers = !!inspect(roots);
-  const protocol = protocolDrift(roots);
-  const compatible = !mailDiffers && !protocol.different.length && !protocol.extra.length;
-  return { compatible, mailDiffers, protocol, adapters: adapterDrift(roots) };
+  return inspect(roots).result;
+}
+
+// Publish each file by rename. An interrupted run can finish on the next sync.
+// Avoid truncating either copy or rolling back over an intervening edit.
+function replace(path: string, before: string, after: string) {
+  const temp = join(dirname(path), `.${basename(path)}.${crypto.randomUUID()}.tmp`);
+  try {
+    writeFileSync(temp, after, { flag: 'wx' });
+    if (!lstatSync(path).isFile() || readFileSync(path, 'utf8') !== before) throw new Error(`File changed during sync: ${path}`);
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
 }
 
 export function syncAccounts(roots: Roots) {
-  // Refresh the type copy first so one run publishes the new interface to both packages.
-  const update = inspect(roots);
-  if (update) {
-    mkdirSync(dirname(update.target), { recursive: true });
-    writeFileSync(update.target, update.content);
+  const { copies, result } = inspect(roots);
+  if (!result.mailDiffers || result.issues.length) return { ...result, copied: [], mailUpdated: false };
+
+  const [chat, accounts] = copies;
+  const changed = copies.filter((c) => c.content !== c.before);
+  const applied: Copy[] = [];
+  try {
+    for (const c of changed) {
+      replace(c.path, c.before, c.content);
+      applied.push(c);
+    }
+  } catch (error) {
+    const failures: unknown[] = [];
+    for (const c of applied.reverse()) {
+      try {
+        replace(c.path, c.content, c.before);
+      } catch (rollback) {
+        failures.push(rollback);
+      }
+    }
+    if (failures.length) throw new AggregateError([error, ...failures], `${error}. Could not restore all copies: ${failures.join(', ')}`);
+    throw error;
   }
-  const copied = protocolDrift(roots).different;
-  for (const file of copied) {
-    const target = join(roots.accounts, 'packages/chat-protocol', file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(roots.chat, 'packages/protocol', file), target);
-  }
-  return { ...checkAccounts(roots), copied, mailUpdated: !!update };
+  // Once both writes succeeded, a failed verification should leave them in place for the next check.
+  return { ...checkAccounts(roots), copied: accounts.before === accounts.content ? [] : [MAIL], mailUpdated: chat.before !== chat.content };
 }
 
-function report(result: ReturnType<typeof checkAccounts> | ReturnType<typeof syncAccounts>) {
+type Output = Pick<Console, 'log' | 'error'>;
+
+function report(out: Output, result: ReturnType<typeof checkAccounts> | ReturnType<typeof syncAccounts>) {
   if ('copied' in result) {
-    if (result.mailUpdated) console.log('mail interface: copied the types from dither-accounts into src/mail-iface.ts');
-    for (const file of result.copied) console.log(`protocol: copied ${file}`);
+    if (result.mailUpdated) out.log('mail interface: copied the types from dither-accounts into src/mail-iface.ts');
+    for (const file of result.copied) out.log(`protocol: copied ${file}`);
   }
-  if (result.mailDiffers) console.log('mail interface differs: packages/protocol/src/mail-iface.ts is not a copy of packages/interfaces/src/mail.ts there');
-  for (const file of result.protocol.different) console.log(`protocol differs: ${file}`);
-  for (const file of result.protocol.extra) console.log(`protocol only in dither-accounts: ${file} (left alone)`);
+  for (const issue of result.issues) out.error(issue);
+  if (result.mailDiffers) out.log('mail interface differs from the generated declarations in one or both packages');
+  const { different, extra } = result.protocol;
+  if (different.length || extra.length) out.log(`Separate protocol packages: ${different.length} changed or chat-only files, ${extra.length} accounts-only. See --json for paths.`);
   for (const { kind, total, different } of result.adapters) {
-    if (different.length) console.log(`adapter-${kind}: ${different.length} of ${total} files differ from dither-accounts (${different.slice(0, 5).join(', ')}${different.length > 5 ? ', …' : ''})`);
+    if (different.length) out.log(`adapter-${kind}: ${different.length} of ${total} files differ from dither-accounts (${different.slice(0, 5).join(', ')}${different.length > 5 ? ', …' : ''})`);
   }
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const chat = resolve(import.meta.dir, '..');
-  const accounts = resolve(args.find((a) => !a.startsWith('--')) ?? join(chat, '..', 'dither-accounts'));
-  const check = args.includes('--check');
+const usage = 'Usage: bun scripts/accounts-sync.ts [--check] [--json] [path to dither-accounts]';
+
+export function runCli(chat: string, args: string[], out: Output = console): number {
   const json = args.includes('--json');
   try {
-    const result = check ? checkAccounts({ chat, accounts }) : syncAccounts({ chat, accounts });
-    if (json) console.log(JSON.stringify(result, null, 2));
-    else report(result);
-    if (check && !result.compatible) process.exitCode = 1;
+    const paths = args.filter((a) => !a.startsWith('-'));
+    const unknown = args.find((a) => a.startsWith('-') && !['--check', '--json', '--help', '-h'].includes(a));
+    if (unknown || paths.length > 1 || paths[0] === '') throw new Error(usage);
+    if (args.includes('--help') || args.includes('-h')) {
+      out.log(json ? JSON.stringify({ usage }) : usage);
+      return 0;
+    }
+    const accounts = resolve(paths[0] ?? join(chat, '..', 'dither-accounts'));
+    const result = args.includes('--check') ? checkAccounts({ chat, accounts }) : syncAccounts({ chat, accounts });
+    if (json) out.log(JSON.stringify(result, null, 2));
+    else report(out, result);
+    return result.compatible ? 0 : 1;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    console.error(json ? JSON.stringify({ error: message }) : message);
-    process.exitCode = 2;
+    out.error(json ? JSON.stringify({ error: message }) : message);
+    return 2;
   }
 }
+
+if (import.meta.main) process.exitCode = runCli(resolve(import.meta.dir, '..'), process.argv.slice(2));
