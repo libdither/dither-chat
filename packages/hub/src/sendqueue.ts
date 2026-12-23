@@ -4,7 +4,7 @@
  * out in the order the hub took them.
  *
  * - A send is a row in `send_queue`, written in one transaction when it comes (`accept`). The app's copy can go once
- *   the hub answers (one tick). A repeat of the same id, from any tab or device, any time later, is the same row:
+ *   the hub answers (one tick). A repeat of the same id, from any tab or device, any time later, gets the same outcome:
  *   answered with what it is now, never sent again by itself: a refused one too, which goes again only when you press
  *   Try again (`act`), since an error the hub cannot read may hide one that went out.
  * - One worker per conversation sends the oldest open row and nothing behind it until that one is sent, failed or
@@ -108,17 +108,20 @@ export class SendQueue {
     private d: SendQueueDeps,
   ) {
     this.clock = d.clock ?? realClock;
-    this.lastSeq = ((store.db.query('SELECT MAX(seq) AS n FROM send_queue').get() as Row | null)?.n as number | null) ?? 0;
+    this.lastSeq = store.one<{ n: number }>(`SELECT MAX(COALESCE((SELECT MAX(seq) FROM send_queue), 0),
+                                                            COALESCE((SELECT MAX(seq) FROM send_receipt), 0)) AS n`)!.n;
     // Cut off mid-send by a restart: it may be out, so it is in doubt and waits for you.
     store.db
       .query(`UPDATE send_queue SET state = 'unsure', error = ?, updated_at = ? WHERE state = 'sending'`)
       .run('The hub restarted while sending it. It may have been sent: look in the chat before sending it again.', this.clock.now());
   }
 
-  /** Deletes old settled (`sent` / `cancelled`) rows using `send_queue_state` so the table never grows unboundedly. */
+  /** The send_queue_settled trigger replaces settled payloads with their final answers in the same write. */
   prune(now = this.clock.now(), keepMs = PRUNE_KEEP_MS): number {
     const cutoff = now - keepMs;
-    return this.db.query(`DELETE FROM send_queue WHERE state IN ('sent', 'cancelled') AND updated_at < ?`).run(cutoff).changes;
+    this.db.query(`DELETE FROM send_queue WHERE state IN ('sent', 'cancelled') AND updated_at < ?`).run(cutoff);
+    // SQLite counts only the deleted rows here. Some Bun versions include the trigger's receipt inserts in .changes.
+    return this.store.one<{ n: number }>('SELECT changes() AS n')!.n;
   }
 
   /** Picks up what waits: queued rows go, countdowns carry on. */
@@ -134,7 +137,7 @@ export class SendQueue {
         this.arm(r.client_id, now + s * 1000);
       } else this.set(r.client_id, 'hold_until = NULL');
     }
-    for (const r of this.db.query(`SELECT DISTINCT conversation_id FROM send_queue WHERE state = 'queued'`).all() as Row[]) this.kick(r.conversation_id);
+    this.resumeQueued();
     if (this.d.upload && this.filesTimer === null) {
       const tick = () => {
         this.filesTimer = this.clock.setTimeout(tick, FILES_TICK_MS);
@@ -148,6 +151,19 @@ export class SendQueue {
       this.filesTimer = this.clock.setTimeout(tick, FILES_TICK_MS);
       unref(this.filesTimer);
     }
+  }
+
+  /** Account cleanup can remove a held head and detach active sends. Publish after commit, then
+   * recheck each queue so a surviving account's next message need not wait for another send. */
+  accountRemoved() {
+    if (this.stopped) return;
+    for (const id of this.timers.keys()) if (!this.row(id)) this.disarm(id);
+    this.changed();
+    this.resumeQueued();
+  }
+
+  private resumeQueued() {
+    for (const r of this.db.query(`SELECT DISTINCT conversation_id FROM send_queue WHERE state = 'queued'`).all() as Row[]) this.kick(r.conversation_id);
   }
 
   stop() {
@@ -209,8 +225,14 @@ export class SendQueue {
     return { t: 'sends', rows: this.rows(), now: this.clock.now() };
   }
 
-  get(clientId: string): P.SendRow | null {
-    const r = this.row(clientId);
+  /** A receipt can answer a retry but never enters the worker, device list or action path. */
+  private record(clientId: string): Row | null {
+    return this.row(clientId) ?? this.store.one("SELECT *, '' AS body, '[]' AS files FROM send_receipt WHERE client_id = ?", clientId);
+  }
+
+  get(clientId?: string): P.SendRow | null {
+    if (typeof clientId !== 'string' || !clientId) return null;
+    const r = this.record(clientId.slice(0, 64));
     return r ? view(r) : null;
   }
 
@@ -220,10 +242,11 @@ export class SendQueue {
    * and tells you itself (a reply from a notification), so a hold sends no notification of its own.
    */
   accept(conversationId: string, b: QueueBody, o: { answered?: boolean } = {}): P.SendRow {
-    const clientId = typeof b.clientId === 'string' && b.clientId ? b.clientId.slice(0, 64) : `hub-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}`;
-    const had = this.row(clientId);
-    if (had && had.conversation_id !== conversationId) throw refuse('that send id belongs to another chat', 409);
-    if (had) return view(had);
+    const supplied = typeof b.clientId === 'string' && b.clientId ? b.clientId.slice(0, 64) : null;
+    const clientId = supplied ?? `hub-${Buffer.from(crypto.getRandomValues(new Uint8Array(12))).toString('base64url')}`;
+    const had = this.get(clientId);
+    if (had && had.conversationId !== conversationId) throw refuse('that send id belongs to another chat', 409);
+    if (had) return had;
     const body = typeof b.body === 'string' ? b.body : '';
     const ids = Array.isArray(b.attachments) ? b.attachments.filter((a): a is string => typeof a === 'string') : [];
     const sticker = typeof b.sticker === 'string' && b.sticker ? b.sticker.slice(0, 128) : null;
@@ -264,8 +287,10 @@ export class SendQueue {
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
         )
         .run(clientId, this.nextSeq(), conversationId, ...Object.values(fields), o.answered ? 1 : 0, coming ? 1 : 0, now);
-      // Already behind what you saw: held from the start.
-      this.holdIfMoved(this.row(clientId)!);
+      // Older hubs could already have pruned this ID. A countdown must never release an unverified device copy.
+      if (supplied && fields.pressed_at < now - PRUNE_KEEP_MS) {
+        this.set(clientId, "state = 'unsure', error = ?", 'This send is too old to verify. Check the chat before sending it again.');
+      } else this.holdIfMoved(this.row(clientId)!);
     })();
     this.afterHold(clientId);
     // As committed: the worker may take it on at once.
@@ -295,8 +320,8 @@ export class SendQueue {
   /** What a caller that waited is answered: as POST /send answered before the queue. */
   async answer(clientId: string): Promise<Response> {
     const r = await this.settled(clientId);
-    const raw = this.row(clientId)!;
-    return answerOf(r, raw.status ?? null, raw.native_id ?? null);
+    const raw = this.record(r.clientId);
+    return answerOf(r, raw?.status ?? null, raw?.native_id ?? null);
   }
 
   /** Whether a row before this one in its chat waits for its files. */
@@ -429,8 +454,9 @@ export class SendQueue {
       const res = await this.d.send(r.conversation_id, send);
       const answer = (await res.json().catch(() => ({}))) as { error?: string; messageId?: string; accountId?: string; result?: { nativeId?: unknown } };
       const native = typeof answer.result?.nativeId === 'string' ? answer.result.nativeId : null;
+      // Account removal can clear account_id while the call is out. Keep its answer without restoring the sender.
       record = res.ok
-        ? () => this.set(r.client_id, `state = 'sent', message_id = ?, native_id = ?, sent_by = ?, error = NULL`, answer.messageId ?? null, native, answer.accountId ?? null)
+        ? () => this.set(r.client_id, `state = 'sent', message_id = ?, native_id = ?, sent_by = CASE WHEN account_id IS NOT NULL THEN ? END, error = NULL`, answer.messageId ?? null, native, answer.accountId ?? null)
         : () => this.set(r.client_id, `state = 'failed', error = ?, status = ?`, answer.error || `The send failed (${res.status})`, res.status);
     } catch (e) {
       record = unknownOutcome(e)

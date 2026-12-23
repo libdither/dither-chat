@@ -35,7 +35,7 @@ import type { Jobs } from '../jobs.ts';
 import type { UsageStore } from '../usage.ts';
 import type { RouteHelpers, ServerOpts, SendBody } from './core.ts';
 
-export interface ConversationsRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'jxlTools' | 'abouts' | 'flush' | 'broadcast' | 'readConversation' | 'queueSend'> {
+export interface ConversationsRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'jxlTools' | 'abouts' | 'flush' | 'broadcast' | 'readConversation' | 'queue' | 'queueSend'> {
   readonly opts: Pick<ServerOpts, 'mail' | 'onCategoriesChanged' | 'probeCategory'>;
   readonly imports: ImportSources;
   readonly importer: ImportRunner;
@@ -105,6 +105,14 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
     if (!ref) return bad('no such chat', 404);
     const id = chatIdOf(ref);
     const b = await json<SendBody & { route?: { conversationId?: string; accountId?: string } }>();
+    // A replay belongs to its original conversation even if the sender left or the default route changed.
+    const known = ctx.queue.get(b.clientId);
+    if (known) {
+      const cid = known.conversationId;
+      const belongs = ref.kind === 'conversation' ? cid === ref.conversationId : s.personDirects(ref.personId).includes(cid);
+      if (!belongs || (b.route && b.route.conversationId !== cid)) return bad('that send id belongs to another chat', 409);
+      return ctx.queueSend(cid, b);
+    }
     const r = ctx.chatRoute(id, b);
     if (typeof r === 'string') return bad(r, 409);
     const { route: _, ...rest } = b;

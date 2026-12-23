@@ -87,6 +87,13 @@ export function deleteMailAccountRows(db: Database, accountId: string): void {
  * `profile_version`, `post_group`) are intentionally NOT deleted here; they are reconciled after orphan cleanup.
  */
 function deleteNonFkAccountRows(db: Database, id: string): void {
+  // An in-flight call still owns its queue entry until the answer arrives (or a restart puts it in
+  // doubt). Neither it nor an uncertain send can be reassigned on replay. A deleted chat cascades both.
+  db.query(`UPDATE send_queue SET account_id = NULL, sent_by = NULL
+            WHERE account_id = ? AND state IN ('sending', 'unsure')`).run(id);
+  // Removing an account cancels its remaining unsent messages. Deletion leaves receipts in surviving chats.
+  db.query(`UPDATE send_queue SET state = 'cancelled'
+            WHERE account_id = ? AND state IN ('queued', 'held', 'failed')`).run(id);
   // Account-owned tables with `account_id` that do not carry ON DELETE CASCADE from `account`:
   // catchup_task precedes catchup_hole; job_task is independent of job deletion.
   for (const t of [

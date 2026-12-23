@@ -120,8 +120,13 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
   - **Ask me before sending** (`confirm: true`): when the trigger and conditions fire, the rule moves to `held` and
     notifies your devices (`onSendHeld`) instead of sending automatically, waiting for your manual Send now or Cancel.
 - It waits in `send_later`. The hub checks due and expiring rules every 10 seconds. Live messages, reactions
-  and presence updates wake the scheduler directly. Every send goes through the ordinary send (`sendOnce`) with
-  all its refusals, under its per-occurrence `clientId`, so a retry never sends it twice.
+  and presence updates wake the scheduler directly. Each occurrence uses the ordinary send (`sendNow`) with
+  all its refusals and its own `clientId`.
+- **Retrying split files.** Before each network call, the hub marks the batch in flight in `send_later_progress`.
+  Each success saves the next batch number and the first message ID returned. If the network refuses a later
+  batch, **Send now** continues with the remaining files, even after a restart. You can also cancel. Editing a
+  partially delivered message would change text that already went out, so the hub refuses the edit. Finishing
+  an occurrence clears its progress as the sent count advances. The next occurrence starts with its first file.
 - In the transaction that stores a new live message, the hub records its ID and arrival time for each waiting
   rule with a trigger, condition or stop in `send_later_arrival`. After commit, the scheduler consumes each pair
   once in arrival order within each conversation. Edits, moves and deletions withdraw pending arrivals, as does
@@ -136,10 +141,12 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
   the account is back. A schedule keeps the account chosen when you created it. If that account has left the
   conversation at dispatch, the send fails. Create a new schedule to send from a different account.
 - **Never more than half an hour late without asking** (`SEND_LATER_LATE_MS`): past that a one-shot is **held**, and
-  goes only when you say Send now (or you cancel it). A restart in the middle of a send leaves it failed with "it may
-  have been sent", never sent again by itself.
-- **Refused** (a message request, the network said no): **failed**, with the reason. Edit it, Resume/Retry, Send now, or
-  Cancel.
+  goes only when you say Send now (or you cancel it).
+- **Lost answer.** If the hub restarts during a network call or cannot tell whether the account sent a batch,
+  the schedule fails and the hub blocks retries and edits. Check the chat, cancel the schedule, then create a new
+  one for anything still needed. A restart between confirmed batches allows **Send now** to finish the rest.
+- **Refused before any batch went out** (a message request, the network said no): **failed**, with the reason.
+  Edit it, Resume/Retry, Send now, or Cancel.
 - A line above the box says what waits in this chat (red when one is held or failed). **View** (or **Scheduled &
   auto-sends** in the Send menu or **Settings → Sending**) opens the list: underlined tabs for this chat or everywhere,
   2px left status bars, plain `·`-separated metadata (no pills), and Pause/Resume, Edit, Send now, and Cancel/Dismiss.

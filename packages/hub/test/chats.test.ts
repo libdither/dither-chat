@@ -303,6 +303,18 @@ describe('messages', () => {
     expect(r.status).toBe(409);
   });
 
+  test('a person chat retry remembers the original route and rejects an explicit switch', async () => {
+    const path = `/api/chats/person:${kit}/messages`;
+    const before = sent.length;
+    const b = { clientId: 'person-retry', body: 'on signal' };
+    const original = await call('POST', path, { ...b, route: { conversationId: cnv('signal', 'dm-kit') } });
+    expect(original.status).toBe(200);
+    expect(await call('POST', path, b)).toEqual(original);
+    const other = await call('POST', path, { ...b, route: { conversationId: cnv('discord', 'dm-exe-main') } });
+    expect(other.status).toBe(409);
+    expect(sent.slice(before).map((s) => s.account)).toEqual([sig.id]);
+  });
+
   test('reading the chat reads every route', async () => {
     const unread = () => store.db.query(`SELECT SUM(unread) AS n FROM vantage WHERE target_kind = 'conversation'`).get() as { n: number };
     expect(unread().n).toBeGreaterThan(0);
