@@ -93,9 +93,15 @@ const PARTS = ['phone', 'desktop', 'classification', 'filing', 'html', 'search',
 const only = args.find((a) => a.startsWith('--only='))?.slice(7).split(',');
 const plain = args.filter((a, i) => !a.startsWith('--') && args[i - 1] !== '--web');
 for (const o of only ?? []) if (!(PARTS as readonly string[]).includes(o)) throw new Error(`--only: no part "${o}" (${PARTS.join(', ')})`);
+// Start Chromium before the hub so a cold browser launch cannot miss the large mailbox's backfill.
+await using cleanup = new AsyncDisposableStack();
+const { page, close } = await launch();
+cleanup.defer(close);
+
 /** A demo hub of its own when no address is given: a free port, a throwaway data dir, the mail the flags ask for. */
 const seeded = { ...(bigRun && { DITHER_DEMO_MAIL_BIG: '1' }), ...(protonRun && { DITHER_DEMO_MAIL_PROTON: '1' }), ...(gmailRun && { DITHER_DEMO_MAIL_GMAIL: '1' }) };
 const own = /^https?:/.test(plain[0] ?? '') ? null : await startDemoHub({ prefix: 'dither-mail-hub-', env: seeded });
+if (own) cleanup.defer(() => own.stop());
 const base = own?.url ?? plain[0]!;
 const shots = own ? plain[0] : plain[1];
 /** Whether the plain run does this part: all of them, unless --only names some. */
@@ -144,7 +150,6 @@ const inList = (key: string, conv?: string) => `#/inbox${conv ? `/c/${encodeURIC
 const msg = (id: string) => `[id="m-${id}"]`;
 const PANE = '.center .pane';
 
-const { page, close } = await launch();
 let failed = 0;
 const check = (name: string, ok: unknown, detail: unknown = '') => {
   if (!ok) failed++;
@@ -2026,29 +2031,38 @@ async function big(themeName: string, phoneSize: boolean, first: boolean) {
   await theme(themeName, inList(`mb:${arc.id}`));
   // A hub supplied on the command line may already have finished the backfill.
   if (first && (own || (await mailNow()).accounts[0].sync.phase !== 'idle')) {
-    const line = `document.querySelector('.sidebar .mail-sync-line')?.textContent ?? ''`;
-    const ok = await holds(`/^Syncing older mail · [\\d,.\\s]+, back to /.test(${line})`, 20000);
-    check(`${tag}: the progress line while the backfill runs`, ok, await page.eval<string>(line));
+    const progress = () => page.eval<number>(`(() => {
+      const line = document.querySelector('.sidebar .mail-sync-line');
+      if (!line?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return 0;
+      const match = /^Syncing older mail · ([\\d,.\\s]+), back to /.exec(line.innerText);
+      return match ? Number(match[1].replace(/\\D/g, '')) : 0;
+    })()`);
+    const initial = await settles(progress, (n) => n > 0, 20_000);
+    const next = initial && await settles(progress, (n) => n > initial, 20_000);
+    check(`${tag}: the progress line advances during backfill`, next > initial, { initial, next });
   }
   const archive = await scrollMailbox(arc.name, 121);
   check(`${tag}: the list goes on as it is scrolled, without a button`, archive.count > 120, archive.count);
   check(`${tag}: no sideways overflow: a long list`, !(await overflow()).length, await overflow());
   await shot(`mail-${tag.replace(/ /g, '-')}`);
   if (!first) return;
-  await page.until(`!document.querySelector('.sidebar .mail-sync-line')`, 90_000);
-  const phase = (await mailNow()).accounts[0].sync.phase;
-  check(`${tag}: the backfill ends, and the progress line with it`, phase === 'idle', phase);
+  // Archive and Projects share the account's synced count. Only measure Projects once Archive is idle.
+  const sync = async () => (await mailNow()).accounts[0].sync;
+  const held = await until(async () => {
+    const state = await sync();
+    return state.phase === 'idle' && state;
+  }, { what: 'Archive backfill to finish', timeoutMs: 90_000, intervalMs: 500, describe: sync });
+  check(`${tag}: the backfill ends, and the progress line with it`, await holds(`!document.querySelector('.sidebar .mail-sync-line')`, 5000));
 
   // A folder the hub does not follow: its first page when opened, then the server's older pages as it is scrolled.
-  const held = (await mailNow()).accounts[0].sync.synced;
   await layersSettled();
   await page.eval(`location.hash = ${JSON.stringify(inList(`mb:${projects.id}`))}`);
   const seen = new Set<string>();
   const start = await scrollMailbox(projects.name, 20, seen);
-  const opened = (await mailNow()).accounts[0].sync.synced;
-  check(`${tag}: a folder not synced shows its first page when opened`, start.count >= 20 && opened > held, { held, opened, rows: start.count });
+  const opened = (await sync()).synced;
+  check(`${tag}: a folder not synced shows its first page when opened`, start.count >= 20 && opened > held.synced, { held: held.synced, opened, rows: start.count });
   const older = await scrollMailbox(projects.name, 71, seen);
-  const now = (await mailNow()).accounts[0].sync.synced;
+  const now = (await sync()).synced;
   check(`${tag}: scrolled past it, the folder's older mail comes from the server`, now > opened && older.count > 70, { opened, now, rows: older.count });
   const t = ((await fetch(`${base}/api/mail/threads/${older.last}`).then((r) => r.json())) as any).thread;
   check(`${tag}: its rows reach past the year the hub keeps`, t?.mailboxIds.includes(projects.id) && t.lastAt < Date.now() - 365 * 86_400_000, t && new Date(t.lastAt).toISOString());
@@ -2182,9 +2196,6 @@ try {
   failed++;
   console.log(`FAIL  ${(e as Error).message}`);
   await shot('mail-failure');
-} finally {
-  await close();
-  await own?.stop();
 }
 console.log(failed ? `\n${failed} failed` : '\nall passed');
-process.exit(failed ? 1 : 0);
+process.exitCode = failed ? 1 : 0;
