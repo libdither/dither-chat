@@ -42,13 +42,13 @@ type MessagesHost = Pick<Store,
   | 'db' | 'dirty' | 'dropped' | 'ensureConversation' | 'ensureIdentity' | 'ensurePerson'
   | 'identitiesByIds' | 'identityLabel' | 'ingestConversation' | 'ingested' | 'isPendingSend' | 'isSelf'
   | 'isSending' | 'journal' | 'keeps' | 'logsPresence' | 'media' | 'nativeOf'
-  | 'notePendingSend' | 'onReactionAdded' | 'originTrackedSince' | 'placeLabel' | 'recordsMembers' | 'retention'
+  | 'notePendingSend' | 'onLiveMessage' | 'onReactionAdded' | 'originTrackedSince' | 'placeLabel' | 'recordsMembers' | 'retention'
   | 'selfReacted' | 'sizelessPictures' | 'taps'
 >;
 
 // ------------------------------------------------------------ message ingest
 
-export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false): string | null {
+export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false, recovered = false): string | null {
   const cid = host.ensureConversation(acc, f.conversation);
   const id = hubId('msg', acc.network, f.nativeId);
   const author = host.ensureIdentity(acc, f.author);
@@ -214,6 +214,7 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
   if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
+  if (!existed && live && !f.moved && f.editedTs == null) host.onLiveMessage?.(id, cid, f.ts, recovered);
   return !existed && (live || late) && !fromSelf ? id : null;
 }
 

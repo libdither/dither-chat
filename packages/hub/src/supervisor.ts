@@ -444,6 +444,8 @@ export class Supervisor implements AdapterSupervisor {
   private applying: Promise<void> | null = null;
   /** PENDING_EVENTS holds events still queued here: removed once nothing is (`tidyPending`). */
   private pendingOnDisk = false;
+  /** Keep the origin of a carried message through slicing and lock retries, even alongside new events. */
+  private readonly carriedMessages = new WeakSet<P.AdapterEvent>();
   /** How a long batch shares the hub's thread (slices.ts); a test's clock and pauses. */
   slices: SliceOptions = {};
   /** Told how many events each transaction applied (a test's). */
@@ -798,6 +800,7 @@ export class Supervisor implements AdapterSupervisor {
       try {
         const b = JSON.parse(line) as Batch;
         if (typeof b.account !== 'string' || !Array.isArray(b.events)) throw new Error('not a batch');
+        for (const ev of b.events) if (ev?.t === 'message') this.carriedMessages.add(ev);
         batches.push({ account: b.account, events: b.events });
       } catch {
         bad++;
@@ -864,7 +867,7 @@ export class Supervisor implements AdapterSupervisor {
     let fresh: string[];
     try {
       // One transaction: on a throw, nothing of the event is in.
-      fresh = this.store.ingest(acc, ev);
+      fresh = this.store.ingest(acc, ev, this.carriedMessages.has(ev));
     } catch (e) {
       const held = heldFor(e);
       if (held) return { held };

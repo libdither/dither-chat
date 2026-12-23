@@ -154,6 +154,8 @@ export class Store {
   mailRoutes: ((personId: string) => P.ChatRoute[]) | null = null;
   /** A reminder set on a network came due (saved.ts): the server notifies. Called inside ingest's transaction. */
   reminderDue: ((r: DueReminder) => void) | null = null;
+  /** First live observation. The scheduler may record work inside ingest's transaction, never dispatch it here. */
+  onLiveMessage: ((id: string, conversationId: string, ts: number, recovered: boolean) => void) | null = null;
   /** A reaction was added to a message (sendlater.ts custom stop rules). Called inside ingest's transaction. */
   onReactionAdded: ((r: { conversationId: string; messageId: string; authorId: string; key: string; ts: number }) => void) | null = null;
   /** Contact nickname/note changes that should be pushed back out to the network. */
@@ -385,7 +387,7 @@ export class Store {
   // ------------------------------------------------------------ ingest
 
   /** Apply one adapter event. Returns ids of new live messages that need triage. */
-  ingest(acc: AccountRow, ev: P.AdapterEvent): string[] {
+  ingest(acc: AccountRow, ev: P.AdapterEvent, recovered = false): string[] {
     const fresh: string[] = [];
     this.db
       .transaction(() => {
@@ -440,7 +442,7 @@ export class Store {
             convsMod.ingestLeave(this, acc, ev.kind, ev.nativeId);
             break;
           case 'message': {
-            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, lateNews(ev));
+            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, lateNews(ev), recovered);
             if (id) fresh.push(id);
             if (ev.live) this.typingStopped(hubId('cnv', acc.network, ev.message.conversation), hubId('idn', acc.network, ev.message.author));
             break;
