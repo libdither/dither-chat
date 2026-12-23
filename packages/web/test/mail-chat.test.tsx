@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { db, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
+import { answers, db, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -17,10 +17,11 @@ const { emptyDb } = await import('../src/syncmodel.ts');
 const { changed, flush, mailChanged } = await import('../src/versions.ts');
 const { chatSends, countdownsShown } = await import('../src/mail/chats.ts');
 const { editFromChat, sendFromChat } = await import('../src/mail/chatsend.ts');
+const { focusPair, focusedPair } = await import('../src/ui/Pairs.tsx');
 const { useComposerDraft } = await import('../src/ui/composer/draft.ts');
 const { mailPost } = await import('../src/ui/composer/mail.tsx');
-const { needsRecipients, packDraft, readBox, replyOf, restoreMailReply, setTarget, subjectOf } = await import('../src/mail/threadReply.ts');
-const { bodies } = await import('../src/mail/held.ts');
+const { chooseThread, needsRecipients, openSubject, packDraft, readBox, replyOf, restoreMailReply, setTarget, subjectOf } = await import('../src/mail/threadReply.ts');
+const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
 const { MailFiles } = await import('../src/ui/mail/MailFiles.tsx');
@@ -146,6 +147,7 @@ beforeEach(() => {
 afterEach(async () => {
   globalThis.fetch = realFetch;
   bodies.clear();
+  details.clear();
   fileViewer.value = null;
   resetStateMock();
   Object.assign(storeDb, emptyDb());
@@ -416,20 +418,30 @@ test('an unrelated thread cannot take over a reply, including after a reload or 
   const ch = { id: route, accountId: 'macc_1', threadIds: ['mth_1'] } as P.MailChatView;
   storeDb.mail.chats.set(route, ch);
   let box!: ReturnType<typeof useComposerDraft>;
-  function Box() {
-    box = useComposerDraft({ convId: route, reply: null, onEdit() {}, queuedSend: false, canAttach: false, addFiles: async () => {} });
+  function Box({ reply = null }: { reply?: P.MessageView | null }) {
+    box = useComposerDraft({ convId: route, reply, onEdit() {}, queuedSend: false, canAttach: false, addFiles: async () => {} });
     return <textarea ref={box.taRef} value={box.text} />;
   }
   await dom.mount(<Box />);
+  openSubject(route, 'mth_older');
+  expect(subjectOf(route).threadId).toBe('mth_older');
+  openSubject(route);
+  expect(subjectOf(route)).toEqual(original);
+  chooseThread(route, original.threadId);
   box.type('Dinner sounds good');
   ch.threadIds.unshift('mth_other');
+  openSubject(route, 'mth_other');
   expect(subjectOf(route)).toEqual(original);
   await dom.rerender(null);
   setTarget(route);
   await dom.rerender(<Box />);
   expect(subjectOf(route)).toEqual(original);
   expect(box.textNow.current).toBe('Dinner sounds good');
-  box.type('');
+  box.type('', { sent: true });
+  expect(subjectOf(route)).toEqual(original);
+  box.type('Follow-up');
+  box.type('', { fromInput: true });
+  expect(subjectOf(route).threadId).toBe('mth_other');
   const reply = { replyTo: 'mml_dinner' } as P.MailDraft;
   expect(restoreMailReply(route, 'Reply', reply, false, original.threadId)).toBe(true);
   expect(subjectOf(route)).toEqual({ ...original, messageId: 'mml_dinner' });
@@ -440,17 +452,75 @@ test('an unrelated thread cannot take over a reply, including after a reload or 
   expect(readBox(route)).toEqual({ text: 'New', target: fresh });
   setTarget(route, { ...fresh, subject: 'Another subject' });
   await dom.flush();
-  expect(readBox(route).target).toEqual({ ...fresh, subject: 'Another subject' });
+  const previous = { ...fresh, subject: 'Another subject' };
+  expect(readBox(route).target).toEqual(previous);
+  await dom.rerender(<Box reply={makeMailMsg('mml_reply', 'A reply')} />);
+  expect(readBox(route).target).toEqual({ ...original, messageId: 'mml_reply' });
+  await dom.rerender(<Box />);
+  expect(subjectOf(route)).toEqual(previous);
+  expect(readBox(route).target).toEqual(previous);
+});
+
+test('a thread link selects its email route. Only a new subject follows the draft between accounts', () => {
+  const from = 'email:macc_1:alice@example.com';
+  const to = 'email:macc_2:alice@example.com';
+  const key = (id: string) => 'dither-chat:draft:' + id;
+  const fresh = { threadId: null, subject: 'Dinner' };
+  setTarget(from, fresh);
+  localStorage.setItem(key(from), packDraft(from, 'Friday'));
+  focusPair('per_alice', from, to, 'mth_first');
+  expect(readBox(to)).toEqual({ text: 'Friday', target: fresh });
+  expect(readBox(from).text).toBe('');
+  expect(subjectOf(from).subject).toBeNull();
+  const routes = [{ id: from }, { id: to }] as P.ConversationView[];
+  expect(focusedPair('per_alice', routes, from, 'mth_first').id).toBe(to);
+  expect(focusedPair('per_alice', routes, from, 'mth_second').id).toBe(from);
+  localStorage.setItem(key(to), packDraft(to, 'Tuesday', { threadId: 'mth_other', subject: null }));
+  focusPair('per_alice', to, from);
+  expect(readBox(from)).toEqual({ text: 'Tuesday', target: { threadId: null, subject: null } });
+  focusPair('per_alice', from, 'signal_route');
+  expect(localStorage.getItem(key('signal_route'))).toBe('Tuesday');
 });
 
 test('a missing reply reference cannot start a new message in the quick box or full editor', async () => {
   const place = 'email:macc_1:alice@example.com';
   db.mail.chats.set(place, { id: place, accountId: 'macc_1', threadIds: ['mth_1'] } as P.MailChatView);
+  globalThis.fetch = (async () => Response.json({ drafts: [], messages: [] })) as unknown as typeof fetch;
   const pending = { place, threadId: 'mth_1', subject: null, text: 'Wait for the thread', latest: null };
-  const error = { ok: false as const, error: 'Wait for the selected thread to load, or choose another subject.' };
+  const error = { ok: false as const, error: 'Could not load the selected message. Choose a thread or try again.' };
   expect(await sendFromChat(pending)).toEqual(error);
   expect(await editFromChat(pending)).toEqual(error);
   expect(chatSends.size).toBe(0);
+});
+
+test('off-page replies load the selected thread, honor an exact reference and never substitute another message', async () => {
+  const place = 'email:macc_1:alice@example.com';
+  const threadId = 'mth_older';
+  db.mail.chats.set(place, { id: place, accountId: 'macc_1', threadIds: ['mth_latest', threadId] } as P.MailChatView);
+  const messages = ['mml_one', 'mml_two'].map((id) => ({ id, threadId, accountId: 'macc_1' }));
+  const sent: string[] = [];
+  let loads = 0;
+  answers.set('/api/mail/send', (init) => {
+    sent.push((init?.body as P.MailSendRequest).replyTo!);
+    return { ok: true, item: null };
+  });
+  globalThis.fetch = (async (path: string) => {
+    if (path === '/api/mail/threads/mth_older?quiet=1') {
+      loads++;
+      return Response.json({ messages });
+    }
+    if (path.startsWith('/api/mail/compose?')) {
+      const message = new URLSearchParams(path.split('?')[1]).get('message');
+      return Response.json({ draftKey: 't:' + threadId, draft: { replyTo: message, subject: 'Re: Dinner' } });
+    }
+    return Response.json({ drafts: [] });
+  }) as unknown as typeof fetch;
+  const o = { place, text: 'Reply', threadId };
+  expect(await sendFromChat(o)).toEqual({ ok: true });
+  expect((await sendFromChat({ ...o, reference: 'mml_one' })).ok).toBe(true);
+  expect(loads).toBe(1);
+  expect((await sendFromChat({ ...o, reference: 'mml_gone' })).ok).toBe(false);
+  expect(sent).toEqual(['mml_two', 'mml_one']);
 });
 
 test('SubjectChip, MailSends, and BackBar render interactive email route controls and outbox states', async () => {

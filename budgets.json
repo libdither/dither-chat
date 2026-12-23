@@ -40,7 +40,7 @@
     "startup.gzip": { "budget": 222147 },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2274715, "reason": "Mail quick replies keep private recipients with the draft and validate them on reload, navigation and Undo" },
+    "total.gzip": { "budget": 2275227, "reason": "Email drafts keep the selected subject and reply reference, including threads outside the loaded timeline" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

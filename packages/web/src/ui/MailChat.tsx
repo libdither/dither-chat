@@ -10,7 +10,7 @@ import type * as P from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { createContext } from 'preact';
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { chatSends, countdownsShown, loadMailThread, mailThread, sendsIn, sendsShown } from '../mail/chats.ts';
+import { chatSends, countdownsShown, loadMailThread, mailThread, sendsIn, sendsShown, threadsFailed } from '../mail/chats.ts';
 import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
@@ -19,7 +19,7 @@ import { askLink, linkMismatch } from './mail/linkOut.tsx';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
-import { mailBoxes, needsRecipients, replyOf, restoreMailReply, setTarget, subjectOf, threadMessage } from '../mail/threadReply.ts';
+import { chooseThread, mailBoxes, needsRecipients, replyOf, restoreMailReply, setTarget, subjectOf, threadMessage } from '../mail/threadReply.ts';
 import { bodies, details } from '../mail/held.ts';
 import { Icon } from './icons.tsx';
 import './MailChat.css';
@@ -41,7 +41,7 @@ async function undoChatSend(item: P.MailOutboxView) {
     const s = chatSends.get(item.clientId);
     chatSends.delete(item.clientId);
     if (!s) return;
-    if (!restoreMailReply(s.place, s.text, r.draft, !!s.only?.length, item.threadId)) {
+    if (!restoreMailReply(s.place, s.text, s.newSubject != null ? { ...r.draft, subject: s.newSubject } : r.draft, !!s.only?.length, item.threadId)) {
       toast({ kind: 'info', title: 'Send undone', body: 'The message is in Drafts.' });
       return;
     }
@@ -646,17 +646,20 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
   useLayoutEffect(() => {
     if (focusField) field.current?.focus();
   }, [focusField]);
+  useEffect(() => {
+    if (cur.threadId && !mailThread(cur.threadId) && !subjects.some((s) => s.threadId === cur.threadId)) void loadMailThread(cur.threadId, { quiet: true });
+  }, [cur.threadId]);
   if (!ch) return null;
   const held = new Map(subjects.map((x) => [x.threadId, x.subject]));
-  const threads = [...new Set([...ch.threadIds, ...held.keys()])]
+  const threads = [...new Set([...ch.threadIds, ...held.keys(), ...(cur.threadId ? [cur.threadId] : [])])]
     .map((id) => ({ id, t: mailThread(id), subject: mailThread(id)?.subject ?? held.get(id) ?? (id === ch.threadIds[0] ? ch.subject : null) }))
     .filter((x): x is { id: string; t: P.MailThreadView | undefined; subject: string } => x.subject !== null)
     .sort((a, b) => (b.t?.lastAt ?? 0) - (a.t?.lastAt ?? 0));
-  const shown = cur.threadId ? (threads.find((x) => x.id === cur.threadId)?.subject ?? 'Loading thread…') : 'Choose a thread';
+  const shown = cur.threadId ? (threads.find((x) => x.id === cur.threadId)?.subject ?? (threadsFailed.has(cur.threadId) ? 'Thread unavailable' : 'Loading thread…')) : 'Choose a thread';
   const anchor = () => (writing ? pill.current : btn.current);
   const open = !!anchor() && contextMenu.value?.from === anchor();
   const startNew = () => {
-    before.current = cur;
+    if (!writing) before.current = cur;
     setTarget(routeId, { threadId: null, subject: '' });
     setFocusField((n) => n + 1);
   };
@@ -679,7 +682,7 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
               detail: x.t ? `${x.t.count} ${x.t.count === 1 ? 'mail' : 'mails'} · ${dayLabel(x.t.lastAt)}` : undefined,
               checked: !writing && x.id === cur.threadId,
               run: () => {
-                setTarget(routeId, { threadId: x.id, subject: null });
+                chooseThread(routeId, x.id);
                 toBox();
               },
             }),
@@ -704,7 +707,8 @@ export function SubjectChip({ routeId, subjects }: { routeId: string; subjects: 
             if (e.key === 'Escape') {
               e.preventDefault();
               e.stopPropagation();
-              setTarget(routeId, before.current ?? { threadId: ch.threadIds[0] ?? null, subject: null });
+              if (before.current && mailBoxes.get(routeId)?.text()) setTarget(routeId, before.current);
+              else chooseThread(routeId, before.current?.threadId ?? ch.threadIds[0]);
               toBox();
             } else if (e.key === 'Enter') {
               e.preventDefault();

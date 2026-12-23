@@ -6,7 +6,8 @@ import type * as P from '@dither-chat/protocol';
 import { api } from '../api.ts';
 import { db } from '../state.ts';
 import { mailChanged } from '../versions.ts';
-import { chatSends, isEmailRoute, mailThread } from './chats.ts';
+import { details } from './held.ts';
+import { chatSends, isEmailRoute, loadMailThread, mailThread } from './chats.ts';
 import { readDraft, saveDraft, send as sendDraft, timeZone } from './drafts.ts';
 import { openCompose } from '../ui/mail/lazy.tsx';
 
@@ -22,6 +23,8 @@ interface ChatMail {
   subject?: string | null;
   /** The thread an email route's message goes into; the latest when not said. */
   threadId?: string | null;
+  /** An exact reference restored by Undo or reload. */
+  reference?: string;
   replyTo?: P.MessageView | null;
   /** The newest message of the thread it goes into, from the timeline. */
   latest?: P.MessageView | null;
@@ -46,11 +49,20 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
       const s = await start('new', { account: ch.accountId });
       return s instanceof Error ? { error: s.message } : { draft, threadId: null, key: s.draftKey };
     }
-    if (!answer) return { error: o.threadId ? 'Wait for the selected thread to load, or choose another subject.' : 'Choose a thread or start a new subject.' };
-    const s = await start('reply', { message: answer.id });
+    if (!o.threadId) return { error: 'Choose a thread or start a new subject.' };
+    // A person's timeline may not reach this thread. A missing exact reference must never become a different reply.
+    let message = answer?.id;
+    if (!message) {
+      const id = o.threadId;
+      const find = () => details.get(id)?.messages?.filter((m) => m.threadId === id && m.accountId === ch.accountId && (!o.reference || m.id === o.reference)).at(-1);
+      if (!find()) await loadMailThread(id, { quiet: true });
+      message = find()?.id;
+    }
+    if (!message) return { error: 'Could not load the selected message. Choose a thread or try again.' };
+    const s = await start('reply', { message });
     if (s instanceof Error) return { error: s.message };
     // Only them: the box's audience is the place it is in.
-    return { draft: { ...s.draft, to, cc: [], bcc: [], text: o.text, quote: false, html: null, files: [], forwardParts: [] }, threadId: answer.mail!.threadId, key: s.draftKey };
+    return { draft: { ...s.draft, to, cc: [], bcc: [], text: o.text, quote: false, html: null, files: [], forwardParts: [] }, threadId: o.threadId, key: s.draftKey };
   }
   if (!mailThread(o.place) && !answer) return { error: 'This thread is not loaded yet.' };
   if (!answer) return { error: 'Open the thread once its messages have loaded.' };
@@ -69,10 +81,8 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
  * draft as it is, and the box keeps its words: `moved` says whether the box's words went into the editor.
  */
 export async function editFromChat(o: ChatMail): Promise<{ ok: true; moved: boolean } | { ok: false; error: string }> {
-  const answer = o.replyTo?.mail ? o.replyTo : o.latest?.mail ? o.latest : null;
-  const newThread = isEmailRoute(o.place) && ((o.subject !== null && o.subject !== undefined) || !answer);
-  if (answer && !newThread) {
-    const threadId = answer.mail!.threadId;
+  if (o.threadId && o.subject == null) {
+    const threadId = o.threadId;
     const had = await readDraft(`t:${threadId}`);
     if (had) {
       openCompose({ kind: had.draft.kind, draftKey: `t:${threadId}`, draft: had.draft, threadId, inPlace: o.place });
@@ -93,7 +103,7 @@ export async function sendFromChat(o: ChatMail): Promise<{ ok: true } | { ok: fa
   if ('error' in made) return { ok: false, error: made.error };
   const draft = made.draft;
   const first = (a: P.MailAddressView) => (a.name || a.email.split('@')[0]).split(/\s+/)[0];
-  chatSends.set(clientId, { place: o.place, text: o.text, subject: draft.subject, ts: Date.now(), ...(o.only?.length ? { only: o.only.map(first) } : {}) });
+  chatSends.set(clientId, { place: o.place, text: o.text, subject: draft.subject, newSubject: o.subject ?? undefined, ts: Date.now(), ...(o.only?.length ? { only: o.only.map(first) } : {}) });
   mailChanged();
   const r = await sendDraft(`chat:${clientId}`, draft, clientId);
   if (!r.ok) {

@@ -26,7 +26,8 @@ import { TimerLabel } from './Disappearing.tsx';
 import { Icon } from './icons.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 import { cameFrom, live, picked } from '../pairpick.ts';
-import { readBox } from '../mail/threadReply.ts';
+import { isEmailRoute } from '../mail/chats.ts';
+import { packDraft, readBox, setTarget } from '../mail/threadReply.ts';
 import { migrateDraftFiles } from '../composerDrafts.ts';
 
 // ------------------------------------------------------------------ pairs
@@ -166,9 +167,9 @@ async function chooseRoute(personId: string, conversationId: string, accountId: 
 }
 
 /** Where a message to them goes now (the module's comment says in what order). `at`: the DM the page was opened as. */
-export function focusedPair(personId: string, directs: P.ConversationView[], at?: string): P.ConversationView {
+export function focusedPair(personId: string, directs: P.ConversationView[], at?: string, address = at): P.ConversationView {
   const p = picked.value[personId];
-  const hit = p && p.at === (at ?? '') && live(p.to, p.ts, directs) && directs.find((d) => d.id === p.to);
+  const hit = p && p.at === (address ?? '') && live(p.to, p.ts, directs) && directs.find((d) => d.id === p.to);
   if (hit) return hit;
   const opened = at && directs.find((d) => d.id === at);
   if (opened) return opened;
@@ -205,10 +206,13 @@ export function focusPair(personId: string, from: string | null, to: string, at?
   if (from && from !== to) {
     try {
       const k = (id: string) => `dither-chat:draft:${id}`;
-      const draft = readBox(from).text;
-      if (draft && !localStorage.getItem(k(to))) {
-        localStorage.setItem(k(to), draft);
+      const { text, target } = readBox(from);
+      if (text && !localStorage.getItem(k(to))) {
+        // A new subject can travel between email accounts. A reply reference belongs to its original account.
+        const portable = isEmailRoute(to) && target && 'subject' in target && target.subject != null;
+        localStorage.setItem(k(to), portable ? packDraft(to, text, target) : text);
         localStorage.removeItem(k(from));
+        if (isEmailRoute(from)) setTarget(from);
       }
     } catch {}
     migrateDraftFiles(from, to);

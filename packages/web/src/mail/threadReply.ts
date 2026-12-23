@@ -52,8 +52,11 @@ const review = (place: string): Target => isMailThread(place) ? { messageId: nul
 
 // Keep words and addressees in one write, including when a pending keystroke is flushed on pagehide.
 const prefix = '\0mail:';
-export function packDraft(place: string, text: string, target = targetOf(place)) {
-  return text && isMailPlace(place) ? prefix + JSON.stringify({ text, target: target ?? review(place) }) : text;
+export function packDraft(place: string, text: string, target = targetOf(place), reply?: P.MessageView | null) {
+  if (!text || !isMailPlace(place)) return text;
+  // The reply banner overrides the subject while visible. Keep both so cancelling it restores the previous choice.
+  const answer = isEmailRoute(place) && reply?.mail ? { threadId: reply.mail.threadId, messageId: reply.id, subject: null } : undefined;
+  return prefix + JSON.stringify({ text, target: target ?? review(place), answer });
 }
 
 function validTarget(place: string, t?: Target) {
@@ -67,13 +70,14 @@ function validTarget(place: string, t?: Target) {
   return a === null || (typeof a?.email === 'string' && !!a.email.trim() && (a.name === null || typeof a.name === 'string'));
 }
 
-export function readBox(place: string) {
+export function readBox(place: string, replying = false) {
   const raw = localStorage.getItem(`dither-chat:draft:${place}`) ?? '';
   if (!isMailPlace(place) || !raw) return { text: raw };
   if (raw.startsWith(prefix)) {
     try {
-      const { text, target } = JSON.parse(raw.slice(prefix.length)) as { text: string; target?: Target };
-      if (typeof text === 'string') return { text, target: validTarget(place, target) ? target : review(place) };
+      const { text, target, answer } = JSON.parse(raw.slice(prefix.length)) as { text: string; target?: Target; answer?: Subject };
+      const saved = replying ? target : answer ?? target;
+      if (typeof text === 'string') return { text, target: validTarget(place, saved) ? saved : review(place) };
     } catch {}
   }
   // Older or damaged drafts may have been private. Preserve the words and ask again.
@@ -82,6 +86,17 @@ export function readBox(place: string) {
 
 /** A send or Undo may finish after its composer has been replaced or closed. */
 export const mailBoxes = new Map<string, { text: () => string; replace: (text: string) => void }>();
+
+// Empty boxes follow new mail unless this visit explicitly selected an older thread.
+export function chooseThread(place: string, id?: string) {
+  const writing = mailBoxes.get(place)?.text() ?? readBox(place).text;
+  setTarget(place, id && (writing || id !== db.mail.chats.get(place)?.threadIds[0]) ? { threadId: id, subject: null } : undefined);
+}
+
+export function openSubject(place: string, id?: string) {
+  if (!isEmailRoute(place) || (mailBoxes.get(place)?.text() ?? readBox(place).text)) return;
+  setTarget(place, id ? { threadId: id, subject: null } : undefined);
+}
 
 export function restoreMailReply(place: string, text: string, draft: P.MailDraft, privateReply: boolean, threadId?: string | null) {
   const box = mailBoxes.get(place);

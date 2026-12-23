@@ -6,7 +6,7 @@ import { setDraftReply } from '../../composerDrafts.ts';
 import { startableIdentities } from '../../direct.ts';
 import { postMessageKey } from '../../feed.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, threadsFailed } from '../../mail/chats.ts';
-import { mailBoxes, setTarget } from '../../mail/threadReply.ts';
+import { openSubject } from '../../mail/threadReply.ts';
 import { chatPersonOf, composerSender, convLabel, convTitle, directsOf, frozenPlaceOf, personRouteOf, sendingAccounts, threadWords } from '../../model.ts';
 import { reactionContext } from '../../reactions.ts';
 import { heldRequest } from '../../requestsSummary.ts';
@@ -365,7 +365,8 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
   useEffect(() => void loadChat(person.id), [person.id]);
   // Where a message goes: the route of the message you are editing, else the route in use (Pairs.tsx).
   const ed = editing.value;
-  const focus = (ed && directs.find((d) => d.id === ed.conversationId)) || focusedPair(person.id, directs, at?.id);
+  const address = openedThread ?? at?.id;
+  const focus = (ed && directs.find((d) => d.id === ed.conversationId)) || focusedPair(person.id, directs, at?.id, address);
   useEffect(() => void (!isMailPlace(focus.id) && reactionContext(focus.id)), [focus.id]);
   // Showing one route's history follows the route you send through, so switching it in the message box switches both.
   const view = viewOf(person.id, directs) !== 'all' ? focus.id : 'all';
@@ -373,8 +374,8 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
   const tkey = view === 'all' ? timelineKey('p', person.id) : timelineKey('c', view);
   // A mail-list row names a particular thread. Never redirect a draft already in this person's box.
   useLayoutEffect(() => {
-    if (openedThread && at && mailBoxes.get(at.id)?.text() === '') setTarget(at.id, { threadId: openedThread, subject: null });
-  }, [at?.id, openedThread]);
+    openSubject(focus.id, focus.id === at?.id ? openedThread : undefined);
+  }, [focus.id, at?.id, openedThread]);
   const reply = useDraftReply(focus.id);
   const draftFlush = useRef<(() => void) | null>(null);
   const focusRef = useRef(focus.id);
@@ -384,14 +385,14 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
       setDraftReply(m.conversationId, m);
       if (m.conversationId !== focusRef.current) {
         draftFlush.current?.();
-        focusPair(person.id, focusRef.current, m.conversationId, at?.id);
+        focusPair(person.id, focusRef.current, m.conversationId, address);
       }
     },
-    [person.id, at?.id],
+    [person.id, address],
   );
   const onFocus = (id: string) => {
     draftFlush.current?.();
-    focusPair(person.id, focus.id, id, at?.id);
+    focusPair(person.id, focus.id, id, address);
   };
   const onView = (v: string) => {
     setView(person.id, v);

@@ -52,7 +52,7 @@ export function mailPost(place: string, tkey: string, reply: P.MessageView | nul
       toast({ kind: 'error', title: 'Review recipients', body: 'Choose who should receive this draft before sending.' });
       return false;
     }
-    const r = await sendMailFromChat({ place, text: body, subject: reply ? null : pick.subject, threadId, replyTo: reply?.mail ? reply : null, latest, only: one ? [one] : null });
+    const r = await sendMailFromChat({ place, text: body, subject: reply ? null : pick.subject, threadId, reference: pick.messageId, replyTo: reply?.mail ? reply : null, latest, only: one ? [one] : null });
     if (!r.ok) toast({ kind: 'error', title: 'The mail did not go', body: r.error });
     return r.ok;
   };
@@ -87,7 +87,7 @@ export function MailBox({ tkey, ...p }: Parameters<typeof Composer>[0] & { /** T
       {...p}
       full={async (text) => {
         const o = mailFrom(place, tkey, reply);
-        const r = await editMailFromChat({ place, text, subject: reply ? null : o.pick.subject, threadId: o.threadId, replyTo: reply?.mail ? reply : null, latest: o.latest, only: o.one ? [o.one] : null });
+        const r = await editMailFromChat({ place, text, subject: reply ? null : o.pick.subject, threadId: o.threadId, reference: o.pick.messageId, replyTo: reply?.mail ? reply : null, latest: o.latest, only: o.one ? [o.one] : null });
         if (!r.ok) toast({ kind: 'error', title: 'The editor did not open', body: r.error });
         return r.ok && r.moved;
       }}

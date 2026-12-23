@@ -3,7 +3,7 @@ import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, u
 import { android } from '../../android.ts';
 import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
 import { convById, isEmailRoute, isMailPlace, isMailThread, refill } from '../../mail/chats.ts';
-import { mailBoxes, packDraft, readBox, replyOf, setTarget, subjectOf, targetOf, threadMessage } from '../../mail/threadReply.ts';
+import { chooseThread, mailBoxes, packDraft, readBox, replyOf, setTarget, subjectOf, targetOf, threadMessage } from '../../mail/threadReply.ts';
 import { chatPersonOf, directsOf } from '../../model.ts';
 import { editDrafts, editing, route, startEditing, toast } from '../../state.ts';
 import { channelView } from '../../stream.ts';
@@ -59,7 +59,7 @@ export function useComposerDraft({
   const ta = useRef<HTMLTextAreaElement>(null);
   const growState = useRef(createGrowState());
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const pendingDraft = useRef<{ place: string; key: string; value: string } | null>(null);
+  const pendingDraft = useRef<{ place: string; key: string; value: string; reply: P.MessageView | null } | null>(null);
   const flushDraft = useCallback(() => {
     if (draftTimer.current !== null) {
       clearTimeout(draftTimer.current);
@@ -69,13 +69,13 @@ export function useComposerDraft({
     if (!p) return;
     pendingDraft.current = null;
     try {
-      if (p.value) localStorage.setItem(p.key, packDraft(p.place, p.value));
+      if (p.value) localStorage.setItem(p.key, packDraft(p.place, p.value, undefined, p.reply));
       else localStorage.removeItem(p.key);
     } catch {}
   }, []);
   useImperativeHandle(draftFlush ?? null, () => flushDraft, [flushDraft]);
   const scheduleDraft = (key: string, v: string, immediate = false) => {
-    pendingDraft.current = { place, key, value: v };
+    pendingDraft.current = { place, key, value: v, reply };
     if (immediate || typeof window === 'undefined') return flushDraft();
     if (draftTimer.current === null) draftTimer.current = setTimeout(flushDraft, 250);
   };
@@ -107,7 +107,7 @@ export function useComposerDraft({
   // box, new or moved there, takes the edit.
   useLayoutEffect(() => {
     flushDraft();
-    const { text: draft, target } = readBox(place);
+    const { text: draft, target } = readBox(place, !!reply);
     // An empty box can already have a private recipient picked before a trip to another chat.
     if (isMailThread(place) && (draft || !replyOf(place)?.only)) setTarget(place, target);
     if (isEmailRoute(place) && draft) setTarget(place, target);
@@ -165,7 +165,7 @@ export function useComposerDraft({
     next.includes('@') ||
     prev.includes('<') ||
     next.includes('<');
-  const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean }) => {
+  const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean; sent?: boolean }) => {
     dismissClear();
     const prev = textNow.current;
     textNow.current = v;
@@ -178,8 +178,13 @@ export function useComposerDraft({
       else if (v && !replyOf(place)) setTarget(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
     }
     if (isEmailRoute(place)) {
-      if (!v && !opts?.fromInput) setTarget(place);
-      else if (v && !targetOf(place)) setTarget(place, subjectOf(place));
+      if (!v) {
+        const thread = reply?.mail?.threadId ?? subjectOf(place).threadId;
+        if (opts?.sent && thread) chooseThread(place, thread);
+        else setTarget(place);
+      } else if (!targetOf(place)) {
+        setTarget(place, reply?.mail ? { threadId: reply.mail.threadId, subject: null } : subjectOf(place));
+      }
     }
     scheduleDraft(draftKey, v, opts?.immediate || !opts?.fromInput || !v);
   };
@@ -200,11 +205,8 @@ export function useComposerDraft({
   // A subject or recipient change after typing updates the draft even without another keystroke.
   const target = isMailPlace(place) ? targetOf(place) : undefined;
   useLayoutEffect(() => {
-    if (isEmailRoute(place) && reply?.mail) setTarget(place, { threadId: reply.mail.threadId, messageId: reply.id, subject: null });
-  }, [place, reply?.id]);
-  useLayoutEffect(() => {
     if (target && target === targetOf(place) && textNow.current && !edit) scheduleDraft(draftKey, textNow.current, true);
-  }, [place, target]);
+  }, [place, target, reply?.id]);
   // The words of a held send edited from PendingNote.
   const back = refill.value;
   useEffect(() => {
@@ -317,7 +319,7 @@ export function useComposerDraft({
           }
           composerDone();
           // What was typed meanwhile stays.
-          if (textNow.current.trim() === body) type('');
+          if (textNow.current.trim() === body) type('', { sent: true });
           onSent();
         },
         (e) => toast({ kind: 'error', title: 'A file did not upload', body: `${(e as Error)?.message ?? e}. Try it again or remove it.` }),
