@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS vantage (
   target_kind  TEXT NOT NULL CHECK (target_kind IN ('space', 'conversation')),
   target_id    TEXT NOT NULL,
   last_read_ts INTEGER,
+  import_read_run TEXT,                      -- only this backup run can still advance the initial position
   unread       INTEGER NOT NULL DEFAULT 0,
   mentions     INTEGER NOT NULL DEFAULT 0,
   -- Of those mentions, how many were @everyone, @all, @here or @topic (attention.ts weighs them less).
@@ -282,6 +283,10 @@ CREATE TABLE IF NOT EXISTS message_sent_here (
 CREATE TABLE IF NOT EXISTS message_seen (
   message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,
   account_id TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+  -- On first delivery to this account: 0 ordinary, 1 addressed, 2 wildcard. -1 is still only a backup
+  -- on this account, even if another one has received it. Older hubs stored only the shared flags (NULL).
+  mention INTEGER,
+  read_ahead INTEGER,                        -- this account read the message while its timestamp was still in the future
   PRIMARY KEY (message_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS message_seen_account ON message_seen(account_id);
@@ -572,6 +577,7 @@ CREATE TABLE IF NOT EXISTS read_queue (
   account_id      TEXT NOT NULL REFERENCES account(id) ON DELETE CASCADE,
   conversation_id TEXT NOT NULL REFERENCES conversation(id) ON DELETE CASCADE,
   up_to           TEXT NOT NULL,             -- native message id
+  request_id      TEXT,                     -- distinguishes a replacement even for the same message and millisecond
   attempts        INTEGER NOT NULL DEFAULT 0,
   next_at         INTEGER NOT NULL DEFAULT 0,
   created_at      INTEGER NOT NULL,

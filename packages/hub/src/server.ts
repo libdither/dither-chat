@@ -1390,9 +1390,9 @@ export class HubServer {
     return { conversationId: r.conversationId, accountId };
   }
 
-  private readConversation(conversationId: string, upToTs: number) {
+  private readConversation(conversationId: string, upToTs?: number) {
     const s = this.store;
-    const targets = s.markRead(conversationId, upToTs);
+    const targets = s.markRead(conversationId, upToTs ?? { allAt: this.opts.clock?.now() ?? Date.now() });
     const conv = s.nativeOf('conversation', conversationId);
     for (const t of requestHeld(s.db, conversationId) || isFeed(s.db, conversationId) ? [] : targets) {
       if (conv && t.upTo && this.sup.online(t.accountId))
