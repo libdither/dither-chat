@@ -13,6 +13,7 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
+import { applyRead } from './reads.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
 import {
@@ -44,7 +45,7 @@ type MessagesHost = Pick<Store,
   | 'identitiesByIds' | 'identityLabel' | 'ingestConversation' | 'ingested' | 'isPendingSend' | 'isSelf'
   | 'isSending' | 'journal' | 'keeps' | 'logsPresence' | 'media' | 'nativeOf'
   | 'notePendingSend' | 'onLiveMessage' | 'onReactionAdded' | 'originTrackedSince' | 'placeLabel' | 'recordsMembers' | 'retention'
-  | 'selfReacted' | 'sizelessPictures' | 'taps'
+  | 'selfIdentities' | 'selfReacted' | 'sizelessPictures' | 'taps'
 >;
 
 // ------------------------------------------------------------ message ingest
@@ -53,7 +54,17 @@ function forgotten(host: MessagesHost, id: string): boolean {
   return !!host.db.query('SELECT 1 FROM message_forget WHERE message_id = ?').get(id);
 }
 
-export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean, late = false, recovered = false): string | null {
+// Only the first network delivery to an account can add to its unread count.
+function recordSeen(host: MessagesHost, id: string, accountId: string, mention: number): boolean {
+  return host.db.query(`INSERT INTO message_seen (message_id, account_id, mention) VALUES (?, ?, ?)
+    ON CONFLICT (message_id, account_id) DO UPDATE SET mention = excluded.mention WHERE message_seen.mention = -1`)
+    .run(id, accountId, mention).changes > 0;
+}
+
+export function ingestMessage(
+  host: MessagesHost, acc: AccountRow, f: P.MessageFact, live: boolean,
+  { late = false, recovered = false, importing = false }: { late?: boolean; recovered?: boolean; importing?: boolean } = {},
+): string | null {
   const id = hubId('msg', acc.network, f.nativeId);
   const old = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(id);
   // Undo can remove an imported row. Its forgotten ID still counts as seen for history pagination.
@@ -64,13 +75,16 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   }
   if (erased) return null;
   const cid = host.ensureConversation(acc, f.conversation);
+  // Upgrade old backup copies lazily, before the first network delivery clears the shared imported
+  // flag. This also covers imports made during a code rollback, without a scan at every startup.
+  if (old?.imported) host.db.query('UPDATE message_seen SET mention = -1 WHERE message_id = ? AND mention IS NULL').run(id);
   // A replay can add a second account to the list of accounts that saw the original.
   // Keep a retained copy intact even if a network now supplies only an empty redaction.
   if (old?.deleted) {
-    const seen = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id);
-    if (seen.changes) host.dirty.conversations.add(cid);
+    const seen = recordSeen(host, id, acc.id, 0);
+    if (seen) host.dirty.conversations.add(cid);
     if (old.imported) host.db.query('UPDATE message SET imported = 0 WHERE id = ?').run(id);
-    if ((seen.changes || old.imported) && !host.dirty.messages.has(id)) host.dirty.messages.set(id, false);
+    if ((seen || old.imported) && !host.dirty.messages.has(id)) host.dirty.messages.set(id, false);
     return null;
   }
   const author = host.ensureIdentity(acc, f.author);
@@ -94,6 +108,11 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   const nextMentionsSelf = old ? Math.max(old.mentions_self, mentionsSelf) : mentionsSelf;
   const nextMentionsAll = mentionsSelf === 1 ? mentionsAll : (old?.mentions_all ?? 0);
   const nextMentionsGroup = mentionsSelf === 1 ? mentionsGroup : (old?.mentions_group ?? 0);
+  // Preserve old accounts' fallback before another delivery changes the shared flags.
+  if (old && (old.mentions_self !== nextMentionsSelf || old.mentions_all !== nextMentionsAll)) {
+    host.db.query('UPDATE message_seen SET mention = ? WHERE message_id = ? AND mention IS NULL')
+      .run(old.mentions_self ? (old.mentions_all ? 2 : 1) : 0, id);
+  }
   const resolvedExtra = nextExtra ?? old?.extra ?? null;
   const rowChanged =
     !old ||
@@ -199,7 +218,8 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
     pollChanged = rowChanged;
   }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
-  const newForAccount = host.db.query('INSERT OR IGNORE INTO message_seen (message_id, account_id) VALUES (?, ?)').run(id, acc.id).changes > 0;
+  // The shared message combines all accounts' mentions. Keep the original contribution for each account.
+  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
 
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
@@ -212,21 +232,17 @@ export function ingestMessage(host: MessagesHost, acc: AccountRow, f: P.MessageF
   const fromSelf = author === acc.self_identity || host.isSelf(author);
   if (fromSelf && !existed && host.isSending(cid)) host.notePendingSend(cid, id);
   if (!fromSelf && !existed && conv.variant === 'feed') host.ensurePerson(author);
-  if (newForAccount && !fromSelf && conv.variant !== 'posts' && (live || conv.variant !== 'follow')) {
+  if (!importing && newForAccount && !fromSelf && conv.variant !== 'posts' && (live || conv.variant !== 'follow')) {
     const u = host.db
       .query(
-        `UPDATE vantage SET unread = unread + 1, mentions = mentions + ?, wildcards = wildcards + ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?
+        `UPDATE vantage SET unread = unread + 1, mentions = mentions + ?, wildcards = wildcards + ?, import_read_run = NULL
+         WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?
            AND (last_read_ts IS NULL OR last_read_ts < ? OR ?)`,
       )
       .run(f.mentionsSelf ? 1 : 0, f.mentionsSelf && f.mentionsAll ? 1 : 0, acc.id, cid, f.ts, conv.variant === 'follow' ? 1 : 0);
     if (u.changes > 0) convChanged = true;
   }
-  if (fromSelf && newForAccount) {
-    const u = host.db
-      .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`)
-      .run(f.ts, acc.id, cid);
-    if (u.changes > 0) convChanged = true;
-  }
+  if (!importing && fromSelf && newForAccount) applyRead(host, cid, acc.id, { upToTs: f.ts }, { own: true });
   const changed = !existed || rowChanged || editsAdded || moved || attsChanged || rxnChanged || pollChanged || newForAccount;
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
@@ -273,8 +289,9 @@ export function importBatch(
   if (o.first && !convExisted) counts.conversationsNew = 1;
   host.db
     .transaction(() => {
+      const existing = convExisted && query<TableRow<'vantage', 'import_read_run'>>(host.db,
+        `SELECT import_read_run FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).get(acc.id, cid);
       if (!convExisted && !o.dryRun) host.ingestConversation(acc, { ...b.conversation, ...(o.archiveNew ? { archived: true } : {}) });
-      const v0 = query<TableRow<'vantage', 'unread' | 'mentions' | 'wildcards'>>(host.db, `SELECT unread, mentions, wildcards FROM vantage WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).get(acc.id, cid);
       if (!o.dryRun) {
         for (const f of b.identities) {
           const iid = hubId('idn', acc.network, f.nativeId);
@@ -313,7 +330,7 @@ export function importBatch(
           if (g) counts.kept!++;
           else newest = Math.max(newest, f.ts);
           if (o.dryRun) continue;
-          ingestMessage(host, acc, f, false);
+          ingestMessage(host, acc, f, false, { importing: true });
           host.db.query('UPDATE message SET imported = 1 WHERE id = ?').run(mid);
           if (g) {
             host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(g.how, g.at ?? null, mid);
@@ -397,11 +414,12 @@ export function importBatch(
         } else counts.same++;
       }
       if (o.dryRun) return;
-      if (v0) host.db.query(`UPDATE vantage SET unread = ?, mentions = ?, wildcards = ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(v0.unread, v0.mentions, v0.wildcards, acc.id, cid);
-      else if (newest) {
-        host.db
-          .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`)
-          .run(newest, acc.id, cid);
+      // Only advance a position created by this import. A normal read or unread arrival between
+      // slices releases it. Even an empty first slice can create the account's vantage.
+      if (newest && (!existing || (!o.first && existing.import_read_run === o.runId))) {
+        applyRead(host, cid, acc.id, { upToTs: newest }, { importRun: o.runId });
+      } else if (!existing) {
+        host.db.query(`UPDATE vantage SET import_read_run = ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(o.runId, acc.id, cid);
       }
       if (needRefreshLast) {
         const conv = query<TableRow<'conversation', 'last_message_id'>>(host.db, 'SELECT last_message_id FROM conversation WHERE id = ?').get(cid);

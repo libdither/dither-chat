@@ -32,7 +32,7 @@ import type { Translator } from '../translate.ts';
 import type { RouteHelpers, ServerOpts } from './core.ts';
 
 export interface MessagesRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'queue' | 'flush' | 'readConversation' | 'queueSend'> {
-  readonly opts: Pick<ServerOpts, 'mail' | 'readQueue'>;
+  readonly opts: Pick<ServerOpts, 'mail' | 'readQueue' | 'clock'>;
   readonly netsearch: NetSearch;
   readonly searchThread: SearchThread | null;
   readonly posts: Posts;
@@ -273,9 +273,10 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
 
   router.post(/^\/api\/conversations\/([\w-]+)\/send$/, async ({ match, ctx, json }) => ctx.queueSend(match[1]!, await json<QueueBody>()));
 
-  router.post(/^\/api\/conversations\/([\w-]+)\/read$/, async ({ match, ctx, json, ok }) => {
+  router.post(/^\/api\/conversations\/([\w-]+)\/read$/, async ({ match, ctx, json, ok, bad }) => {
     const b = await json<{ upToTs?: number }>();
-    ctx.readConversation(match[1]!, b.upToTs ?? Date.now());
+    if (b.upToTs != null && !Number.isFinite(b.upToTs)) return bad('Invalid read position');
+    ctx.readConversation(match[1]!, b.upToTs);
     ctx.flush();
     return ok();
   });
@@ -361,7 +362,7 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     if (!q) return bad('not available', 404);
     const b = await json<{ conversations?: string[] }>();
     if (!Array.isArray(b.conversations)) return bad('which conversations?');
-    const marked = q.add(b.conversations);
+    const marked = q.add(b.conversations, ctx.opts.clock?.now());
     ctx.flush();
     return ok({ marked, pending: q.pending() });
   });

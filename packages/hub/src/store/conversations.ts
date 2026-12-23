@@ -7,14 +7,15 @@ import { effectiveAttachmentLimit as resolveAttachmentLimit, isPictureLayout, ME
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { pendingLinks } from '../add.ts';
 import { threadParts, type ThreadParts } from '../threads.ts';
+import { applyRead } from './reads.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
-import { query, edgeView, json, likeEscape, previewOfRow, shownName, type AccountRow, type Row } from './shared.ts';
+import { query, writeTx, edgeView, json, likeEscape, previewOfRow, shownName, type AccountRow, type Row } from './shared.ts';
 import type { Store } from '../store.ts';
 
 type ConversationsHost = Pick<Store,
   | 'account' | 'db' | 'dirty' | 'ensureIdentity' | 'ensurePerson' | 'forgetMembers'
-  | 'isSelf' | 'leavePolicies' | 'logChange' | 'logChanges' | 'media' | 'one'
+  | 'selfIdentities' | 'isSelf' | 'leavePolicies' | 'logChange' | 'logChanges' | 'media' | 'one'
   | 'patchPlacePrefs' | 'personPicture' | 'retention'
 >;
 
@@ -567,14 +568,27 @@ export function ingestLeave(host: ConversationsHost, acc: AccountRow, kind: 'spa
 
 // ------------------------------------------------------------ read state, folders, prefs, categories, rules
 
-export function markRead(host: ConversationsHost, conversationId: string, upToTs: number): { accountId: string; upTo: string | null }[] {
-  const vs = query<TableRow<'vantage', 'account_id'>>(host.db, `SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(conversationId);
-  const last = query<TableRow<'message', 'native_id'>>(host.db, 'SELECT native_id FROM message WHERE conversation_id = ? AND ts <= ? ORDER BY ts DESC LIMIT 1').get(conversationId, upToTs);
-  host.db
-    .query(`UPDATE vantage SET last_read_ts = MAX(COALESCE(last_read_ts, 0), ?), unread = 0, mentions = 0, wildcards = 0 WHERE target_kind = 'conversation' AND target_id = ?`)
-    .run(upToTs, conversationId);
-  host.dirty.conversations.add(conversationId);
-  return vs.map((v) => ({ accountId: v.account_id as string, upTo: (last?.native_id as string | undefined) ?? null }));
+/** A numeric position is inclusive. A whole-chat read also covers messages already here from fast clocks. */
+export type LocalRead = number | { allAt: number };
+
+export function markRead(host: ConversationsHost, conversationId: string, through: LocalRead): { accountId: string; upTo: string | null }[] {
+  const full = typeof through !== 'number';
+  const upToTs = full ? through.allAt : through;
+  let changed = false;
+  const targets = writeTx(host.db, () => {
+    const vs = query<TableRow<'vantage', 'account_id'>>(host.db, `SELECT account_id FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`).all(conversationId);
+    const last = query<TableRow<'message', 'native_id'>>(host.db,
+      `SELECT m.native_id FROM message m CROSS JOIN message_seen s ON s.message_id = m.id AND s.account_id = ?
+       WHERE m.conversation_id = ? AND m.ts <= ? AND m.imported = 0 AND s.mention IS NOT -1 AND m.deleted = 0 ORDER BY m.ts DESC, m.id DESC LIMIT 1`);
+    return vs.map(({ account_id: accountId }) => {
+      const accepted = applyRead(host, conversationId, accountId, { upToTs }, { full });
+      if (accepted) changed = true;
+      const upTo = accepted ? last.get(accountId, conversationId, full ? Number.MAX_SAFE_INTEGER : upToTs)?.native_id ?? null : null;
+      return { accountId, upTo };
+    });
+  });
+  if (changed) host.dirty.conversations.add(conversationId);
+  return full && !changed ? [] : targets;
 }
 
 export function folders(host: ConversationsHost): P.FolderView[] {

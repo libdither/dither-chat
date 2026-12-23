@@ -5,7 +5,10 @@
  * own app comes the other way, as a `read` event with `manual` (store.ts).
  */
 import type * as P from '@dither-chat/protocol';
+import { isFeed } from './feed.ts';
 import { requestHeld } from './add.ts';
+import { applyRead } from './store/reads.ts';
+import { writeTx } from './store/shared.ts';
 import type { Store } from './store.ts';
 
 type Row = Record<string, any>;
@@ -18,26 +21,27 @@ interface Link {
 /** Unread from this message on, here at once and on the networks soon. Null: no such message. */
 export function markUnreadFrom(store: Store, link: Link, messageId: string): { conversationId: string; told: string[] } | null {
   const db = store.db;
-  const m = db.query('SELECT conversation_id, ts, native_id FROM message WHERE id = ?').get(messageId) as Row | null;
-  if (!m) return null;
-  const upTo = (m.ts as number) - 1;
-  const vs = db.query(`SELECT v.account_id, a.self_identity, a.capabilities FROM vantage v JOIN account a ON a.id = v.account_id WHERE v.target_kind = 'conversation' AND v.target_id = ?`).all(m.conversation_id) as Row[];
-  for (const v of vs) {
-    const c = db
-      .query(
-        `SELECT COUNT(*) AS unread, COALESCE(SUM(m.mentions_self), 0) AS mentions, COALESCE(SUM(m.mentions_self * m.mentions_all), 0) AS wildcards FROM message m
-         JOIN message_seen s ON s.message_id = m.id AND s.account_id = ?
-         WHERE m.conversation_id = ? AND m.ts > ? AND m.deleted = 0 AND (m.author_id IS NULL OR m.author_id != ?)`,
-      )
-      .get(v.account_id, m.conversation_id, upTo, v.self_identity ?? '') as Row;
-    db.query(`UPDATE vantage SET last_read_ts = ?, unread = ?, mentions = ?, wildcards = ? WHERE account_id = ? AND target_kind = 'conversation' AND target_id = ?`).run(upTo, c.unread, c.mentions, c.wildcards, v.account_id, m.conversation_id);
-  }
-  store.dirty.conversations.add(m.conversation_id);
+  const result = writeTx(db, () => {
+    const m = db.query(`SELECT m.conversation_id, m.native_id, m.imported, m.deleted,
+      CASE WHEN c.variant = 'follow' THEN COALESCE(f.at, m.ts) ELSE m.ts END AS position
+      FROM message m JOIN conversation c ON c.id = m.conversation_id
+      LEFT JOIN post_follow_found f ON f.message_id = m.id AND f.conversation_id = c.id WHERE m.id = ?`).get(messageId) as Row | null;
+    if (!m) return null;
+    const vs = db.query(`SELECT v.account_id, a.capabilities, s.message_id AS seen FROM vantage v JOIN account a ON a.id = v.account_id
+      LEFT JOIN message_seen s ON s.account_id = v.account_id AND s.message_id = ? AND s.mention IS NOT -1
+      WHERE v.target_kind = 'conversation' AND v.target_id = ?`).all(messageId, m.conversation_id) as Row[];
+    for (const v of vs) applyRead(store, m.conversation_id, v.account_id, { upToTs: m.position - 1, manual: true });
+    return { m, vs };
+  });
+  if (!result) return null;
+  const { m, vs } = result;
+  if (vs.length) store.dirty.conversations.add(m.conversation_id);
   const conv = store.nativeOf('conversation', m.conversation_id);
   const told: string[] = [];
   // An open message request tells the sender nothing until it is accepted (add.ts).
-  if (conv && !requestHeld(db, m.conversation_id))
+  if (conv && !m.deleted && !m.imported && !isFeed(db, m.conversation_id) && !requestHeld(db, m.conversation_id))
     for (const v of vs) {
+      if (!v.seen) continue;
       let caps: P.Capability[] = [];
       try {
         caps = JSON.parse(v.capabilities ?? '[]');
