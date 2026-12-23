@@ -50,7 +50,7 @@ client from before it gets the whole list once.
 ## `POST /api/sync` (`packages/hub/src/sync.ts`)
 
 ```
-{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds? }] }
+{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds?, quoteIds? }] }
 ```
 
 The hub returns `{ full: true, reason }` for another version or epoch, a position older than the floor or ahead of
@@ -74,6 +74,12 @@ the journal, or changes still waiting for the journal. A successful response car
   answer says the conversations it spans (`conversationIds`).
 - `selfPersonId`, `categoryProvider`, and `reactionUsage` (only when messages changed), the identities the messages
   name, and the messages their replies quote.
+- A held reply can quote a message outside the loaded window. The client sends each such target once per
+  window in `quoteIds`, at most 40 for a saved page. For a delta the hub checks each target by ID against the
+  oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
+  change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
+  the message, the client uses that copy. A replacement uses the replies in its new window.
+  Each batch keeps its own position. A delayed page cannot undo a more recent live change to a shared quote.
 
 Without `since`, only the timelines: that is how a conversation kept in the snapshot catches up when it is opened.
 
@@ -510,7 +516,9 @@ may still show its old copy.
   (perf.md). The same `dither-chat` IndexedDB database (version 3, `packages/web/src/idb.ts`) also holds the `profiles`
   store (docs/profile.md).
 - **Writes**: a page is written only when its messages changed (a new one, an edit, a reaction: the client replaces
-  the message object), the conversations a person's chat spans changed, or its position's epoch did. The live socket
+  the message object), an embedded quote changed, the conversations a person's chat spans changed, or
+  its position's epoch did. A reply in the saved tail keeps its target even when trimming the page left that
+  target just outside the tail. The cache remembers the target's slot to avoid rescanning scrollback on each save. The live socket
   moving the position along is not a change: the page keeps its older position, which is still right (catching up
   from it asks for a little more). One loading, a window around an old message, or one never opened or fetched ahead
   (a page fetched ahead) is not written.

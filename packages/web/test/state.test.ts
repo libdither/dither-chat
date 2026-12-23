@@ -711,7 +711,11 @@ test('reconnect batches distinct opened rooms with the visible page first and ed
 test('a socket resume batches just the pages and applies held live edits after the last batch', async () => {
   state.applyBootstrap(makeBootstrap(10));
   const key = 'c:cnv_1';
-  const page = { key, messages: [head], fetchedAt: 1, loading: false, hasMore: false };
+  const q = makeMsg('shared', 'other', 'peer', 'before', 1);
+  const absent = { ...q, id: 'missing' };
+  state.quoted.set(q.id, q);
+  state.quoted.set(absent.id, absent);
+  const page = { key, messages: [{ ...head, replyToId: q.id }], fetchedAt: 1, loading: false, hasMore: false };
   state.timelines.set(key, page);
   for (let i = 0; i < MAX_SYNC_TIMELINES; i++) {
     const k = 'c:other' + i;
@@ -726,7 +730,7 @@ test('a socket resume batches just the pages and applies held live edits after t
     batches.push(req);
     if (req.timelines?.length === 1) return last.promise;
     return Response.json({
-      sync: { ...state.db.sync, seq: 13 }, events: [], identities: [], quoted: [],
+      sync: { ...state.db.sync, seq: 13 }, events: [], identities: [], quoted: [{ ...q, body: 'updated' }],
       timelines: req.timelines?.map((t) => ({ key: t.key, replace: false, messages: t.key === key ? [{ ...head, body: 'edit' }] : [] })),
     });
   };
@@ -741,7 +745,7 @@ test('a socket resume batches just the pages and applies held live edits after t
   await received.promise;
   expect(state.db.sync?.seq).toBe(10);
   last.resolve(Response.json({
-    sync: { ...state.db.sync, seq: 13 }, events: [], identities: [], quoted: [],
+    sync: { ...state.db.sync, seq: 15 }, events: [], identities: [], quoted: [{ ...q, deleted: true }], removedQuotes: [absent.id],
     timelines: [{ key: 'c:other' + (MAX_SYNC_TIMELINES - 1), replace: false, messages: [] }],
   }));
   await waitUntil(() => {
@@ -750,6 +754,9 @@ test('a socket resume batches just the pages and applies held live edits after t
   });
   expect(batches.map((b) => [b.since, b.timelines!.length])).toEqual([[undefined, MAX_SYNC_TIMELINES], [undefined, 1]]);
   expect(page.messages[0]!.body).toBe('live');
+  expect(batches[0]!.timelines?.[0]?.quoteIds).toEqual([q.id]);
+  expect(state.quoted.get(q.id)?.deleted).toBe(true);
+  expect(state.quoted.has(absent.id)).toBe(false);
 });
 
 test('reconnect keeps the cursor of an unanswered page until a matching answer arrives', async () => {
@@ -3278,5 +3285,56 @@ for (const delta of [true, false]) {
     expect(hub!.requests.some((r) => r.path === path + '?limit=60&before=' + ts + ':d')).toBe(true);
     expect(t.messages.map((m) => m.id)).toEqual(['a', 'b', 'c', 'd', 'z']);
     expect(t.before).toBeUndefined();
+  });
+}
+
+test('a kept reply checks each external quote once, even when no reply changed', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const key = 'c:cnv_1';
+  const q = makeMsg('external', 'cnv_1', 'peer', 'before', 1);
+  const absent = { ...q, id: 'absent' };
+  const messages = [q.id, q.id, 'row0', absent.id].map((replyToId, i) => makeMsg('row' + i, 'cnv_1', 'peer', 'reply', 10 + i, { replyToId }));
+  const saved = { key, messages, quoted: [q, absent], identities: [], sync: { ...state.db.sync!, seq: 3 } };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const removed = { ...q, body: '', deleted: true };
+  let asked: P.SyncTimelineRequest | undefined;
+  hub!.syncHandler = (req) => {
+    asked = req.timelines?.[0];
+    return Response.json({ sync: state.db.sync, events: [], identities: [], timelines: [{ key, replace: false, messages: [] }], quoted: [removed], removedQuotes: [absent.id] });
+  };
+  await state.loadTimeline(key, false, { glance: true });
+  expect(asked).toMatchObject({ seq: 3, quoteIds: [q.id, absent.id] });
+  expect(state.timelines.get(key)?.messages).toEqual(messages);
+  expect(state.quoted.get(q.id)).toEqual(removed);
+  expect(state.quoted.has(absent.id)).toBe(false);
+});
+
+for (const mode of ['single', 'batch', 'first page']) {
+  test(`a delayed ${mode} reply cannot undo a newer live deletion of a quote in another room`, async () => {
+    state.connect();
+    const socket = await hub!.waitWs();
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'c:cnv_1';
+    const q = makeMsg('external', 'other', 'peer', 'before', 1);
+    const saved = { key, messages: [{ ...head, replyToId: q.id }], quoted: [q], identities: [], sync: { ...state.db.sync!, seq: 3 } };
+    if (mode !== 'first page') pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+    const answer = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_, path) => path === (mode === 'first page' ? messagePath : '/api/sync') ? answer.promise : null;
+    const pending = mode === 'batch' ? state.glanceBatch([key, 'c:two']) : state.loadTimeline(key, false, { glance: true });
+    await hub!.waitReq((r) => mode === 'first page' ? r.path.startsWith(messagePath + '?') : r.path === (mode === 'batch' ? '/api/sync?ahead=1' : '/api/sync') && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+    state.timelines.set('c:other', { key: 'c:other', messages: [q], hasMore: false, loading: false });
+    const removed = { ...q, body: '', deleted: true };
+    socket.send(JSON.stringify([{ t: 'message', message: removed, identities: [] }, { t: 'sync', seq: 12 }]));
+    await waitUntil(() => {
+      state.timelineRev('c:other').value;
+      return state.timelines.get('c:other')?.messages[0]?.deleted === true;
+    });
+    answer.resolve(Response.json(mode === 'first page' ? { messages: saved.messages, quoted: [q], identities: [], hasMore: false } : {
+      sync: { ...state.db.sync, seq: 11 }, events: [], identities: [], quoted: [{ ...q, body: 'older edit' }],
+      timelines: [{ key, replace: false, messages: [] }],
+    }));
+    await pending;
+    expect(state.quoted.get(q.id)).toEqual(removed);
   });
 }

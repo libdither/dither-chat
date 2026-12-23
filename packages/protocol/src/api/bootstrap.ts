@@ -102,6 +102,8 @@ export interface SyncTimelineRequest {
   key: string;
   /** The journal position this copy of the timeline is current to. */
   seq: number;
+  /** Distinct targets quoted by held replies but outside this window. */
+  quoteIds?: HubId[];
   /** The newest and oldest message held. */
   newest: number;
   oldest: number;
@@ -161,6 +163,8 @@ export type SyncResponse =
       timelines: SyncTimeline[];
       /** Authors, reactors and mentions in the messages above. */
       identities: IdentityView[];
-      /** Messages replies above quote, when not among them. */
+      /** Targets of new replies and changes to the quotes of held replies. */
       quoted: MessageView[];
+      /** Quoted IDs for which no message row remains. */
+      removedQuotes?: HubId[];
     };

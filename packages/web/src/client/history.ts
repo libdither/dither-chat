@@ -9,7 +9,7 @@ import { waitDone } from '../waits.ts';
 export type FramePosition = Pick<P.SyncPosition, 'seq'>;
 
 /** A delayed answer may name a message's previous thread, before it moved into a purged room. */
-export class Removed {
+class Removed {
   readonly rooms = new Set<string>();
   readonly ids = new Set<string>();
 
@@ -29,14 +29,15 @@ type Purge = { at: FramePosition; removed: Removed };
 // rejoining must see the new history, even when the same IDs are reused.
 const readers = new Map<number, Purge[]>();
 let nextRead = 0;
-const destinations = new Map<string, { room: string; through: number }>();
+type Live = { message: P.MessageView; at: FramePosition; through: number };
+const destinations = new Map<string, Live>();
 
 /** A move into a closed room leaves no open timeline to tell us which message was purged.
  * Remember the last destination until all reads that could predate the move have finished. */
-export function noteDestination(m: P.MessageView) {
+export function noteDestination(m: P.MessageView, at: FramePosition) {
   if (!readers.size) return;
   destinations.delete(m.id); // insertion order tracks the last change
-  destinations.set(m.id, { room: m.conversationId, through: nextRead });
+  destinations.set(m.id, { message: m, at, through: nextRead });
 }
 
 export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number) {
@@ -73,9 +74,24 @@ export async function pageRead<T>(request: Promise<T>, position?: (page: T) => n
   }
 }
 
-// A sync answer can already include a purge and the new room, even if the request predates both.
-export function readSync(request: Promise<P.SyncResponse>) {
-  return pageRead(request, (r) => r.full ? -1 : r.sync.seq);
+/** An initial page may be the first time we learn that a live message was a
+ * quote. Keep its newer copy even if the quote cache was empty during the frame. */
+export async function readMessages<T extends P.SyncResponse | (P.MessagePage & { quoted?: P.MessageView[] })>(request: Promise<T>) {
+  const before = nextRead;
+  const started = db.sync;
+  const live = new Map<string, Live>();
+  const result = await pageRead(request, (r) => {
+    if ('full' in r && r.full) return -1;
+    const seq = 'sync' in r ? r.sync.seq : -1;
+    const remember = (id: string) => {
+      const d = destinations.get(id);
+      if (d && d.through > before && d.at.seq > seq) live.set(id, d);
+    };
+    for (const m of r.quoted ?? []) remember(m.id);
+    if ('removedQuotes' in r) for (const id of r.removedQuotes ?? []) remember(id);
+    return seq;
+  });
+  return { ...result, live, started };
 }
 
 /** Keep memory hits synchronous. A room that disappeared during the read cancels the open. */
@@ -132,8 +148,8 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   forgetRooms(gone);
   const purge = { at, removed };
   for (const read of readers.values()) read.push(purge);
-  for (const [id, { room }] of destinations) {
-    if (gone.has(room)) {
+  for (const [id, { message }] of destinations) {
+    if (gone.has(message.conversationId)) {
       removed.ids.add(id);
       destinations.delete(id);
     }

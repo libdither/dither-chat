@@ -9,12 +9,13 @@ import { applyTyping } from '../typers.ts';
 import { applyPlanEvent, calendarFromBootstrap, loadPlans } from '../plans.ts';
 import { api } from '../api.ts';
 import { liveInbox, loadChatInbox, resumeInbox } from './inbox.ts';
-import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, quoted, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
+import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, type FramePosition } from './history.ts';
 import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
+import { clearQuotes, liveQuote } from './quotes.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -63,7 +64,7 @@ function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
     unnumbered = undefined;
     void dropPages();
-    quoted.clear();
+    clearQuotes();
     inbox.value = [];
     timelineChanged();
   }
@@ -426,7 +427,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         break;
       case 'message': {
         const m = ev.message;
-        noteDestination(m);
+        noteDestination(m, at);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
@@ -443,10 +444,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.peekHas(m.id)) {
-          quoted.set(m.id, m);
-          timelineChanged();
-        }
+        liveQuote(m, at);
         break;
       }
       case 'notify':
@@ -552,6 +550,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.reactionUsage) !== was.usage) reactionUsageChanged();
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
+    if (resume) for (const batch of resume.batches) absorbIdentities(batch.identities);
     applyEventsBatch(r.events, at);
     resumeInbox(r);
   });

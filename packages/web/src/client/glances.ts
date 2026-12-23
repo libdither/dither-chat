@@ -1,14 +1,15 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon } from '../snapshot.ts';
-import { readKept, readSync, reconcileRooms } from './history.ts';
+import { readKept, readMessages, reconcileRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
 import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, timelines, type Timeline } from '../store.ts';
 import { link, socketOpen } from './connection.ts';
-import { absorbQuotes, byPages, loadTimeline, removeMoved, showKept, timelineRequest, underWay } from './timelines.ts';
+import { absorbQuotes, showKept } from './quotes.ts';
+import { byPages, loadTimeline, removeMoved, timelineRequest, underWay } from './timelines.ts';
 
 /**
  * Prefetch multiple chat timelines in one `POST /api/sync?ahead=1` round trip instead of N sequential page fetches.
@@ -87,12 +88,12 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       signal.addEventListener('abort', finish, { once: true });
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
-      const result = await readSync(api<P.SyncResponse>('/api/sync?ahead=1', {
+      const result = await readMessages(api<P.SyncResponse>('/api/sync?ahead=1', {
         signal,
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
       }));
       if (generation !== pageGeneration || signal.aborted) return;
-      const { page: r, gone } = result;
+      const { page: r } = result;
       if (r.full) {
         // Detach every refused page before releasing opens waiting on this batch. An open can
         // then take over a later key while the first fallback request is still in flight.
@@ -104,7 +105,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         for (const withdraw of withdrawals) withdraw();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
-        absorbQuotes(r.quoted, false, gone);
+        absorbQuotes(r, result);
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);

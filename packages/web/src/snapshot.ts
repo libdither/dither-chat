@@ -550,7 +550,7 @@ let lastRestKey = '';
 function currentRestKey(): string {
   const inb = inbox.value;
   const mt = mailTriage.value;
-  return `${inb.length}:${inb[0]?.id ?? ''}:${inb[0]?.ts ?? 0}:${mt.length}:${mt[0]?.id ?? ''}:${quoted.size}:${mailDetails.size}:${mailBodies.size}:${mailDataVersion()}`;
+  return `${inb.length}:${inb[0]?.id ?? ''}:${inb[0]?.ts ?? 0}:${mt.length}:${mt[0]?.id ?? ''}:${quoted.peekVersion}:${mailDetails.size}:${mailBodies.size}:${mailDataVersion()}`;
 }
 
 /**

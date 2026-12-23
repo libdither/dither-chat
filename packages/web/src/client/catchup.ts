@@ -214,8 +214,8 @@ function resync() {
       // contribute pages, quotes and identities. Live frames still wait for the whole catch-up.
       if (side && !r.full) {
         const first = await side;
-        // The socket answer can be reused after a frame error. Keep its original arrays intact.
-        r = first.full ? first : { ...r, timelines: first.timelines, identities: r.identities.concat(first.identities), quoted: r.quoted.concat(first.quoted) };
+        if (first.full) r = first;
+        else pages.batches.push(first);
       }
       for (let start = MAX_SYNC_TIMELINES; !r.full && start < pages.requests.length; start += MAX_SYNC_TIMELINES) {
         const next = await ask({ v: pos.v, epoch: pos.epoch, timelines: batch(start) });
@@ -223,9 +223,7 @@ function resync() {
           r = next;
           break;
         }
-        r.timelines.push(...next.timelines);
-        for (const m of next.quoted) r.quoted.push(m);
-        for (const i of next.identities) r.identities.push(i);
+        pages.batches.push(next);
       }
     } catch (e) {
       catchingUp.value = null;

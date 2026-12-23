@@ -1,5 +1,5 @@
 /** src/snapshot.ts: what the start-up snapshot keeps, and its caps. Kept message pages: keptpages.test.ts. IndexedDB itself: docs/android.md's measurements. */
-import { expect, mock, test } from 'bun:test';
+import { expect, mock, setSystemTime, test } from 'bun:test';
 import { IDBFactory } from 'fake-indexeddb';
 import { openAppDb, PAGES_STORE } from '../src/idb.ts';
 import { stateMock } from './fixtures/state.ts';
@@ -131,6 +131,38 @@ test('persistNow single-flight guard prevents back-to-back visibilitychange + pa
     loaded.value = false;
     await dropSnapshot();
     await dropPages();
+    await resetSnapshotForTest();
+  }
+});
+
+test('a changed quote alone updates the saved inbox preview', async () => {
+  const { inbox, quoted } = await import('../src/store.ts');
+  await resetSnapshotForTest();
+  if (!globalThis.indexedDB) (globalThis as any).indexedDB = new IDBFactory();
+  await dropSnapshot();
+  Object.assign(storeDb, emptyDb());
+  const original = msg('q', 1);
+  loaded.value = true;
+  inbox.value = [msg('reply', 2, { replyToId: original.id })];
+  quoted.set(original.id, original);
+  try {
+    changed('meta');
+    await persistNow();
+    const before = (await readSnapshot())!;
+    expect(JSON.parse(before.rest).quoted).toEqual([original]);
+    setSystemTime(before.savedAt + 1);
+    const removed = { ...original, deleted: true, body: '' };
+    quoted.set(original.id, removed);
+    await persistNow(false);
+    const after = (await readSnapshot())!;
+    expect(after.savedAt).toBe(before.savedAt);
+    expect(JSON.parse(after.rest).quoted).toEqual([removed]);
+  } finally {
+    setSystemTime();
+    loaded.value = false;
+    inbox.value = [];
+    quoted.clear();
+    await dropSnapshot();
     await resetSnapshotForTest();
   }
 });

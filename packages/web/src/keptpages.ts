@@ -4,7 +4,7 @@
  * right after a start. Each opened page is then caught up from the journal position it was kept at (state.ts
  * fillTimeline: what is newer, and what changed inside it), or replaced by the hub's page when that cannot be said.
  *
- * One record per timeline in IndexedDB (snapshot.ts holds the database), written only when its messages changed, and an
+ * One record per timeline in IndexedDB (snapshot.ts holds the database), written when its messages or quotes change, and an
  * index of when each was last opened or fetched. Records are read at start as text and parsed only when opened. The
  * least recently used go first past MAX_PAGES or MAX_PAGES_CHARS. Nothing here is ever sent anywhere.
  */
@@ -85,40 +85,73 @@ function referencesRoom(r: PageRecord, gone: Set<string>): boolean {
   }
 }
 
-/** The newest messages, with the people and quoted messages they name. */
-function keptPage(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): KeptPage {
+/** One dependency per target, except where the page already carries the message. */
+export function externalQuoteIds(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
+  const ids = new Set<string>();
+  for (const m of messages) if (m.replyToId && !skip?.(m)) ids.add(m.replyToId);
+  if (ids.size) for (const m of messages) if (!skip?.(m)) ids.delete(m.id);
+  return ids;
+}
+
+// A message trimmed off the saved tail may be a quote. Remember just those
+// slots on this array so a quiet save never rescans a long scrollback.
+const sources = new WeakMap<P.MessageView[], { length: number; slots: Map<string, number> }>();
+
+function quoteSlots(all: P.MessageView[], ids: Set<string>) {
+  if (!ids.size || all.length <= MAX_PAGE_MESSAGES) return;
+  const prev = sources.get(all);
+  if (prev && prev.length === all.length && prev.slots.size === ids.size &&
+      [...prev.slots].every(([id, i]) => ids.has(id) && (i === -1 || all[i]?.id === id))) return prev.slots;
+  const slots = new Map<string, number>();
+  for (let i = all.length - MAX_PAGE_MESSAGES - 1; slots.size < ids.size && i >= 0; i--) {
+    const id = all[i]!.id;
+    if (ids.has(id)) slots.set(id, i);
+  }
+  for (const id of ids) if (!slots.has(id)) slots.set(id, -1);
+  sources.set(all, { length: all.length, slots });
+  return slots;
+}
+
+function savedTail(t: LiveTimeline, cache: Map<string, P.MessageView>) {
   const messages = t.messages.slice(-MAX_PAGE_MESSAGES);
+  const ids = externalQuoteIds(messages);
+  const slots = quoteSlots(t.messages, ids);
+  const quoted: P.MessageView[] = [];
+  for (const id of ids) {
+    const i = slots?.get(id) ?? -1;
+    const m = i < 0 ? cache.get(id) : t.messages[i];
+    if (m) quoted.push(m);
+  }
+  return { messages, quoted };
+}
+
+/** The newest messages, with the people and quoted messages they name. */
+function keptPage(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, { messages, quoted }: ReturnType<typeof savedTail>): KeptPage {
   const since = messages[0]?.ts ?? 0;
   const elsewhere = t.elsewhere?.length ? t.elsewhere.filter((e) => e.ts >= since).slice(-60) : undefined;
-  const have = new Set(messages.map((m) => m.id));
   const people = new Set<string>();
-  const q: P.MessageView[] = [];
   for (const m of messages) {
     if (m.authorId) people.add(m.authorId);
     for (const r of m.reactions) for (const i of r.identityIds) people.add(i);
-    const r = m.replyToId && !have.has(m.replyToId) ? quoted.get(m.replyToId) : undefined;
-    if (r) {
-      have.add(r.id);
-      q.push(r);
-      if (r.authorId) people.add(r.authorId);
-    }
   }
+  for (const q of quoted) if (q.authorId) people.add(q.authorId);
   const ids: P.IdentityView[] = [];
   for (const id of people) {
     const i = identities.get(id);
     if (i) ids.push(i);
   }
-  return { key, messages, ...(elsewhere?.length ? { elsewhere } : {}), ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted: q };
+  return { key, messages, ...(elsewhere?.length ? { elsewhere } : {}), ...(t.conversationIds ? { conversationIds: t.conversationIds } : {}), ...(t.sync ? { sync: t.sync } : {}), identities: ids, quoted };
 }
 
 export function pageText(key: string, t: LiveTimeline, identities: Map<string, P.IdentityView>, quoted: Map<string, P.MessageView>): string {
-  return JSON.stringify(keptPage(key, t, identities, quoted));
+  return JSON.stringify(keptPage(key, t, identities, savedTail(t, quoted)));
 }
 
 const epochOf = (s: P.SyncPosition | undefined) => (s ? `${s.v}:${s.epoch}` : '');
 
 interface Written {
   msgs: P.MessageView[];
+  quotes: P.MessageView[];
   ew: P.ElsewhereView[] | undefined;
   convs: string;
   epoch: string;
@@ -209,7 +242,7 @@ export class PageCache {
       const page = JSON.parse(r.text) as KeptPage;
       // The messages shown are these objects: if nothing changes them, the record stays as it is.
       this.wrote.set(key, {
-        msgs: page.messages.slice(-MAX_PAGE_MESSAGES), ew: page.elsewhere, convs: (page.conversationIds ?? []).join(),
+        msgs: page.messages.slice(-MAX_PAGE_MESSAGES), quotes: page.quoted ?? [], ew: page.elsewhere, convs: (page.conversationIds ?? []).join(),
         epoch: epochOf(page.sync), rooms: r.rooms ?? roomsOf(page),
       });
       return page;
@@ -250,7 +283,7 @@ export class PageCache {
   }
 
   /**
-   * What to write: the most recently used pages within the bounds, each written again only when its messages, the
+   * What to write: the most recently used pages within the bounds, each written again only when its messages, quotes,
    * conversations it spans or its position's epoch changed. An older position for the same messages is still right
    * (catching up from it asks for a little more), so a page that did not change keeps its record. `live` is the
    * timeline in memory for a key, if any; `exists` says whether its conversation or person is still there.
@@ -272,15 +305,18 @@ export class PageCache {
       let text: string | null = null;
       let made: Written | null = null;
       if (usable) {
-        const msgs = t.messages.slice(-MAX_PAGE_MESSAGES);
+        const w = this.wrote.get(key);
+        const tail = savedTail(t, o.quoted);
+        const { messages: msgs, quoted: quotes } = tail;
         const convs = (t.conversationIds ?? []).join();
         const epoch = epochOf(t.sync);
-        const w = this.wrote.get(key);
-        const same = !!w && Number.isFinite(this.stored.get(key)) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch) && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i]);
+        const same = !!w && Number.isFinite(this.stored.get(key)) && w.convs === convs && w.ew === t.elsewhere && (w.epoch === epoch || !epoch)
+          && w.msgs.length === msgs.length && msgs.every((m, i) => m === w.msgs[i])
+          && w.quotes.length === quotes.length && quotes.every((m, i) => m === w.quotes[i]);
         if (!same) {
-          const page = keptPage(key, t, o.identities, o.quoted);
+          const page = keptPage(key, t, o.identities, tail);
           text = JSON.stringify(page);
-          made = { msgs, ew: t.elsewhere, convs, epoch, rooms: roomsOf(page) };
+          made = { msgs, quotes, ew: t.elsewhere, convs, epoch, rooms: roomsOf(page) };
         }
       } else if (this.loose.has(key)) text = this.loose.get(key)!;
       // Nothing to keep for it: not in memory and never stored (one opened and left before it loaded).
