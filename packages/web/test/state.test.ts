@@ -18,6 +18,7 @@ import { emptyDb } from '../src/syncmodel.ts';
 import { addArrived, dropArrived, isArrivedCopy, reopenArrived } from '../src/arrived.ts';
 import { flush, reactionUsageRev } from '../src/versions.ts';
 import { login } from '../src/login.ts';
+import { waits } from '../src/waits.ts';
 import { showTimeline } from '../src/client/banners.ts';
 import { dismissToastsWhere, toasts } from '../src/toasts.ts';
 
@@ -250,6 +251,7 @@ function clearTrackedTimers() {
 function resetStateStore() {
   Object.assign(state.db, emptyDb());
   state.timelines.clear();
+  waits.value = new Map();
   state.quoted.clear();
   state.loaded.value = false;
   state.connected.value = false;
@@ -321,6 +323,10 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
+  // Closing the snapshot handle leaves both the saved records and unread page cache intact.
+  // Each mock hub represents a separate device.
+  pages.clear();
+  Object.defineProperty(globalThis, 'indexedDB', { value: new IDBFactory(), configurable: true, writable: true });
   hub = createMockHub();
   // Point location at the per-test port-0 server and rewrite relative /api/... fetches to it.
   Object.defineProperty(globalThis, 'location', {
@@ -546,6 +552,357 @@ test('reconnect performs incremental /api/sync, flushes queued offline sends, an
   });
   expect(state.db.sync?.seq).toBe(50);
   expect(state.db.conversations.get('cnv_1')?.vantages[0]?.unread).toBe(5);
+});
+
+const journalGap = () => Response.json({ full: true, reason: 'changes waiting for the journal' });
+
+for (const refusal of ['refused', 'failed']) {
+  test(`a ${refusal} resume replaces stale history even when the journal position has not changed`, async () => {
+    state.connect();
+    const ws = await hub!.waitWs(1);
+    await waitUntil(() => state.loaded.value && state.connected.value);
+    const key = 'c:cnv_1';
+    const old = makeMsg('old', 'cnv_1', 'peer', 'before the edit', 1000);
+    state.timelines.set(key, { key, messages: [old], hasMore: true, loading: false, fetchedAt: 1 });
+    state.quoted.set(old.id, old);
+    const saved = { key: 'p:per_alice', messages: [old], identities: [], quoted: [old], sync: state.db.sync };
+    pages.adopt([{ schema: pages.schema, key: saved.key, text: JSON.stringify(saved) }]);
+    const context = Promise.withResolvers<Response>();
+    hub!.routeHandler = (_method, path) => path === '/api/messages/target/context' ? context.promise : null;
+    const jump = state.jumpTo('cnv_1', 'target');
+    await hub!.waitReq((r) => r.path === '/api/messages/target/context');
+    hub!.syncHandler = () => refusal === 'failed' ? new Response('storage failure', { status: 500 }) : journalGap();
+    hub!.bootstrapHandler = () => Response.json(makeBootstrap(10, 'ep-1', 5));
+    hub!.allowWs = false;
+    ws.close();
+    await waitUntil(() => !state.connected.value);
+    hub!.allowWs = true;
+    expect(await state.tryNow()).toBe(true);
+    await waitUntil(() => state.db.conversations.get('cnv_1')?.vantages[0]?.unread === 5);
+    await waitUntil(() => {
+      state.timelineRev(key).value;
+      return state.timelines.get(key)?.loading === false;
+    });
+    expect(state.db.sync).toEqual(saved.sync);
+    expect(state.timelines.get(key)?.messages).toEqual([]);
+    expect(state.quoted.has(old.id)).toBe(false);
+    expect(pages.take(saved.key)).toBeUndefined();
+    context.resolve(Response.json({ messages: [old], identities: [], hasMore: false, hasNewer: false }));
+    await jump;
+    expect(state.timelines.get(key)?.messages).toEqual([]);
+  });
+}
+
+function keepBeforeGap(key = 'c:cnv_1', quoteId = 'quote') {
+  const old = makeMsg('old', 'cnv_1', 'peer', 'before the edit', 1000);
+  const quote = makeMsg(quoteId, 'cnv_1', 'peer', 'before the deletion', 900);
+  const saved = { key, messages: [old], identities: [], quoted: [quote], sync: { ...state.db.sync!, seq: 3 } };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  return saved;
+}
+
+const messagePath = '/api/conversations/cnv_1/messages';
+const head = makeMsg('head', 'cnv_1', 'peer', 'new page', 2000);
+const headPage = () => Response.json({ messages: [head], identities: [], hasMore: true });
+const refusedTimeline = (req: P.SyncRequest) => req.since === undefined ? journalGap() : Response.json({
+  sync: state.db.sync, events: [], timelines: [], identities: [], quoted: [],
+});
+
+test('a refused timeline discards saved quotes and old messages outside the new page', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { key } = keepBeforeGap();
+  hub!.syncHandler = journalGap;
+  hub!.routeHandler = (_method, path) => path === messagePath ? headPage() : null;
+  await state.loadTimeline(key, false, { glance: true });
+  expect(hub!.requests.some((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key)).toBe(true);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+  expect(state.quoted.has('quote')).toBe(false);
+  const { catchUp } = await import('../src/client/timelines.ts');
+  state.timelines.get(key)!.messages.unshift(makeMsg('old2', 'cnv_1', 'peer', 'older scrollback', 500));
+  await catchUp(key);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+});
+
+async function openOffline() {
+  state.connect();
+  const ws = await hub!.waitWs(1);
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  hub!.allowWs = false;
+  ws.close();
+  await waitUntil(() => !state.connected.value);
+  return keepBeforeGap();
+}
+
+test('a failed fallback fetch keeps the saved cursor until the page succeeds after reconnect', async () => {
+  const { key, sync } = await openOffline();
+  hub!.syncHandler = refusedTimeline;
+  const fetch = globalThis.fetch;
+  let pagesAsked = 0;
+  globalThis.fetch = ((input, init) => {
+    if (String(input).startsWith(messagePath + '?')) {
+      if (!pagesAsked++) return Promise.reject(new TypeError('link dropped'));
+      return Promise.resolve(headPage());
+    }
+    return fetch(input, init);
+  }) as typeof fetch;
+  try {
+    const open = state.loadTimeline(key);
+    await waitUntil(() => waits.value.get(key)?.step === 'link');
+    const pending = state.timelines.get(key)?.from;
+    hub!.allowWs = true;
+    expect(await state.tryNow()).toBe(true);
+    await open;
+    expect(pending).toEqual(sync);
+    expect(pagesAsked).toBe(2);
+    expect(state.timelines.get(key)?.messages).toEqual([head]);
+    expect(state.timelines.get(key)?.from).toBeUndefined();
+  } finally {
+    globalThis.fetch = fetch;
+  }
+});
+
+test('a late parallel open cannot retry against the replacement timeline or finish its loading indicator', async () => {
+  const { key, messages } = await openOffline();
+  const first = Promise.withResolvers<Response>();
+  const fresh = Promise.withResolvers<Response>();
+  let deltas = 0;
+  const staleAnswer = () => Response.json({ sync: state.db.sync, events: [], timelines: [{ key, messages, replace: true }], identities: [], quoted: [] });
+  hub!.routeHandler = (_method, path, body) => {
+    if (path === messagePath) return fresh.promise;
+    if (path !== '/api/sync') return null;
+    if ((body as P.SyncRequest).since !== undefined) return journalGap();
+    return ++deltas === 1 ? first.promise : staleAnswer();
+  };
+  const open = state.loadTimeline(key);
+  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+  hub!.allowWs = true;
+  expect(await state.tryNow()).toBe(true);
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  first.resolve(staleAnswer());
+  try {
+    await open;
+    expect(deltas).toBe(1);
+    expect(waits.value.get(key)?.step).toBe('hub');
+    expect(state.timelines.get(key)?.messages).toEqual([]);
+  } finally {
+    fresh.resolve(headPage());
+    await waitUntil(() => {
+      state.timelineRev(key).value;
+      return state.timelines.get(key)?.loading === false;
+    });
+  }
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+});
+
+test('a refused batch removes saved quotes but leaves a newer live copy intact', async () => {
+  const bootstrap = makeBootstrap(10);
+  bootstrap.conversations.push(makeConv('other'));
+  hub!.bootstrapHandler = () => Response.json(bootstrap);
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { key } = keepBeforeGap();
+  const second = keepBeforeGap('c:other', 'withdraw');
+  const newer = makeMsg('quote', 'cnv_1', 'peer', 'new version', 900);
+  const refusal = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => path === '/api/sync' ? refusal.promise : null;
+  const batch = state.glanceBatch([key, second.key]);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  expect(state.quoted.get('quote')?.body).toBe('before the deletion');
+  expect(state.quoted.has('withdraw')).toBe(true);
+  state.quoted.set(newer.id, newer);
+  refusal.resolve(journalGap());
+  await batch;
+  expect(state.quoted.get('quote')).toBe(newer);
+  expect(state.quoted.has('withdraw')).toBe(false);
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+});
+
+test('an open wins the first refused preview while both calls check local storage', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  await resetSnapshotForTest();
+  const { key } = keepBeforeGap();
+  keepBeforeGap('p:per_alice');
+  const refusal = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => {
+    if (path === '/api/sync') return refusal.promise;
+    if (path === messagePath || path === '/api/chats/person:per_alice/messages') return headPage();
+    return null;
+  };
+  const batch = state.glanceBatch([key, 'p:per_alice']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  const open = state.loadTimeline(key);
+  refusal.resolve(journalGap());
+  await Promise.all([open, batch]);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+  expect(state.timelines.get(key)?.glance).not.toBe(true);
+  await waitUntil(() => !waits.value.has(key));
+});
+
+test('opening the second chat during a refused prefetch keeps the new page and finishes the open', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { key } = keepBeforeGap();
+  const refusal = Promise.withResolvers<Response>();
+  const first = Promise.withResolvers<Response>();
+  const history = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => {
+    if (path === '/api/sync') return refusal.promise;
+    if (path === '/api/conversations/first/messages') return first.promise;
+    if (path === messagePath) return headPage();
+    if (path === '/api/conversations/cnv_1/history') return history.promise;
+    return null;
+  };
+  const batch = state.glanceBatch(['c:first', key]);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  const open = state.loadTimeline(key);
+  refusal.resolve(journalGap());
+  await hub!.waitReq((r) => r.path === '/api/conversations/cnv_1/history');
+  const promoted = state.timelines.get(key);
+  first.resolve(headPage());
+  await Promise.all([batch, open]);
+  history.resolve(Response.json({ count: 0, done: true }));
+  expect(state.timelines.get(key)).toBe(promoted);
+  expect(promoted?.glance).not.toBe(true);
+  expect(promoted?.messages).toEqual([head]);
+  await waitUntil(() => !waits.value.has(key));
+});
+
+test('jumping to a message retires the loading bar for the page it replaced', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const page = Promise.withResolvers<Response>();
+  const key = 'c:cnv_1';
+  hub!.routeHandler = (_method, path) => {
+    if (path === messagePath) return page.promise;
+    if (path === '/api/messages/head/context') return headPage();
+    return null;
+  };
+  const open = state.loadTimeline(key);
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  expect(waits.value.get(key)?.step).toBe('hub');
+  await state.jumpTo('cnv_1', head.id);
+  page.resolve(Response.json({ messages: [], identities: [], hasMore: false }));
+  await open;
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+  expect(waits.value.has(key)).toBe(false);
+});
+
+test('catching up a saved timeline retires its cursor only after success', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { catchUp } = await import('../src/client/timelines.ts');
+  const key = 'c:cnv_1';
+  const from = { ...state.db.sync!, seq: 3 };
+  state.timelines.set(key, { key, messages: [head], from, hasMore: false, loading: false });
+  await catchUp(key);
+  await catchUp(key);
+  const cursors = hub!.requests.filter((r) => r.path === '/api/sync').map((r) => (r.body as P.SyncRequest).timelines?.[0]?.seq);
+  expect(cursors).toEqual([from.seq, state.db.sync!.seq]);
+  expect(state.timelines.get(key)?.from).toBeUndefined();
+});
+
+test('a saved page resolved just before a same-epoch reset cannot be adopted after it', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  await resetSnapshotForTest();
+  const { key } = keepBeforeGap();
+  // The page becomes available between the synchronous cache miss and cachedTimelineAsync.
+  const take = pages.take;
+  let missed = false;
+  pages.take = (k) => {
+    if (!missed && k === key) {
+      missed = true;
+      return undefined;
+    }
+    return take.call(pages, k);
+  };
+  hub!.routeHandler = (_method, path) => path === messagePath ? headPage() : null;
+  try {
+    const open = state.loadTimeline(key, false, { glance: true });
+    expect(missed).toBe(true);
+    expect(pages.unopened()).not.toContain(key);
+    state.applyBootstrap(makeBootstrap(10), true);
+    await open;
+    expect(state.quoted.has('quote')).toBe(false);
+    expect(state.timelines.get(key)?.messages).toEqual([head]);
+  } finally {
+    pages.take = take;
+  }
+});
+
+test('a refused retry withdraws a saved quote and replaces the page', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { key, sync } = keepBeforeGap();
+  const fetch = globalThis.fetch;
+  const schedule = globalThis.setTimeout;
+  const retries: (() => Promise<void>)[] = [];
+  globalThis.fetch = ((input, init) => String(input) === '/api/sync' ? Promise.reject(new TypeError('link dropped')) : fetch(input, init)) as typeof fetch;
+  globalThis.setTimeout = ((fn: () => Promise<void>, ms?: number) => {
+    const id = schedule(fn, ms);
+    if (ms === 2000) {
+      clearTimeout(id);
+      retries.push(fn);
+    }
+    return id;
+  }) as typeof setTimeout;
+  try {
+    await state.loadTimeline(key, false, { glance: true });
+  } finally {
+    globalThis.fetch = fetch;
+    globalThis.setTimeout = schedule;
+  }
+  expect(state.timelines.get(key)?.from).toEqual(sync);
+  expect(state.quoted.has('quote')).toBe(true);
+  expect(retries).toHaveLength(1);
+  hub!.syncHandler = journalGap;
+  hub!.routeHandler = (_method, path) => path === messagePath ? headPage() : null;
+  await retries[0]!();
+  expect(state.quoted.has('quote')).toBe(false);
+  expect(state.timelines.get(key)?.messages).toEqual([head]);
+});
+
+test('a same-epoch reset discards in-flight prefetch and older scrollback from a previous refresh', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const { reload } = await import('../src/client/timelines.ts');
+  const old = makeMsg('stale', 'cnv_1', 'peer', 'before reset', 1000);
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [old], hasMore: true, loading: false });
+  const page = Promise.withResolvers<Response>();
+  const ahead = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => path === messagePath ? page.promise : path === '/api/sync' ? ahead.promise : null;
+  const refresh = reload(key);
+  const batch = state.glanceBatch(['c:first', 'c:second']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  state.applyBootstrap(makeBootstrap(10), true);
+  hub!.routeHandler = null;
+  await reload(key, true);
+  page.resolve(Response.json({ messages: [old], identities: [], hasMore: false }));
+  ahead.resolve(Response.json({ sync: state.db.sync, events: [], timelines: [{ key: 'c:first', messages: [old] }], identities: [], quoted: [old] }));
+  await Promise.all([refresh, batch]);
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+  expect(state.timelines.get('c:first')?.messages).toEqual([]);
+  expect(state.quoted.has(old.id)).toBe(false);
+});
+
+test('normal same-epoch refresh keeps older history and unopened saved pages', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const saved = keepBeforeGap('p:per_alice');
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [...saved.messages], hasMore: true, loading: false, fetchedAt: 1 });
+  hub!.routeHandler = (_method, path) => path === messagePath ? headPage() : null;
+  await state.refresh();
+  await waitUntil(() => {
+    state.timelineRev(key).value;
+    return state.timelines.get(key)?.loading === false;
+  });
+  expect(state.timelines.get(key)?.messages).toEqual([...saved.messages, head]);
+  expect(pages.take(saved.key)?.messages).toEqual(saved.messages);
 });
 
 test('a resync after Forget drops older messages, quoted copies and saved pages from the last journal', async () => {

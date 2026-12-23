@@ -663,44 +663,72 @@ describe('when the hub refuses a delta', () => {
     expect(await syncReq({ v: p.v, epoch: p.epoch, since: p.seq })).toMatchObject({ sync: p });
   });
 
-  test('a journal the disk cannot write to: the frame still goes out, and its changes go in with the next one', async () => {
-    const frames: P.ClientEvent[][] = [];
-    const sock = new WebSocket(`ws://127.0.0.1:${port}/api/live`);
-    await new Promise((r) => (sock.onopen = r));
-    sock.onmessage = (e) => frames.push(JSON.parse(String(e.data)));
+  test('a client joining between a failed journal write and recovery cannot advance past the held change', async () => {
+    const keys = [`c:${cnv(d1, 'general')}`, `c:${cnv(d1, 'random')}`];
+    const connected = await newClient(keys);
+    const returning = await newClient(keys);
     const p = pos();
-    const seen = new Promise<void>((r) => {
-      const was = sock.onmessage!;
-      sock.onmessage = (e) => {
-        (was as (e: MessageEvent) => void)(e);
-        if (frames.length === 2) r();
-      };
-    });
-    // Writes into the journal fail as a full disk's do, after the message itself is in (SQLITE_FULL in the live hub).
-    const full = ['INSERT', 'UPDATE'].map((op) => `CREATE TEMP TRIGGER full_${op} BEFORE ${op} ON sync_change BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END`);
-    const first = say(d1, 'general', 'ann');
-    for (const t of full) store.db.exec(t);
+    const online = await resumeSocket(p);
+    const sockets = [online.sock];
+    // Match the message itself. A frame without a position is significant here.
+    const frameWith = (sock: WebSocket, id: string) =>
+      new Promise<P.ClientEvent[]>((resolve) => {
+        const receive = (e: MessageEvent) => {
+          const events = JSON.parse(String(e.data)) as P.ClientEvent[];
+          if (!events.some((ev) => ev.t === 'message' && ev.message.id === id)) return;
+          sock.removeEventListener('message', receive);
+          resolve(events);
+        };
+        sock.addEventListener('message', receive);
+      });
     try {
-      expect(() => hub.flush()).not.toThrow();
+      expect(JSON.parse((await online.firstFrame).text)).toMatchObject({ resume: { sync: p } });
+      const first = say(d1, 'general', 'ann');
+      store.updateAccount(d1.id, { label: 'changed while held' });
+      const delivered = frameWith(online.sock, msg(d1, first));
+      store.db.exec("CREATE TEMP TRIGGER full BEFORE INSERT ON sync_change BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+      try {
+        hub.flush();
+      } finally {
+        store.db.exec('DROP TRIGGER temp.full');
+      }
+      const unnumbered = await delivered;
+      expect(unnumbered.some((e) => e.t === 'sync')).toBe(false);
+      applyLive(connected, unnumbered);
+      expect(pos()).toEqual(p);
+      expect(store.journal.since(p.seq)).toEqual([]);
+
+      // Even after the disk recovers, the next numbered frame has not been written yet.
+      const joining = await resumeSocket(p);
+      sockets.push(joining.sock);
+      const refusal: P.SyncResponse = { full: true, reason: 'changes waiting for the journal' };
+      expect(JSON.parse((await joining.firstFrame).text)).toEqual({ resume: refusal });
+      const timelines = keys.map((k) => timelineReq(k, returning.timelines.get(k)!, p.seq));
+      expect(await syncReq({ v: p.v, epoch: p.epoch, since: p.seq, timelines })).toEqual(refusal);
+      expect(await syncReq({ v: p.v, epoch: p.epoch, timelines })).toEqual(refusal);
+      const joined = await newClient(keys);
+      expect(joined.db.sync).toEqual(p);
+      expect(joined.db.accounts.get(d1.id)?.label).toBe('changed while held');
+      expect(joined.timelines.get(keys[0]!)!.messages.some((m) => m.id === msg(d1, first))).toBe(true);
+
+      const second = say(d1, 'random', 'bob');
+      const next = sockets.map((sock) => frameWith(sock, msg(d1, second)));
+      hub.flush();
+      const [onExisting, onJoining] = await Promise.all(next);
+      expect(onExisting!.at(-1)).toEqual({ t: 'sync', seq: p.seq + 1 });
+      expect(onJoining).toEqual(onExisting);
+      applyLive(connected, onExisting!);
+      applyLive(joined, onJoining!);
+      const delta = await resync(returning);
+      expect(delta.sync).toEqual(pos());
+      expect(delta.timelines.flatMap((t) => t.messages.map((m) => m.id)).sort()).toEqual([msg(d1, first), msg(d1, second)].sort());
+      for (const [name, c] of Object.entries({ connected, joined, returning })) {
+        expect(c.db.sync).toEqual(pos());
+        await expectCurrent(name, c);
+      }
     } finally {
-      store.db.exec('DROP TRIGGER temp.full_INSERT; DROP TRIGGER temp.full_UPDATE');
+      for (const sock of sockets) sock.close();
     }
-    // No position was handed out, and nothing is in the journal yet: a client resuming from before has missed nothing.
-    expect(pos()).toEqual(p);
-    const second = say(d1, 'random', 'bob');
-    hub.flush();
-    await seen;
-    sock.close();
-    // The connected device got the first message at once, in a frame with no position.
-    expect(frames[0].some((e) => e.t === 'message' && e.message.id === msg(d1, first))).toBe(true);
-    expect(frames[0].some((e) => e.t === 'sync')).toBe(false);
-    expect(frames[1].at(-1)).toEqual({ t: 'sync', seq: p.seq + 1 });
-    // The next frame carries what was held: a client from before both finds both conversations changed.
-    const changed = store.journal.since(p.seq).map((r) => `${r.kind}:${r.id}`);
-    expect(changed).toContain(`conversation:${cnv(d1, 'general')}`);
-    expect(changed).toContain(`conversation:${cnv(d1, 'random')}`);
-    const rows = store.db.query('SELECT id FROM sync_change WHERE kind = ? AND seq = ?').all('message', p.seq + 1) as { id: string }[];
-    expect(rows.map((r) => r.id).sort()).toEqual([msg(d1, first), msg(d1, second)].sort());
   });
 
   test('a reset world starts the journal over', async () => {
@@ -748,6 +776,7 @@ describe('the journal across restarts', () => {
       })(),
     ).toThrow('the commit failed');
     j.undo(mark);
+    expect(j.refuse(SYNC_VERSION, j.epoch, 0)).toBe('changes waiting for the journal');
     expect(j.seq).toBe(0);
     expect(j.since(0)).toEqual([]);
     // Still unwritable at the stop: the journal stays open, and the next start is a new epoch.
@@ -763,10 +792,79 @@ describe('the journal across restarts', () => {
     expect(k.record([{ kind: 'account', id: 'a' }])).toBeNull();
     db2.db.exec('DROP TRIGGER temp.full');
     expect(k.record([{ kind: 'account', id: 'b' }])).toBe(1);
+    expect(k.refuse(SYNC_VERSION, k.epoch, 0)).toBeNull();
     expect(k.since(0).map((r) => `${r.id}@${r.seq}`)).toEqual(['a@1', 'b@1']);
     k.close();
     expect(new Journal(db2.db).started).toBe('continued');
     db2.db.close();
+  });
+
+  test('only a committed journal restart retires held changes', () => {
+    const s = new Store(':memory:', mediaSigner('s'));
+    try {
+      const j = s.journal;
+      j.record([{ kind: 'account', id: 'written' }]);
+      const p = j.position();
+      const floor = j.floor;
+      s.db.exec("CREATE TEMP TRIGGER full BEFORE INSERT ON sync_change BEGIN SELECT RAISE(ABORT, 'full'); END");
+      expect(j.record([{ kind: 'account', id: 'pending' }])).toBeNull();
+      s.db.exec("DROP TRIGGER temp.full; CREATE TEMP TRIGGER block BEFORE DELETE ON sync_change BEGIN SELECT RAISE(ABORT, 'blocked'); END");
+      expect(() => j.restart()).toThrow('blocked');
+      expect(j.position()).toEqual(p);
+      expect(j.floor).toBe(floor);
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBe('changes waiting for the journal');
+      s.db.exec('DROP TRIGGER temp.block');
+
+      const mark = j.mark();
+      expect(() => s.db.transaction(() => {
+        j.restart();
+        throw new Error('caller rolled back');
+      })()).toThrow('caller rolled back');
+      j.undo(mark);
+      expect(j.position()).toEqual(p);
+      expect(j.floor).toBe(floor);
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBe('changes waiting for the journal');
+
+      j.restart();
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBe('the journal started over');
+      expect(j.refuse(p.v, j.epoch, p.seq)).toBeNull();
+      expect(j.floor).toBe(p.seq);
+      j.record([{ kind: 'account', id: 'new' }]);
+      expect(j.since(0).map((c) => c.id)).toEqual(['new']);
+      j.close();
+      expect(new Journal(s.db).position()).toEqual({ ...j.position(), seq: p.seq + 1 });
+    } finally {
+      s.db.close();
+    }
+  });
+
+  test('a rolled-back topic move cannot consume earlier changes waiting for the journal', () => {
+    const s = new Store(':memory:', mediaSigner('s'));
+    try {
+      const a = s.createAccount({ network: 'discord', label: 'test', color: '#111', adapter: 'discord' });
+      const message = { nativeId: 'moving', conversation: 'old', author: 'peer', ts: 1000, body: 'text' };
+      s.ingest(a, { t: 'message', message });
+      const j = s.journal;
+      const p = j.position();
+      s.db.exec("CREATE TEMP TRIGGER full BEFORE INSERT ON sync_change BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+      expect(j.record([{ kind: 'account', id: a.id }])).toBeNull();
+      s.db.exec('DROP TRIGGER temp.full');
+      const move = () => s.ingest(a, { t: 'message', message: { ...message, conversation: 'new', moved: true } });
+      expect(() => s.db.transaction(() => {
+        move();
+        throw new Error('move rolled back');
+      })()).toThrow('move rolled back');
+      expect(j.position()).toEqual(p);
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBe('changes waiting for the journal');
+      move();
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBe('changes waiting for the journal');
+      expect(j.record([{ kind: 'message', id: msg(a, 'moving'), conv: cnv(a, 'new') }])).toBe(p.seq + 1);
+      expect(j.refuse(p.v, p.epoch, p.seq)).toBeNull();
+      expect(j.since(p.seq)).toMatchObject([{ kind: 'account', id: a.id }]);
+      expect(s.one("SELECT seq FROM sync_change WHERE kind = 'movedOut' AND id = ?", cnv(a, 'old'))).toEqual({ seq: p.seq + 1 });
+    } finally {
+      s.db.close();
+    }
   });
 
   test('too many changed objects: the oldest go, and the floor rises', () => {

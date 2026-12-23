@@ -6,6 +6,8 @@ import { timelineChanged, timelineRev } from '../versions.ts';
 import { href, parseHash, type Route } from '../routes.ts';
 import { calendarAt } from '../plans.ts';
 import { api } from '../api.ts';
+import { pageGeneration } from '../snapshot.ts';
+import { waitDone } from '../waits.ts';
 import { absorbIdentities, db, timelines, route, notificationMessage, pref } from '../store.ts';
 import { isMailPlace } from '../mail/chats.ts';
 import { readIn, tidyNotifications, trackNotification } from '../shade.ts';
@@ -240,13 +242,14 @@ export async function jumpTo(conversationId: string, messageId: string) {
     if (!(await jumpInChat(key, messageId))) toast({ kind: 'error', title: 'Message not found', body: 'It may have been moved or deleted.' });
     return;
   }
-  const epoch = db.sync?.epoch;
+  const generation = pageGeneration;
   const fetchedAt = Date.now();
   const page = await api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null);
-  if (epoch !== db.sync?.epoch) return;
+  if (generation !== pageGeneration) return;
   if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
   absorbIdentities(page.identities);
   timelines.set(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
+  waitDone(key, false);
   timelineChanged(key);
 }
 

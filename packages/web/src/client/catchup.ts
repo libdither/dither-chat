@@ -88,7 +88,7 @@ function release() {
   if (failed && ws) resyncAfterFrameError();
 }
 
-function bootstrap() {
+function bootstrap(refused = false) {
   return serial(async () => {
     held ??= [];
     // Nothing shown yet: the start screen counts its bytes. Over a copy: a catch-up like any other.
@@ -121,7 +121,7 @@ function bootstrap() {
       const b = JSON.parse(text) as P.Bootstrap;
       // What pushes laid over the snapshot goes in the same task as the hub's state comes (arrived.ts).
       dropArrived();
-      const reset = applyBootstrap(b);
+      const reset = applyBootstrap(b, refused);
       synced = !!b.sync && ws?.readyState === WebSocket.OPEN && gen === socketGen;
       sawHub(b.boot, b.build);
       freshFromHub();
@@ -134,7 +134,7 @@ function bootstrap() {
         loadInbox().catch(() => {});
         void loadCalls();
       });
-      // A new journal can mean Forget. Even this socket's pages may contain an erased older message.
+      // A refused resume can mean a missing edit even in this epoch. Reload every page from scratch.
       for (const [key, t] of [...timelines]) if (reset || !t.fetchedAt || t.fetchedAt < since) void reload(key, reset);
       persistSoon(text);
       void flushOutgoing();
@@ -225,12 +225,12 @@ function resync() {
       // No answer (or given up): the next socket tries again. An answer that is an error (a hub without /api/sync)
       // means starting over.
       if (e instanceof TypeError) noAnswer(gen);
-      else void bootstrap();
+      else void bootstrap(true);
       return;
     }
     if (r.full) {
       release();
-      void bootstrap();
+      void bootstrap(true);
       return;
     }
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).

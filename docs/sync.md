@@ -8,7 +8,7 @@ hub stays out of reach.
 
 ## The journal (`packages/hub/src/journal.ts`)
 
-Every frame the hub broadcasts on `/api/live` that changes something gets the next position (`seq`), and ends with
+When the hub records a changed object, its frame on `/api/live` gets the next position (`seq`) and ends with
 `{ t: 'sync', seq }`. The journal is a table, `sync_change`, with one row per changed object: `(kind, id)` at the
 position of its latest change, plus the conversation for a message, and whether it was removed. It holds ids only:
 what an object is now is read from its own table when a client asks. Being compacted, it grows with the number of
@@ -26,9 +26,15 @@ objects that changed, not with the number of changes.
   reset, or the database is new. A clean stop flushes and marks the journal closed (`main.ts`).
 - **A write that fails** (a full disk, a file that will not open): the frame still goes out to every connected device,
   with no position, and its changes are held in memory and go in with the next frame that is written, at that frame's
-  position. No position is handed out for them, so a client resuming from before has missed nothing. A flush whose own
-  transaction fails takes back what the journal thought it wrote (`mark`/`undo`). A clean stop with changes still held
-  leaves the journal open, so the next start is a new epoch.
+  position. Until then, both HTTP and the socket's first frame refuse a delta, even from the current position or
+  for timelines alone. A joining device needs a fresh copy because the next numbered frame carries only the newer
+  events. A bootstrap reads the current state and keeps the last committed position. Once the journal catches up,
+  a device resuming from that position gets both sets of changes. A flush whose own transaction fails takes back
+  what the journal thought it wrote (`mark`/`undo`). A clean stop with changes still held leaves the journal open,
+  so the next start is a new epoch.
+  A topic move during this gap defers its page invalidation to the next frame. If the move rolls back, this can
+  cost a page refresh but cannot lose other changes. A successful epoch reset retires the pending changes because
+  all devices start from a new snapshot.
 - **Floor**: rows older than 14 days, or beyond the newest 250,000, are dropped hourly. The newest dropped position is
   the floor; a client from before it starts over.
 - **Version**: `SYNC_VERSION` in `packages/protocol`. A client of another version starts over.
@@ -43,8 +49,8 @@ client from before it gets the whole list once.
 { v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds? }] }
 ```
 
-The answer is either `{ full: true, reason }` (another version, another epoch, older than the floor, or ahead of the
-journal, as after restoring an older database) or:
+The hub returns `{ full: true, reason }` for another version or epoch, a position older than the floor or ahead of
+the journal, or changes still waiting for the journal. A successful response carries the following data.
 
 - `events`: the live socket's own events for everything changed after `since`, read as it is now: `account`,
   `identity`, `person`, `space` (with its edges), `conversation`, the `*.removed` ones, `folders`, `placePrefs`,
@@ -466,13 +472,18 @@ with the journal position they are current to, the people they name and the mess
 shows them at once, before the hub has answered, after a start or while the hub is restarting or out of reach; then
 `POST /api/sync` with that position brings it up to date: messages after the newest, and edits, deletions and
 reactions inside it. A page too far behind (more than a page new, or a position older than the journal or of another
-epoch) is replaced by the hub's newest page; when the hub cannot say at all, the page is fetched and kept messages the
-hub no longer has in its range go. A catch-up that got no answer while the socket stayed up is tried again by itself
+epoch) is replaced by the hub's newest page. When the hub refuses a saved page's delta, the device fetches the
+newest page and discards the old copy, including messages outside the new range.
+A failed page request keeps the saved position until an answer arrives. An outstanding load cannot retry into
+a replacement timeline, even when the epoch stays the same.
+A catch-up that got no answer while the socket stayed up is tried again by itself
 (2 s, then twice as long each time, up to 30 s), unless a reconnect's sync caught it up first.
 
-A new journal epoch can mean someone chose **Forget**. When a device sees that change it drops saved pages,
-cached quotes and inbox messages, then reloads the timelines it holds. A message outside the newest page stays
-off the device until fetched again. A device that has yet to reconnect may still show its old copy.
+A new journal epoch can mean someone chose **Forget**. A refused resume in the same epoch can also hide an edit
+or deletion. In both cases a successful bootstrap clears saved pages, cached quotes and inbox messages, then
+reloads the timelines the device holds. Late responses from before the reset cannot restore the old pages.
+A message outside the newest page stays off the device until fetched again. A device that has yet to reconnect
+may still show its old copy.
 
 - **Bounds**: capped dynamically by the kept-pages pool (15% of the device's storage limit in Settings → Storage on this
   device, `packages/web/src/storage.ts`, falling back to 60 pages and 3 million characters of JSON), the least recently

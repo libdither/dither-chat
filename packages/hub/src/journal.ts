@@ -149,20 +149,23 @@ export class Journal {
 
   /** Every position handed out so far is void. */
   restart() {
-    this.epoch = Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
-    this.floor = this.seq;
+    const epoch = Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
     this.db.transaction(() => {
       this.db.query('DELETE FROM sync_change').run();
-      this.setMeta('sync_epoch', this.epoch);
-      this.setMeta('sync_floor', this.floor);
+      this.setMeta('sync_epoch', epoch);
+      this.setMeta('sync_floor', this.seq);
       this.setMeta('sync_seq', this.seq);
     })();
+    // A new epoch starts from a fresh snapshot. Retire the old changes only after the write succeeds.
+    this.epoch = epoch;
+    this.floor = this.seq;
+    this.held.clear();
   }
 
   /**
    * Changes a write could not keep (a full disk, a file that would not open), by `kind:id`. They go in with the next
-   * frame that is written, at its position; until then a client resuming from before them has not missed them, because
-   * the position they would have had was never handed out.
+   * frame that is written, at its position. Only devices connected throughout saw the unnumbered frames.
+   * A device joining now needs a snapshot before it can accept the next position.
    */
   private held = new Map<string, Change>();
 
@@ -203,10 +206,12 @@ export class Journal {
    * Where the journal stands, for a caller that records inside a transaction of its own: when that transaction is rolled
    * back, `undo` puts back what it believed written (the position and what was held), since the rows went with it.
    */
-  mark(): { seq: number; held: Change[] } {
-    return { seq: this.seq, held: [...this.held.values()] };
+  mark() {
+    return { epoch: this.epoch, seq: this.seq, floor: this.floor, held: [...this.held.values()] };
   }
-  undo(m: { seq: number; held: Change[] }) {
+  undo(m: ReturnType<Journal['mark']>) {
+    this.epoch = m.epoch;
+    this.floor = m.floor;
     this.seq = m.seq;
     for (const c of m.held) if (!this.held.has(`${c.kind}:${c.id}`)) this.held.set(`${c.kind}:${c.id}`, c);
   }
@@ -218,6 +223,7 @@ export class Journal {
     if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0) return 'no position';
     if (seq < this.floor) return 'older than the journal';
     if (seq > this.seq) return 'ahead of the journal';
+    if (this.held.size) return 'changes waiting for the journal';
     return null;
   }
 
@@ -231,7 +237,11 @@ export class Journal {
    * which a delta of what changed in it cannot say (sync.ts timeline answers such a copy with a fresh page).
    */
   movedOut(conv: string, now = Date.now()) {
-    this.record([{ kind: 'movedOut', id: conv, conv }], now);
+    const change = { kind: 'movedOut', id: conv, conv };
+    // This runs inside ingest. Its caller can still roll back, so it must not drain held changes.
+    // A rolled-back move can at most cause an extra page refresh when the next frame commits.
+    if (this.held.size) this.held.set(`movedOut:${conv}`, change);
+    else this.record([change], now);
   }
 
   /** Drop what is too old or too much. Everything before the newest dropped row is then out of reach. */
