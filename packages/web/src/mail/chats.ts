@@ -144,13 +144,9 @@ export const mailPageUrl = (id: string) => `/api/mail/chats/${encodeURIComponent
 // ------------------------------------------------------------------ sends on their way
 
 /** What chat sends are on their way, by clientId: the outbox has no text, so the chat shows them from here. */
-export const chatSends = new Map<string, { place: string; text: string; subject: string; ts: number; only?: string[] }>();
+export const chatSends = new Map<string, { place: string; text: string; subject: string; ts: number; newSubject?: string; only?: string[] }>();
 
-/**
- * Words a chat send's Undo gives back to the box of their place (an email route or a thread): the box takes them when
- * it is empty (ui/Timeline.tsx Composer), as the network's own Undo leaves what you wrote.
- */
-/** `append`: put after what the box holds rather than only into an empty box (a held send's Edit, PendingNote.tsx). */
+/** A held chat send's Edit puts its words back after the current draft (PendingNote.tsx). */
 export const refill = signal<{ place: string; text: string; seq: number; append?: true } | null>(null);
 
 /** Chats showing their own delivery status under the messages (ui/MailChat.tsx MailSends). */
@@ -170,13 +166,19 @@ export function sendsIn(places: string[]): { item: P.MailOutboxView; text: strin
 }
 
 /** Threads on their way (loadMailThread). */
-const threadsLoading = new Set<string>();
+const threadsLoading = new Map<string, Promise<void>>();
 /** Threads that would not load, with why: the chat says so instead of loading forever. */
 export const threadsFailed = new Map<string, string>();
 /** A thread the page does not hold, for its chat (`quiet`: background/menu preload, does not mark the thread opened). */
-export async function loadMailThread(id: string, o: { quiet?: boolean } = {}): Promise<void> {
-  if (threadsLoading.has(id)) return;
-  threadsLoading.add(id);
+export function loadMailThread(id: string, o: { quiet?: boolean } = {}): Promise<void> {
+  const pending = threadsLoading.get(id);
+  if (pending) return pending;
+  const job = fetchThread(id, o);
+  threadsLoading.set(id, job);
+  return job;
+}
+
+async function fetchThread(id: string, o: { quiet?: boolean }) {
   threadsFailed.delete(id);
   try {
     const d = await api<P.MailThreadDetail>(`/api/mail/threads/${encodeURIComponent(id)}${o.quiet ? '?quiet=1' : ''}`);

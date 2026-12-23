@@ -193,6 +193,10 @@ asked for, never copied into the message table.
 - **The line over the box** (web `ui/MailChat.tsx`) holds pills, not captions. In a person's chat, after "To Sam
   Rivera", the thread the mail goes into (`✉ Dinner on Friday? ⌄`): its list has "New subject…" first, then your
   threads with them newest first; New subject turns the pill into a field of its size, and Esc puts the thread back.
+  Opening a thread from a mail list selects it for an empty box. Once you start typing, the draft keeps its
+  thread or new subject across incoming mail, reload and Undo. If the timeline does not reach the selected thread, Send and
+  the full editor fetch it. A missing reply reference leaves the words in the box. Cancelling Reply reveals
+  the previous subject again. Leaving an empty box releases the choice.
   In a thread's own chat, who the answer goes to: up to two names, else "Everyone · N", with Everyone, Only <each
   person> and Full editor. "Only Alice" sends the reply all to her alone (`mail/chatsend.ts`), says "Reply to Alice
   only" in the box, and is everyone again after the send. Undo and reload restore the recipients with the words.
