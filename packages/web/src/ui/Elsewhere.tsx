@@ -16,6 +16,7 @@
  *   unfolded transcripts show formatted text, embeds, pictures, and concise context from other participants.
  */
 import type * as P from '@dither-chat/protocol';
+import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
@@ -35,7 +36,7 @@ import {
 import { renderMarkdown } from '../markdown.ts';
 import { authorName, convByNative } from '../model.ts';
 import { isPicture } from '../pictures.ts';
-import { accountsRev, connected, convNamesRev, db, identitiesRev, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
+import { accountsRev, connected, convNamesRev, db, glanceBatch, identitiesRev, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { follow } from './MailChat.tsx';
@@ -239,13 +240,26 @@ function clickOnBody(e: MouseEvent): boolean {
   return !el?.closest('button, a, video, audio');
 }
 
-/** Quietly preload a conversation or mail thread into `timelines` so jumping is instant and embeds/context are ready. */
-function preloadPlace(place: string, placeKind: P.ElsewhereView['placeKind']) {
+// One DM render can mount several gaps, with the same room in more than one.
+// Share the hub's batched lookup for their messages, identities and quotes.
+const pendingRooms = new Set<string>();
+function preloadRooms() {
+  const keys = [...pendingRooms];
+  pendingRooms.clear();
+  if (!connected.peek()) return;
+  for (let i = 0; i < keys.length; i += MAX_SYNC_TIMELINES) {
+    void glanceBatch(keys.slice(i, i + MAX_SYNC_TIMELINES)).catch(() => {});
+  }
+}
+
+function preloadPlace({ place, placeKind }: PlaceRun) {
   if (placeKind === 'feed' || !connected.value) return;
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('ahead') === '0') return;
   const key = timelineKey('c', place);
   if (timelines.has(key)) return;
-  void loadTimeline(key, false, { glance: true });
+  if (placeKind === 'mail-thread') return void loadTimeline(key, false, { glance: true });
+  if (!pendingRooms.size) queueMicrotask(preloadRooms);
+  pendingRooms.add(key);
 }
 
 type ReplyCueKind = 'direct' | 'odds' | null;
@@ -333,13 +347,9 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
   const { whispers, rollupItems, rollupRuns, primaryRuns, quieterRuns } = splitWhisper(runs, () => undefined);
 
   // Preload visible group/channel/email pages on DM load so jumping is instant and embeds/context are ready.
-  const preloadKey = [...whispers, ...primaryRuns]
-    .slice(0, PRELOAD_CAP)
-    .map((r) => `${r.placeKind}:${r.place}`)
-    .join('|');
-  useEffect(() => {
-    for (const r of [...whispers, ...primaryRuns].slice(0, PRELOAD_CAP)) preloadPlace(r.place, r.row.e.placeKind);
-  }, [preloadKey]);
+  const preload = [...whispers, ...primaryRuns].slice(0, PRELOAD_CAP);
+  const preloadKey = preload.map((r) => `${r.placeKind}:${r.place}`).join('|');
+  useEffect(() => preload.forEach(preloadPlace), [preloadKey]);
 
   if (!runs.length) return null;
 
@@ -529,7 +539,7 @@ function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.Pe
       return;
     }
     pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-place-row'));
-    if (!open) preloadPlace(r.place, target.placeKind);
+    if (!open) preloadPlace(r);
     setOpen(!open);
   };
 
@@ -602,7 +612,7 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
 
   const expand = (e: MouseEvent) => {
     pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
-    for (const r of bucket.runs.slice(0, 4)) preloadPlace(r.place, r.row.e.placeKind);
+    bucket.runs.slice(0, 4).forEach(preloadPlace);
     setOpen(true);
   };
   const collapse = (e: MouseEvent) => {
