@@ -55,8 +55,6 @@ interface Drawn {
 /** A channel's stream (StreamPane): its channel, a thread header's click, a click on a message (whose thread it picks). */
 export interface StreamOpts {
   channel: string;
-  /** Each thread with unread messages when the stream opened, read up to when: its "New" line goes by its own. */
-  readTo: Map<string, number>;
   onOpen: (convId: string) => void;
   onPick: (convId: string) => void;
   onMissing: () => void;
