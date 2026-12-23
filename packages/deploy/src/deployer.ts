@@ -297,7 +297,7 @@ async function steady(unit: string, s: Since) {
 }
 
 const hubLog = join(HUB_DATA, 'hub.log');
-const size = (f: string) => (existsSync(f) ? statSync(f).size : 0);
+const size = (f: string) => statSync(f, { throwIfNoEntry: false })?.size ?? 0;
 async function hubLogSince(offset: number): Promise<string> {
   const f = Bun.file(hubLog);
   return f.size > offset ? await f.slice(offset).text() : '';
@@ -596,8 +596,8 @@ function backup(schemaChanged = false) {
   renameSync(tmp, out);
 }
 
-async function since(a: App): Promise<Since> {
-  return { at: Date.now(), restarts: restarts(a.unit), online: await onlineAccounts().catch(() => 0), hubLogSize: size(hubLog) };
+async function since(a: App, logOffset?: number): Promise<Since> {
+  return { at: Date.now(), restarts: restarts(a.unit), online: await onlineAccounts().catch(() => 0), hubLogSize: logOffset ?? size(hubLog) };
 }
 
 // ---------------------------------------------------------------- one app
@@ -792,10 +792,20 @@ async function rollBack(a: App, to: string, target: string, why: string) {
   if (linked(a, 'current') !== to) link(a, 'current', to);
   let back = true;
   try {
+    // A fast hub can log readiness before systemctl returns. Only the log offset needs to come
+    // first. Never wait on health checks against the failed service before restarting it.
+    let logOffset: number | undefined;
+    if (a.key === 'chat') {
+      try {
+        logOffset = size(hubLog);
+      } catch {
+        // A log error must not prevent the restart. Fall back to measuring after it.
+      }
+    }
     run(['systemctl', '--user', 'restart', a.unit]);
     // Its own time, from what this run has left (ROLLBACK_MS was kept for it): never the forward check's 30 minutes.
     checkBy = Math.min(Date.now() + ROLLBACK_MS, RUN.end);
-    await a.up(await since(a), { rollback: true });
+    await a.up(await since(a, logOffset), { rollback: true });
   } catch (e2) {
     back = false;
     log(`${a.name}: the rollback did not come up either: ${(e2 as Error).message}`);

@@ -54,6 +54,7 @@ interface Env {
     healthOnlineAccounts: number | null;
     bootstrapCalls: number;
     failRestarts: number;
+    omitReadyFor?: string;
     onCalls?: () => Promise<void> | void;
   };
 }
@@ -116,7 +117,7 @@ async function runDeployer(env: Env, args: string[] = [], extraEnv: Record<strin
 }
 
 /** Simulates Store's startup schema check + pre-migrate snapshot rule (PRE_DEPLOY_FRESH_MS = 15 min). */
-function bootReleaseOnDb(hubData: string, releaseDir: string): { ok: boolean; skippedCopy: boolean } {
+function bootReleaseOnDb(hubData: string, releaseDir: string, logReady = true): { ok: boolean; skippedCopy: boolean } {
   if (existsSync(join(releaseDir, 'CRASH'))) return { ok: false, skippedCopy: false };
   const hubSrc = join(releaseDir, 'packages/hub/src');
   const storeSource = readFileSync(join(hubSrc, 'store.ts'), 'utf8');
@@ -151,7 +152,7 @@ function bootReleaseOnDb(hubData: string, releaseDir: string): { ok: boolean; sk
   } finally {
     db.close();
   }
-  appendFileSync(join(hubData, 'hub.log'), `startup: ready in 0.1 s (code 10 ms)\n`);
+  if (logReady) appendFileSync(join(hubData, 'hub.log'), `startup: ready in 0.1 s (code 10 ms)\n`);
   return { ok: true, skippedCopy };
 }
 
@@ -279,7 +280,7 @@ beforeAll(async () => {
           state.active = false;
           return new Response('restart failed\n', { status: 500 });
         }
-        const boot = bootReleaseOnDb(state.hubData, relDir);
+        const boot = bootReleaseOnDb(state.hubData, relDir, state.omitReadyFor !== rel);
         state.active = boot.ok;
         if (boot.ok) {
           state.activeRelease = rel;
@@ -667,6 +668,9 @@ describe('deployer end-to-end', () => {
         if (code === 500) {
           const st = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
           expect(st.failed.chat[release]).toContain('dither-accounts');
+          // The fake service logs readiness before the restart command returns.
+          const notice = env.state.notices.find((n) => n.title === `Rolled back dither-chat from ${release.slice(0, 7)}`);
+          expect(notice?.body).toContain(`runs ${previous.slice(0, 7)} again`);
         } else {
           shaE = release;
         }
@@ -676,7 +680,29 @@ describe('deployer end-to-end', () => {
     });
   }
 
+  test('a rollback without its own readiness line still warns that the hub may be down', async () => {
+    const previous = env.state.activeRelease;
+    const release = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 502;\n' }, 'Hub: test rollback readiness');
+    setGhChecks(env, { [release]: { check: 'success' } });
+    // The candidate logged readiness before its Notices check failed. That line cannot verify the rollback.
+    const probe = { release, status: 500, hit: false };
+    env.state.noticesProbe = probe;
+    env.state.omitReadyFor = previous;
+    try {
+      const r = await runDeployer(env);
+      expect(r.exitCode).toBe(0);
+      expect(probe.hit).toBe(true);
+      expect(env.state.activeRelease).toBe(previous);
+      const notice = env.state.notices.find((n) => n.title === `Rolled back dither-chat from ${release.slice(0, 7)}`);
+      expect(notice?.body).toContain('may be down');
+    } finally {
+      delete env.state.noticesProbe;
+      delete env.state.omitReadyFor;
+    }
+  });
+
   test('failed systemctl restart triggers immediate rollback; rollback restart failure still clears pending and sends notice', async () => {
+    const previous = env.state.activeRelease;
     // Case A: forward restart fails (exit 1), rollback restart succeeds.
     const shaR1 = commitFiles(env, { 'packages/hub/src/server.ts': 'export const VER = 101;\n' }, 'Hub: forward restart fail (#11)');
     setGhChecks(env, { [shaR1]: { check: 'success' } });
@@ -685,12 +711,14 @@ describe('deployer end-to-end', () => {
     try {
       const r1 = await runDeployer(env);
       expect(r1.exitCode).toBe(0);
-      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
-      expect(env.state.activeRelease).toBe(shaE);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${previous}`);
+      expect(env.state.activeRelease).toBe(previous);
       const st1 = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
       expect(st1.pending.chat).toBeUndefined();
       expect(st1.failed.chat[shaR1]).toContain('systemctl');
-      expect(env.state.notices.slice(noticesBefore).some((n) => n.urgency === 'high' && n.title.includes(shaR1.slice(0, 7)))).toBe(true);
+      const notice = env.state.notices.slice(noticesBefore).find((n) => n.title === `Rolled back dither-chat from ${shaR1.slice(0, 7)}`);
+      expect(notice?.urgency).toBe('high');
+      expect(notice?.body).toContain(`runs ${previous.slice(0, 7)} again`);
     } finally {
       env.state.failRestarts = 0;
       env.state.active = true;
@@ -704,7 +732,7 @@ describe('deployer end-to-end', () => {
     try {
       const r2 = await runDeployer(env);
       expect(r2.exitCode).toBe(0);
-      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${shaE}`);
+      expect(readlinkSync(join(env.root, 'chat', 'current'))).toBe(`releases/${previous}`);
       const st2 = JSON.parse(readFileSync(join(env.root, 'state.json'), 'utf8'));
       expect(st2.pending.chat).toBeUndefined();
       expect(st2.failed.chat[shaR2]).toContain('systemctl');
