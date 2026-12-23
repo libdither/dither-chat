@@ -25,6 +25,7 @@ const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
 const { mergePage } = await import('../src/mail/model.ts');
+const { tierHeading, TriageWhy } = await import('../src/ui/Marks.tsx');
 const { ThreadList } = await import('../src/ui/mail/ThreadList.tsx');
 const { MailFiles } = await import('../src/ui/mail/MailFiles.tsx');
 const { closeMenu, contextMenu } = await import('../src/ui/menuState.tsx');
@@ -163,6 +164,29 @@ afterEach(async () => {
   mailChanged();
   flush();
   await dom.cleanup();
+});
+
+test('mail notification details distinguish the rating from what the hub sent', () => {
+  for (const decision of ['push', 'quiet', 'digest'] as const) {
+    expect(tierHeading({ decision, delivered: false, loudness: 100 })).toBe('No notification sent');
+  }
+  expect(tierHeading({ decision: 'push', delivered: true, loudness: 100 })).toBe('Alert sent');
+  expect(tierHeading({ decision: 'quiet', delivered: true, loudness: 60 })).toBe('Silent notification sent');
+  expect(tierHeading({ decision: 'push' })).not.toContain('notified you');
+});
+
+test('the bell shows the delivery result and the original rating, even before loudness was stored', async () => {
+  const triage: P.TriageView = { decision: 'push', delivered: false, score: 1, decidedBy: 'rules', feedback: null, reasons: ['Came in late'] };
+  await import('../src/ui/Loudness.tsx');
+  answers.set('/api/messages/mml_late/loudness', () => ({ band: 'sound', loudness: 100, live: true, reasons: [] }));
+  await dom.mount(<TriageWhy m={{ id: 'mml_late', triage: { ...triage, loudness: 100 } }} />);
+  expect(dom.container.querySelector('.menu-title')?.textContent).toBe('No notification sent');
+  expect(dom.container.querySelector('li')?.textContent).toBe('Came in late');
+  expect(dom.container.querySelector('.loud-head b')?.textContent).toBe('Rating · Sound');
+  answers.set('/api/messages/mml_legacy/loudness', () => null);
+  await dom.rerender(<TriageWhy m={{ id: 'mml_legacy', triage }} />);
+  expect(dom.container.querySelector('.menu-title')?.textContent).toContain('Rating · Sound');
+  expect(dom.container.querySelector('.loud-head')).toBeNull();
 });
 
 test('reopening a cached mail list mounts the threads at the new scroll position', async () => {

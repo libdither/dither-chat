@@ -117,6 +117,11 @@ export const json = <T>(s: string | null | undefined, fallback: T): T => {
 
 const PREVIEW_LEN = 140;
 
+/** Old reasons inferred a comparison from the rating, even when a rule overrode it. */
+export function storedReason(text: string): string {
+  return text.replace(/^((?:Urgent spoilage|Spoilage) ~[\d.]+m) (?:>|held under) /, '$1 vs ');
+}
+
 /** A stored decision as the app sees it. Chances from before the tiers (three of them) are not the two it reads. */
 export function triageView(t: Row): P.TriageView {
   const probs = json<Partial<P.TriageProbs> | null>(t.probs, null);
@@ -128,7 +133,7 @@ export function triageView(t: Row): P.TriageView {
     ...(t.rating ? { rating: t.rating } : {}),
     ...(t.bell_answer ? { answer: t.bell_answer } : {}),
     score: t.score,
-    reasons: json(t.reasons, []),
+    reasons: json<string[]>(t.reasons, []).map(storedReason),
     decidedBy: t.decided_by,
     feedback: t.feedback,
     probs: probs && typeof probs.important === 'number' && typeof probs.alert === 'number' ? { alert: probs.alert, important: probs.important } : null,
@@ -158,7 +163,7 @@ export function loudViewOf(raw: string): P.LoudView | null {
     ...(v.rule ? { rule: v.rule } : {}),
     ...(v.parts ? { parts: v.parts } : {}),
     ...(v.shadowVal ? { value: v.shadowVal } : {}),
-    reasons: v.reasons ?? [],
+    reasons: (v.reasons ?? []).map((r) => ({ ...r, text: storedReason(r.text) })),
   };
 }
 

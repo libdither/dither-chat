@@ -342,7 +342,7 @@ function TriageFoot({ m }: { m: P.MessageView }) {
     <div class="sheet-triage">
       <h4>
         <Icon name={tierIcon(t.decision)} size={14} />
-        {tierHeading(t.decision)}
+        {tierHeading(t)}
       </h4>
       <ul>
         {t.reasons.map((r) => (

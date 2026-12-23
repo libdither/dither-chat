@@ -745,7 +745,9 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   for it a moment ago and it expires in minutes. The rule ignores promotional wording like “your discount code”
   and “your code for 20% off”. An explicit verification request or sign-in link still qualifies even if the subject
   also mentions an offer. A spoofed code gets no alert, as below. A code that reached the server more than
-  15 minutes before it came here notifies nobody. Before this, a code from a
+  15 minutes before it came here notifies nobody. The inbox only pins alerts the hub sent. The message’s
+  notification details show whether the hub sent anything alongside the original rating, so a late code can
+  still be rated for sound and show “No notification sent”. Before this, a code from a
   no-reply address or under Gmail's Updates was bulk and never notified. On a year of a real hub's mail the
   subject rule matched about one message every three days, nearly all of them codes or sign-in links.
 - **Where importance starts.** At 0.8 for someone you correspond with (you wrote to them, they wrote in a thread of
@@ -800,10 +802,9 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   (its window: unread within 30 days, mail in the last week, opened, owed; never a year of mail) from a sender
   nobody knows, whose newest message has no decision, are rated with the same facts and model, once their body is
   here (asked for, waited for at most a minute), 30 an account a pass, after a sync brings mail and every 5
-  minutes. Such a decision has `quiet = 1` and says "Rated after a sync found it: no notification": it never
-  notifies, is never a line of a later notification, and never counts as a
-  notification you let stand; it only decides the listing, and shows on How it sorts and in the reader so you can mark
-  it. On an account whose summaries carry no headers it waits until the steps below are done.
+  minutes. Such a decision has `quiet = 1`. When the rating would normally notify, the explanation starts with
+  “Rated after a sync found it: no notification”. Synced messages never notify or appear in a later notification.
+  A synced invitation can still rank as an inbox item. It appears in How it sorts and in the reader for feedback. On an account whose summaries carry no headers it waits until the steps below are done.
 
 How: `mail_triage` (`schema-triage.sql`) keeps each decision with its facts, words, chances, whether it notified and
 your mark (`feedback`: `drop` for "Less like this", else a vote from before the tiers); a message the server no longer
@@ -811,7 +812,8 @@ has keeps its row only if you marked it, and an account's mail going (§14 Q6) t
 their facts but not their words. `GET /api/mail/triage?since=` is How it sorts' mail (`MailTriageItem`: the last week,
 and the last two days of what fell below the list), and the tier for a mail row; each thread's view carries
 its newest decision (`MailThreadView.triage`) and each message's its own (`MailMessageView.triage`), so both follow
-new mail and reads live.
+new mail and reads live. The hub records `delivered` only once the notifier accepts the message. It stays false
+when the notifier skips a thread already being read. Each device can still silence an accepted notification.
 
 Decisions from before the tiers were converted once, as chat's ([notifications.md](notifications.md#the-migration)):
 Important and Active mail became rows on the list, Digest went below it, each keeping what it was (`was`), and the

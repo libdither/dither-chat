@@ -498,10 +498,10 @@ export function valueReasons(v: ValueDecision, opts: { rule?: string; silently?:
     text: `Est. ${formatEstTime(v.estMin)} · endorsed ~${v.endorsedMin.toFixed(1)}m (${v.multiplier.toFixed(1)}×)`,
     by: 0,
   });
-  if (v.band === 'sound') {
-    out.push({ text: `Urgent spoilage ~${v.spoilageSoundMin.toFixed(1)}m > ${momentLabel} cost ~${v.interruptCostMin.toFixed(1)}m`, by: 0 });
-  } else if (v.band === 'show') {
-    out.push({ text: `Spoilage ~${v.spoilageSoundMin.toFixed(1)}m held under ${momentLabel} cost ~${v.interruptCostMin.toFixed(1)}m`, by: 0 });
+  if (v.band === 'sound' || v.band === 'show') {
+    // A rule can override the cost comparison, and displayed values are rounded.
+    const label = v.band === 'sound' ? 'Urgent spoilage' : 'Spoilage';
+    out.push({ text: `${label} ~${v.spoilageSoundMin.toFixed(1)}m vs ${momentLabel} cost ~${v.interruptCostMin.toFixed(1)}m`, by: 0 });
   } else if (v.band === 'inbox') {
     out.push({ text: `4h spoilage ~${v.spoilageShowMin.toFixed(1)}m can wait in the inbox`, by: 0 });
   } else {

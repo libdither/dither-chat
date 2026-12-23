@@ -8,7 +8,7 @@ import { forwarding } from '../forwardState.ts';
 import { Icon } from '../icons.tsx';
 import { openCompose } from '../mail/lazy.tsx';
 import { mailMessageMenu } from '../MailChat.tsx';
-import { tierIcon, tierName, TriageWhy } from '../Marks.tsx';
+import { tierHeading, tierIcon, tierName, TriageWhy } from '../Marks.tsx';
 import { messageMenuLazy } from '../menusLazy.ts';
 import { openMenu, type MenuSpec } from '../menuState.tsx';
 import { MessageBell } from '../MessageBell.tsx';
@@ -19,7 +19,7 @@ function TriageNote({ m }: { m: P.MessageView }) {
   const t = m.triage;
   if (!t) return null;
   if (!m.mail && t.decision !== 'silent' && !isSelfIdentity(m.authorId)) return null;
-  const label = tierName(t.decision);
+  const label = t.delivered === false && t.decision !== 'drop' && t.decision !== 'silent' ? tierHeading(t) : tierName(t.decision);
   const spec = (): MenuSpec => ({
     label: 'Notification',
     items: [{ kind: 'row', render: (close) => <TriageWhy m={m} marks={!isSelfIdentity(m.authorId)} onDone={close} /> }],

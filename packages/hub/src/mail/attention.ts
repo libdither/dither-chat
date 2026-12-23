@@ -31,6 +31,7 @@ import type { MailSide } from '../rank.ts';
 import { foldMark } from '../replymarks.ts';
 import { DEFAULT_MAIL_OWED_TABLE, fitOwedTable, MAIL_OWED_AGES, validTable, windowOf, type OwedTable, type OwedTurn } from '../owed.ts';
 import { mailClassifier } from './classify.ts';
+import { signInCode } from './codes.ts';
 import type { MailHub } from './index.ts';
 import type { MailRouter } from './routes.ts';
 import { jobFailed } from '../errors.ts';
@@ -378,6 +379,7 @@ class MailAttention implements AttentionSource {
 
   private latestTriage(threadId: string): {
     messageId: string;
+    delivered: boolean;
     decision: string;
     level: string | null;
     score: number | null;
@@ -387,16 +389,18 @@ class MailAttention implements AttentionSource {
   } | null {
     if (!this.hasTriageTable()) return null;
     const r = this.hub.store.one<Row>(
-      `SELECT t.message_id, t.decision, t.level, t.score, t.reasons, t.loud_view, m.received_at
+      `SELECT t.message_id, t.delivered, t.decision, t.level, t.score, t.reasons, t.loud_view, m.received_at, m.subject
        FROM mail_triage t
        JOIN mail_message m ON m.id = t.message_id
        WHERE t.thread_id = ?
        ORDER BY m.received_at DESC, m.id DESC LIMIT 1`,
       threadId,
     );
-    if (!r) return null;
+    // Withheld codes stay listed, but have no remaining time value or alert priority.
+    if (!r || (!r.delivered && signInCode(r.subject))) return null;
     return {
       messageId: r.message_id,
+      delivered: !!r.delivered,
       decision: r.decision,
       level: r.level ?? null,
       score: typeof r.score === 'number' ? r.score : null,
@@ -441,9 +445,9 @@ class MailAttention implements AttentionSource {
     const unread = this.hub.store.all<{ addressed: string; id: string; to_count: number | null }>(`SELECT id, addressed, json_array_length(to_json) AS to_count FROM mail_message WHERE thread_id = ? AND seen = 0 AND seen_local = 0 AND draft = 0 AND addressed != 'self'`, threadId);
     const turn = state.turn?.addressed != null ? state.turn : null;
     const other = turn?.author ?? this.lastOther(threadId);
-    const latest = this.latestTriage(threadId);
-    const latestUnread = !!latest && unread.some((m) => m.id === latest.messageId);
-    const sv = latestUnread ? latest?.loudView?.shadowVal : undefined;
+    const last = this.latestTriage(threadId);
+    const latest = last && unread.some((m) => m.id === last.messageId) ? last : null;
+    const sv = latest?.loudView?.shadowVal;
     const valueEndorsed = typeof sv?.endorsedMin === 'number' && sv.endorsedMin > 0 ? sv.endorsedMin : null;
     // Triage notified you about a message you have not read (slice 9), and you have not swiped that away since.
     const told = state.lastPush && unread.some((m) => m.id === state.lastPush!.id) ? this.triageFacts([state.lastPush.id]).get(state.lastPush.id) : null;
@@ -451,8 +455,8 @@ class MailAttention implements AttentionSource {
     const seen = !!told?.pushed && dismissedAt >= state.lastPush!.ts;
     let push = seen ? null : told;
     let pushTs = state.lastPush?.ts ?? 0;
-    // Bulk threads are not folded into state.lastPush; read their latest unread triage decision directly.
-    if (!push && t.class === 'bulk' && latestUnread && latest && ['push', 'quiet', 'digest'].includes(latest.decision) && dismissedAt < latest.receivedAt) {
+    // Bulk threads skip the fold. A rating alone does not mean the hub sent a notification.
+    if (!push && t.class === 'bulk' && latest?.delivered && dismissedAt < latest.receivedAt) {
       push = {
         pushed: true,
         alert: latest.decision === 'push',
@@ -538,8 +542,10 @@ class MailAttention implements AttentionSource {
     let needs = s.needs;
     const reasons = r?.reason ? (r.reason === EXPLORE_REASON ? [r.reason, ...s.reasons.slice(0, 3)] : [...s.reasons.slice(0, 3), r.reason]) : [...s.reasons];
     const sv = x.latest?.loudView?.shadowVal;
-    const band = sv?.band ?? (x.latest?.decision === 'push' ? 'sound' : x.latest?.decision === 'quiet' ? 'show' : x.latest?.decision === 'digest' ? 'inbox' : null);
-    if (x.unread > 0 && x.thread.class === 'bulk' && band && band !== 'unread') {
+    const rating = sv?.band ?? (x.latest?.decision === 'push' ? 'sound' : x.latest?.decision === 'quiet' ? 'show' : x.latest?.decision === 'digest' ? 'inbox' : null);
+    // A withheld invitation still merits an inbox row, without the extra weight of a notification.
+    const band = !x.latest?.delivered && (rating === 'sound' || rating === 'show') ? 'inbox' : rating;
+    if (x.thread.class === 'bulk' && band && band !== 'unread') {
       const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
       const decay = 2 ** (-Math.max(0, now - x.thread.last_at) / (5 * DAY));
       const phys =
@@ -547,7 +553,7 @@ class MailAttention implements AttentionSource {
         (0.35 + 0.65 * decay);
       baseScore = Math.max(baseScore, Math.round(phys * 10) / 10);
       needs = true;
-      const why = x.latest?.loudView?.reasons?.[0]?.text ?? x.latest?.reasons?.[0];
+      const why = x.latest?.reasons[0] ?? x.latest?.loudView?.reasons?.[0]?.text;
       if (why && !reasons.includes(why)) reasons.unshift(why);
     }
     let estMin: number | null = null;

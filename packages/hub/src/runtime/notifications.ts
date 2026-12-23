@@ -133,6 +133,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
   const deliverMail = (n: MailNotice) => {
     const ok = notifier?.mail(n) ?? false;
     if (ok && n.level === 'push') lastSoundAt = Date.now();
+    return ok;
   };
   const deliverNotice = (n: NoticeDelivery) => {
     const ok = notifier?.notice(n) ?? false;
