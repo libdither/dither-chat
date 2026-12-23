@@ -10,10 +10,13 @@ import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
 import { db, deletingIds, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
-mock.module('../src/state.ts', stateMock);
+const marked: string[] = [];
+mock.module('../src/state.ts', () => ({ ...stateMock(), markRead: (id: string) => marked.push(id) }));
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
+const { db: storeDb } = await import('../src/store.ts');
+const { unreadOnOpen } = await import('../src/ui/timeline/window.tsx');
 const { Composer, Timeline } = await import('../src/ui/Timeline.tsx');
 const { useSendExtras } = await import('../src/ui/SendExtras.tsx');
 
@@ -79,12 +82,17 @@ function makeMsg(id: string, authorId: string, body: string, ts: number, extra: 
 
 beforeEach(() => {
   dom = createDom();
+  marked.length = 0;
   resetStateMock();
   seedTimelineWorld();
 });
 
 afterEach(async () => {
   resetStateMock();
+  storeDb.mail.threads.clear();
+  storeDb.mail.chats.clear();
+  storeDb.conversations.delete('cnv_2');
+  storeDb.conversations.delete('cnv_1');
   changed('meta');
   flush();
   await dom.cleanup();
@@ -92,7 +100,7 @@ afterEach(async () => {
 
 test('Timeline renders empty state and requests loadTimeline on mount', async () => {
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [], hasMore: false, loading: false });
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   expect(loadedTimelines).toEqual(['c:cnv_1']);
   expect(dom.container.textContent).toContain('No messages yet');
@@ -105,7 +113,7 @@ test('only the tapped message has an inline bell, even beside other alerts and e
     }),
   );
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading: false });
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
   const inline = () => [...dom.container.querySelectorAll('.msg-main > .msg-bell')].map((b) => b.closest('.msg')?.id);
   expect(inline()).toEqual([]);
   const row = dom.container.querySelector<HTMLElement>('#m-msg_1')!;
@@ -223,6 +231,132 @@ test('MessageBell renders bottom-right corner badges, zero tooltips, and opens a
   expect(closedRect!.top).toBeLessThan(200);
 });
 
+function mailRoute(unread: number, lastMessageAt: number): P.ConversationView {
+  return { ...db.conversations.get('cnv_1')!, id: 'mth_1', network: 'email', lastMessageAt, vantages: [{ accountId: 'macc_1', unread, mentions: 0, lastReadTs: null }] };
+}
+
+function mail(id: string, ts: number, seen: boolean, author = 'idn_alice') {
+  return makeMsg(id, author, id, ts, {
+    conversationId: 'mth_1',
+    network: 'email',
+    mail: {
+      threadId: 'mth_1', accountId: 'macc_1', place: 'mth_1', subject: 'Plans', messageId: null, inReplyTo: null,
+      from: { name: null, email: 'sender@example.com' }, to: [], cc: [], date: ts, receivedAt: ts, seen, flagged: false,
+      hasAttachments: false, bodyState: 'cached', rich: false, quoted: false, opens: false,
+    },
+  });
+}
+
+function seedThread(unread: number) {
+  storeDb.mail.threads.set('mth_1', {
+    id: 'mth_1', accountId: 'macc_1', subject: 'Plans', firstAt: 10, lastAt: 30, count: 3, unread, roles: ['inbox'],
+    flagged: false, attachments: false, from: [], participants: 3, preview: null, mailboxIds: [], labels: [],
+    class: 'personal', unknown: false, personIds: [], lastFromMe: false, owedSince: null, muted: false,
+  });
+}
+
+test('a slow opening page cannot mark the thread read or pin New to a stale cached flag', async () => {
+  const key = 'c:mth_1';
+  seedThread(1);
+  const draw = async (messages: P.MessageView[], loading: boolean) => {
+    timelines.set(key, { key, messages, hasMore: false, loading });
+    await dom.mount(<Timeline tkey={key} convIds={['mth_1']} onReply={() => {}} />);
+    dom.container.querySelector('.timeline-scroll')!.dispatchEvent(new Event('scroll'));
+  };
+  await draw([], true);
+  await draw([mail('old', 10, false)], true);
+  expect(marked).toEqual([]);
+  expect(dom.container.querySelector('.new-sep')).toBeNull();
+  await draw([mail('old', 10, true), mail('latest', 30, false)], false);
+  expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-latest');
+  expect(marked).toContain('mth_1');
+});
+
+test('a refreshed unread email replaces stale flags even beyond the newest page', async () => {
+  const key = 'c:mth_1';
+  seedThread(1);
+  const draw = async (messages: P.MessageView[]) => {
+    timelines.set(key, { key, messages, hasMore: false, loading: false });
+    await dom.mount(<Timeline tkey={key} convIds={['mth_1']} onReply={() => {}} />);
+  };
+  await draw([mail('old', 10, false)]);
+  await draw([mail('old', 10, true), mail('latest', 30, false)]);
+  expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-latest');
+  await dom.mount(<div />);
+  await draw([mail('old', 10, false), mail('latest', 30, false)]);
+  expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-latest');
+});
+
+test('a thread can hold mail addressed by its person route, and a mixed chat uses only the routes shown', async () => {
+  const route = 'email:macc_1:sender@example.com';
+  seedThread(1);
+  const incoming = { ...mail('new', 30, false), conversationId: route };
+  const key = 'c:mth_1';
+  timelines.set(key, { key, messages: [incoming], hasMore: false, loading: false });
+  await dom.mount(<Timeline tkey={key} convIds={['mth_1']} onReply={() => {}} />);
+  expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-new');
+  storeDb.conversations.set('cnv_1', db.conversations.get('cnv_1')!);
+  storeDb.mail.chats.set(route, {
+    id: route, personId: 'one', identityId: 'idn_alice', accountId: 'macc_1', address: 'sender@example.com',
+    threadIds: ['mth_1'], subject: 'Plans', lastAt: 40, preview: null, lastFromMe: false, unread: 1,
+  });
+  const next = { ...mail('next', 40, false), conversationId: route };
+  const messages = [makeMsg('chat', 'idn_bob', 'Already read', 10), { ...mail('new', 30, true), conversationId: route }, next];
+  timelines.set('p:one', { key: 'p:one', messages, hasMore: false, loading: false });
+  await dom.mount(<Timeline tkey="p:one" convIds={['cnv_1', route]} onReply={() => {}} />);
+  expect(dom.container.querySelector('.new-sep + .msg')?.id).toBe('m-next');
+});
+
+test('a stream uses the read mark of each thread and breaks grouping at New', async () => {
+  const chat = db.conversations.get('cnv_1')!;
+  const route = (id: string, lastReadTs: number) => ({ ...chat, id, vantages: [{ ...chat.vantages[0], unread: 1, lastReadTs }] });
+  storeDb.conversations.set('cnv_1', route('cnv_1', 30));
+  storeDb.conversations.set('cnv_2', route('cnv_2', 10));
+  const messages = [makeMsg('a', 'idn_alice', 'Read', 10, { conversationId: 'cnv_2' }), makeMsg('b', 'idn_bob', 'Read too', 20), makeMsg('c', 'idn_bob', 'New reply', 40)];
+  timelines.set('k:one', { key: 'k:one', messages, hasMore: false, loading: false });
+  await dom.mount(<Timeline tkey="k:one" convIds={['cnv_1', 'cnv_2']} onReply={() => {}} stream={{ channel: 'one', onOpen() {}, onPick() {}, onMissing() {} }} />);
+  const row = dom.container.querySelector('.new-sep + .msg');
+  expect(row?.id).toBe('m-c');
+  expect(row?.classList.contains('grouped')).toBe(false);
+});
+
+test('New separates the first unseen email from a read message by the same sender, even after auto-read', async () => {
+  const key = 'c:mth_1';
+  seedThread(1);
+  const draw = async (seen: boolean) => {
+    const messages = [mail('self', 10, false, 'idn_self'), mail('old', 20, true), mail('new', 20, seen), mail('other', 30, true)];
+    timelines.set(key, { key, messages, hasMore: false, loading: false });
+    await dom.mount(<Timeline tkey={key} convIds={['mth_1']} onReply={() => {}} />);
+    return dom.container.querySelector('.new-sep')?.nextElementSibling;
+  };
+  const row = await draw(false);
+  expect(row?.id).toBe('m-new');
+  expect(row?.classList.contains('grouped')).toBe(false);
+  seedThread(0);
+  expect((await draw(true))?.id).toBe('m-new');
+  // An old cached page can still carry an unread flag on a fresh visit.
+  await dom.mount(<div />);
+  await draw(false);
+  expect(dom.container.querySelector('.new-sep')).toBeNull();
+});
+
+test('each route uses its own read mark, including mail paged in earlier or ahead of the unread count', () => {
+  const chat = db.conversations.get('cnv_1')!;
+  const read = { ...chat.vantages[0], unread: 1, lastReadTs: 15 };
+  const old = makeMsg('old', 'idn_bob', 'Read', 10);
+  const next = makeMsg('next', 'idn_bob', 'Unread', 16);
+  const earlier = mail('earlier', 12, false);
+  const later = mail('later', 20, false);
+  const unread = unreadOnOpen([{ ...chat, vantages: [{ ...read, lastReadTs: 25 }, read] }, mailRoute(2, 20)]);
+  expect(unread([old, mail('seen', 11, true), next, later])).toBe(2);
+  expect(unread([old, later])).toBe(1);
+  expect(unread([old, earlier, later])).toBe(1);
+  expect(unread([old, mail('earlier', 12, true), next])).toBe(1);
+  expect(unreadOnOpen([chat, mailRoute(0, 12)])([later])).toBe(0);
+  expect(unreadOnOpen([mailRoute(0, 12)])([mail('live', Date.now() + 60_000, false)])).toBe(-1);
+  expect(unreadOnOpen([{ ...chat, vantages: [{ ...read, lastReadTs: null }] }])([old])).toBe(0);
+});
+
 test('Timeline groups consecutive same-author messages, breaks grouping on author change or reply, and renders edited/reply markers and separators', async () => {
   const baseTs = 1_700_000_000_000;
   const m1 = makeMsg('m1', 'idn_alice', 'First message from Alice', baseTs);
@@ -233,13 +367,16 @@ test('Timeline groups consecutive same-author messages, breaks grouping on autho
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m1, m2, m3, m4], hasMore: false, loading: false });
 
   const replied: P.MessageView[] = [];
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={(m) => replied.push(m)} firstUnreadTs={baseTs + 100_000} />);
+  const chat = db.conversations.get('cnv_1')!;
+  storeDb.conversations.set(chat.id, { ...chat, vantages: [{ ...chat.vantages[0], unread: 2, lastReadTs: baseTs + 100_000 }] });
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={(m) => replied.push(m)} />);
 
   // Start-of-history banner and day separator render.
   expect(dom.container.querySelector('.timeline-start')?.textContent).toContain('start of what dither-chat has stored');
   expect(dom.container.querySelectorAll('.day-sep').length).toBe(1);
-  // Unread "New" divider appears before m3 (first unread message after firstUnreadTs).
+  // Unread "New" divider appears before m3 (first unread message after the read mark).
   expect(dom.container.querySelector('.new-sep')?.textContent).toBe('New');
+  expect(dom.container.querySelector('.new-sep')?.nextElementSibling?.id).toBe('m-m3');
 
   const el1 = dom.container.querySelector('#m-m1')!;
   const el2 = dom.container.querySelector('#m-m2')!;
@@ -285,7 +422,7 @@ test('Timeline shows detached jump-to-latest banner when viewing older context',
   const m1 = makeMsg('m_old', 'idn_alice', 'Older message', 1_700_000_000_000);
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m1], hasMore: true, loading: false, detached: true });
 
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   const jumpBtn = dom.container.querySelector('button.jump-latest') as HTMLButtonElement | null;
   expect(jumpBtn).not.toBeNull();
@@ -301,7 +438,7 @@ test('PendingBody renders Markdown and mentions, and file-only pending sends omi
     { tempId: 'p_file', conversationId: 'cnv_1', body: '', files: ['photo.png'], ts: 1_700_000_002_000, queued: true },
   ];
 
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   const mdRow = dom.container.querySelector('[data-temp-id="p_md"]')!;
   expect(mdRow.querySelector('.msg-body strong')?.textContent).toBe('world');
@@ -323,7 +460,7 @@ test('Timeline displays Saving/Deleting inline indicators and disables actions a
   savingIds.value = new Set(['m_save']);
   deletingIds.value = new Set(['m_sys', 'm_call']);
 
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   const elText = dom.container.querySelector('#m-m_save')!;
   expect(elText.querySelector('.msg-inflight')?.textContent).toBe('Saving…');
@@ -458,7 +595,7 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
   const m3 = makeMsg('m3', 'idn_alice', 'Alice replies', baseTs + 60_000);
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m1, m2, m3], hasMore: false, loading: false });
 
-  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />);
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   const rows = [...dom.container.querySelectorAll<HTMLElement>('.msg[id^="m-"]')];
   expect(rows.length).toBe(3);

@@ -6,7 +6,7 @@ export { Timeline } from './timeline/window.tsx';
 export { ConvHeader } from './timeline/header.tsx';
 export { LinkBannerLazy } from './timeline/requests.tsx';
 export type { StreamOpts } from './timeline/scroll.ts';
-export { ConversationPane, PersonPane, ViewSwitch, firstUnread } from './timeline/panes.tsx';
+export { ConversationPane, PersonPane, ViewSwitch } from './timeline/panes.tsx';
 export { Composer } from './composer/Composer.tsx';
 export { DropPane } from './composer/DropPane.tsx';
 export { composerBlocker } from './composer/mail.tsx';

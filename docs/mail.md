@@ -265,7 +265,10 @@ asked for, never copied into the message table.
 - **Events**: `mail.chats` (routes changed, and `removed` route ids) goes out in the flush that sends `mail.threads`,
   for every person on a thread that changed (new mail, a read, a Cc, a merge or a split, which send their threads
   again); `rung` when one is chosen or taken back.
-- **Marking read** what a chat showed: `POST /api/mail/flag {messageIds, seen: true}` marks only those messages.
+- **Marking read**: In a chat the "New" line starts at the first unread incoming message across the routes shown.
+  Mail uses each message's seen flag. The line stays on that message for the visit, even after reaching the bottom
+  marks the thread (or the email route's threads) read with `POST /api/mail/flag {threadIds, seen: true}`.
+  The same endpoint takes `messageIds` to mark individual messages.
 
 Tests: `hub/test/mail-chats.test.ts`.
 

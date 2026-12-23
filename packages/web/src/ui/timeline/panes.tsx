@@ -1,6 +1,6 @@
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { activeCall } from '../../callState.ts';
 import { setDraftReply } from '../../composerDrafts.ts';
 import { startableIdentities } from '../../direct.ts';
@@ -70,11 +70,6 @@ function CallSlotHost({ c, children }: { c: P.ConversationView; children: Compon
   );
 }
 
-export function firstUnread(convs: P.ConversationView[]): number | null {
-  const ts = convs.flatMap((c) => c.vantages.filter((v) => v.unread > 0).map((v) => v.lastReadTs ?? 0));
-  return ts.length ? Math.min(...ts) : null;
-}
-
 /** Signal's conversations exist only from the first message on, which is worth saying while there is none. */
 function NotStartedNote({ c }: { c: P.ConversationView }) {
   if (c.network !== 'signal' || c.shape !== 'direct' || c.lastMessage) return null;
@@ -135,7 +130,6 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   const tkey = timelineKey('c', convId);
   const reply = useDraftReply(convId);
   const setReply = useCallback((m: P.MessageView | null) => setDraftReply(convId, m), [convId]);
-  const unreadAt = useMemo(() => (c ? firstUnread([c]) : null), [convId]);
   useEffect(() => void (!isMailPlace(convId) && reactionContext(convId)), [convId]);
   const frozenPlace = c ? frozenPlaceOf(c) : null;
   const fp = useFrozenParts(!!frozenPlace);
@@ -146,7 +140,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
       <DropPane class="mail-thread-pane">
         <MailThreadHeader c={c} onBack={onBack} />
         <BackBar place={c.id} />
-        <Timeline tkey={tkey} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
+        <Timeline tkey={tkey} convIds={[c.id]} onReply={setReply} focus={focus} />
         <TypingBar
           convIds={[c.id]}
           tkey={tkey}
@@ -213,7 +207,7 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
           {/* Opened from a row in someone's chat (ui/TheirGroups.tsx): back to them. */}
           <BackBar place={c.id} />
           <NotStartedNote c={c} />
-          <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} firstUnreadTs={unreadAt} focus={focus} />
+          <Timeline tkey={timelineKey('c', c.id)} convIds={[c.id]} onReply={setReply} focus={focus} />
         </>
       )}
       {!held && !frozenPlace && shows !== 'cards' && <RequestSentNoteLazy c={c} />}
@@ -361,7 +355,6 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
 // redraws: it reads only these chats, requests and accounts, and directsOf gives a new `directs` when any of those
 // changes (model.ts placesMemo).
 function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person: P.PersonView; directs: P.ConversationView[]; at?: P.ConversationView; openedThread?: string; onBack?: () => void; msg?: string }) {
-  const unreadAt = useMemo(() => firstUnread(directs), [person.id]);
   useEffect(() => void loadChat(person.id), [person.id]);
   // Where a message goes: the route of the message you are editing, else the route in use (Pairs.tsx).
   const ed = editing.value;
@@ -412,7 +405,6 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
         tkey={tkey}
         convIds={shown.map((d) => d.id)}
         onReply={onReply}
-        firstUnreadTs={unreadAt}
         focus={msg}
         chat={{ badge: view === 'all' && badgeShows(directs), onFocus, onMissing }}
       />

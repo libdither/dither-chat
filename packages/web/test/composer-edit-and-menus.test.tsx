@@ -245,7 +245,7 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
 
     await dom.mount(
       <div>
-        <Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} firstUnreadTs={null} />
+        <Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />
         <Composer targets={{ convId: 'cnv_1' }} timeline="c:cnv_1" placeholder="Message #general" reply={mAlice} clearReply={() => {}} />
       </div>,
     );

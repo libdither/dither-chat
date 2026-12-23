@@ -1,13 +1,13 @@
 import type { PictureLayout } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import type { Signal } from '@preact/signals';
+import { untracked, type Signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'preact/hooks';
 import { pictureLayout } from '../../arrange.ts';
 import { isArrivedCopy } from '../../arrived.ts';
 import { dayLabel, fullTime, sameDay } from '../../format.ts';
 import { contextParentsOf, messageInterest } from '../../interest.ts';
-import { isMailPlace } from '../../mail/chats.ts';
+import { convById, isMailPlace } from '../../mail/chats.ts';
 import { authorName, convLabel, convTitle, resolvedTopic, threadWords } from '../../model.ts';
 import { createOriginTracker, nextOriginCue, resetOriginTracker } from '../../originCue.ts';
 import { counting, markPainted, rendered } from '../../perf.ts';
@@ -136,13 +136,46 @@ function JumpLatestPill({
   );
 }
 
+/** One read mark per route or stream thread, kept for this visit even as reading advances them. */
+export function unreadOnOpen(convs: (P.ConversationView | undefined)[]) {
+  const opened = Date.now();
+  const readTo = new Map<string, number>();
+  const mail = new Map<string, { last: number; count: number; left: number; first?: string }>();
+  for (const c of convs) {
+    if (!c) continue;
+    if (c.network === 'email') {
+      mail.set(c.id, { last: c.lastMessageAt ?? 0, count: c.vantages[0].unread, left: 0 });
+    } else {
+      const marks = c.vantages.filter((v) => v.unread > 0).map((v) => v.lastReadTs ?? 0);
+      if (marks.length) readTo.set(c.id, Math.min(...marks));
+    }
+  }
+  return (rows: P.MessageView[], loading = false) => {
+    let from = readTo.size ? rows.findIndex((m) => m.ts > (readTo.get(m.conversationId) ?? Infinity) && !isSelfIdentity(m.authorId)) : -1;
+    if (loading || !mail.size) return from;
+    // The newest page can replace stale cached flags. Count back from the newest unseen mail, up to
+    // the route's unread count at open. A page can also bring mail newer than that summary.
+    for (const r of mail.values()) r.left = r.count;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const m = rows[i];
+      if (!m.mail) continue;
+      const r = mail.get(m.conversationId) ?? mail.get(m.mail.threadId);
+      if (!r || m.ts > Math.max(opened, r.last) || isSelfIdentity(m.authorId)) continue;
+      // Retain the id when auto-read clears the flags. A fresh unseen message wins over a stale id.
+      if (!m.mail.seen && (m.ts > r.last || r.left-- > 0)) r.first = m.id;
+      if (m.id === r.first && (from < 0 || i < from)) from = i;
+    }
+    return from;
+  };
+}
+
 /**
  * `chat`: a person's chat over several routes (PersonChat): messages name each account by its own name and picture
  * (Pairs.tsx headNames, over the routes shown); `badge`, whether pictures
  * carry the network's badge; `onFocus`, a route tag's click; `onMissing`, a message linked to (`focus`) that paging
  * back through the chat did not reach. `stream`: a channel's stream (StreamPane), a header where the thread changes.
  */
-export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, stream }: { tkey: string; convIds: string[]; onReply: (m: P.MessageView) => void; firstUnreadTs: number | null; focus?: string; chat?: ChatOpts; stream?: StreamOpts }) {
+export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey: string; convIds: string[]; onReply: (m: P.MessageView) => void; focus?: string; chat?: ChatOpts; stream?: StreamOpts }) {
   useShiftWatcher();
   if (counting) rendered('Timeline');
   const editingId = editing.value?.id;
@@ -188,11 +221,8 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
   const deleting = deletingIds.value;
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
   const heads = chat ? headNames(convIds) : null;
-  const unreadFrom = stream
-    ? all.findIndex((m) => m.ts > (stream.readTo.get(m.conversationId) ?? Infinity) && !isSelfIdentity(m.authorId))
-    : firstUnreadTs === null
-      ? -1
-      : all.findIndex((m) => m.ts > firstUnreadTs && !isSelfIdentity(m.authorId));
+  const unread = useMemo(() => untracked(() => unreadOnOpen(convIds.map(convById))), [tkey]);
+  const unreadFrom = useMemo(() => unread(all, t?.loading && !t.older), [unread, at, t?.loading, t?.older]);
   // Cached local-day span: avoids allocating two Date objects per message on every render.
   let daySpan: { start: number; end: number; key: string } | null = null;
   const inDaySpan = (ts: number) => daySpan !== null && ts >= daySpan.start && ts < daySpan.end;
@@ -305,6 +335,7 @@ export function Timeline({ tkey, convIds, onReply, firstUnreadTs, focus, chat, s
     }
     if (i === unreadFrom) {
       flushQuiet();
+      above = null;
       pushItem(<div key="new-sep" class="new-sep" data-row-key="new-sep"><span>New</span></div>, 'new-sep', 28);
     }
     // A stream: the thread's name where it changes (stream.ts headBefore), and its messages grouped under it.

@@ -347,7 +347,24 @@ async function refreshMail(key: string) {
 const mailStale = new Set<string>();
 let mailStaleTimer: ReturnType<typeof setTimeout> | undefined;
 export function mailMoved(keys: string[]) {
-  for (const k of keys) if (timelines.has(k)) mailStale.add(k);
+  for (const k of new Set(keys)) {
+    const t = timelines.get(k);
+    if (!t) continue;
+    mailStale.add(k);
+    // A refresh covers only the newest page. A read thread also clears stale flags in older
+    // pages we still hold, up to the last message covered by this summary.
+    let changed = false;
+    for (let i = 0; i < t.messages.length; i++) {
+      const m = t.messages[i];
+      if (!m.mail || m.mail.seen) continue;
+      const thread = db.mail.threads.get(m.mail.threadId);
+      if (thread?.unread === 0 && m.ts <= thread.lastAt) {
+        t.messages[i] = { ...m, mail: { ...m.mail, seen: true } };
+        changed = true;
+      }
+    }
+    if (changed) timelineChanged(k);
+  }
   if (!mailStale.size || mailStaleTimer) return;
   mailStaleTimer = setTimeout(() => {
     mailStaleTimer = undefined;

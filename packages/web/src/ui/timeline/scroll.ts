@@ -55,8 +55,6 @@ interface Drawn {
 /** A channel's stream (StreamPane): its channel, a thread header's click, a click on a message (whose thread it picks). */
 export interface StreamOpts {
   channel: string;
-  /** Each thread with unread messages when the stream opened, read up to when: its "New" line goes by its own. */
-  readTo: Map<string, number>;
   onOpen: (convId: string) => void;
   onPick: (convId: string) => void;
   onMissing: () => void;
@@ -458,7 +456,7 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
       }
     } else if (t?.detached) {
       if (Math.abs(scrollTop) < 400) void loadNewer(tkey);
-    } else if (Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
+    } else if (all.length && (!t?.loading || t.older) && Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
       // A stream marks read the threads whose messages are drawn: what you saw, not every topic of the channel.
       const seen = stream ? [...new Set(all.slice(start, end).map((m) => m.conversationId))] : convIds;
       seen.forEach(markRead);

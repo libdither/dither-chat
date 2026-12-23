@@ -15,7 +15,7 @@ import { TopicChip } from './TopicChip.tsx';
 import { TypingBar } from './Typing.tsx';
 import { setDraftReply } from '../composerDrafts.ts';
 import './Stream.css';
-import { Composer, composerBlocker, ConvHeader, DropPane, firstUnread, LinkBannerLazy, Timeline, useDraftReply, ViewSwitch, type StreamOpts } from './Timeline.tsx';
+import { Composer, composerBlocker, ConvHeader, DropPane, LinkBannerLazy, Timeline, useDraftReply, ViewSwitch, type StreamOpts } from './Timeline.tsx';
 
 /**
  * A channel's stream (stream.ts, docs/threads.md "The channel stream"): every thread's messages together by time, with
@@ -31,16 +31,6 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
   const words = threadWords(c);
   const [picked, setPicked] = useState<string | null>(() => pickedThread(c.id));
   const [newName, setNewName] = useState<string | null>(null);
-  // Where each thread was read to as the stream opened: the "New" line is before the first message past its own.
-  const readTo = useMemo(() => {
-    const m = new Map<string, number>();
-    for (const id of ids) {
-      const t = db.conversations.get(id);
-      const at = t && firstUnread([t]);
-      if (at != null) m.set(id, at);
-    }
-    return m;
-  }, [c.id]);
   useEffect(() => void reactionContext(c.id), [c.id]);
   const pick = useMemo(
     () => (id: string) => {
@@ -84,7 +74,6 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
   const opts = useMemo<StreamOpts>(
     () => ({
       channel: c.id,
-      readTo,
       onOpen: (id) => {
         const t = db.conversations.get(id);
         if (t) openConv(t);
@@ -133,7 +122,7 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
       <ConvHeader c={c} onBack={onBack} />
       <ViewSwitch c={c} shows="stream" />
       {c.pending && <LinkBannerLazy c={c} />}
-      <Timeline tkey={tkey} convIds={ids} onReply={onReply} firstUnreadTs={null} focus={focus} stream={opts} />
+      <Timeline tkey={tkey} convIds={ids} onReply={onReply} focus={focus} stream={opts} />
       <TypingBar convIds={ids} tkey={tkey} lead={<TopicChip c={c} value={target} newName={newName} own={own} canNew={canNew} onPick={pick} onNew={setNewName} />} />
       <Composer
         targets={{ convId: replyPlace }}
