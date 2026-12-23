@@ -890,9 +890,10 @@ The profile, by hold:
   copies the log back into the 1.4 GB database file and fsyncs it, inside itself. After a burst of writes the copy is
   big, and it is why `flush` (which commits the journal) led the live log's labelled totals. The hub's connection
   now does no checkpoints (`wal_autocheckpoint = 0`). A worker thread with its own connection runs a passive one every
-  second (`checkpoint.ts`): it waits for nobody and nobody waits for it, and commits are as safe as before. In ten
+  second (`checkpoint.ts`). Commits keep the same durability and do not wait for that worker. In ten
   minutes of the replay it ran 599–601, the longest 0.5–1.6 s on its own thread. If the worker stops, the hub's
-  connection checkpoints again as SQLite would.
+  connection checkpoints again as SQLite would. At shutdown the hub waits for the worker to close its SQLite
+  connection before the last checkpoint and before a caller can remove the data directory.
 - **Long batches** from the manager were applied one event at a time, each in its own transaction, all at once: 2.5 s
   for the 1,340 and 2.7 s for the snapshot. `Supervisor.apply` now applies a batch of more than 32 events, or one
   queued behind others, 32 at a time. Each slice is one transaction, with a turn of the event loop between. Small
@@ -907,7 +908,8 @@ The profile, by hold:
   `SQLITE_BUSY_SNAPSHOT`, which busy_timeout does not wait out.
 - **Attention's rescore of everything** (every five minutes, after the learned order refits, and the first scoring at
   each start) scores 64 conversations a slice. Devices get the whole list once the first scores are done; a bootstrap
-  before then works them out as it did.
+  before then works them out as it did. At shutdown the hub cancels any paused rescore or needs-reply fit
+  before the next slice can read the database.
 - **The bootstrap** compresses its zstd on the thread pool (`Bun.zstdCompress`, the same bytes) and remembers each
   picture's signed link (`mediaSigner`), which was 15k HMACs a bootstrap on the live hub. Its bytes are unchanged
   (budgets.json).

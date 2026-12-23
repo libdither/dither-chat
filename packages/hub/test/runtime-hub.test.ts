@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -46,6 +46,29 @@ test('immediate disposal leaves no timers, workers or listeners keeping a plain 
   expect(code, err).toBe(0);
   expect(out).toContain('disposed');
   expect(err).not.toContain('closed database');
+}, 35_000);
+
+test('startup rollback finishes even when the checkpoint worker is the last handle', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'rollback-hub-'));
+  try {
+    // Fail between opening the checkpoint writer and starting the hub's timers.
+    mkdirSync(join(dir, 'embeddings.sqlite'));
+    // Deliberately no top-level await. Bun would keep the process alive for it, masking an unreferenced worker.
+    const child = Bun.spawn([process.execPath, '-e', `
+      import { parseHubConfig } from '../src/runtime/config.ts';
+      import { createHub } from '../src/runtime/create-hub.ts';
+      const config = parseHubConfig(['--data', ${JSON.stringify(dir)}, '--host', '127.0.0.1', '--port', '0', '--embeddings'], { DITHER_TRACE: '0' });
+      createHub(config).then(hub => hub.stop(), e => console.log('rollback finished', e.message));
+    `], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
+    const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
+    expect(code, err).toBe(0);
+    expect(out).toContain('rollback finished');
+    expect(existsSync(join(dir, 'hub.sqlite'))).toBe(true);
+    expect(existsSync(join(dir, 'hub.sqlite-wal'))).toBe(false);
+    expect(existsSync(join(dir, 'hub.sqlite-shm'))).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }, 35_000);
 
 test('a fresh private hub finishes its initial backup and closes the journal before disposal', async () => {

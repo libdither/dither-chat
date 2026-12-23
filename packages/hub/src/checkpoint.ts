@@ -15,7 +15,8 @@ import { reportError } from './errors.ts';
 interface Checkpointer {
   /** Checkpoints done, and the longest one (ms, on the worker's thread). */
   readonly stats: { done: number; longestMs: number; failed: number };
-  stop(): void;
+  /** Resolves once the worker has closed its SQLite connection. */
+  stop(): Promise<void>;
 }
 
 /** SQLite's own default: a checkpoint once the log passes this many pages. */
@@ -24,14 +25,24 @@ const DEFAULT_PAGES = 1000;
 export function startCheckpointer(db: Database, file: string, o: { everyMs?: number; log?: (line: string) => void; onDone?: (r: { log: number; checkpointed: number }) => void } = {}): Checkpointer {
   const log = o.log ?? ((l) => console.error(l));
   const stats = { done: 0, longestMs: 0, failed: 0 };
-  let stopped = false;
+  let restored = false;
+  let terminating = false;
+  const closed = Promise.withResolvers<void>();
   db.exec('PRAGMA wal_autocheckpoint = 0');
   const worker = new Worker(new URL('./checkpoint-worker.ts', import.meta.url).href);
-  const fallBack = (why: string) => {
-    if (stopped) return;
-    stopped = true;
-    db.exec(`PRAGMA wal_autocheckpoint = ${DEFAULT_PAGES}`);
-    log(`checkpoints: the worker ${why}; the hub's connection checkpoints again`);
+  const restoreAutoCheckpoint = (why?: string) => {
+    if (restored) return;
+    restored = true;
+    // A late worker error can arrive after the main connection has closed.
+    let fallback = "the hub's connection checkpoints again";
+    try {
+      db.exec(`PRAGMA wal_autocheckpoint = ${DEFAULT_PAGES}`);
+    } catch (error) {
+      fallback = 'could not restore automatic checkpoints';
+      reportError({ source: 'job', where: 'restore automatic checkpoints', error });
+    }
+    if (!why) return;
+    log(`checkpoints: the worker ${why}; ${fallback}`);
     reportError({ source: 'job', where: 'checkpoint worker', name: 'Error', message: `the worker ${why}` });
   };
   worker.onmessage = (e: MessageEvent<{ t: 'done' | 'failed'; ms?: number; log?: number; checkpointed?: number; error?: string }>) => {
@@ -44,17 +55,30 @@ export function startCheckpointer(db: Database, file: string, o: { everyMs?: num
       reportError({ source: 'job', where: 'checkpoint', name: 'SQLiteError', message: e.data.error ?? 'failed' });
     }
   };
-  worker.onerror = (e) => fallBack(`failed (${e.message})`);
-  worker.addEventListener('close', () => fallBack('stopped'));
+  worker.onerror = (e) => restoreAutoCheckpoint(`failed (${e.message})`);
+  worker.addEventListener('close', () => {
+    terminating = true;
+    try {
+      restoreAutoCheckpoint('stopped');
+    } finally {
+      closed.resolve();
+    }
+  });
   worker.postMessage({ file, everyMs: o.everyMs ?? 1000 });
   (worker as { unref?: () => void }).unref?.();
   return {
     stats,
     stop() {
-      if (stopped) return;
-      stopped = true;
-      worker.terminate();
-      db.exec(`PRAGMA wal_autocheckpoint = ${DEFAULT_PAGES}`);
+      // terminate() only requests shutdown. The last writable connection can still unlink the WAL
+      // and shared memory files while the caller is removing its data directory.
+      if (!terminating) {
+        terminating = true;
+        // Startup rollback may have no other handle keeping Bun alive until the close event.
+        (worker as { ref?: () => void }).ref?.();
+        worker.terminate();
+        restoreAutoCheckpoint();
+      }
+      return closed.promise;
     },
   };
 }

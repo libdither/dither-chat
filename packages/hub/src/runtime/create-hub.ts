@@ -440,6 +440,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   sup.startAll();
   if (demoRuntime && store.accounts().some((a) => a.demo)) demoRuntime.applyDemoOverlay(store);
   startup.mark('adapters');
+  rollback.defer(() => { stopping = true; });
   server.start();
   startup.mark('http listen');
   // How long the stop before this one took to come back to here: the usual time a stopping hub tells the pages (restarts.ts).
@@ -499,7 +500,9 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   ranker.start();
   // Scores live in memory and were worked out afresh: a client resuming from before this start takes the whole list,
   // once the first scoring (a slice at a time) is done.
-  void attention.firstScores.then(() => server.broadcast([{ t: 'attention', items: attention.list(), removed: [], replace: true }]));
+  void attention.firstScores.then(() => {
+    if (!stopping) server.broadcast([{ t: 'attention', items: attention.list(), removed: [], replace: true }]);
+  });
   startup.mark('attention');
   if (store.journal.started === 'unclean') console.log('sync: the hub did not stop cleanly last time; clients start over with a full bootstrap');
   // Messages a crash or restart left undecided (taken before any adapter started): those from the last half hour still
@@ -542,7 +545,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
       clearTimeout(deadline);
     }
     const copying = backup.stop();
-    checkpoints.stop();
+    const closingCheckpointer = checkpoints.stop();
     stalls.stop();
     votes.stop();
     loud.stop();
@@ -553,7 +556,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     embeddings?.close();
     server.stop();
     // Nothing new comes after this: the manager's client is closed and the adapters here are stopped.
-    await sup.stopAll();
+    await Promise.all([sup.stopAll(), closingCheckpointer]);
     // Approvals' sweeper and its own SQLite handle close once HTTP and manager events have stopped.
     approvals.stop();
     // Adapter events still queued or held (a backlog after a gap, a locked database): the manager handed them over and
