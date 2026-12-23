@@ -259,8 +259,7 @@ describe('the store', () => {
 
     test('what a crash left undecided comes back in order; what is too old to notify is let go', () => {
       const [a, b, c] = ['p1', 'p2', 'p3'].map((n, i) => msg('busy', n, 'someone', 1000 + i));
-      store.pendTriage([a], 1_000);
-      store.pendTriage([b, c], 50_000);
+      store.db.query('UPDATE triage_pending SET at = CASE WHEN message_id = ? THEN 1000 ELSE 50000 END').run(a);
       store.triageDone(c);
       expect(store.takePendingTriage(10_000)).toEqual([b]);
       expect(store.takePendingTriage(0)).toEqual([b]);

@@ -383,7 +383,8 @@ identically across chat (`msg_`), mail (`mml_`), and notices (`ntc_`).
 Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the loudness scale, pure),
 `loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
-`delivery.ts` (one notification per conversation), `notify.ts` (sending), `main.ts` (`judgeLate`, `alertJudge`),
+`delivery.ts` (one notification per conversation), `notify.ts` (sending),
+`runtime/notifications.ts` (`judgeLate`), `runtime/create-hub.ts` (`alertJudge`),
 `attention.ts` and `rank.ts` (the inbox, [inbox.md](inbox.md)), `mail/triage.ts` (mail); `scripts/loudness-replay.ts`
 and `scripts/unified-value-replay.ts` (offline replays); `packages/web/src/ui/Loudness.tsx`, `ui/HowItSorts.tsx`, `src/worker/sw.ts`;
 `apps/android/.../Notifications.kt` ([android.md](android.md)).
@@ -417,8 +418,11 @@ from your marks (was Conversation)") with the one or two features that moved it 
 Raised onto the list it says "List, learned from what you opened (was Below the list)": importance learns its yes from
 what you opened and answered, and only "Less like this" says no (`learn.ts` `learnedFrom`).
 
-Triage decides one message at a time, in the order they came, so notifications keep that order. A message waiting
-when the hub stops is decided at the next start if it is under half an hour old.
+The hub saves each eligible message and its pending triage entry together. Triage runs in arrival order. A failure
+before the decision commits is logged and leaves the entry for the next start. The worker skips deleted messages
+and stops trying after half an hour in the queue or 24 hours from the message timestamp, even if the local model
+is still working. A decision and the removal of its pending entry commit together, before delivery. A repeated
+callback cannot send a second alert. A crash between that commit and delivery can still cost the alert.
 
 ## Conversation
 
@@ -496,12 +500,12 @@ of the 14 passed 0.05 and 4 of the other 62 did; at 0.2, 4 of the 14 and 1 of th
 in, most urgent messages stay silent Conversations until a mark of yours raises them. That is the price of not
 sounding many times a day.
 
-**When it is slow or absent.** A decision waits for the local model at most three seconds (`judgeTimeoutMs`). Then the
-message goes out as it would without an alert, a silent Conversation or a list row, and 20 seconds later it is decided
-once more (`main.ts` `judgeLate`): jev keeps an answer once it has one, so if it has come and the message is an alert
-after all, it goes out as one then, on the same row. When jev is down or gives no answer, nothing alerts by chance:
-only your rules do. A message without an answer has an alert chance of 0.02 (`UNJUDGED`) and cannot alert whatever was
-learned.
+**When it is slow or absent.** A decision waits for the local model at most three seconds (`judgeTimeoutMs`). If
+the message went out silently while waiting for an answer, the hub checks it once more 20 seconds later
+(`runtime/notifications.ts` `judgeLate`). An answer that arrived in the meantime can turn the same row into an
+alert. An earlier alert, including a desktop toast, rules out that second check. When jev is down or gives no
+answer, only your rules can trigger an alert. A message without an answer has an alert chance of 0.02
+(`UNJUDGED`) and cannot alert whatever was learned.
 
 `DITHER_ALERT_MODEL` chooses what reads: `jev` (the default), `keyword` (a demo hub's default, so its world is the
 same every time: 0.6 for a text with an urgent word such as "urgent", "asap", "call me" or "tonight", 0.01 without),

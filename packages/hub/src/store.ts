@@ -20,7 +20,7 @@ import { PresenceNow } from './presence.ts';
 import { stepTimer } from './startup.ts';
 import { ingestRelationships, ingestRequests, requestViews } from './add.ts';
 import { accountSelfView, ingestSelf } from './accountself.ts';
-import { lateNews } from './latenews.ts';
+import { isFreshLive, lateNews } from './latenews.ts';
 import { ingestCallEvent } from './callstate.ts';
 import { CallSetup } from './callsetup.ts';
 import { ingestSurfaceEvent, surfaceAccountChanged } from './surfaces.ts';
@@ -256,10 +256,6 @@ export class Store {
     return Number(query<TableRow<'meta', 'value'>>(this.db, `SELECT value FROM meta WHERE key = 'tiers_at'`).get()?.value ?? 0);
   }
 
-  pendTriage(ids: readonly string[], at = Date.now()) {
-    syncMod.pendTriage(this, ids, at);
-  }
-
   triageDone(id: string) {
     syncMod.triageDone(this, id);
   }
@@ -387,7 +383,7 @@ export class Store {
 
   // ------------------------------------------------------------ ingest
 
-  /** Apply one adapter event. Returns ids of new live messages that need triage. */
+  /** Apply one adapter event. Returns new live message ids for the post-commit callback. */
   ingest(acc: AccountRow, ev: P.AdapterEvent, recovered = false): string[] {
     const fresh: string[] = [];
     this.db
@@ -443,8 +439,13 @@ export class Store {
             convsMod.ingestLeave(this, acc, ev.kind, ev.nativeId);
             break;
           case 'message': {
-            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, { late: lateNews(ev), recovered });
-            if (id) fresh.push(id);
+            const now = Date.now();
+            const id = msgsMod.ingestMessage(this, acc, ev.message, !!ev.live, { late: lateNews(ev, now), recovered });
+            if (id) {
+              // The callback gets all new live ids. Save eligible work here in case the hub stops before it runs.
+              if (isFreshLive(ev.message.ts, now)) syncMod.pendTriage(this, id, now);
+              fresh.push(id);
+            }
             if (ev.live) this.typingStopped(hubId('cnv', acc.network, ev.message.conversation), hubId('idn', acc.network, ev.message.author));
             break;
           }
