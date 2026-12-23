@@ -6,7 +6,7 @@ import { setDraftReply } from '../../composerDrafts.ts';
 import { startableIdentities } from '../../direct.ts';
 import { postMessageKey } from '../../feed.ts';
 import { convById, isMailPlace, isMailThread, loadMailThread, mailThread, threadsFailed } from '../../mail/chats.ts';
-import { chatPersonOf, convLabel, convTitle, directsOf, frozenPlaceOf, personRouteOf, threadWords, visibleAccount } from '../../model.ts';
+import { chatPersonOf, composerSender, convLabel, convTitle, directsOf, frozenPlaceOf, personRouteOf, sendingAccounts, threadWords } from '../../model.ts';
 import { reactionContext } from '../../reactions.ts';
 import { heldRequest } from '../../requestsSummary.ts';
 import {
@@ -186,8 +186,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   // A channel with threads shows its stream, its thread cards or its own messages (stream.ts, docs/threads.md).
   const shows = channelView(c);
   if (shows === 'stream') return <StreamLazy key={c.id} c={c} onBack={onBack} focus={focus} />;
-  const accounts = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a && visibleAccount(a.id));
-  const sendAsValue = pref('sendAs')[c.id] ?? accounts.find((a) => a.status === 'online')?.id ?? accounts[0]?.id;
+  const accounts = sendingAccounts(c);
+  const sendAsValue = composerSender(accounts, pref('sendAs')[c.id])?.id;
   const voice = c.variant === 'voice' || c.variant === 'stage';
   const held = heldRequest(db.requests, c.id);
   // A chat with one person: when they are likely to answer you, at the typing line's end (docs/profile.md "When they answer").

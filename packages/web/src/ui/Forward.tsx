@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { phone } from '../phone.ts';
 import { fullTime } from '../format.ts';
 import { renderMarkdown } from '../markdown.ts';
-import { authorName, communitiesOf, convLabel, convTitle, identityName, kindLabel, netName, plainBody, visibleConv } from '../model.ts';
+import { authorName, communitiesOf, composerSender, convLabel, convTitle, identityName, kindLabel, netName, plainBody, sendingAccounts, visibleConv } from '../model.ts';
 import { api, db, go, isSelfIdentity, openProfile, pref, rev, toast } from '../state.ts';
 import { Avatar, Modal, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -26,8 +26,7 @@ const MAX = 5;
 const LIMIT = 80;
 
 function sender(c: P.ConversationView): P.AccountView | null {
-  const accs = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
-  return accs.find((a) => a.id === pref('sendAs')[c.id]) ?? accs.find((a) => a.status === 'online') ?? accs[0] ?? null;
+  return composerSender(sendingAccounts(c), pref('sendAs')[c.id]) ?? null;
 }
 
 /** How it will arrive, in a few words: the network's own forward, or a copy. */
@@ -84,7 +83,14 @@ function ForwardDialog({ m, onClose }: { m: P.MessageView; onClose: () => void }
     setBusy(true);
     try {
       const r = await api<{ results: P.ForwardResult[] }>(`/api/messages/${m.id}/forward`, {
-        body: { targets: picked.map((id) => ({ conversationId: id, ...(pref('sendAs')[id] ? { accountId: pref('sendAs')[id] } : {}) })), ...(note.trim() ? { note: note.trim() } : {}) },
+        body: {
+          targets: picked.map((conversationId) => {
+            const preferred = pref('sendAs')[conversationId];
+            const accountId = sendingAccounts(db.conversations.get(conversationId)).find((a) => a.id === preferred)?.id;
+            return { conversationId, accountId };
+          }),
+          ...(note.trim() ? { note: note.trim() } : {}),
+        },
       });
       const summary = forwardSummary(r.results, (id) => convTitle(db.conversations.get(id)));
       toast({ kind: summary.kind, title: summary.title, body: summary.body }, summary.kind === 'info' ? 3000 : undefined);

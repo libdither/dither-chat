@@ -2,6 +2,7 @@ import { sendBlocker } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useLayoutEffect } from 'preact/hooks';
 import { isMailPlace, isMailThread } from '../../mail/chats.ts';
+import { composerSender, sendingAccounts } from '../../model.ts';
 import { phone } from '../../phone.ts';
 import { heldRequest } from '../../requestsSummary.ts';
 import { db, mailRev, timelines, toast } from '../../state.ts';
@@ -15,8 +16,7 @@ export function composerBlocker(c: P.ConversationView, accountId?: string): stri
   if (heldRequest(db.requests, c.id)) return 'Accept the message request first, under Requests';
   // Mail (mail/chats.ts): the mail account's own say on sending.
   if (isMailPlace(c.id)) return mailBlocker(c.vantages[0]?.accountId);
-  const vs = c.vantages.map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
-  return sendBlocker(c, (accountId && vs.find((a) => a.id === accountId)) || vs.find((a) => a.status === 'online') || vs[0]);
+  return sendBlocker(c, composerSender(sendingAccounts(c), accountId));
 }
 
 /** Why a mail account cannot send from a chat now, or null. */

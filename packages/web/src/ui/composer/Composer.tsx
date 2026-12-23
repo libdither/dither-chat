@@ -8,7 +8,7 @@ import { countKey } from '../../clicklog.ts';
 import { latestEditableMessage } from '../../composerDrafts.ts';
 import { captureFile } from '../../device.ts';
 import { loadEmoji } from '../../emoji.ts';
-import { attachmentLimitFor, netName, plainBody } from '../../model.ts';
+import { attachmentLimitFor, composerSender, netName, plainBody, sendingAccounts } from '../../model.ts';
 import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone } from '../../phone.ts';
 import { pollMaker } from '../../polls.ts';
 import { accountsRev, canEdit, convRev, db, editing, editMessage, identitiesRev, send, spacesRev, timelineKey, timelines, toast } from '../../state.ts';
@@ -66,8 +66,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   convRev(targets.convId).value;
   const conv = db.conversations.get(targets.convId);
   if (conv?.parentId) convRev(conv.parentId).value;
-  const accs = (conv?.vantages ?? []).map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
-  const sender = accs.find((a) => a.id === targets.accountId) ?? accs.find((a) => a.status === 'online') ?? accs[0];
+  const sender = composerSender(sendingAccounts(conv), targets.accountId);
   const canAttach = !!conv && !!sender?.capabilities.includes('sendMedia') && !(conv.network === 'matrix' && conv.encrypted && !sender.capabilities.includes('e2ee'));
   // Each uploads as it is attached; one that cannot be sent stays in the row with the reason (ComposerFiles.tsx).
   // A stream's box (draft) stays one box whichever thread its chip says: what is attached and open stays with it.
@@ -79,7 +78,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         ? 'Set up encryption on the account’s page to send files here'
         : `Cannot send files on ${netName(conv.network)} here`
       : null;
-  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: targets.accountId ?? sender?.id }, unsupportedAttach);
+  const att = useAttached(conv?.network, place, attLimit, { conversationId: targets.convId, accountId: sender?.id }, unsupportedAttach);
   const picker = useRef<HTMLInputElement>(null);
   // A phone's attaching: the + panel in the keyboard's place (ui/panel/), the camera and the send screen
   // (ui/Attach.tsx), and the system pickers' inputs.
@@ -100,7 +99,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
-  const [queuedSend, setQueuedSend] = useState(false);
+  // If the route changes while a file is fitting, keep the draft and require another press of Send.
+  const [queuedFor, setQueuedFor] = useState<{ convId: string; accountId?: string } | null>(null);
+  const queuedSend = queuedFor !== null;
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
     if (!canAttach) return (toast({ kind: 'error', title: 'Cannot send files here', body: conv.encrypted ? 'Set up encryption on the account\'s page to send files in encrypted Matrix rooms.' : `${netName(conv.network)} is not set up to send files.` }), []);
@@ -117,7 +118,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setReview(false);
     setEmojiAt(null);
     setViewOnce(false);
-    setQueuedSend(false);
+    setQueuedFor(null);
   }, [place]);
   const files = att.sendable;
   const {
@@ -131,7 +132,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       setStickerAt(null);
       setGifAt(null);
       setPolling(false);
-      setQueuedSend(false);
+      setQueuedFor(null);
       closePanel(true);
     },
   });
@@ -148,11 +149,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       return;
     }
     if (att.preparing && !att.blocker) {
-      setQueuedSend(true);
+      setQueuedFor({ convId: targets.convId, accountId: sender?.id });
       setReview(false);
       return;
     }
-    setQueuedSend(false);
+    setQueuedFor(null);
     if (post) {
       postDraft(post, body, files, () => {
         att.clear(true);
@@ -161,7 +162,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       return;
     }
     send(targets.convId, body, {
-      accountId: targets.accountId,
+      accountId: sender?.id,
       replyTo: reply?.id,
       files: files.map(sendFileOf),
       uploads: files.map((f) => f.job!),
@@ -180,16 +181,16 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     if (files.length) closePanel();
   };
   useEffect(() => {
-    if (!queuedSend) return;
-    if (edit || att.blocker || disabledReason || !att.files.length) {
-      setQueuedSend(false);
+    if (!queuedFor) return;
+    if (queuedFor.convId !== targets.convId || queuedFor.accountId !== sender?.id || edit || att.blocker || disabledReason || !att.files.length) {
+      setQueuedFor(null);
       return;
     }
     if (!att.preparing) submit();
-  }, [queuedSend, edit, att.preparing, att.blocker, att.files.length, disabledReason]);
+  }, [queuedFor, targets.convId, sender?.id, edit, att.preparing, att.blocker, att.files.length, disabledReason]);
   /** A sticker or a recording goes at once, on its own, as a reply when one is open. */
   const sendMedia = (opts: { files?: File[]; media?: { sticker?: string; voice?: P.VoiceOut; gif?: boolean } }) => {
-    send(targets.convId, '', { accountId: targets.accountId, replyTo: reply?.id, ...opts });
+    send(targets.convId, '', { accountId: sender?.id, replyTo: reply?.id, ...opts });
     clearReply();
   };
   /** A GIF goes at once too: its link on Discord, its file elsewhere (ComposerMedia.tsx gifSend). */
@@ -198,7 +199,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     try {
       const r = await gifSend(g, conv.network);
       if ('body' in r) {
-        send(targets.convId, r.body, { accountId: targets.accountId, replyTo: reply?.id });
+        send(targets.convId, r.body, { accountId: sender?.id, replyTo: reply?.id });
         clearReply();
       } else sendMedia({ files: [r.file], media: { gif: r.gif } });
     } catch (e) {
@@ -561,7 +562,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           network={conv?.network}
           actions={att.actions}
           queuedSend={queuedSend}
-          onCancelQueuedSend={() => setQueuedSend(false)}
+          onCancelQueuedSend={() => setQueuedFor(null)}
           open={
             onPhone
               ? (f) => {
@@ -678,7 +679,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       {stickerAt && canSticker && (
         <StickerPicker
           conversationId={targets.convId}
-          accountId={targets.accountId ?? sender?.id}
+          accountId={sender?.id}
           anchor={stickerAt}
           onSend={(st) => sendMedia({ media: { sticker: st.id } })}
           onClose={() => setStickerAt(null)}
@@ -711,7 +712,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             pickFiles: () => picker.current?.click(),
             openLarge: () => setReview(true),
             ...(offer.viewOnce ? { viewOnce: { on: viewOnce, set: setViewOnce } } : {}),
-            ...(canSticker ? { stickers: () => <StickerPicker inline conversationId={targets.convId} accountId={targets.accountId ?? sender?.id} onSend={(st) => sendMedia({ media: { sticker: st.id } })} onClose={() => closePanel()} /> } : {}),
+            ...(canSticker ? { stickers: () => <StickerPicker inline conversationId={targets.convId} accountId={sender?.id} onSend={(st) => sendMedia({ media: { sticker: st.id } })} onClose={() => closePanel()} /> } : {}),
             ...(canGif ? { gifs: () => <GifPicker inline conversationId={targets.convId} onSend={(g) => void sendGif(g)} onClose={() => closePanel()} /> } : {}),
             emoji: () => <InsertPicker inline conversationId={targets.convId} network={conv.network} anchor={null} onInsert={insertFromPanel} onClose={() => closePanel()} />,
             ...(pollAccount

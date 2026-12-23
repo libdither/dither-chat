@@ -224,6 +224,11 @@ a slow send) can land after what made it wrong.
   again only when you press Try again (`POST /api/sends/:clientId` `{ action: 'send' }`), since an error the hub cannot
   read may hide a send that went out. A send refused at once (no account, the account not allowed there, empty, an
   upload gone) makes no row.
+- **One sender per send.** If you leave the account out, the hub picks it when accepting the send. Queued and
+  scheduled messages keep that account. If it leaves the conversation before dispatch, the send fails and you can
+  choose another account for a new send. Older queue entries without a saved sender also require a new send.
+  For new drafts the composer ignores saved choices that no longer have access. Changing accounts while a
+  file is being fitted cancels automatic submission and leaves the draft in place.
 - **One worker per chat** sends only the head of its queue. A held or in-doubt head blocks the rows behind it; a
   failed one does not (the account refused it). The account's own call and its timeouts are as before: the network's answer
   makes it `sent`, a refusal `failed`, an unknown outcome (`outcome.ts unknownOutcome`: its adapter timed out or

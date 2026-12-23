@@ -19,6 +19,7 @@ afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 /** A send the fake account was asked to make, to answer when the test says. */
 interface Call {
+  accountId: string;
   body: string;
   answer: (nativeId?: string) => void;
   fail: (e: Error) => void;
@@ -28,7 +29,7 @@ const lost = (code: string, message: string) => Object.assign(new Error(message)
 
 let worlds = 0;
 /** A hub on a fresh store, whose account answers sends by hand (`auto` answers each at once, with an echo). */
-function world() {
+function world(jxl?: () => Promise<null>) {
   const n = ++worlds;
   const store = new Store(':memory:', mediaSigner('s'));
   const clock = new FakeClock(1_000_000);
@@ -41,10 +42,11 @@ function world() {
   const sup = {
     authorize: () => null,
     online: () => true,
-    command: (_id: string, c: any) => {
+    command: (accountId: string, c: any) => {
       if (c.t !== 'send') return Promise.resolve({});
       return new Promise((resolve, reject) => {
         const call: Call = {
+          accountId,
           body: c.body,
           answer: (nativeId = `out-${++native}`) => {
             // The network's echo, as an adapter sends it after a send.
@@ -74,11 +76,12 @@ function world() {
   let url = '';
   const sockets: WebSocket[] = [];
   const open = () => {
-    hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: join(dir, `w${n}`), webDist: dir, open: true, secret: 's', clock, onSendHeld: (t) => told.push(t) });
+    hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: join(dir, `w${n}`), webDist: dir, open: true, secret: 's', clock, jxl, onSendHeld: (t) => told.push(t) });
     url = `http://127.0.0.1:${hub.start().port}`;
   };
   open();
   const w = {
+    acc,
     store,
     clock,
     calls,
@@ -165,13 +168,135 @@ function world() {
 }
 
 let current: ReturnType<typeof world> | null = null;
-const fresh = () => (current = world());
+const fresh = (jxl?: () => Promise<null>) => (current = world(jxl));
 afterEach(() => {
   current?.close();
   current = null;
 });
 
 const byId = (rows: P.SendRow[], id: string) => rows.find((r) => r.clientId === id);
+
+describe('sender identity', () => {
+  function addAccount(w: ReturnType<typeof world>) {
+    const other = w.store.createAccount({ network: 'discord', label: 'second', color: '#fff', adapter: 'discord' });
+    w.store.ingest(other, { t: 'hello', network: 'discord', version: '1', capabilities: ['send'] });
+    w.store.ingest(other, { t: 'status', status: 'online', self: { nativeId: 'other', displayName: 'Other' } });
+    w.store.ingest(other, { t: 'conversation', conversation: { nativeId: 'c', shape: 'group', name: 'Chat' } });
+    return other.id;
+  }
+
+  function switchAccounts(w: ReturnType<typeof world>) {
+    const other = addAccount(w);
+    w.store.ingest(w.acc, { t: 'leave', kind: 'conversation', nativeId: 'c' });
+    return other;
+  }
+
+  test('a stale sender is refused while an omitted sender can use the remaining account', async () => {
+    const w = fresh();
+    const other = switchAccounts(w);
+    const body = { clientId: 'new', body: 'hello' };
+    expect((await w.send({ ...body, accountId: w.acc.id })).status).toBe(409);
+    expect((await w.send({ ...body, accountId: '' })).status).toBe(409);
+    expect(w.hub.queue.get(body.clientId)).toBeNull();
+    expect(w.calls).toHaveLength(0);
+    expect(await (await w.send(body)).json()).toMatchObject({ ok: true, accountId: other });
+    expect(w.calls.map((c) => c.accountId)).toEqual([other]);
+  });
+
+  test('chat routes respect a supplied sender and reject conflicting or stale choices', async () => {
+    const w = fresh();
+    const other = addAccount(w);
+    const send = (accountId: string, route?: P.ScheduleBody['route']) => fetch(w.url + '/api/chats/' + w.conv + '/messages', {
+      method: 'POST', body: JSON.stringify({ accountId, route, body: 'reply' }),
+    });
+    expect((await send(w.acc.id, { conversationId: w.conv, accountId: other })).status).toBe(409);
+    expect((await send(other, { conversationId: w.conv, accountId: '' })).status).toBe(409);
+    expect(await (await send(other)).json()).toMatchObject({ ok: true, accountId: other });
+    w.store.ingest(w.acc, { t: 'leave', kind: 'conversation', nativeId: 'c' });
+    expect((await send(w.acc.id)).status).toBe(409);
+    expect((await send(other, { conversationId: w.conv, accountId: w.acc.id })).status).toBe(409);
+    const scheduled = await fetch(w.url + '/api/scheduled', { method: 'POST', body: JSON.stringify({
+      chatId: w.conv, accountId: w.acc.id, body: 'later', dueAt: Date.now() + 600_000,
+    }) });
+    expect(scheduled.status).toBe(409);
+    expect(w.calls.map((c) => c.accountId)).toEqual([other]);
+  });
+
+  for (const explicit of [true, false]) {
+    test(`a held ${explicit ? 'explicit' : 'default'} sender stays bound across restart, release and replay`, async () => {
+      const w = fresh();
+      const seen = w.message('one', 'peer', 'first');
+      w.message('two', 'peer', 'next');
+      const body = { clientId: 'held', body: 'reply', seenUpTo: seen, ...(explicit ? { accountId: w.acc.id } : {}) };
+      expect((await w.send(body)).status).toBe(202);
+      expect(w.row('held')).toMatchObject({ state: 'held', accountId: w.acc.id });
+      switchAccounts(w);
+      w.restart();
+      expect((await w.act('held', 'send')).ok).toBe(true);
+      expect(await w.hub.queue.settled('held')).toMatchObject({ state: 'failed', accountId: w.acc.id });
+      expect((await w.send(body)).status).toBe(409);
+      expect(w.calls).toHaveLength(0);
+    });
+  }
+
+  test('a sender leaving during file preparation is checked again before dispatch', async () => {
+    const started = Promise.withResolvers<void>();
+    const tools = Promise.withResolvers<null>();
+    const w = fresh(() => {
+      started.resolve();
+      return tools.promise;
+    });
+    w.store.ingest(w.acc, { t: 'hello', network: 'discord', version: '1', capabilities: ['send', 'sendMedia'] });
+    const upload = await fetch(w.url + '/api/uploads', { method: 'POST', headers: { 'x-file-name': 'note.txt' }, body: 'text' });
+    expect(upload.ok).toBe(true);
+    const { id } = await upload.json() as P.UploadView;
+    const response = w.send({ body: 'pending', attachments: [id], accountId: w.acc.id });
+    await started.promise;
+    switchAccounts(w);
+    tools.resolve(null);
+    expect((await response).status).toBe(409);
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('a legacy queue entry without a saved account fails closed on restart', async () => {
+    const w = fresh();
+    const seen = w.message('one', 'peer', 'first');
+    w.message('two', 'peer', 'next');
+    expect((await w.send({ clientId: 'old', body: 'reply', seenUpTo: seen })).status).toBe(202);
+    w.stop();
+    w.store.db.query(`UPDATE send_queue SET account_id = NULL WHERE client_id = 'old'`).run();
+    w.start();
+    expect((await w.act('old', 'send')).ok).toBe(true);
+    expect(await w.hub.queue.settled('old')).toMatchObject({ state: 'failed', accountId: null });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('an automatic schedule keeps the default sender when it comes due', async () => {
+    const w = fresh();
+    const res = await fetch(w.url + '/api/scheduled', { method: 'POST', body: JSON.stringify({
+      conversationId: w.conv, body: 'later', dueAt: Date.now() + 600_000,
+    }) });
+    const row = await res.json() as P.ScheduledSendView;
+    expect(row.accountId).toBe(w.acc.id);
+    switchAccounts(w);
+    w.store.db.query('UPDATE send_later SET due_at = ? WHERE id = ?').run(Date.now(), row.id);
+    await w.hub.sendExtras.later.tick();
+    expect(w.hub.sendExtras.later.get(row.id)).toMatchObject({ state: 'failed', accountId: w.acc.id });
+    expect(w.calls).toHaveLength(0);
+  });
+
+  test('a schedule cannot switch accounts after its sender leaves', async () => {
+    const w = fresh();
+    const schedule = () => fetch(w.url + '/api/scheduled', { method: 'POST', body: JSON.stringify({
+      conversationId: w.conv, accountId: w.acc.id, body: 'later', dueAt: Date.now() + 600_000,
+    }) });
+    const row = await (await schedule()).json() as P.ScheduledSendView;
+    switchAccounts(w);
+    expect((await schedule()).status).toBe(409);
+    expect(await w.hub.sendExtras.later.sendNow(row.id)).toMatchObject({ state: 'failed', accountId: w.acc.id });
+    expect(w.calls).toHaveLength(0);
+  });
+});
 
 describe('order and keeping', () => {
   test('two sends in a chat go in order: the second waits while the first is slow', async () => {

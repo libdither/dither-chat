@@ -24,10 +24,10 @@ export function planForward(
   dest: { network: P.Network; accounts: string[] },
   o: { picked: string | null; requested?: string; canForward: (accountId: string) => boolean; online: (accountId: string) => boolean },
 ): { mode: P.ForwardMode; accountId: string } | null {
-  if (!o.picked) return null;
-  if (dest.network !== src.network) return { mode: 'cross', accountId: o.picked };
+  if (!o.picked || (o.requested != null && !dest.accounts.includes(o.requested))) return null;
+  if (dest.network !== src.network) return { mode: 'cross', accountId: o.requested ?? o.picked };
   const native = (a: string) => src.seenVia.includes(a) && o.canForward(a) && o.online(a);
-  if (o.requested && dest.accounts.includes(o.requested)) return { mode: native(o.requested) ? 'native' : 'resend', accountId: o.requested };
+  if (o.requested) return { mode: native(o.requested) ? 'native' : 'resend', accountId: o.requested };
   if (native(o.picked)) return { mode: 'native', accountId: o.picked };
   const other = dest.accounts.find(native);
   return other ? { mode: 'native', accountId: other } : { mode: 'resend', accountId: o.picked };
@@ -111,14 +111,16 @@ export async function forwardMessage(deps: ForwardDeps, messageId: string, req: 
       { network: m.network, seenVia: m.seenVia },
       { network: conv.network, accounts },
       {
-        picked: deps.pickAccount(t.conversationId, t.accountId),
+        picked: t.accountId ?? deps.pickAccount(t.conversationId),
         requested: t.accountId,
         online: deps.online,
         canForward: (a) => (JSON.parse(store.account(a)?.capabilities ?? '[]') as P.Capability[]).includes('forward'),
       },
     );
     if (!plan) {
-      results.push({ conversationId: t.conversationId, ok: false, error: 'no connected account can send here' });
+      const accountId = typeof t.accountId === 'string' ? t.accountId : undefined;
+      const error = accountId ? 'The sending account is no longer in this conversation' : 'no connected account can send here';
+      results.push({ conversationId: t.conversationId, ok: false, accountId, error });
       continue;
     }
     const refused = deps.sendRefusal(t.conversationId, plan.accountId);
@@ -144,6 +146,8 @@ export async function forwardMessage(deps: ForwardDeps, messageId: string, req: 
       }
       if (mode !== 'native') {
         const { files: all, missing } = await loadFiles();
+        const blocked = deps.sendRefusal(t.conversationId, plan.accountId);
+        if (blocked) throw new Error(blocked);
         skipped.push(...missing);
         const acc = store.account(plan.accountId)!;
         const canFiles = (JSON.parse(acc.capabilities) as P.Capability[]).includes('sendMedia');

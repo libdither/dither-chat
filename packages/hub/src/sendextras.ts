@@ -29,7 +29,7 @@ interface SendExtrasDeps {
   /** The hub's send (server.ts sendOnce). */
   send: (conversationId: string, b: LaterSend) => Promise<Response>;
   /** A chat's route for a send, as POST /api/chats/:id/messages picks it (server.ts), or an error sentence. */
-  chatRoute: (chatId: string, b: { route?: { conversationId?: string; accountId?: string }; replyTo?: string }) => { conversationId: string; accountId: string } | string;
+  chatRoute: (chatId: string, b: Pick<P.ScheduleBody, 'route' | 'accountId' | 'replyTo'>) => { conversationId: string; accountId: string } | string;
   pickAccount: (conversationId: string, requested?: string) => string | null;
   files: (ids: string[]) => string[] | null;
   dropFiles: (ids: string[]) => void;
@@ -124,15 +124,16 @@ export class SendExtras {
   private schedule(b: P.ScheduleBody): P.ScheduledSendView {
     let where: { conversationId: string; accountId: string };
     if (typeof b.chatId === 'string' && b.chatId) {
-      const r = this.d.chatRoute(b.chatId, { route: b.route, replyTo: b.replyTo });
+      const r = this.d.chatRoute(b.chatId, b);
       if (typeof r === 'string') throw new Refused(r, 409);
       where = r;
     } else {
       const cid = String(b.conversationId ?? '');
       if (!this.d.store.nativeOf('conversation', cid)) throw new Refused('no such conversation', 404);
       // The account it goes from is picked now, so the list can say which, and kept even while it is offline.
-      const acc = typeof b.accountId === 'string' && b.accountId ? b.accountId : this.accountFor(cid);
-      if (!acc) throw new Refused('no account of yours is in this conversation', 409);
+      const acc = b.accountId ?? this.accountFor(cid);
+      if (acc == null) throw new Refused('no account of yours is in this conversation', 409);
+      if (!this.d.store.vantageAccounts('conversation', cid).includes(acc)) throw new Refused('The sending account is not in this conversation', 409);
       where = { conversationId: cid, accountId: acc };
     }
     const c = caps(this.d.store, where.accountId);

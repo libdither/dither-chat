@@ -24,6 +24,15 @@ export function visibleConv(c: P.ConversationView) {
   return false;
 }
 
+export function sendingAccounts(c: P.ConversationView | undefined): P.AccountView[] {
+  return (c?.vantages ?? []).map((v) => db.accounts.get(v.accountId)).filter((a): a is P.AccountView => !!a);
+}
+
+/** A saved preference can outlive membership. Resolve it for a new draft, never for a send already submitted. */
+export function composerSender(accounts: P.AccountView[], preferred?: string): P.AccountView | undefined {
+  return accounts.find((a) => a.id === preferred) ?? accounts.find((a) => a.status === 'online') ?? accounts[0];
+}
+
 // ------------------------------------------------------------------ names
 
 /** Replace raw <@id> / <#id> tokens in stored preview text with readable names. */

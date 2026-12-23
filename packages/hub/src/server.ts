@@ -1371,18 +1371,23 @@ export class HubServer {
     return new Response(null, { status: 204 });
   }
 
-  private chatRoute(chatId: string, b: { route?: { conversationId?: string; accountId?: string }; replyTo?: string }): { conversationId: string; accountId: string } | string {
+  private chatRoute(chatId: string, b: Pick<P.ScheduleBody, 'route' | 'accountId' | 'replyTo'>): { conversationId: string; accountId: string } | string {
     const s = this.store;
     const ref = chatRef(s, chatId);
     if (!ref) return 'no such chat';
     if (b.route?.conversationId && isEmailRoute({ conversationId: b.route.conversationId })) return 'mail is sent through /api/mail/send';
     const routes = chatRoutes(s, ref).filter((r) => !isEmailRoute(r));
-    const asked = b.route ? routes.find((r) => r.conversationId === b.route!.conversationId && (!b.route!.accountId || r.accountId === b.route!.accountId)) : undefined;
+    const asked = b.route ? routes.find((r) => r.conversationId === b.route!.conversationId) : undefined;
     if (b.route && !asked) return 'that is not a route of this chat';
     const replied = !asked && b.replyTo ? s.one<{ conversation_id: string }>('SELECT conversation_id FROM message WHERE id = ?', b.replyTo) : null;
     const replyRoute = replied ? routes.find((r) => r.conversationId === replied.conversation_id) : undefined;
     const r = asked ?? replyRoute ?? defaultRoute(s, chatIdOf(ref), routes);
-    return r ? { conversationId: r.conversationId, accountId: r.accountId } : 'nowhere to send this';
+    if (!r) return 'nowhere to send this';
+    // Choose the conversation first. An explicit sender may only select a route within it.
+    const accountId = b.route?.accountId ?? b.accountId ?? r.accountId;
+    if (b.accountId != null && accountId !== b.accountId) return 'The sending account does not match the route';
+    if (!routes.some((v) => v.conversationId === r.conversationId && v.accountId === accountId)) return 'that is not a route of this chat';
+    return { conversationId: r.conversationId, accountId };
   }
 
   private readConversation(conversationId: string, upToTs: number) {
@@ -1400,10 +1405,13 @@ export class HubServer {
     if (!this.store.nativeOf('conversation', conversationId)) return bad('no such conversation', 404);
     const known = typeof b.clientId === 'string' && b.clientId ? this.queue.get(b.clientId.slice(0, 64)) : null;
     if (!known) {
-      const accountId = this.pickAccount(conversationId, b.accountId);
-      if (!accountId) return bad('no connected account can send here', 409);
+      // Only a new send without a sender may choose a default. Queue the resolved route even if it waits.
+      const accountId = b.accountId ?? this.pickAccount(conversationId);
+      if (accountId == null) return bad('no connected account can send here', 409);
+      if (!accountId || typeof accountId !== 'string') return bad('Invalid sending account', 409);
       const refused = this.sendRefusal(conversationId, accountId);
       if (refused) return bad(refused, 409);
+      b = { ...b, accountId };
     }
     let row: P.SendRow;
     try {
@@ -1482,15 +1490,17 @@ export class HubServer {
     if (!b.body?.trim() && !ids.length && !sticker) return bad('empty message');
     const conv = s.nativeOf('conversation', conversationId);
     if (!conv) return bad('no such conversation', 404);
-    const accountId = this.pickAccount(conversationId, b.accountId);
-    if (!accountId) return bad('no connected account can send here', 409);
+    // Both queue and schedule have chosen the sender. Old unbound rows need a new user choice.
+    const accountId = b.accountId;
+    if (!accountId) return bad('No sender saved for this message. Choose an account and send it again.', 409);
     const refused = this.sendRefusal(conversationId, accountId);
     if (refused) return bad(refused, 409);
     const replyTo = b.replyTo ? s.nativeOf('message', b.replyTo)?.nativeId : undefined;
     let files = this.uploads.get(ids);
     if (!files) return bad('that upload has expired, attach the file again', 410);
-    if (conv.network !== 'email') files = await this.uploads.common(files, await this.jxlTools());
-    const acc = s.account(accountId)!;
+    if (files.length && conv.network !== 'email') files = await this.uploads.common(files, await this.jxlTools());
+    const acc = s.account(accountId);
+    if (!acc) return bad('The sending account was removed', 409);
     const accCaps = JSON.parse(acc.capabilities) as P.Capability[];
     const name = NETWORK_META[conv.network].name;
     if (files.length) {
@@ -1516,6 +1526,9 @@ export class HubServer {
     s.beginSend(conversationId);
     let messageId: string | undefined;
     try {
+      // Preparing files and link previews can yield while the sender leaves the chat.
+      const blocked = this.sendRefusal(conversationId, accountId);
+      if (blocked) return bad(blocked, 409);
       result = await this.sup.command(
         accountId,
         { t: 'send', conversation: conv.nativeId, body: text, replyTo, ...(files.length ? { attachments: files } : {}), ...(preview ? { preview } : {}), ...(sticker ? { sticker } : {}), ...(media.viewOnce ? { viewOnce: true } : {}), ...extras },
@@ -1665,8 +1678,10 @@ export class HubServer {
     const feed = feedRefusalFor(this.store.db, conversationId);
     if (feed) return feed;
     const c = this.store.conversationView(conversationId);
+    if (!c) return 'No such conversation';
+    if (accountId && !c.vantages.some((v) => v.accountId === accountId)) return 'The sending account is no longer in this conversation';
     const acc = accountId ? this.store.account(accountId) : null;
-    return c ? sendBlocker(c, acc ? this.store.accountView(acc) : null) : 'No such conversation';
+    return sendBlocker(c, acc ? this.store.accountView(acc) : null);
   }
 
   replyFields(conversationId: string, messageId: string): { canReply?: true; replyTo?: string } {

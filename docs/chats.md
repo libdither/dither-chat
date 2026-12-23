@@ -207,7 +207,7 @@ once (meta `name_source_set`, MIGRATIONS 2 → 3): a name one of their accounts 
 | `PATCH /api/persons/:id` | `{ nickname: string \| null }` gives the person your nickname, no account's, or takes it away (null or empty); `{ nameFrom }`, `{ face }` and `{ picture }` as in docs/profile.md. `name` is refused (400) |
 | `PATCH /api/identities/:id` | `{ nickname: string \| null }` gives one account your nickname, or takes it away (null or empty); answers `{ identity }`, and other open views hear of it as an `identity` event (and a `person` event when their name follows). 400 for your own accounts, 404 for an unknown one |
 | `GET /api/chats/:id/messages?before=<ts>:<id>&limit=` | every route's messages as one timeline, newest page first |
-| `POST /api/chats/:id/messages` | sends. The route is the one in `route` if given (409 if it is not this chat's), else the route of the message in `replyTo`, else the default route. Otherwise it behaves like `POST /api/conversations/:id/send`: the same body, the same `clientId` retry handling |
+| `POST /api/chats/:id/messages` | sends. The route is the one in `route` if given (409 if it is not this chat's), else the route of the message in `replyTo`, else the default route. A supplied `accountId` must agree with any sender in `route` and have access to the selected conversation (409 otherwise). The body and `clientId` retry handling follow `POST /api/conversations/:id/send` |
 | `POST /api/chats/:id/read` | reads every route, here and on each network |
 
 `:id` is `person:<person id>` or a conversation id. The web app's person timeline (`p:<id>`) loads through

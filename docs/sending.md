@@ -120,7 +120,8 @@ The protocol generalizes one-shot Send later into four orthogonal parts (`Schedu
   `onMessage`, `onReaction`, and `onPresence` immediately. Every send goes through the ordinary send (`sendOnce`) with
   all its refusals, under its per-occurrence `clientId`, so a retry never sends it twice.
 - **Its account not connected**: it stays waiting and says so ("Waiting for Discord · main to connect"), and goes once
-  the account is back.
+  the account is back. A schedule keeps the account chosen when you created it. If that account has left the
+  conversation at dispatch, the send fails. Create a new schedule to send from a different account.
 - **Never more than half an hour late without asking** (`SEND_LATER_LATE_MS`): past that a one-shot is **held**, and
   goes only when you say Send now (or you cancel it). A restart in the middle of a send leaves it failed with "it may
   have been sent", never sent again by itself.
