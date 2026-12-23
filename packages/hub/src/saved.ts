@@ -11,6 +11,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { AccountRow, Store } from './store.ts';
+import { messageGone } from './store/shared.ts';
 
 type Row = Record<string, any>;
 
@@ -30,19 +31,22 @@ const isFact = (x: unknown): x is P.SavedFact => {
 
 function put(db: Database, acc: AccountRow, f: P.SavedFact) {
   const net = acc.network as P.Network;
+  const id = hubId('msg', net, f.message);
+  const summary = f.summary && typeof f.summary === 'object' && !messageGone(db, id) ? f.summary : null;
   db.query(
     `INSERT INTO saved_message (account_id, message_id, conversation_id, saved_at, due_at, note, summary) VALUES (?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT (account_id, message_id) DO UPDATE SET conversation_id = COALESCE(excluded.conversation_id, conversation_id),
        saved_at = excluded.saved_at, due_at = excluded.due_at, note = excluded.note, summary = COALESCE(excluded.summary, summary)`,
   ).run(
     acc.id,
-    hubId('msg', net, f.message),
+    id,
     f.conversation ? hubId('cnv', net, f.conversation) : null,
     f.savedAt,
     typeof f.dueAt === 'number' && Number.isFinite(f.dueAt) ? f.dueAt : null,
     typeof f.note === 'string' && f.note ? f.note.slice(0, 2000) : null,
-    f.summary && typeof f.summary === 'object' ? JSON.stringify(f.summary) : null,
+    summary ? JSON.stringify(summary) : null,
   );
+  return summary;
 }
 
 /** Keep what a savedList answered: these, and (`complete`) only these. */
@@ -64,13 +68,13 @@ export function ingestSaved(store: Store, acc: AccountRow, ev: P.AdapterEvent, d
       break;
     case 'reminderDue': {
       if (!isFact(ev.saved)) break;
-      put(db, acc, ev.saved);
+      const summary = put(db, acc, ev.saved);
       due({
         accountId: acc.id,
         messageId: hubId('msg', net, ev.saved.message),
         conversationId: ev.saved.conversation ? hubId('cnv', net, ev.saved.conversation) : null,
         dueAt: ev.saved.dueAt ?? null,
-        summary: ev.saved.summary ?? null,
+        summary,
       });
       break;
     }

@@ -20,6 +20,7 @@ import { phone } from '../phone.ts';
 import { callEndpoint, absorbIdentities, api, db, go, metaRev, rev, route, toast } from '../state.ts';
 import { setMarks } from '../triage.ts';
 import { inUse } from '../usage.ts';
+import { onBootstrapReset } from '../versions.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { Avatar } from './bits.tsx';
 import { openMenu } from './menuState.tsx';
@@ -57,6 +58,14 @@ let lastScroll = 0;
 
 const empty = (): Feed => ({ epoch: null, at: 0, items: [], quoted: new Map(), next: null, loading: false, failed: null, fresh: 0, hidden: new Set(), marks: new Map(), closedAt: null, scroll: 0, focus: null, drawn: DRAWN });
 const feed = signal<Feed>(empty());
+// The feed has its own pagination epoch, but its messages and quotes belong to the sync journal.
+let feedJournal: string | undefined;
+onBootstrapReset(() => {
+  if (feedJournal !== db.sync?.epoch) {
+    feedJournal = db.sync?.epoch;
+    feed.value = empty();
+  }
+});
 const update = (f: (s: Feed) => Partial<Feed>) => (feed.value = { ...feed.value, ...f(feed.value) });
 
 async function load(fresh: boolean) {
@@ -65,9 +74,12 @@ async function load(fresh: boolean) {
   const epoch = fresh ? null : s.epoch;
   const from = fresh ? 0 : s.items.length ? (s.next ?? s.items.length) : 0;
   if (!fresh && s.epoch && s.next === null) return;
+  const journal = db.sync?.epoch;
+  feedJournal = journal;
   update(() => ({ loading: true, failed: null }));
   try {
     const p = await api<P.ForYouPage>(`/api/foryou?limit=${PAGE}&from=${from}${epoch ? `&epoch=${encodeURIComponent(epoch)}` : ''}`);
+    if (journal !== db.sync?.epoch) return;
     absorbIdentities(p.identities);
     const restart = fresh || p.reset || p.epoch !== s.epoch;
     const quoted = new Map(restart ? [] : feed.value.quoted);
@@ -83,7 +95,7 @@ async function load(fresh: boolean) {
       ...(restart ? { hidden: new Set<string>(pendingHides.keys()), marks: new Map(), scroll: (lastScroll = 0), focus: null, drawn: DRAWN } : {}),
     }));
   } catch (e) {
-    update(() => ({ loading: false, failed: (e as Error).message }));
+    if (journal === db.sync?.epoch) update(() => ({ loading: false, failed: (e as Error).message }));
   }
 }
 
@@ -221,7 +233,7 @@ export function ForYou() {
       update(() => ({ closedAt: Date.now(), scroll: lastScroll }));
       void flush();
     };
-  }, [shown]);
+  }, [shown, db.sync?.epoch]);
   // Back from an item: where it was.
   useLayoutEffect(() => {
     if (shown && scroll.current && feed.value.scroll) scroll.current.scrollTop = feed.value.scroll;

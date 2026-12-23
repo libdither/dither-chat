@@ -16,7 +16,7 @@ mock.module('../src/state.ts', stateMock);
 const { ConfirmLayer } = await import('../src/ui/Confirm.tsx');
 const { ConfirmLayerLazy } = await import('../src/ui/ConfirmLazy.tsx');
 const { MailKeepSection } = await import('../src/ui/mail/MailKeep.tsx');
-const { SourceTable } = await import('../src/ui/HistorySettings.tsx');
+const { HistorySettings, SourceTable } = await import('../src/ui/HistorySettings.tsx');
 const { retention, setSource } = await import('../src/history.ts');
 
 let dom: DomEnv;
@@ -247,6 +247,21 @@ describe('cancelled checkbox sync and fresh retention snapshot', () => {
     await dom.flush();
     expect(checkbox.checked).toBe(true);
     expect(asked.filter((p) => p.includes('/api/mail/keep/mail_1'))).toEqual([]);
+  });
+
+  test('Forget explains the import and edit effects only for deleted or disappeared messages', async () => {
+    answers.set('/api/retention', () => DEFAULT_RETENTION);
+    answers.set('/api/retention/kept', () => ({ deleted: true, disappeared: true, edits: true }));
+    await dom.mount(<HistorySettings />);
+    await dom.flush();
+    for (const kind of ['deleted', 'disappeared', 'edits']) {
+      (dom.container.querySelector(`button[data-kind="${kind}"]`) as HTMLButtonElement).click();
+      const body = activeDialog.value?.body;
+      expect(body?.includes('earlier edits and previews')).toBe(kind !== 'edits');
+      expect(body?.includes('future imports')).toBe(kind !== 'edits');
+      settleDialog(null);
+    }
+    expect(asked).not.toContain('/api/retention/erase');
   });
 
   test('HistorySettings SourceTable keeps checkbox checked when turning off deleted retention is cancelled', async () => {

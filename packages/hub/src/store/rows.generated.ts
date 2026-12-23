@@ -952,6 +952,10 @@ interface Tables {
     at: number;
     account_id: string | null;
   };
+  message_forget: {
+    message_id: string;
+    conversation_id: string;
+  };
   message_seen: {
     message_id: string;
     account_id: string;

@@ -1,10 +1,11 @@
 /** src/snapshot.ts: what the start-up snapshot keeps, and its caps. Kept message pages: keptpages.test.ts. IndexedDB itself: docs/android.md's measurements. */
 import { expect, mock, test } from 'bun:test';
 import { IDBFactory } from 'fake-indexeddb';
+import { openAppDb, PAGES_STORE } from '../src/idb.ts';
 import { stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { buildRest, compactEdges, dropPages, dropSnapshot, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, persistNow, readSnapshot, resetSnapshotForTest, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
+const { buildRest, cachedTimelineAsync, compactEdges, pages, dropPages, dropSnapshot, mailRest, MAX_MAIL_BODIES, MAX_MAIL_CHARS, persistNow, readSnapshot, resetSnapshotForTest, saveDelay, SAVE_WITHIN_MS } = await import('../src/snapshot.ts');
 const { db: storeDb, loaded } = await import('../src/store.ts');
 const { changed } = await import('../src/versions.ts');
 const { applyBootstrapTo, emptyDb } = await import('../src/syncmodel.ts');
@@ -70,6 +71,28 @@ test("the bootstrap written again keeps the hub's compact edges, and reads back 
   const sorted = (m: Map<string, any[]>) => [...m].map(([k, es]) => [k, es.map((e) => JSON.stringify(e)).sort()]).sort();
   expect(sorted(after.children)).toEqual(sorted(before.children));
   expect(sorted(after.parents)).toEqual(sorted(before.parents));
+});
+
+test('clearing pages during an IndexedDB read drops even a legacy page with no journal position', async () => {
+  await resetSnapshotForTest();
+  if (!globalThis.indexedDB) (globalThis as any).indexedDB = new IDBFactory();
+  try {
+    const d = await openAppDb();
+    const tx = d.transaction(PAGES_STORE, 'readwrite');
+    for (const key of ['c:first', 'c:later']) {
+      const text = JSON.stringify({ key, messages: [msg('old', 1)], identities: [], quoted: [] });
+      tx.objectStore(PAGES_STORE).put({ key, schema: pages.schema, text }, key);
+    }
+    expect((await cachedTimelineAsync('c:first'))?.messages[0]?.id).toBe('old');
+    expect(pages.take('c:later')).toBeUndefined();
+    // IndexedDB orders this read before the clear, but its answer arrives after the reset began.
+    const pending = cachedTimelineAsync('c:later');
+    await dropPages();
+    expect(await pending).toBeUndefined();
+    expect(pages.take('c:later')).toBeUndefined();
+  } finally {
+    await resetSnapshotForTest();
+  }
 });
 
 test('persistNow single-flight guard prevents back-to-back visibilitychange + pagehide from duplicating bootstrap serialization', async () => {

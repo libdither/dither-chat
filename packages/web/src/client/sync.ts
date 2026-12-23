@@ -1,6 +1,7 @@
 import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
+import { dropPages } from '../snapshot.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, mergeInbox as merged, NOT_DB, sameJson, streamChannelOf, prefKey, upsertInto } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
@@ -49,11 +50,19 @@ function rebuildSelfAccounts() {
   selfAccountByIdentity = m;
 }
 
+/** Returns whether the new journal invalidates the device's older timeline pages. */
 export function applyBootstrap(b: P.Bootstrap) {
-  batch(() => applyBootstrapBatch(b));
+  return batch(() => applyBootstrapBatch(b));
 }
 
 function applyBootstrapBatch(b: P.Bootstrap) {
+  const reset = !!db.sync && !!b.sync && db.sync.epoch !== b.sync.epoch;
+  if (reset) {
+    void dropPages();
+    quoted.clear();
+    inbox.value = [];
+    timelineChanged();
+  }
   applyBootstrapTo(db, b);
   rebuildSelfAccounts();
   noteRulesFromHub();
@@ -69,6 +78,7 @@ function applyBootstrapBatch(b: P.Bootstrap) {
   loaded.value = true;
   changed('meta');
   mailChanged();
+  return reset;
 }
 
 /** Walk conversations and threads under a space up to `max`; returns null if the space holds more than `max`. */
@@ -517,7 +527,9 @@ export function isSelfIdentity(id: string | null | undefined): boolean {
 }
 
 export async function loadInbox() {
+  const epoch = db.sync?.epoch;
   const [page] = await Promise.all([api<P.InboxPage>('/api/inbox'), loadMailTriage()]);
+  if (epoch && epoch !== db.sync?.epoch) return;
   absorbIdentities(page.identities);
   inbox.value = page.items.map((i) => i.message);
   // The inbox button's count is counted from the inbox (model.ts `board`); the rail's places and the badge are not.

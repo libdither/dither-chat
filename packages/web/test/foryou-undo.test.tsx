@@ -7,8 +7,9 @@
 import type * as P from '@dither-chat/protocol';
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { notifyBootstrapReset } from '../src/versions.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { hub, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
+import { db, hub, resetStateMock, stateMock, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -133,6 +134,26 @@ describe('ForYou delayed hide Undo & unified marks', () => {
     await dom.flush();
     return dom.container;
   }
+
+  test('a journal reset discards the previous feed and ignores a late page', async () => {
+    db.sync = { v: 1, seq: 1, epoch: 'previous' };
+    const host = await mountWith([item('old', 'old-message')]);
+    expect(host.querySelector('[data-item="old"]')).not.toBeNull();
+    const pending = Promise.withResolvers<P.ForYouPage>();
+    const answer = hub.answer!;
+    hub.answer = (path, opts) => path.startsWith('/api/foryou?') ? pending.promise : answer(path, opts);
+    const late = refreshForYou();
+    hub.answer = async (path, opts) => path.startsWith('/api/foryou?')
+      ? { epoch: 'fresh', at: Date.now(), items: [item('new', 'new-message')], quoted: [], identities: [], next: null, reset: true }
+      : answer(path, opts);
+    db.sync = { v: 1, seq: 1, epoch: 'current' };
+    notifyBootstrapReset();
+    await dom.flush();
+    pending.resolve({ epoch: 'before', at: Date.now(), items: [item('late', 'old-message')], quoted: [], identities: [], next: null, reset: true });
+    await late;
+    await dom.flush();
+    expect(Array.from(host.querySelectorAll('[data-item]'), (el) => el.getAttribute('data-item'))).toEqual(['new']);
+  });
 
   test('switching browser tabs (visibilitychange) or app tabs (unmount) preserves the 6s Undo window', async () => {
     const host = await mountWith([item('fy_1', 'msg_1'), item('fy_2', 'msg_2')]);

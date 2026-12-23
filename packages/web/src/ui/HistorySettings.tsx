@@ -98,7 +98,9 @@ export function SourceTable({ kinds }: { kinds: Kind[] }) {
 const forget = (what: P.KeptKind, label: string) => () =>
   void askConfirm({
     title: `Forget ${label}?`,
-    body: `Forget all ${label}? This cannot be undone.`,
+    body: what === 'deleted' || what === 'disappeared'
+      ? `Forget all ${label}, including earlier edits and previews? The hub will skip these messages in future imports. This cannot be undone.`
+      : `Forget all ${label}? This cannot be undone.`,
     confirmLabel: 'Forget',
     danger: true,
   }).then((ok) => ok && void eraseKept(what));

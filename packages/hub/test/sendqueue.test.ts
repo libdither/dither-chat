@@ -180,6 +180,63 @@ const byId = (rows: P.SendRow[], id: string) => rows.find((r) => r.clientId === 
 const day = 86_400_000;
 
 describe('durable send receipts', () => {
+  for (const action of ['Forget', 'self-delete'] as const) {
+    for (const late of [false, true]) {
+      test(`${action} replaces a sent payload with its receipt when the answer comes ${late ? 'after' : 'before'} erasure`, async () => {
+        const w = fresh();
+        if (action === 'Forget') w.store.setRetention({ ...w.store.retention(), adversarial: true, disappearing: true });
+        w.auto = false;
+        const b = { clientId: 'forgotten', body: 'outgoing' };
+        const pending = w.send(b);
+        await w.callCount(1);
+        const { id } = w.message('delivered', 'me', b.body);
+        if (!late) {
+          w.calls[0].answer('delivered');
+          await w.hub.queue.settled(b.clientId);
+        }
+        const deletion = { t: 'delete', nativeId: 'delivered', conversation: 'c' } as const;
+        if (action === 'Forget') {
+          w.store.ingest(w.acc, { ...deletion, reason: 'expired' });
+          const from = w.store.journal.position();
+          const erased = await fetch(w.url + '/api/retention/erase', { method: 'POST', body: JSON.stringify({ what: 'disappeared' }) });
+          expect(await erased.json()).toEqual({ erased: 1 });
+          expect(await w.sync(from)).toEqual({ full: true, reason: 'the journal started over' });
+        } else {
+          w.store.ingest(w.acc, deletion);
+          expect(w.store.one('SELECT 1 FROM message_forget')).toBeNull();
+        }
+        if (late) w.calls[0].answer('delivered');
+        const first = await (await pending).json();
+        expect(first).toMatchObject({ ok: true, messageId: id });
+        expect(w.store.keptKinds()).toMatchObject({ deleted: false, disappeared: false });
+        expect(w.row(b.clientId)).toMatchObject({ state: 'sent', body: '', files: [], messageId: id });
+        expect(w.hub.queue.rows()).toEqual([]);
+        expect(w.store.messageView(id)?.body).toBe('');
+        w.restart();
+        w.auto = true;
+        expect(await (await w.send(b)).json()).toEqual(first);
+        expect(w.calls).toHaveLength(1);
+      });
+    }
+  }
+
+  test('self-deletion clears the sent payload on live and reconnecting devices', async () => {
+    const w = fresh();
+    const page = await w.socket();
+    const sent = page.frame((rows) => byId(rows, 'gone')?.state === 'sent');
+    await w.send({ body: 'outgoing', clientId: 'gone' });
+    expect(byId(await sent, 'gone')?.body).toBe('outgoing');
+    w.hub.flush();
+    const from = w.store.journal.position();
+    const cleared = page.frame((rows) => rows.length === 0);
+    w.store.ingest(w.acc, { t: 'delete', nativeId: 'out-1', conversation: 'c' });
+    w.hub.flush();
+    const delta = await w.sync(from);
+    if (delta.full) throw new Error(delta.reason);
+    expect(delta.events.find((e) => e.t === 'sends')).toMatchObject({ rows: [] });
+    expect(await cleared).toEqual([]);
+  });
+
   test('a lost answer survives a restart, pruning and another restart without keeping the payload', async () => {
     const w = fresh();
     const body = { clientId: 'lost', body: 'old text', pressedAt: w.clock.now() };
