@@ -274,6 +274,41 @@ describe('sign-in codes', () => {
       expect([s, signInCode(s)]).toEqual([s, false]);
   });
 
+  test('promotional codes do not get the sign-in exception', async () => {
+    const w = await world();
+    const sorter = mailSort(w.hub)!;
+    sorter.judge = keywordSortJudge;
+    const mail = {
+      from: [ACME],
+      bulk: { listId: '<offers.acme.example>', unsubscribe: null, precedence: 'list', autoSubmitted: null },
+      text: 'Save 20% during our sale.',
+    };
+    const offers = ['Your discount code is inside', 'Your promo code expires tonight', 'A coupon code just for you', 'Your coupon code is ready'];
+    for (const [i, subject] of offers.entries()) {
+      const messageId = `<offer-${i}@x>`;
+      const r = await w.arrive({ ...mail, messageId, subject });
+      expect(r!.delivered).toBe(0);
+      expect(r!.reasons).not.toContain('sign-in code');
+      await sorter.sort([w.mid(messageId)]);
+      const row = w.chat.one<{ bucket: string }>('SELECT bucket FROM mail_sort WHERE message_id = ?', w.mid(messageId));
+      expect(['rest', 'read']).toContain(row!.bucket);
+    }
+    expect(w.sent).toHaveLength(0);
+
+    // The same sender and list headers can carry a real sign-in request.
+    const messageId = '<requested@x>';
+    const code = await w.arrive({ ...mail, messageId, subject: 'Your verification code', text: 'Use 482913 to sign in.' });
+    expect(code).toMatchObject({ decision: 'push', delivered: 1 });
+    expect(w.sent.map((n) => n.messageId)).toEqual([w.mid(messageId)]);
+  });
+
+  test('only ambiguous code subjects yield to an explicit offer', () => {
+    for (const s of ['YOUR PROMOTIONAL CODE', '482913 is your voucher code', 'Your referral code', 'Your code for 20% off', 'Your code for free shipping', 'Your promo code for signing up', 'Your one-time code for 20% off', 'Your code to save 30%'])
+      expect([s, signInCode(s)]).toEqual([s, false]);
+    for (const s of ['Your verification code for Promo Club', 'Your sign-in link and a coupon code', 'Code for signing in', 'Code to sign in and claim a discount code', 'Your Acme code', 'Your code', '482913 is your PIN', 'One-time code', 'Temporary PIN'])
+      expect([s, signInCode(s)]).toEqual([s, true]);
+  });
+
   test('a code alerts though its mail is bulk: at once; not late, not spoofed', async () => {
     const w = await world();
     const r = await w.arrive({ messageId: '<code-1@x>', from: [ACME], subject: 'Your Acme login code', text: 'Use 482913 to sign in.' });

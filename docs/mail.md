@@ -742,8 +742,10 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 - **Sign-in codes are the exception** (`hub/src/mail/codes.ts`). Mail whose subject says it carries a one-time code
   or a sign-in link ("Your verification code", "Login code for …", "123456 is your code", "Sign-in link", "Verify
   your email") is triaged whatever its class and is an **Alert**: you asked
-  for it a moment ago and it expires in minutes. A spoofed one is no alert, as below;
-  one that reached the server more than 15 minutes before it came here notifies nobody. Before this, a code from a
+  for it a moment ago and it expires in minutes. The rule ignores promotional wording like “your discount code”
+  and “your code for 20% off”. An explicit verification request or sign-in link still qualifies even if the subject
+  also mentions an offer. A spoofed code gets no alert, as below. A code that reached the server more than
+  15 minutes before it came here notifies nobody. Before this, a code from a
   no-reply address or under Gmail's Updates was bulk and never notified. On a year of a real hub's mail the
   subject rule matched about one message every three days, nearly all of them codes or sign-in links.
 - **Where importance starts.** At 0.8 for someone you correspond with (you wrote to them, they wrote in a thread of
