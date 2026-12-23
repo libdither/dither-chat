@@ -1465,6 +1465,55 @@ test('a purge and recreation on reconnect invalidate a saved page even during it
   expect(await cachedTimelineAsync(key)).toBeUndefined();
 });
 
+for (const first of ['startup', 'single-key read', 'purge and full hydration']) {
+  test(`the startup page is handed out once at most when ${first} finishes first`, async () => {
+    const { cachedTimelineAsync, pagesReady, persistNow, readSnapshot } = await import('../src/snapshot.ts');
+    const key = 'c:cnv_1';
+    const page = { key, schema: pages.schema, text: JSON.stringify({ key, messages: [head], identities: [], quoted: [] }) };
+    const { openAppDb, PAGES_STORE } = await import('../src/idb.ts');
+    const db = await openAppDb();
+    db.transaction(PAGES_STORE, 'readwrite').objectStore(PAGES_STORE).put(page, key);
+    const early = Promise.withResolvers<{ page: typeof page }>();
+    const host = globalThis as { __ditherEarly?: { snap: typeof early.promise | null } };
+    const previous = host.__ditherEarly;
+    host.__ditherEarly = { snap: early.promise };
+    try {
+      const reading = readSnapshot();
+      expect(host.__ditherEarly.snap).toBeNull();
+      if (first === 'single-key read') {
+        expect((await cachedTimelineAsync(key))?.messages).toEqual([head]);
+        expect(pagesReady()).toBe(false);
+      } else if (first === 'purge and full hydration') {
+        state.applyBootstrap(makeBootstrap(10));
+        state.applyEvents([removeRoom, rejoinRoom]);
+        await persistNow();
+        expect(pagesReady()).toBe(true);
+        expect(pages.has(key)).toBe(false);
+      }
+      early.resolve({ page });
+      await reading;
+      if (first === 'startup') expect(cachedTimeline(key)?.messages).toEqual([head]);
+      expect(await cachedTimelineAsync(key)).toBeUndefined();
+    } finally {
+      if (previous) host.__ditherEarly = previous;
+      else delete host.__ditherEarly;
+    }
+  });
+}
+
+test('a late legacy snapshot cannot restore its embedded pages after the hub takes over', async () => {
+  const { restore } = await import('../src/snapshot.ts');
+  const key = 'c:cnv_1';
+  state.applyBootstrap(makeBootstrap(10));
+  state.applyEvents([removeRoom, rejoinRoom]);
+  const saved = {
+    schema: pages.schema, savedAt: 1, bootstrap: JSON.stringify(makeBootstrap(9)),
+    rest: JSON.stringify({ inbox: [], identities: [], quoted: [], timelines: [{ key, messages: [head] }] }),
+  };
+  expect(restore(saved, state.applyBootstrap, () => {})).toBe(false);
+  expect(cachedTimeline(key)).toBeUndefined();
+});
+
 test('background hydration drops the old record but keeps a rejoined page opened since the purge', async () => {
   const { cachedTimelineAsync, persistNow, touchTimeline } = await import('../src/snapshot.ts');
   state.applyBootstrap(makeBootstrap(10));

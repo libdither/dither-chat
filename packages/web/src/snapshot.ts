@@ -266,6 +266,18 @@ const earlyTakenPages = new Set<string>();
 
 export const pagesReady = () => pagesHydrated;
 
+// The startup script, an individual open and the full read can finish in any order.
+// Once the full read wins, no earlier record may be adopted, even after a purge.
+function adoptRead(records: (PageRecord | IndexRecord)[], complete = false) {
+  if (pagesHydrated) return;
+  pages.adopt(records.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)), earlyRemovals);
+  if (complete) {
+    pagesHydrated = true;
+    earlyTakenPages.clear();
+    earlyRemovals.clear();
+  }
+}
+
 // One key for an early open, or every record for background hydration. Both can race a clear.
 async function adoptPages(key?: string) {
   const generation = pageGeneration;
@@ -280,13 +292,7 @@ async function adoptPages(key?: string) {
         }),
     )
     .catch(() => []);
-  if (generation !== pageGeneration || pagesHydrated) return;
-  // A page already taken during the read must not be handed out twice.
-  pages.adopt(kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)), earlyRemovals);
-  if (key === undefined) {
-    pagesHydrated = true;
-    earlyRemovals.clear();
-  }
+  if (generation === pageGeneration) adoptRead(kept, key === undefined);
 }
 
 function hydratePages(): Promise<void> {
@@ -328,7 +334,7 @@ export async function readSnapshot(): Promise<Snapshot | null> {
       .catch(() => [undefined, undefined, undefined] as const);
   }
   if (generation !== pageGeneration) return null;
-  if (earlyPage && !('at' in earlyPage)) pages.adopt([earlyPage], earlyRemovals);
+  if (earlyPage && !('at' in earlyPage)) adoptRead([earlyPage]);
   // Hydrate all kept pages strictly after first content paint so relaunch paints without competing IDB getAll() traffic.
   afterContent(() => void hydratePages());
   if (!s || s.schema !== SCHEMA) return null;
@@ -410,9 +416,9 @@ export function touchTimeline(key: string) {
  * to its identity index. Returns whether anything was shown.
  */
 export function restore(s: Snapshot, apply: (b: P.Bootstrap) => void, putIdentities: (i: P.IdentityView[]) => void): boolean {
+  if (loaded.value) return false;
   const rest = JSON.parse(s.rest) as SnapshotRest;
   if (rest.timelines?.length) pages.adoptLegacy(legacyPages(rest));
-  if (loaded.value) return false;
   bootstrapAt = s.savedAt;
   copyAt = Math.max(s.savedAt, s.restAt ?? 0);
   apply(JSON.parse(s.bootstrap) as P.Bootstrap);

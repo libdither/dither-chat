@@ -507,8 +507,10 @@ may still show its old copy.
   moving the position along is not a change: the page keeps its older position, which is still right (catching up
   from it asks for a little more). One loading, a window around an old message, or one never opened or fetched ahead
   (a page fetched ahead) is not written.
-- **Reads**: at start every record is read as text in the snapshot's transaction, and a page is parsed only when it
-  is opened. Who wrote it and what it quotes go into the client's state then, where it holds no copies of its own.
+- **Reads**: the snapshot can include the page named in the URL. After first paint the client reads all saved
+  pages as text in the background. Opening a page sooner can trigger an individual read. Whichever read finishes
+  first, the client hands out each page at most once and ignores late copies of purged pages. It parses the text
+  only when the page opens and adds its authors and quotes to the client's state.
 - **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams
   and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that
   room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one

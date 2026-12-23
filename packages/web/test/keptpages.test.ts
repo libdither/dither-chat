@@ -89,6 +89,14 @@ test('past the bounds the least recently used go, by count and by size', () => {
   expect(w3.del).toEqual([]);
 });
 
+test('a late index fills missing timestamps and preserves a page opened at time zero', () => {
+  const k = cache({ t: 0 });
+  k.c.touch('c:open');
+  k.c.adopt(['c:open', 'c:unread'].map((key) => ({ schema: 's1', key, text: pageText(key, tl(key, 1), new Map(), new Map()) })));
+  k.c.adopt([{ schema: 's1', at: [['c:open', 3], ['c:unread', 2]] }]);
+  expect(k.save().index.at).toEqual([['c:unread', 2], ['c:open', 0]]);
+});
+
 test('read back after a start: given once, parsed only then, and not written again unless it changes', () => {
   const k = cache();
   k.live.set('c:a', tl('a', 3));

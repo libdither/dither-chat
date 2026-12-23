@@ -127,7 +127,7 @@ interface Written {
 
 export class PageCache {
   /** When each page was last opened or fetched ahead: what to keep, the most recent first. */
-  private at = new Map<string, number>();
+  private at = new Map<string, number | null>(); // null until the saved index arrives
   /** Records read at start and not yet opened: their text, parsed when opened. */
   private unread = new Map<string, PageRecord>();
   /** Bytes of each saved record. Infinity marks a discarded record awaiting deletion. */
@@ -177,10 +177,10 @@ export class PageCache {
       else if (r.schema === this.schema && !(gone?.size && referencesRoom(r, gone))) {
         this.unread.set(r.key, r);
         this.stored.set(r.key, recordBytes(r.text, r.rooms));
-        if (!this.at.has(r.key)) this.at.set(r.key, 0);
+        if (!this.at.has(r.key)) this.at.set(r.key, null);
       } else this.stored.set(r.key, Infinity);
     }
-    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.get(k) === 0) this.at.set(k, t);
+    if (index?.schema === this.schema) for (const [k, t] of index.at) if (this.at.get(k) === null) this.at.set(k, t);
   }
 
   /** Pages from a snapshot of before this store (they were part of its rest), kept as they were. */
@@ -259,7 +259,7 @@ export class PageCache {
     const maxChars = o.maxChars ?? MAX_PAGES_CHARS;
     const maxPages = o.maxPages ?? MAX_PAGES;
     for (const k of [...this.at.keys()]) if (!o.exists(k)) this.forget(k);
-    const order = [...this.at.entries()].sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
+    const order = [...this.at.entries()].sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0) || (a[0] < b[0] ? -1 : 1)).map(([k]) => k);
     const put: PageRecord[] = [];
     let chars = 0;
     let n = 0;
@@ -307,6 +307,6 @@ export class PageCache {
     }
     // What fell out of the bounds stays out: it is not in memory any more than in the store.
     for (const k of [...this.at.keys()]) if (!keep.has(k) && !o.live(k)) this.at.delete(k);
-    return { put, del, index: { schema: this.schema, at: order.filter((k) => keep.has(k)).map((k) => [k, this.at.get(k)!] as [string, number]) } };
+    return { put, del, index: { schema: this.schema, at: order.filter((k) => keep.has(k)).map((k) => [k, this.at.get(k) ?? 0] as [string, number]) } };
   }
 }
