@@ -177,7 +177,8 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
   if (!host.db.inTransaction) host.presenceNow.save();
   if (d.empty) return presence ? [presence] : [];
   if (d.accounts.size || d.identities.size || d.persons.size || d.spaces.size || d.removed.length) host.bumpGraph();
-  const out: P.ClientEvent[] = [];
+  // A removal and a new view of the same ID can share a flush. The view is the current one.
+  const out = d.removed.slice();
   for (const id of d.accounts) {
     const a = host.account(id);
     if (a) out.push({ t: 'account', account: host.accountView(a) });
@@ -231,7 +232,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
       }
     }
   }
-  out.push(...d.removed, ...d.extra);
+  out.push(...d.extra);
   // A roster chunk can roll back at commit. Derive approvers once from the rows that survived.
   if (d.requests) out.push({ t: 'requests', requests: requestViews(host) });
   if (presence) out.push(presence);

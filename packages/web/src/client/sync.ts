@@ -1,7 +1,7 @@
 import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
-import { dropPages } from '../snapshot.ts';
+import { dropPages, pages, persistSoon } from '../snapshot.ts';
 import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
@@ -13,7 +13,8 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { mailMoved, catchUp, liveMessage } from './timelines.ts';
+import { retireRooms } from './history.ts';
+import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -112,6 +113,7 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
 
 export function applyEvents(events: P.ClientEvent[]) {
   batch(() => {
+    retireRooms(events);
     applyEventsBatch(events);
     liveInbox(events);
   });
@@ -382,6 +384,10 @@ function applyEventsBatch(events: P.ClientEvent[]) {
     switch (ev.t) {
       case 'person':
       case 'person.removed': {
+        if (ev.t === 'person.removed') {
+          pages.forget('p:' + ev.id);
+          persistSoon();
+        }
         // People merged or split: a person timeline may now span other conversations.
         const key = 'p:' + (ev.t === 'person' ? ev.person.id : ev.id);
         if (timelines.has(key)) regrouped.add(key);
@@ -516,8 +522,10 @@ export async function loadInbox() {
   await Promise.all([loadChatInbox(), loadMailTriage()]);
 }
 
-/** Apply the non-timeline part of a journal response, preserving narrow redraws. */
-export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>) {
+/** Retire purged history before installing the current pages, then reconcile the inbox and metadata. */
+export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?: ReturnType<typeof timelineResume>) {
+  const rejoined = retireRooms(r.events);
+  resume?.apply(r, rejoined);
   const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
   applySyncTo(db, { ...r, events: [], identities: [] });
   // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change

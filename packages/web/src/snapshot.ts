@@ -21,7 +21,7 @@ import { hasArrivedOverlay } from './arrived.ts';
 import { afterContent } from './boot.ts';
 import { openAppDb, PAGES_STORE as PAGES, resetAppDbForTest, SNAPSHOT_STORE as STORE } from './idb.ts';
 import { INDEX_KEY, MAX_PAGES, PageCache, type IndexRecord, type KeptPage, type PageRecord, type PageWrites } from './keptpages.ts';
-import { db, eventHooks, inbox, loaded, mailTriage, quoted, timelines } from './store.ts';
+import { db, inbox, loaded, mailTriage, quoted, timelines } from './store.ts';
 import { calendarLink } from './plans.ts';
 import { changed, dataVersion, flush, mailChanged, mailDataVersion, timelineChanged } from './versions.ts';
 import { bodies as mailBodies, details as mailDetails } from './mail/held.ts';
@@ -244,19 +244,16 @@ sized('identities', () => db.identities.size);
 sized('mailBodies', () => mailBodies.size);
 sized('mailDetails', () => mailDetails.size);
 
-/**
- * A conversation or person gone from the hub (an account removed with them) takes its kept page along. Added at the
- * first read, not when this module loads: state.ts imports this one, so its hooks may not exist yet then.
- */
-let listening = false;
-function forgetRemoved() {
-  if (listening) return;
-  listening = true;
-  eventHooks.add((ev) => {
-    if (ev.t !== 'conversation.removed' && ev.t !== 'person.removed') return;
-    pages.forget(`${ev.t === 'conversation.removed' ? 'c' : 'p'}:${ev.id}`);
-    persistSoon();
-  });
+// Until hydration finishes, a record read before the removal can still arrive from IndexedDB.
+const earlyRemovals = new Set<string>();
+
+export function forgetRooms(ids: Set<string>) {
+  if (!pagesHydrated) for (const id of ids) earlyRemovals.add(id);
+  pages.forgetRooms(ids);
+  // A pending bootstrap can include the old last message. Save the current one instead.
+  pending = null;
+  bootstrapAt = 0;
+  persistSoon();
 }
 
 /** Whether all kept pages from IndexedDB have been adopted into `pages`. */
@@ -286,7 +283,11 @@ async function adoptPages(key?: string) {
   if (generation !== pageGeneration || pagesHydrated) return;
   // A page already taken during the read must not be handed out twice.
   pages.adopt(kept.filter((r) => 'at' in r || !earlyTakenPages.has(r.key)));
-  if (key === undefined) pagesHydrated = true;
+  if (earlyRemovals.size) pages.forgetRooms(earlyRemovals);
+  if (key === undefined) {
+    pagesHydrated = true;
+    earlyRemovals.clear();
+  }
 }
 
 function hydratePages(): Promise<void> {
@@ -297,7 +298,6 @@ function hydratePages(): Promise<void> {
 
 /** The snapshot, if one of this schema is kept; kept pages hydrate in the background without blocking first paint. */
 export async function readSnapshot(): Promise<Snapshot | null> {
-  forgetRemoved();
   if (typeof indexedDB === 'undefined') return null;
   const generation = pageGeneration;
   type EarlySnap = { s?: Snapshot; r?: RestRecord; page?: PageRecord };
@@ -329,7 +329,10 @@ export async function readSnapshot(): Promise<Snapshot | null> {
       .catch(() => [undefined, undefined, undefined] as const);
   }
   if (generation !== pageGeneration) return null;
-  if (earlyPage && !('at' in earlyPage)) pages.adopt([earlyPage]);
+  if (earlyPage && !('at' in earlyPage)) {
+    pages.adopt([earlyPage]);
+    if (earlyRemovals.size) pages.forgetRooms(earlyRemovals);
+  }
   // Hydrate all kept pages strictly after first content paint so relaunch paints without competing IDB getAll() traffic.
   afterContent(() => void hydratePages());
   if (!s || s.schema !== SCHEMA) return null;
@@ -350,6 +353,7 @@ export const dropPages = () => {
   pageGeneration++;
   pagesHydrated = true;
   earlyTakenPages.clear();
+  earlyRemovals.clear();
   pages.clear();
   lastIndex = '';
   return idb()
@@ -697,6 +701,7 @@ export async function resetSnapshotForTest(): Promise<void> {
   pagesHydrated = false;
   pagesHydratePromise = null;
   earlyTakenPages.clear();
+  earlyRemovals.clear();
   await resetAppDbForTest();
 }
 

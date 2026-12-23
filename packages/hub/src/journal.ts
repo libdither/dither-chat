@@ -60,10 +60,13 @@ export function changesOf(events: P.ClientEvent[]): Change[] {
       case 'conversation':
         out.push({ kind: 'conversation', id: e.conversation.id });
         break;
+      case 'conversation.removed':
+        // Joining again reuses the ID. A later metadata update must not compact away the deletion.
+        out.push({ kind: 'purged', id: e.id, removed: true });
+        break;
       case 'account.removed':
       case 'person.removed':
       case 'space.removed':
-      case 'conversation.removed':
         out.push({ kind: e.t.slice(0, -'.removed'.length), id: e.id, removed: true });
         break;
       case 'message':

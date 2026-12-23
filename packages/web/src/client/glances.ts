@@ -1,6 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
-import { cachedTimeline, cachedTimelineAsync, pageGeneration, pagesReady, persistSoon } from '../snapshot.ts';
+import { pageGeneration, persistSoon } from '../snapshot.ts';
+import { pageRead, readKept, stripRooms } from './history.ts';
 import { arrivedInto, stripArrived } from '../arrived.ts';
 import { applyTimelineDelta } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
@@ -35,8 +36,9 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
   const active: { key: string; t: Timeline; from?: P.SyncPosition; over: () => void; req: P.SyncTimelineRequest }[] = [];
   for (const key of chatKeys) {
     if (timelines.has(key)) continue;
-    let c = cachedTimeline(key);
-    if (!c && !pagesReady()) c = await cachedTimelineAsync(key);
+    const read = readKept(key);
+    const c = read instanceof Promise ? await read : read;
+    if (c === null) continue;
     if (generation !== pageGeneration) break;
     if (timelines.has(key)) continue;
     if (c) withdrawals.push(showKept(c));
@@ -64,9 +66,9 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
       if (generation !== pageGeneration) return;
       const now = Date.now();
       for (const a of active) a.t.fetchedAt = now;
-      const r = await api<P.SyncResponse>('/api/sync?ahead=1', {
+      const { page: r, gone } = await pageRead(api<P.SyncResponse>('/api/sync?ahead=1', {
         body: { v: SYNC_VERSION, epoch: syncPos.epoch, timelines: active.map((a) => a.req) } satisfies P.SyncRequest,
-      });
+      }));
       if (generation !== pageGeneration) return;
       if (r.full) {
         // Detach every refused page before releasing opens waiting on this batch. An open can
@@ -79,11 +81,12 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         for (const withdraw of withdrawals) withdraw();
       } else {
         absorbIdentities(r.identities, { quietUnasked: true });
-        absorbQuotes(r.quoted);
+        absorbQuotes(r.quoted, false, gone);
         const byKey = new Map(r.timelines.map((tl) => [tl.key, tl]));
         for (const a of active) {
           const tl = byKey.get(a.key);
           if (tl && timelines.get(a.key) === a.t) {
+            stripRooms(tl, gone);
             applyTimelineDelta(a.t, tl);
             stripArrived(a.t);
             if (a.t.from === a.from) a.t.from = undefined;

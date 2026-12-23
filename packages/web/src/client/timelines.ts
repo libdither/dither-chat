@@ -1,7 +1,8 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
-import { cachedTimeline, cachedTimelineAsync, pageGeneration, pagesReady, persistSoon, touchTimeline } from '../snapshot.ts';
+import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import type { KeptPage } from '../keptpages.ts';
+import { pageRead, readKept, stripRooms } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -79,10 +80,11 @@ export function loadTimeline(key: string, older = false, o: { glance?: boolean; 
 }
 
 /** New quotes render with their page. A delta can supply missing quotes to rows already on screen. */
-export function absorbQuotes(messages: P.MessageView[] = [], delta = false) {
+export function absorbQuotes(messages: P.MessageView[] = [], delta = false, gone?: Set<string>) {
   if (!messages.length) return;
   let redraw = delta;
   for (const m of messages) {
+    if (gone?.has(m.conversationId)) continue;
     if (quoted.has(m.id)) redraw = true;
     quoted.set(m.id, m);
   }
@@ -131,14 +133,11 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // What this device kept from last time shows at once; the hub brings it up to date. Who wrote it and what it
     // quotes come along where the client holds no copies of its own, without moving `metaRev`: only this timeline
     // shows them, and it draws again below.
-    let c = cachedTimeline(key);
-    if (!c && !pagesReady()) {
-      const generation = pageGeneration;
-      c = await cachedTimelineAsync(key);
-      if (generation !== pageGeneration) c = undefined;
-      // Another load won the storage race. Join it so a real open still promotes a preview.
-      if (timelines.has(key)) return loadTimeline(key, older, o);
-    }
+    const read = readKept(key);
+    const c = read instanceof Promise ? await read : read;
+    if (c === null) return;
+    // Another load won the storage race. Join it so a real open still promotes a preview.
+    if (timelines.has(key)) return loadTimeline(key, older, o);
     if (c) {
       stale = new Set(c.messages);
       withdraw = showKept(c);
@@ -191,13 +190,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     if (caught === 'refused') {
       if (delta) withdraw?.();
       const request = api<P.MessagePage & { quoted?: P.MessageView[]; conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
-      const page = await (mail || kind === 'p' ? withMailMarks(request) : request);
+      const { page, gone } = await pageRead(mail || kind === 'p' ? withMailMarks(request) : request);
       if (!current()) return null;
       // A glance or an older page: people the client did not know yet go in without moving `metaRev`, which would
       // otherwise re-render every mounted message and sidebar row mid-scroll. One it knew and that changed still does.
       const quietIds = t.glance || older;
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
-      absorbQuotes(page.quoted);
+      absorbQuotes(page.quoted, false, gone);
+      stripRooms(page, gone);
       const first = page.messages[0];
       if (stale) {
         // Keep live arrivals. A refused delta invalidates the entire saved page. Other page loads
@@ -309,9 +309,10 @@ async function fromNetwork(t: Timeline, id: string, before?: P.MessageView): Pro
   const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${id}/history`, { body: { beforeTs: before?.ts, limit: 50 } }).catch(() => null);
   if (!r?.count || timelines.get(t.key) !== t) return false;
   const path = t.key.startsWith('k:') ? 'stream' : 'messages';
-  const page = await api<P.MessagePage>(`/api/conversations/${id}/${path}?limit=60${before ? `&before=${messageCursor(before)}` : ''}`).catch(() => null);
+  const { page, gone } = await pageRead(api<P.MessagePage>(`/api/conversations/${id}/${path}?limit=60${before ? `&before=${messageCursor(before)}` : ''}`).catch(() => null));
   if (page && timelines.get(t.key) === t) {
     absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
+    stripRooms(page, gone);
     mergeMessages(t.messages, page.messages);
   }
   return !r.done || !!page?.hasMore;
@@ -367,9 +368,10 @@ async function refreshMail(key: string) {
   if (t?.loading) await underWay.whenDone(key);
   if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
   const { url } = timelineSource(key);
-  const page = await withMailMarks(api<P.MessagePage>(`${url}?limit=60`)).catch(() => null);
+  const { page, gone } = await pageRead(withMailMarks(api<P.MessagePage>(`${url}?limit=60`)).catch(() => null));
   if (!page || timelines.get(key) !== t) return;
   absorbIdentities(page.identities);
+  stripRooms(page, gone);
   for (const m of page.messages) upsertInto(t.messages, m);
   if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
   timelineChanged(key);
@@ -421,10 +423,10 @@ export function reload(key: string, reset = false) {
   if (!t) return Promise.resolve();
   timelines.delete(key);
   // A glance stays one: only opening it asks the network.
-  return loadTimeline(key, false, { glance: t.glance }).then(() => {
+  return pageRead(loadTimeline(key, false, { glance: t.glance })).then(({ gone }) => {
     const fresh = timelines.get(key);
     if (fresh && !reset && generation === pageGeneration) {
-      const history = t.messages.filter((m) => !isArrivedCopy(m));
+      const history = t.messages.filter((m) => !isArrivedCopy(m) && !gone.has(m.conversationId));
       mergeMessages(history, fresh.messages);
       fresh.messages = history;
       timelineChanged(key);
@@ -529,13 +531,16 @@ export function timelineResume(pos: P.SyncPosition) {
     if (t.loading) continue;
     (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
   }
-  function apply(r: Extract<P.SyncResponse, { sync: unknown }>) {
+  function apply(r: Extract<P.SyncResponse, { sync: unknown }>, rejoined?: Map<Timeline, Timeline>) {
     if (generation !== pageGeneration) return;
     absorbQuotes(r.quoted, true);
     const now = Date.now();
     for (const tl of r.timelines) {
       const page = pending.get(tl.key);
-      if (!page || page.loading || page.t.loading || timelines.get(tl.key) !== page.t) continue;
+      if (!page || page.loading || page.t.loading) continue;
+      // Only a full replacement covers the room that came back under the old ID.
+      if (tl.replace) page.t = rejoined?.get(page.t) ?? page.t;
+      if (timelines.get(tl.key) !== page.t) continue;
       // A page already current before the drop has no saved cursor to invalidate.
       // Supersede any earlier request even when both cursors are undefined.
       syncing.delete(page.t);
@@ -603,22 +608,24 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   if (v !== SYNC_VERSION) return 'refused';
   const generation = pageGeneration;
   const cursor = t.from;
-  let r: P.SyncResponse | undefined;
-  try {
-    r = await api<P.SyncResponse>('/api/sync', { body: { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest });
-  } catch (e) {
-    if (e instanceof TypeError) return 'failed';
-  }
+  const body = { v, epoch, timelines: [timelineRequest(t, seq)] } satisfies P.SyncRequest;
+  const { page: r, gone } = await pageRead(api<P.SyncResponse>('/api/sync', { body }).catch((e) =>
+    e instanceof TypeError ? 'failed' as const : 'refused' as const));
   if (generation !== pageGeneration || timelines.get(t.key) !== t || t.from !== cursor || (db.sync && epoch !== db.sync.epoch)) return 'failed';
   if (syncing.get(t)?.changes !== changes) return 'failed';
-  if (!r || r.full) return 'refused';
+  if (typeof r === 'string') return r;
+  if (r.full) return 'refused';
   const tl = r.timelines.find((answer) => answer.key === t.key);
   if (!tl) return 'failed';
   absorbIdentities(r.identities);
-  absorbQuotes(r.quoted, true);
+  absorbQuotes(r.quoted, true, gone);
+  stripRooms(tl, gone);
   // A delta leaves newer socket messages in place. A replacement gets them back after
   // installing its new window. Neither can bring back a message that moved out meanwhile.
-  for (const [id, change] of changes) if (change.seq <= r.sync.seq) changes.delete(id);
+  for (const [id, { seq, message }] of changes) {
+    // A purge may have withdrawn an edit after it arrived. A post-rejoin copy is still held.
+    if (seq <= r.sync.seq || (message && gone.has(message.conversationId) && !t.messages.includes(message))) changes.delete(id);
+  }
   if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
   applyTimeline(t, tl);
   if (tl.replace || tl.conversationIds) for (const { message } of changes.values()) if (message) receive(t, message);

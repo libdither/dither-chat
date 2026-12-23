@@ -1173,6 +1173,158 @@ test('catching up a saved timeline retires its cursor only after success', async
   expect(state.timelines.get(key)?.from).toBeUndefined();
 });
 
+const removeRoom = { t: 'conversation.removed', id: 'cnv_1' } as const;
+const rejoinRoom = { t: 'conversation', conversation: makeConv('cnv_1') } as const;
+
+test('a purge followed by rejoining while offline keeps only the new room and its fresh quotes', async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const old = { key, messages: [head], loading: false, hasMore: true, fetchedAt: 1 };
+  state.timelines.set(key, old);
+  state.quoted.set(head.id, head);
+  const quote = { ...head, id: 'fresh' };
+  const reply = { ...head, id: 'reply', replyToId: quote.id };
+  hub!.syncHandler = () => Response.json({
+    sync: { ...state.db.sync, seq: 14 }, events: [removeRoom, rejoinRoom], identities: [], quoted: [quote],
+    timelines: [{ key, replace: true, messages: [reply], hasMore: true }],
+  });
+  await reconnectFrom(10);
+  expect(state.timelines.get(key)).not.toBe(old);
+  expect(state.timelines.get(key)?.messages).toEqual([reply]);
+  expect(state.quoted.get(quote.id)).toEqual(quote);
+  expect(state.quoted.has(head.id)).toBe(false);
+  expect(hub!.requests.some((r) => r.path.startsWith(messagePath))).toBe(false);
+});
+
+test('a purged room reopens empty even if a history page and a jump arrive after rejoining', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [head], loading: false, hasMore: true, fetchedAt: 1 });
+  const older = Promise.withResolvers<Response>();
+  const context = Promise.withResolvers<Response>();
+  let first = true;
+  hub!.routeHandler = (_, path) => {
+    if (path === '/api/messages/target/context') return context.promise;
+    if (path === messagePath && first) {
+      first = false;
+      return older.promise;
+    }
+    return null;
+  };
+  const load = state.loadTimeline(key, true);
+  const jump = state.jumpTo('cnv_1', 'target');
+  await hub!.waitReq((r) => r.path.startsWith(messagePath + '?'));
+  await hub!.waitReq((r) => r.path === '/api/messages/target/context');
+  state.applyEvents([removeRoom]);
+  expect(state.timelines.has(key)).toBe(false);
+  state.applyEvents([rejoinRoom]);
+  await state.loadTimeline(key);
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+  older.resolve(Response.json({ messages: [head], identities: [], quoted: [head], hasMore: false }));
+  context.resolve(headPage());
+  await Promise.all([load, jump]);
+  expect(state.timelines.get(key)?.messages).toEqual([]);
+  expect(state.quoted.has(head.id)).toBe(false);
+});
+
+test('a purge retires copies in streams, direct routes, quotes and elsewhere without evicting unrelated history', async () => {
+  const b = makeBootstrap(10);
+  b.conversations.push(makeConv('other'));
+  state.applyBootstrap(b);
+  const other = makeMsg('other', 'other', 'peer', 'kept', 3000);
+  for (const key of ['p:per_alice', 'k:other', 'c:other']) {
+    const affected = key !== 'c:other';
+    state.timelines.set(key, { key, messages: affected ? [head, other] : [other], conversationIds: affected ? ['cnv_1', 'other'] : undefined, loading: false, hasMore: true, fetchedAt: 1 });
+  }
+  state.quoted.set(head.id, head);
+  state.quoted.set(other.id, other);
+  const untouched = state.timelines.get('c:other');
+  const keys = ['c:cnv_1', 'k:cnv_1', 'p:per_alice', 'k:other', 'c:quoting', 'p:elsewhere', 'c:other'];
+  for (const key of keys) {
+    const page = { key, messages: [other], identities: [], quoted: key === 'c:quoting' ? [head] : [],
+      conversationIds: key === 'k:other' || key === 'p:per_alice' ? ['cnv_1'] : [],
+      elsewhere: key === 'p:elsewhere' ? [{ place: 'cnv_1' }] : [] };
+    pages.adopt([{ key, schema: pages.schema, text: JSON.stringify(page) }]);
+  }
+  state.applyEvents([removeRoom]);
+  expect(state.quoted.has(head.id)).toBe(false);
+  expect(state.quoted.get(other.id)).toBe(other);
+  expect(state.timelines.get('c:other')).toBe(untouched);
+  for (const key of ['p:per_alice', 'k:other']) {
+    expect(state.timelines.get(key)?.messages).toEqual([other]);
+    expect(state.timelines.get(key)?.conversationIds).toEqual(['other']);
+  }
+  expect(pages.unopened()).toEqual(['c:other']);
+});
+
+test('a purge during a person delta also retires edits buffered for replay', async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const { catchUp } = await import('../src/client/timelines.ts');
+  const key = 'p:per_alice';
+  const page = { key, messages: [head], conversationIds: ['cnv_1'], loading: false, hasMore: false, fetchedAt: 1 };
+  state.timelines.set(key, page);
+  const delayed = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const pending = catchUp(key);
+  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === key);
+  state.applyEvents([messageEvent({ ...head, body: 'edited' }), { t: 'sync', seq: 11 }]);
+  expect(page.messages[0]?.body).toBe('edited');
+  state.applyEvents([removeRoom, { t: 'sync', seq: 12 }]);
+  expect(page.messages).toEqual([]);
+  delayed.resolve(Response.json({
+    sync: { ...state.db.sync, seq: 10 }, events: [], identities: [], quoted: [head],
+    timelines: [{ key, replace: true, messages: [head], conversationIds: ['cnv_1'] }],
+  }));
+  await pending;
+  expect(page.messages).toEqual([]);
+  expect(page.conversationIds).toEqual([]);
+  expect(state.quoted.has(head.id)).toBe(false);
+});
+
+test('a purge during a speculative batch leaves the other page usable and drops the old quote', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const { glanceBatch } = await import('../src/client/glances.ts');
+  const delayed = Promise.withResolvers<Response>();
+  const other = makeMsg('other', 'other', 'peer', 'unrelated', 3000);
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? delayed.promise : null;
+  const pending = glanceBatch(['c:cnv_1', 'c:other']);
+  await hub!.waitReq((r) => r.path === '/api/sync?ahead=1');
+  state.applyEvents([removeRoom]);
+  state.applyEvents([rejoinRoom]);
+  delayed.resolve(Response.json({
+    sync: state.db.sync, events: [], identities: [], quoted: [head],
+    timelines: [{ key: 'c:cnv_1', replace: true, messages: [head] }, { key: 'c:other', replace: true, messages: [other] }],
+  }));
+  await pending;
+  expect(state.timelines.has('c:cnv_1')).toBe(false);
+  expect(state.timelines.get('c:other')?.messages).toEqual([other]);
+  expect(state.quoted.has(head.id)).toBe(false);
+});
+
+test('a purge and recreation on reconnect invalidate a saved page even during its first IndexedDB read', async () => {
+  const { cachedTimelineAsync, persistNow } = await import('../src/snapshot.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [head], loading: false, hasMore: false, fetchedAt: 1 });
+  pages.touch(key);
+  await persistNow();
+  pages.clear();
+  state.timelines.clear();
+  await resetSnapshotForTest();
+  const { applySync } = await import('../src/client/sync.ts');
+  const pending = cachedTimelineAsync(key);
+  applySync({ boot: 'boot-1', sync: { ...state.db.sync!, seq: 13 }, events: [removeRoom, rejoinRoom], timelines: [], identities: [], quoted: [] });
+  expect(state.db.conversations.has('cnv_1')).toBe(true);
+  expect(await pending).toBeUndefined();
+  pages.touch(key);
+  await persistNow();
+  pages.clear();
+  await resetSnapshotForTest();
+  expect(await cachedTimelineAsync(key)).toBeUndefined();
+});
+
 test('a saved page resolved just before a same-epoch reset cannot be adopted after it', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);

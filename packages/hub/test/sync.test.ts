@@ -740,6 +740,42 @@ describe('when the hub refuses a delta', () => {
   });
 });
 
+for (const sameFrame of [false, true]) {
+  test(`a purge survives reuse of the same conversation ID in ${sameFrame ? 'one frame' : 'separate frames'}`, async () => {
+    const nativeId = sameFrame ? 'recreated' : 'returned';
+    const id = cnv(d1, nativeId);
+    const key = 'c:' + id;
+    const add = () => store.ingest(d1, { t: 'conversation', conversation: { nativeId, shape: 'group', name: 'Joined' } });
+    add();
+    say(d1, nativeId, 'peer');
+    store.ingest(d1, { t: 'leave', kind: 'conversation', nativeId });
+    hub.flush();
+    const p = store.journal.position();
+    expect(store.purgeArchive('conversation', id)).toBe(true);
+    if (!sameFrame) hub.flush();
+    add();
+    const fresh = say(d1, nativeId, 'peer');
+    const frame = store.flush(true);
+    hub.broadcast(frame);
+    const room = (e: P.ClientEvent) => e.t === 'conversation' ? e.conversation.id === id : e.t === 'conversation.removed' && e.id === id;
+    if (sameFrame) expect(frame.filter(room).map((e) => e.t)).toEqual(['conversation.removed', 'conversation']);
+    const timelines = [{ key, seq: p.seq, oldest: 1, newest: ts }];
+    const resume = await syncReq({ v: p.v, epoch: p.epoch, since: p.seq, timelines });
+    if (resume.full) throw new Error(resume.reason);
+    expect(resume.events.filter(room).map((e) => e.t)).toEqual(['conversation.removed', 'conversation']);
+    const open = await syncReq({ v: p.v, epoch: p.epoch, timelines });
+    if (open.full) throw new Error(open.reason);
+    for (const r of [resume, open]) {
+      expect(r.timelines[0]?.replace).toBe(true);
+      expect(r.timelines[0]?.messages.map((m) => m.id)).toEqual([msg(d1, fresh)]);
+    }
+    const later = await syncReq({ v: p.v, epoch: p.epoch, since: resume.sync.seq, timelines: [{ ...timelines[0]!, seq: resume.sync.seq }] });
+    if (later.full) throw new Error(later.reason);
+    expect(later.events.filter(room)).toEqual([]);
+    expect(later.timelines[0]?.replace).toBe(false);
+  });
+}
+
 describe('the journal across restarts', () => {
   test('a clean stop continues, a crash starts over', () => {
     const db = new Store(join(dir, 'restart.sqlite'), mediaSigner('s'));

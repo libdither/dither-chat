@@ -134,6 +134,33 @@ test('a conversation or person gone from the hub takes its page along', () => {
   expect(w.index.at.map(([key]) => key)).toEqual(['c:b']);
 });
 
+test('purging a room drops dependent records even after take or a re-open before save', () => {
+  const k = cache();
+  const quoted = new Map([['target', msg('target', 1, { conversationId: 'old' })]]);
+  const put = (c: PageCache) => c.save({ live: (key) => k.live.get(key), exists: () => true, identities: new Map(), quoted });
+  for (const key of ['c:old', 'c:reply', 'p:person', 'k:channel', 'c:kept']) {
+    k.c.touch(key);
+    k.live.set(key, tl(key, 2));
+  }
+  k.live.get('c:reply')!.messages[0]!.replyToId = 'target';
+  k.live.get('p:person')!.conversationIds = ['old', 'another'];
+  k.live.get('k:channel')!.messages[0]!.conversationId = 'old';
+  const written = put(k.c);
+  expect(written.put.find((r) => r.key === 'c:reply')?.rooms).toContain('old');
+  const read = new PageCache('s1');
+  read.adopt(written.put);
+  expect(read.take('c:reply')?.quoted).toHaveLength(1);
+  k.live.clear();
+  for (const cache of [k.c, read]) {
+    cache.forgetRooms(new Set(['old']));
+    expect(cache.has('c:old')).toBe(false);
+    expect(cache.has('c:kept')).toBe(true);
+    cache.touch('c:old');
+    expect(put(cache).del.sort()).toEqual(['c:old', 'c:reply', 'k:channel', 'p:person']);
+    expect(put(cache).del).toEqual([]);
+  }
+});
+
 test("an older build's pages, kept inside its snapshot, are kept as records at the next save", () => {
   const k = cache({ t: 9000 });
   k.c.adoptLegacy([{ key: 'c:l1', messages: [msg('x', 1)], sync: pos(3), identities: [], quoted: [] }, { key: 'c:l2', messages: [msg('y', 1)], identities: [], quoted: [] }]);

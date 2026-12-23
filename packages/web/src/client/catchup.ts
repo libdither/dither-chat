@@ -242,8 +242,7 @@ function resync() {
     }
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
     dropArrived();
-    pages.apply(r);
-    applySync(r);
+    applySync(r, pages);
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
     sawHub(r.boot, r.build);
     freshFromHub();

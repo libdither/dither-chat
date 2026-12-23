@@ -20,6 +20,10 @@ objects that changed, not with the number of changes.
   and the lists kept whole, under id
   `*`: `folders`, `placePrefs`, `categories`, `rules`, `arrange`, and `attention:*` / `usage:*` for "all of them".
   Typing, notifications (and `cleared`, which closes them) and mark-all-read progress are of the moment and not kept.
+- A room's removal has its own `purged` row. Rejoining reuses the conversation ID, so a later `conversation`
+  update must leave that row intact. Live and resumed clients receive the removal before the new view of the
+  same ID, including when both changes share a frame. A timeline spanning the room gets a fresh page if its
+  position predates the purge, even in a request without `since`.
 - **Epoch**: a random id for the journal. Every position belongs to one; a position from another epoch is void.
   The epoch changes when the journal cannot vouch for what happened: the hub did not stop cleanly last time (a crash
   or a kill can lose the last 80 ms of changes, which were in the database but not yet in a frame), the demo world was
@@ -504,9 +508,13 @@ may still show its old copy.
   (a page fetched ahead) is not written.
 - **Reads**: at start every record is read as text in the snapshot's transaction, and a page is parsed only when it
   is opened. Who wrote it and what it quotes go into the client's state then, where it holds no copies of its own.
-- **Removal**: a conversation or person the hub removes (an account removed takes what only it saw) takes its page
-  along, and every save drops the pages of conversations the hub no longer lists. A start that cannot render the
-  snapshot drops all of them.
+- **Removal**: a room that disappears takes its open conversation and channel stream with it. Other streams
+  and person views keep their remaining rooms. The client also removes quotes and elsewhere rows from that
+  room and discards saved pages that contain them. Each saved record lists the room IDs in its text so one
+  removal batch can check the cache without parsing every page. Older records build that list at their first
+  removal. Reads in progress exclude the removed history even if the room has
+  returned by the time they finish. A removed person loses their saved page. Every save drops the pages of
+  conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.
 - Before 2026-11-11 the snapshot's rest held the 12 most recently opened timelines. A build with the page store
   reads those once as kept pages and writes them as records; an older build cannot open the database (version 2) and
   starts from the hub.

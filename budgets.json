@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 690688, "reason": "Sync: batch held timelines on reconnect and preserve unanswered page cursors across overlapping loads" },
-    "startup.gzip": { "budget": 224192, "reason": "Sync: batch held timelines on reconnect and preserve unanswered page cursors across overlapping loads" },
+    "startup.bytes": { "budget": 693248, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },
+    "startup.gzip": { "budget": 225024, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2278784, "reason": "Sync: keep live edits and moves during single-page requests and batch timeline catch-up" },
+    "total.gzip": { "budget": 2279680, "reason": "Sync: retire purged rooms across live and saved pages and filter history reads already in flight" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
