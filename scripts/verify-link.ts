@@ -160,8 +160,11 @@ try {
   const stored = async (body: string) => (await hub(`/api/conversations/${conv.id}/messages?limit=60`)).messages.filter((m: any) => m.body === body).length;
 
   await p.size(1200, 800);
-  await p.goto(`${url}/#/inbox/c/${conv.id}`);
+  await p.goto(`${url}/?perf=1#/inbox/c/${conv.id}`);
   await p.until(`performance.getEntriesByName('dither:fresh').length > 0 && document.querySelectorAll('.timeline-scroll .msg').length > 0`, 30_000);
+  // Measure one reconnect with the startup previews in memory. A mixed chat and mail preview
+  // still loading when the socket drops needs its own delta once its page arrives.
+  await p.until(`window.__ditherAhead?.idle && __ditherAhead.pages.length > 0`, 30_000);
   await settled();
 
   // ------------------------------------------------------------------ 1. a stalled socket
