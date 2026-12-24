@@ -371,10 +371,14 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
  * A timeline with mail or elsewhere rows, brought up to date by its newest page laid over what it holds, so nothing it
  * shows goes away meanwhile.
  */
-async function refreshMail(key: string) {
-  const t = timelines.get(key);
-  if (t?.loading) await underWay.whenDone(key);
-  if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
+async function refreshMail(t: Timeline) {
+  const { key } = t;
+  while (t.loading && timelines.get(key) === t) {
+    const done = underWay.whenDone(key);
+    if (!done) return;
+    await done;
+  }
+  if (timelines.get(key) !== t || t.detached) return;
   const { url } = timelineSource(key);
   const result = await readMessages(withMailMarks(api<P.MessagePage & { conversationIds?: string[] }>(`${url}?limit=60`))).catch(() => null);
   const page = result?.page;
@@ -524,7 +528,7 @@ export async function catchUp(key: string, firstPage = false) {
   try {
     do {
       refreshingMail.set(t, false);
-      await refreshMail(key);
+      await refreshMail(t);
     } while (refreshingMail.get(t) && timelines.get(key) === t);
   } finally {
     refreshingMail.delete(t);

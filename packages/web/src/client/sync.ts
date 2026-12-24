@@ -117,8 +117,12 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
 
 // A failed journal write leaves the frame unnumbered. Its changes go into the
 // next successful frame. Pending page reads share that position until it is known.
-function framePosition(position?: FramePosition): FramePosition {
-  if (!position) return unnumbered ??= { seq: Infinity };
+function framePosition(position?: FramePosition, committedAt?: number): FramePosition {
+  if (!position) {
+    const pending = unnumbered ??= { seq: Infinity };
+    if (committedAt !== undefined) pending.seq = committedAt;
+    return pending;
+  }
   if (!unnumbered) return position;
   const held = unnumbered;
   unnumbered = undefined;
@@ -126,10 +130,10 @@ function framePosition(position?: FramePosition): FramePosition {
   return held;
 }
 
-export function applyEvents(events: P.ClientEvent[]) {
+export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
   batch(() => {
     const end = events.at(-1);
-    const at = framePosition(end?.t === 'sync' ? end : undefined);
+    const at = framePosition(end?.t === 'sync' ? end : undefined, committedAt);
     const affected = retireRooms(events, at);
     applyEventsBatch(events, at, affected);
     liveInbox(events);
@@ -179,9 +183,10 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
         case 'conversation': {
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
-          if (!prev && c.lastMessage) {
+          // A newly joined room may first arrive empty, then get its history in a later frame.
+          if (!prev?.lastMessage && c.lastMessage) {
             const t = sharedTimeline(c);
-            if (t && !t.detached && !pageCovers(t, at.seq) && !t.conversationIds?.includes(c.id)) {
+            if (t && !t.detached && !pageCovers(t, at.seq)) {
               delivered ??= new Set(events.flatMap((e) => e.t === 'message' ? [e.message.id] : []));
               if (affected?.has(t) || !delivered.has(c.lastMessage.id)) regrouped.set(t.key, true);
             }
@@ -454,7 +459,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.known(m.id) && quoted.apply(m.id, m, at)) timelineChanged();
+        if (quoted.known(m.id) && quoted.live(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':

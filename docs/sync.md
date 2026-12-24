@@ -207,7 +207,9 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
   message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
   stays pending until the next journal position covers it. Edits, moves and purges share that position so a
-  delayed answer cannot replay a change the hub already accounted for. A pull to refresh reloads everything.
+  delayed answer cannot replay a change the hub already accounted for. When both frames are queued
+  during reconnect, replay uses their shared position from the start. Only the numbered frame advances
+  the inbox. A pull to refresh reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a
@@ -563,12 +565,12 @@ may still show its old copy.
   Replies that already cover both changes keep their full contents. Each replacement page remembers
   its own journal position. When the socket replays held frames, a purge, move or edit already covered
   by that page cannot undo it. The cache discards the old bytes and saves surviving open pages again.
-  A returning room can have history older than the newest message in its person chat or channel stream.
-  If that history is missing, the client checks the first page after any pending load finishes. A chat
-  that includes mail uses the combined page. If reconnect replaces only the chat rows, the client
-  keeps the email and loads older messages from the newer of the two incomplete ranges.
-  Reads without a journal position
-  exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
+  A room can return empty and receive its history in a later frame. When the hub reports that history,
+  the client checks the first page after pending loads finish, even if another thread has a newer message.
+  Chats with mail use the combined page. If reconnect replaces only the chat rows, the client keeps
+  the email and loads older messages from the newer of the two incomplete ranges.
+  Reads without a journal position exclude rooms purged while they were in flight.
+  A removed person loses their saved page. Every save drops the pages of
   conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.
 - Before 2026-11-11 the snapshot's rest held the 12 most recently opened timelines. A build with the page store
   reads those once as kept pages and writes them as records; an older build cannot open the database (version 2) and

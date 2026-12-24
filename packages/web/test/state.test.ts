@@ -1185,7 +1185,7 @@ const rejoinRoom = { t: 'conversation', conversation: makeConv('cnv_1') } as con
 
 const previewOf = (m: P.MessageView): P.MessagePreview => ({ id: m.id, ts: m.ts, text: m.body, kind: m.kind, authorId: m.authorId });
 
-for (const mode of ['socket', 'split', 'same frame']) {
+for (const mode of ['socket', 'split', 'same frame', 'unnumbered']) {
   test(`a held purge cannot erase rejoined pages from a newer batch (${mode})`, async () => {
     const { syncSettled } = await import('../src/client/connection.ts');
     const { persistNow, cachedTimelineAsync } = await import('../src/snapshot.ts');
@@ -1202,6 +1202,8 @@ for (const mode of ['socket', 'split', 'same frame']) {
       { key: 'p:per_alice', messages: [dm], conversationIds: [direct.id], replace: true },
       { key: 'k:channel', messages: [reply, other], conversationIds: ['channel', thread.id], replace: true },
     ];
+    state.quoted.set(dm.id, head);
+    state.quoted.set(reply.id, reply);
     const split = mode === 'split';
     if (split) for (let i = 0; i < MAX_SYNC_TIMELINES; i++) {
       const key = 'c:unrelated' + i;
@@ -1233,7 +1235,11 @@ for (const mode of ['socket', 'split', 'same frame']) {
       { t: 'conversation', conversation: { ...thread, lastMessage: previewOf(reply) } },
     ];
     const same = mode === 'same frame';
-    if (!same) socket.send(JSON.stringify([...removed, { t: 'sync', seq: 13 }]));
+    if (mode === 'unnumbered') {
+      // A failed journal write holds both changes until the numbered rejoin.
+      socket.send(JSON.stringify([messageEvent({ ...dm, body: 'earlier edit' })]));
+      socket.send(JSON.stringify(removed));
+    } else if (!same) socket.send(JSON.stringify([...removed, { t: 'sync', seq: 13 }]));
     const frame = JSON.stringify([...(same ? removed : []), ...back, { t: 'sync', seq: 14 }]);
     const received = Promise.withResolvers<void>();
     ws!.addEventListener('message', (e) => { if (e.data === frame) received.resolve(); });
@@ -1247,6 +1253,8 @@ for (const mode of ['socket', 'split', 'same frame']) {
       expect(state.timelines.get(key)?.messages).toEqual(messages);
       expect(state.timelines.get(key)?.conversationIds).toEqual(conversationIds);
     }
+    expect(state.quoted.peek(dm.id)).toEqual(dm);
+    expect(state.quoted.peek(reply.id)).toEqual(reply);
     expect(hub!.requests.filter(r => r.path === '/api/sync')).toHaveLength(split ? 2 : 1);
     await persistNow();
     pages.clear();
@@ -1260,8 +1268,8 @@ for (const mode of ['socket', 'split', 'same frame']) {
   });
 }
 
-for (const key of ['p:per_alice', 'k:channel']) {
-  test(`a live rejoin recovers shared history older than the newest message (${key})`, async () => {
+for (const key of ['p:per_alice', 'k:channel']) for (const timing of ['same frame', 'later backfill', 'already listed']) {
+  test(`a live rejoin recovers shared history older than the newest message (${key}, ${timing})`, async () => {
     const b = makeBootstrap(10);
     const stream = key.startsWith('k:');
     const room = stream ? { ...makeConv('cnv_1'), shape: 'thread' as const, parentId: 'channel' } : makeConv('cnv_1');
@@ -1276,14 +1284,22 @@ for (const key of ['p:per_alice', 'k:channel']) {
       sync: { ...state.db.sync, seq: 12 }, events: [], identities: [], quoted: [],
       timelines: [{ key, replace: true, messages: [fresh, other], conversationIds }],
     });
+    const later = timing !== 'same frame';
+    if (later) state.applyEvents([removeRoom, { t: 'conversation', conversation: room }, { t: 'sync', seq: 11 }]);
+    if (timing === 'already listed') {
+      // A page received before the backfill can already list the empty route.
+      const { applyTimeline } = await import('../src/client/timelines.ts');
+      applyTimeline(state.timelines.get(key)!, { key, messages: [other], replace: true, conversationIds }, 11);
+    }
     state.applyEvents([
-      removeRoom,
+      ...(later ? [] : [removeRoom]),
       { t: 'conversation', conversation: { ...room, lastMessage: previewOf(fresh) } },
       // Another conversation in this frame already has its newest message.
       { t: 'conversation', conversation: { ...makeConv(other.conversationId), lastMessage: previewOf(other) } },
       { t: 'sync', seq: 12 },
     ]);
     const current = () => state.timelines.get(key)!;
+    expect(current().from?.seq).toBe(-1);
     await waitUntil(() => {
       state.timelineRev(key).value;
       return current().messages.some(m => m.id === fresh.id);
@@ -1385,6 +1401,31 @@ test('a live rejoin in a mixed chat is checked after an earlier mail refresh', a
   expect(page.messages).toEqual([fresh, mail]);
   expect(page.conversationIds).toEqual(conversationIds);
   expect(hub!.requests.filter(r => r.path === '/api/sync').map(r => (r.body as P.SyncRequest).since)).toEqual([10]);
+});
+
+test('a mixed page refresh waits for consecutive loads of the same page', async () => {
+  const { catchUp, underWay } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  await reconnectFrom(10);
+  const key = 'p:per_alice';
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mth_mail'] } as P.MailChatView);
+  const page = { key, messages: [] as P.MessageView[], loading: true, hasMore: true };
+  state.timelines.set(key, page);
+  const path = '/api/chats/person:per_alice/messages';
+  hub!.routeHandler = (_, url) => url === path ? Response.json({ messages: [head], identities: [], hasMore: false }) : null;
+  const first = underWay.begin(key);
+  const done = underWay.whenDone(key)!;
+  const refreshing = catchUp(key, true);
+  first();
+  const second = underWay.begin(key);
+  // The next page load started before the first one's waiters ran.
+  await done;
+  page.loading = false;
+  second();
+  await refreshing;
+  expect(page.messages).toEqual([head]);
+  expect(hub!.requests.filter(r => r.path.startsWith(path + '?'))).toHaveLength(1);
 });
 
 test('a purge retires a live quote from an earlier unnumbered frame at the same journal position', () => {

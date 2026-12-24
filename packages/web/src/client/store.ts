@@ -107,12 +107,12 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     return true;
   }
 
-  /** A page at this position already covers the purge. Earlier unnumbered
-   * changes share the committing frame's object and must still be retired. */
-  retire(id: string, at: Pick<P.SyncPosition, 'seq'>) {
+  /** A page at this position already covers the entire commit. The live
+   * frames in that commit share one object and still apply in order. */
+  live(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
     const previous = this.positions.get(id);
     if (previous !== at && previous?.seq === at.seq) return false;
-    return this.apply(id, undefined, at);
+    return this.apply(id, m, at);
   }
 
   override delete(id: string) {

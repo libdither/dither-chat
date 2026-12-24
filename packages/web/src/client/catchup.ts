@@ -56,13 +56,13 @@ function serial(fn: () => Promise<void>): Promise<void> {
 
 const frameSeq = (f: P.ClientEvent[]) => {
   const last = f[f.length - 1];
-  return last?.t === 'sync' ? last.seq : null;
+  return last?.t === 'sync' ? last.seq : undefined;
 };
 
-function applyFrame(f: P.ClientEvent[]) {
-  applyEvents(f);
+function applyFrame(f: P.ClientEvent[], committedAt?: number) {
+  applyEvents(f, committedAt);
   const seq = frameSeq(f);
-  if (seq !== null && synced) advanceSyncSeq(seq);
+  if (seq !== undefined && synced) advanceSyncSeq(seq);
 }
 
 let frameResync = false;
@@ -77,12 +77,19 @@ function release() {
   const h = held ?? [];
   held = null;
   let failed = false;
-  for (const f of h) {
-    try {
-      applyFrame(f);
-    } catch (err) {
-      console.error('held frame failed; resyncing', err);
-      failed = true;
+  // A journal write can cover several frames. Give them that position
+  // before replay, while advancing the inbox only on the numbered frame.
+  let first = 0;
+  for (let i = 0; i < h.length; i++) {
+    const seq = frameSeq(h[i]);
+    if (seq === undefined && i + 1 < h.length) continue;
+    for (; first <= i; first++) {
+      try {
+        applyFrame(h[first], seq);
+      } catch (err) {
+        console.error('held frame failed; resyncing', err);
+        failed = true;
+      }
     }
   }
   if (failed && ws) resyncAfterFrameError();
