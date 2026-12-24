@@ -334,6 +334,7 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
   }
   if (progress) {
     progress.work = work;
+    // Advancing the offset signals another turn, even after the scan has passed the last input.
     if (more) progress.offset += work;
   }
   return t;

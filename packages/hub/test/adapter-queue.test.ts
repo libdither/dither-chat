@@ -386,6 +386,18 @@ for (const busy of [true, false]) {
   });
 }
 
+test('a roster continuation that does no work does not count the previous chunk twice', () => {
+  const q = new AdapterQueue(() => 'matrix');
+  q.push({ account: 'first', events: [{ t: 'members', source: 'roster', space: 'shared', members: [], complete: true }] });
+  const first = q.step((_account, _events, progress) => {
+    progress!.work = ROSTER_STEP;
+    return true;
+  });
+  expect(first).toBe(ROSTER_STEP);
+  // The place disappeared between turns, so the store returns before visiting any members.
+  expect(q.step(() => {})).toBe(1);
+});
+
 test('a held account resuming midway through a competing roster restarts that snapshot', () => {
   let held = true;
   const q = new AdapterQueue(() => 'matrix', (id) => held && id === 'first');

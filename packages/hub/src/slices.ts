@@ -13,8 +13,6 @@ import { span } from './trace.ts';
 export interface SliceOptions {
   /** How long a slice may run, in the clock's ms. */
   budgetMs?: number;
-  /** Also yield after a step brings this slice to at least this many rows. */
-  yieldAfterRows?: number;
   /** The clock slices are kept by: performance.now(), or a test's. */
   clock?: () => number;
   /** How the event loop gets its turn between slices. */
@@ -30,8 +28,8 @@ export const SLICE_ROWS = 4096;
 
 const turn = () => new Promise<void>((r) => setTimeout(r, 0));
 
-/** Run `g` to its end, `budgetMs` at a time, with a turn of the event loop between. `name` is for the stall log. */
-export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: SliceOptions = {}): Promise<T> {
+/** Run `g` to its end, yielding to the event loop on reaching `budgetMs` or `yieldAfterRows`. */
+export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: SliceOptions & { yieldAfterRows?: number } = {}): Promise<T> {
   // The whole job is one span (docs/tracing.md): how many slices, and how long they held the thread in all.
   return span(name, {}, async (s) => {
     const clock = o.clock ?? (() => performance.now());

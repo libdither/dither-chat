@@ -232,6 +232,7 @@ export class AdapterQueue {
         if (part.length && (weight + units > EVENTS_STEP || this.blocked(b, e))) break turn;
         part.push(e);
         if (units === Infinity) {
+          if (b.roster) b.roster.work = 0; // A failed or skipped continuation may never reach the store.
           roster = b.roster ?? { offset: 0, work: 0, at: Date.now(), present: new Set() };
           b.roster = undefined;
           break turn;
