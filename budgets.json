@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 702720, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
-    "startup.gzip": { "budget": 228864, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
+    "startup.bytes": { "budget": 703744, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
+    "startup.gzip": { "budget": 229120, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7265792, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
-    "total.gzip": { "budget": 2284544, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
+    "total.bytes": { "budget": 7266816, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
+    "total.gzip": { "budget": 2284800, "reason": "Inbox: desktop refresh button with a progress indicator, incremental chat sync and scoped mail checks" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

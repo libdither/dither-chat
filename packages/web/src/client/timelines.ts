@@ -40,7 +40,7 @@ export function timelineKey(kind: 'c' | 'p' | 'k', id: string) {
 }
 
 /** Only the first colon belongs to the timeline key. Email route ids contain the account and address. */
-function timelineSource(key: string) {
+export function timelineSource(key: string) {
   const kind = key[0];
   const id = key.slice(2);
   const mail = kind === 'c' && isMailPlace(id);
@@ -331,13 +331,18 @@ export async function loadNewer(key: string) {
   if (!t?.detached || t.loading || !last) return;
   t.loading = true;
   const over = underWay.begin(key);
-  const id = key.slice(2);
+  const { kind, mail, url } = timelineSource(key);
   try {
-    const { page, gone } = await pageRead(api<P.MessagePage>(`/api/conversations/${id}/messages?after=${messageCursor(last)}&limit=60`));
+    const req = api<P.MessagePage & { conversationIds?: string[] }>(`${url}?after=${messageCursor(last)}&limit=60`);
+    const result = await readMessages(mail || kind === 'p' ? withMailMarks(req) : req);
+    const { page, gone } = result;
     if (timelines.get(key) !== t) return;
     stripRooms(page, gone);
     absorbIdentities(page.identities);
+    absorbQuotes([page], { read: result, quiet: true });
     mergeMessages(t.messages, page.messages);
+    if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
+    if (page.conversationIds) t.conversationIds = page.conversationIds;
     t.detached = page.hasMore;
   } finally {
     t.loading = false;

@@ -119,7 +119,8 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
   router.get('/api/profiles/collect', ({ ctx, ok }) => ok(ctx.collector.status()));
 
   // Unified hub-local profile bundles with ETag validation and batch prefetch (profilebundle.ts, docs/profile.md).
-  route(router, http.profileBatch, async ({ ctx, json, ok, bad }) => {
+  const yieldTurn = () => new Promise<void>((r) => setTimeout(r, 0));
+  route(router, http.profileBatch, async ({ req, ctx, json, ok, bad }) => {
     const b = await json();
     if (!Array.isArray(b?.items)) return bad('items: [{ key, etag? }]');
     if (b.items.length > MAX_PROFILE_BATCH) return bad(`at most ${MAX_PROFILE_BATCH} items per batch`, 400);
@@ -127,10 +128,13 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
     const hasPerson = !coreOnly && b.items.some((x) => typeof x?.key === 'string' && (x.key.startsWith('p:') || x.key.startsWith('i:')));
     // Share expensive closeness + 90-day voice scans once across the whole batch.
     const preloadedClose = hasPerson ? await ctx.closeness.get().catch(() => null) : undefined;
+    if (req.signal?.aborted) return ok({ items: [] } satisfies P.ProfileBatchResponse);
     const sharedVoice90d = hasPerson ? voiceWindow90d(ctx.store.db) : undefined;
     const seen = new Map<string, P.ProfileBatchItemResponse>();
     const results: P.ProfileBatchItemResponse[] = [];
+    let built = 0;
     for (const item of b.items) {
+      if (req.signal?.aborted) break;
       if (!item || typeof item.key !== 'string') return bad('each item requires a string key', 400);
       const parsed = parseProfileKey(item.key);
       if (!parsed) {
@@ -144,6 +148,12 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
         results.push(prev);
         continue;
       }
+      // Give the event loop a turn between profile builds so background prefetches never starve user clicks.
+      if (built > 0) {
+        await yieldTurn();
+        if (req.signal?.aborted) break;
+      }
+      built++;
       let out: P.ProfileBatchItemResponse;
       try {
         const r = await buildProfileBundle(ctx, parsed, {
@@ -154,7 +164,10 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
           ifNoneMatch: etag,
           preloadedClose,
           sharedVoice90d,
+          yieldTurn,
+          signal: req.signal,
         });
+        if (r.status === 'aborted') break;
         if (r.status === 'notFound') out = { key: parsed.key, notFound: true };
         else if (r.status === 'notModified') out = { key: parsed.key, notModified: true, etag: r.etag };
         else out = { key: parsed.key, bundle: r.bundle };
@@ -186,7 +199,10 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
       coreOnly: url.searchParams.get('core') === '1',
       accountId: url.searchParams.get('account'),
       ifNoneMatch,
+      yieldTurn,
+      signal: req.signal,
     });
+    if (r.status === 'aborted') return new Response(null, { status: 204 });
     if (r.status === 'notFound') return bad('nobody by that id', 404);
     if (r.status === 'notModified') {
       return new Response(null, { status: 304, headers: { ETag: r.etag, 'Cache-Control': 'private, no-cache' } });

@@ -213,7 +213,7 @@ export function useTimelineScroll(
     }
     flashIt(focus);
   };
-  useEffect(flushFocus);
+  useLayoutEffect(flushFocus);
 
   const msgs = t?.messages ?? [];
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */

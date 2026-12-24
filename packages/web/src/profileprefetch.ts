@@ -88,9 +88,17 @@ export function startProfilePrefetch(d: ProfilePrefetchDeps): void {
   let running = false;
   let kickTimer: ReturnType<typeof setTimeout> | undefined;
   let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let batchCtl: AbortController | null = null;
+
+  const abortBatch = () => {
+    if (!batchCtl) return;
+    batchCtl.abort();
+    batchCtl = null;
+  };
 
   const input = () => {
     lastInput = Date.now();
+    abortBatch();
   };
   for (const t of ['keydown', 'wheel', 'scroll'] as const) addEventListener(t, input, { capture: true, passive: true });
   addEventListener('hashchange', input);
@@ -162,6 +170,7 @@ export function startProfilePrefetch(d: ProfilePrefetchDeps): void {
     loggedOut = true;
     clearTimeout(kickTimer);
     clearTimeout(openTimer);
+    abortBatch();
   });
 
   const quiet = async (): Promise<void> => {
@@ -200,13 +209,25 @@ export function startProfilePrefetch(d: ProfilePrefetchDeps): void {
         while (i < keys.length) {
           await quiet();
           if (!may() || loggedOut || !hasBudgetRoom()) return;
+          const start = i;
           const batch: P.ProfileBundleKey[] = [];
           while (i < keys.length && batch.length < PROFILE_BATCH_SIZE) {
             const k = keys[i++]!;
             if (needsFetch(k, coreOnly)) batch.push(k);
           }
           if (!batch.length) continue;
-          await prefetchProfileBatch(batch, { coreOnly }).catch(() => {});
+          const ctl = new AbortController();
+          batchCtl = ctl;
+          try {
+            await prefetchProfileBatch(batch, { coreOnly, signal: ctl.signal }).catch(() => {});
+          } finally {
+            if (batchCtl === ctl) batchCtl = null;
+          }
+          // Interrupted by user interaction: rewind so these profiles are fetched once idle again.
+          if (ctl.signal.aborted) {
+            i = start;
+            continue;
+          }
           if (i < keys.length) await new Promise((r) => setTimeout(r, BATCH_GAP_MS));
         }
       };
