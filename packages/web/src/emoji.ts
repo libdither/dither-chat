@@ -39,19 +39,29 @@ let loaded: EmojiCategory[] | null = null;
 /** The catalog if it has loaded, so a picker opened a second time draws in its first frame. */
 export const emojiNow = () => loaded;
 
-export function loadEmoji(): Promise<EmojiCategory[]> {
-  catalog ??= import('@emoji-mart/data/sets/15/native.json').then(({ default: data }: any) => {
-    const aliases = new Map<string, string[]>();
-    for (const [alias, id] of Object.entries<string>(data.aliases ?? {})) aliases.set(id, [...(aliases.get(id) ?? []), alias]);
-    return data.categories.map((c: any) => ({
-      id: c.id,
-      name: NAMES[c.id] ?? c.id,
-      emoji: c.emojis.map((id: string): EmojiItem => {
-        const e = data.emojis[id];
-        return { id, codes: [id, ...(aliases.get(id) ?? [])], name: e.name, words: [id, e.name, ...e.keywords, ...(e.emoticons ?? [])].map((w: string) => w.toLowerCase()), skins: e.skins.map((s: any) => canonicalReactionKey(s.native)) };
-      }),
-    }));
-  }).then((c: EmojiCategory[]) => (loaded = c));
+export function loadEmoji(fetchData: () => Promise<{ default: any }> = () => import('@emoji-mart/data/sets/15/native.json')): Promise<EmojiCategory[]> {
+  if (loaded) return Promise.resolve(loaded);
+  if (!catalog) {
+    const p = fetchData()
+      .then(({ default: data }: any) => {
+        const aliases = new Map<string, string[]>();
+        for (const [alias, id] of Object.entries<string>(data.aliases ?? {})) aliases.set(id, [...(aliases.get(id) ?? []), alias]);
+        return data.categories.map((c: any) => ({
+          id: c.id,
+          name: NAMES[c.id] ?? c.id,
+          emoji: c.emojis.map((id: string): EmojiItem => {
+            const e = data.emojis[id];
+            return { id, codes: [id, ...(aliases.get(id) ?? [])], name: e.name, words: [id, e.name, ...e.keywords, ...(e.emoticons ?? [])].map((w: string) => w.toLowerCase()), skins: e.skins.map((s: any) => canonicalReactionKey(s.native)) };
+          }),
+        }));
+      })
+      .then((c: EmojiCategory[]) => (loaded = c))
+      .catch((err) => {
+        if (catalog === p) catalog = null;
+        throw err;
+      });
+    catalog = p;
+  }
   return catalog;
 }
 

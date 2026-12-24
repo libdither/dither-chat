@@ -62,15 +62,26 @@ export function reactionContext(conversationId: string): Promise<P.ReactionConte
   const cacheKey = `${conversationId}|${account?.id ?? ''}`;
   const hit = contexts.get(cacheKey);
   if (hit && Date.now() - hit.at < CONTEXT_TTL) return hit.value;
+  const prev = hit?.known;
+  const fallback: P.ReactionContextView = prev ?? { accountId: account?.id ?? null, canReact: true, custom: [] };
+  let failed = false;
   // Not knowing is no reason to stop someone: the network still has the last word.
-  const value = api<P.ReactionContextView>(`/api/conversations/${conversationId}/reaction-context${account ? `?account=${account.id}` : ''}`).catch((): P.ReactionContextView => ({ accountId: account?.id ?? null, canReact: true, custom: [] }));
+  const value = api<P.ReactionContextView>(`/api/conversations/${conversationId}/reaction-context${account ? `?account=${account.id}` : ''}`).catch((): P.ReactionContextView => {
+    failed = true;
+    return fallback;
+  });
   // What was known goes on meaning the same until the answer comes.
-  const entry: { at: number; value: Promise<P.ReactionContextView>; known?: P.ReactionContextView } = { at: Date.now(), value, known: hit?.known };
+  const entry: { at: number; value: Promise<P.ReactionContextView>; known?: P.ReactionContextView } = { at: Date.now(), value, known: prev };
   if (contexts.has(cacheKey)) contexts.delete(cacheKey);
   else if (contexts.size >= 500) contexts.delete(contexts.keys().next().value!);
   contexts.set(cacheKey, entry);
-  const drawn = scopeOf(hit?.known);
+  const drawn = scopeOf(prev);
   value.then((v) => {
+    if (failed) {
+      // Do not pin an offline fallback for CONTEXT_TTL so reconnecting fetches custom emoji on the next open.
+      if (contexts.get(cacheKey) === entry) entry.at = 0;
+      return;
+    }
     entry.known = v;
     // Only this conversation's reaction controls redraw when its reaction scope changes, never the rest of the app.
     if (scopeOf(v) !== drawn) reactionScopeChanged(conversationId);

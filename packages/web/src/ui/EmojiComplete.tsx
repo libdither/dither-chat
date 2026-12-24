@@ -45,7 +45,7 @@ export function EmojiComplete({ ta, convId, network }: { ta: { current: HTMLText
   // Only Discord carries custom emoji in a message's text (<:name:id>); Matrix packs go as reactions only.
   const usable = network === 'discord';
   const load = () => {
-    loadEmoji().then(setCatalog);
+    void loadEmoji().then(setCatalog, () => {});
     if (usable)
       reactionContext(convId).then((ctx) => setCustom(ctx.custom.flatMap((g) => g.emoji).filter((e) => /^\S+:\d+$/.test(e.key))));
   };

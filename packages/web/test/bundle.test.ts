@@ -143,6 +143,7 @@ test('the service worker precaches only the critical app shell, leaving heavy la
   const criticalOffline = [
     /\/Stream-.*\.js$/,
     /\/Panel-.*\.js$/,
+    /\/Reactions-.*\.js$/,
     /\/Poll-.*\.js$/,
     /\/Rich-.*\.js$/,
     /\/SystemChanges-.*\.js$/,

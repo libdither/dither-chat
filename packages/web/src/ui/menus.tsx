@@ -112,7 +112,7 @@ function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx
 
   useEffect(() => {
     let live = true;
-    if (!catalog) void loadEmoji().then((c) => live && setCatalog(c));
+    if (!catalog) void loadEmoji().then((c) => live && setCatalog(c), () => {});
     if (!rctx) void reactionContext(m.conversationId).then((c) => live && setRctx(c));
     return () => {
       live = false;
