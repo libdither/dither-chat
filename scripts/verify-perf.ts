@@ -209,7 +209,7 @@ async function main() {
     kept = reuseWorld(WORLD, data, SCALE);
     world = { ...kept.world, ms: kept.ms };
   } else {
-    world = seedWorld(data, { scale: SCALE });
+    world = seedWorld(data, { scale: SCALE, noon: CI });
     console.log(`seeded in ${(world.ms / 1000).toFixed(1)} s:`, JSON.stringify(world.counts));
     if (KEEP_WORLD) keepWorld(KEEP_WORLD, data, world, SCALE);
   }

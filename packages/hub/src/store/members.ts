@@ -18,7 +18,7 @@ import { query, json, type AccountRow } from './shared.ts';
 import type { Store } from '../store.ts';
 
 type MembersHost = Pick<Store,
-  | 'db' | 'ensureIdentity' | 'recordsMembers'
+  | 'db' | 'ensureIdentity' | 'recordsMembers' | 'memberScans'
 >;
 
 const VALID_CAPS = new Set<string>(MEMBER_CAPABILITIES);
@@ -29,10 +29,12 @@ const MAX_ABOUT_MEMBERS = 2000;
 const MAX_OTHER_APPROVERS = 20;
 export const ROSTER_STEP = 2000;
 
-/** One adapter event, across commits. Only its last chunk can establish absence. */
+/** One member event, across commits. Input lists first, then a primary-key walk of the place. */
 export interface RosterProgress {
   at: number;
   offset: number;
+  work: number;
+  after?: string;
   present: Set<string>;
 }
 
@@ -121,16 +123,18 @@ export function ingestRoles(host: MembersHost, acc: AccountRow, ev: Extract<P.Ad
  */
 export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.AdapterEvent, { t: 'members' }>, progress?: RosterProgress): PlaceTarget | null {
   const isRoster = ev.source === 'roster';
-  if (!isRoster) progress = undefined;
   if (!isRoster && !host.recordsMembers() && ev.source !== 'walk') return null;
   const t = resolveTarget(host, acc, ev.target, ev.space);
   if (!t) return null;
   const at = finiteInt(ev.ts) ?? progress?.at ?? Date.now();
   const members = Array.isArray(ev.members) ? ev.members : [];
-  const start = progress?.offset ?? 0;
-  // Direct Store callers already have one transaction. The adapter queue bounds each turn of a large roster.
-  const batch = progress ? members.slice(start, start + ROSTER_STEP) : isRoster ? members : members.slice(0, MAX_SEEN_BATCH);
-  const more = isRoster && start + batch.length < members.length;
+  const count = isRoster ? members.length : Math.min(MAX_SEEN_BATCH, members.length);
+  const removed = Array.isArray(ev.removed) ? ev.removed : [];
+  const inputs = count + removed.length;
+  const start = Math.min(progress?.offset ?? 0, inputs);
+  // Direct Store callers finish in one transaction. Adapter turns share one row budget
+  // across upserts, explicit removals, and reconciliation, including rows we keep.
+  const end = progress ? Math.min(inputs, start + ROSTER_STEP) : inputs;
 
   const putPlace = host.db.query(
     `INSERT INTO place_member (
@@ -171,7 +175,8 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
 
   const presentIds = progress?.present ?? new Set<string>();
   const source: 'roster' | 'seen' | 'walk' = isRoster ? 'roster' : ev.source === 'walk' ? 'walk' : 'seen';
-  for (const m of batch) {
+  for (let i = start; i < Math.min(count, end); i++) {
+    const m = members[i];
     if (!m || typeof m.who !== 'string' || !m.who) continue;
     const iid = host.ensureIdentity(acc, m.who);
     presentIds.add(iid);
@@ -239,11 +244,12 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
     }
   }
 
-  // Explicit removals do not depend on coverage. Apply them once, after all the upserts.
-  if (!more && Array.isArray(ev.removed) && ev.removed.length) {
+  // Explicit removals do not depend on coverage. They follow all upserts.
+  if (end > count && end > start) {
     const del = host.db.query('DELETE FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
     const delLegacy = mirrorLegacy ? host.db.query('DELETE FROM membership WHERE space_id = ? AND identity_id = ?') : null;
-    for (const nativeId of ev.removed) {
+    for (let i = Math.max(0, start - count); i < end - count; i++) {
+      const nativeId = removed[i];
       if (typeof nativeId !== 'string' || !nativeId) continue;
       const iid = hubId('idn', acc.network, nativeId);
       presentIds.delete(iid);
@@ -251,6 +257,8 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
       delLegacy?.run(t.id, iid);
     }
   }
+  let work = end - start;
+  let more = end < inputs;
 
   // A roster with skipped, duplicate or contradictory entries cannot establish absence. An admins-only
   // list may legitimately be shorter than the network total. Ordinary deltas leave prior coverage alone.
@@ -270,20 +278,34 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
     }
   }
 
-  // Full roster reconciliation: remove members no longer present.
-  if (complete) {
-    const existing = query<TableRow<'place_member', 'identity_id'>>(host.db, 'SELECT identity_id FROM place_member WHERE place_kind = ? AND place_id = ?').all(t.kind, t.id);
+  // Only a validated list may establish absence. Keep coverage unknown until the last
+  // commit so join requests never see a partially reconciled set of approvers.
+  // Only the same event can resume, and only if no other writer touched this place.
+  const after = host.memberScans.delete(t.id) ? progress?.after : undefined;
+  if (adminsKnown) {
+    const limit = progress ? ROSTER_STEP - work : -1;
+    const rows = query<TableRow<'place_member', 'identity_id' | 'capabilities'>>(host.db,
+      `SELECT identity_id, capabilities FROM place_member
+       WHERE place_kind = ? AND place_id = ? AND identity_id > ? ORDER BY identity_id LIMIT ?`,
+    ).all(t.kind, t.id, after ?? '', limit);
     const del = host.db.query('DELETE FROM place_member WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
-    for (const row of existing) if (!presentIds.has(row.identity_id)) del.run(t.kind, t.id, row.identity_id);
-  } else if (adminsKnown) {
-    // Partial roster containing all admins (e.g. Telegram supergroup admin list): strip stale admin caps from anyone absent.
-    const existing = query<TableRow<'place_member', 'identity_id' | 'capabilities'>>(host.db, 'SELECT identity_id, capabilities FROM place_member WHERE place_kind = ? AND place_id = ? AND capabilities IS NOT NULL').all(t.kind, t.id);
     const upd = host.db.query('UPDATE place_member SET capabilities = ? WHERE place_kind = ? AND place_id = ? AND identity_id = ?');
-    for (const row of existing) {
+    for (const row of rows) {
       if (presentIds.has(row.identity_id)) continue;
-      const caps = json<string[]>(row.capabilities, []);
-      const next = caps.filter((c) => !ADMIN_CAPS.has(c));
-      if (next.length !== caps.length) upd.run(JSON.stringify(next), t.kind, t.id, row.identity_id);
+      if (complete) del.run(t.kind, t.id, row.identity_id);
+      else if (row.capabilities) {
+        // An admins-only list can clear stale admin capabilities, never membership.
+        const caps = json<string[]>(row.capabilities, []);
+        const next = caps.filter((c) => !ADMIN_CAPS.has(c));
+        if (next.length !== caps.length) upd.run(JSON.stringify(next), t.kind, t.id, row.identity_id);
+      }
+    }
+    work += rows.length;
+    if (progress && rows.length === limit) {
+      progress.after = rows.at(-1)?.identity_id;
+      if (progress.after) host.memberScans.add(t.id);
+      more = true;
+      complete = adminsKnown = 0;
     }
   }
 
@@ -310,7 +332,11 @@ export function ingestMembers(host: MembersHost, acc: AccountRow, ev: Extract<P.
       )
       .run(t.id, total, online, at);
   }
-  if (progress && more) progress.offset += batch.length;
+  if (progress) {
+    progress.work = work;
+    // Advancing the offset signals another turn, even after the scan has passed the last input.
+    if (more) progress.offset += work;
+  }
   return t;
 }
 
@@ -334,6 +360,8 @@ export function ingestAboutMembers(host: MembersHost, acc: AccountRow, placeKind
   }
   const members = about.members;
   if (!members || !Array.isArray(members.list)) return;
+  // About writes bypass the adapter queue. They can insert behind a scan's cursor.
+  if (members.list.length) host.memberScans.delete(placeId);
   const putMember = host.db.query(
     `INSERT INTO place_member (
        place_kind, place_id, identity_id, role_ids, rank, label, timed_out_until, source, first_seen, last_seen, account_id

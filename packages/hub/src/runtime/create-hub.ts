@@ -383,6 +383,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
       }
       store.db.query(`DELETE FROM meta WHERE key = 'demo_overlay'`).run();
       for (const a of demoRuntime.createDemoAccounts(store)) sup.start(a.id);
+      await sup.drained();
       demoRuntime.applyDemoOverlay(store);
       if (demoMail) {
         demoMail.removeAccount(demoRuntime.DEMO_MAIL_ACCOUNT);
@@ -436,7 +437,11 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     startup.mark('accounts manager');
   }
   sup.startAll();
-  if (demoRuntime && store.accounts().some((a) => a.demo)) demoRuntime.applyDemoOverlay(store);
+  if (demoRuntime && store.accounts().some((a) => a.demo)) {
+    // The demo merges identities emitted after rosters, which can still be queued.
+    await sup.drained();
+    demoRuntime.applyDemoOverlay(store);
+  }
   startup.mark('adapters');
   rollback.defer(() => { stopping = true; notifications.stop(); });
   server.start();

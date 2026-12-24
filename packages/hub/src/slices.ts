@@ -28,13 +28,14 @@ export const SLICE_ROWS = 4096;
 
 const turn = () => new Promise<void>((r) => setTimeout(r, 0));
 
-/** Run `g` to its end, `budgetMs` at a time, with a turn of the event loop between. `name` is for the stall log. */
-export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: SliceOptions = {}): Promise<T> {
+/** Run `g` to its end, yielding to the event loop on reaching `budgetMs` or `yieldAfterRows`. */
+export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: SliceOptions & { yieldAfterRows?: number } = {}): Promise<T> {
   // The whole job is one span (docs/tracing.md): how many slices, and how long they held the thread in all.
   return span(name, {}, async (s) => {
     const clock = o.clock ?? (() => performance.now());
     const budget = o.budgetMs ?? SLICE_MS;
     const pause = o.pause ?? turn;
+    const yieldAfterRows = o.yieldAfterRows ?? Infinity;
     let start = clock();
     let rows = 0;
     let slices = 1;
@@ -47,7 +48,7 @@ export function sliced<T>(name: string, g: Generator<number | undefined, T>, o: 
         return r.value;
       }
       rows += r.value ?? 0;
-      if (clock() - start >= budget) {
+      if (rows >= yieldAfterRows || clock() - start >= budget) {
         o.onSlice?.(rows);
         rows = 0;
         busy += clock() - start;

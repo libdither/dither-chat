@@ -31,6 +31,8 @@ export interface WorldConv {
 export interface World {
   /** The conversations the benchmark opens: the two biggest channels, the biggest direct and group, a channel of a few thousand, a direct of a few dozen. */
   open: WorldConv[];
+  /** The CI run's fixed offset, shared by the seed, the demo hub and the browser on reuse. */
+  zone?: string;
   counts: Record<string, number>;
   ms: number;
 }
@@ -42,10 +44,22 @@ const WORDS =
   );
 
 /**
+ * The bulk history ends at midnight, while demo messages count back from now. Starting just after midnight
+ * can rank a different set of inbox rows in the phone's first screen. Pick the zone where it's the noon hour
+ * without changing the clock or the day. IANA's Etc/GMT signs count hours west of UTC.
+ */
+export function noonZone(now: Date) {
+  const west = now.getUTCHours() - 12;
+  return `Etc/GMT${west > 0 ? '+' : ''}${west}`;
+}
+
+/**
  * `scale` multiplies every count (1, the default, is the live hub's size; packages/hub/test/budgets.test.ts seeds a
  * small one). `anchor` is when the newest message was sent, for a world that is the same whatever the day.
  */
-export function seedWorld(dir: string, opts: { scale?: number; anchor?: number } = {}): World {
+export function seedWorld(dir: string, opts: { scale?: number; anchor?: number; noon?: boolean } = {}): World {
+  const zone = opts.noon ? noonZone(new Date()) : undefined;
+  if (zone) process.env.TZ = zone;
   const scale = opts.scale ?? 1;
   const t0 = performance.now();
   if (existsSync(join(dir, 'hub.sqlite'))) throw new Error(`${dir} already has a hub: seed a fresh dir`);
@@ -249,6 +263,7 @@ export function seedWorld(dir: string, opts: { scale?: number; anchor?: number }
   };
   const opened = (s: (typeof sizes)[number]): WorldConv => ({ id: conv(s.at.acc, s.at.conv), nativeId: s.at.conv, accountId: s.at.acc.id, messages: s.n, member: s.at.members[s.at.members.length - 1] });
   const world: World = {
+    zone,
     // A small world (scale) has no direct of a few dozen: its biggest other one then (sizes[6] is opened already).
     open: [sizes[0], sizes[1], sizes[6], sizes[7], sizes[8], sizes.find((s) => s.at.conv.startsWith('pd') && s.n >= 30 && s.n <= 60) ?? biggestDirect(sizes.slice(8))].map(opened),
     counts,
@@ -336,6 +351,7 @@ export function reuseWorld(dir: string, data: string, scale: number, opts: { all
   const day = (t: number) => new Date(t).toISOString().slice(0, 10);
   if (k.format !== KEPT_FORMAT) why.push(`it was kept by another version of this script (format ${k.format}, now ${KEPT_FORMAT})`);
   if (k.scale !== scale) why.push(`its scale is ${k.scale}, this run's ${scale}`);
+  if (k.world.zone) process.env.TZ = k.world.zone;
   const recentAnchor = opts.allowRecentAnchorMs !== undefined && Date.now() - k.seededAt < opts.allowRecentAnchorMs;
   if (k.anchor !== worldAnchor() && !recentAnchor) why.push(`it was seeded for ${day(k.anchor + 60_000)}, anchored at that day's midnight: today's world would be a day newer`);
   const code = worldCode();
