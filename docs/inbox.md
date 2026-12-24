@@ -75,6 +75,11 @@ says which (DMs, Groups, Mail). The choice is kept per device. Until 2026-11-09 
 box, with People and Unread: a stored People became Direct messages, and Unread became All, where unread rows are
 bold.
 
+On desktop, click **Refresh inbox** beside **+** to catch up with the hub and check all connected mail accounts
+for new messages. With the Mail filter on, **Check for new mail** checks just the accounts in the list. Choose a
+provider or account in Everything or Updates to narrow it down. A mailbox uses its own account. The arrows turn
+during the check. Extra clicks while it runs do nothing. Once it finishes, press **Space** to check again.
+
 ### Mail lists
 
 With Mail on, a row of chips under the search box goes to mail's other lists, shown in the inbox's place (docs/mail.md

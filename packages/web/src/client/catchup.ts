@@ -36,14 +36,14 @@ let held: P.ClientEvent[][] | null = null;
 /** Waited for before the first sync: the snapshot read, so a cold start resumes from it rather than from nothing. */
 export const beforeSync = { wait: Promise.resolve() as Promise<unknown> };
 
-/** Pull to refresh: force a fresh socket if not open, else probe and load everything again. */
-export async function refresh() {
+/** Pull to refresh reloads everything. Repeated desktop checks ask only for changes since the current position. */
+export async function refresh(mode: 'full' | 'changes' = 'full') {
   if (!ws || ws.readyState !== WebSocket.OPEN) {
     nudge('manual');
     return;
   }
   nudge('wake');
-  await bootstrap();
+  await (mode === 'changes' ? resync() : bootstrap());
 }
 
 /** One sync at a time, in order. */
@@ -176,7 +176,7 @@ function resumeAnswer(sr: Resume, every: number): Promise<P.SyncResponse | null>
 }
 
 /** Catch up from this copy's position; a full bootstrap where that cannot be done. */
-function resync() {
+function resync(opening?: Resume | null) {
   return serial(async () => {
     held ??= [];
     catchingUp.value ??= Date.now();
@@ -195,7 +195,7 @@ function resync() {
     // A snapshot after all (index.html could not tell): the bootstrap it asked for is not wanted.
     takeEarly(gen)?.abort();
     // The socket may replay a purge older than the snapshot read during startup.
-    const sr = resume?.gen === gen && resume.sock.protocol === LIVE_RESUME && resume.from.v === pos.v && resume.from.epoch === pos.epoch && resume.from.seq <= pos.seq ? resume : null;
+    const sr = opening?.gen === gen && opening.sock.protocol === LIVE_RESUME && opening.from.v === pos.v && opening.from.epoch === pos.epoch && opening.from.seq <= pos.seq ? opening : null;
     const pages = timelineResume(sr?.from ?? pos);
     const batch = (start: number) => pages.requests.slice(start, start + MAX_SYNC_TIMELINES);
     let r: P.SyncResponse | null = null;
@@ -278,7 +278,7 @@ export function afterSync(): Promise<void> {
 bindSync({
   opened() {
     held ??= [];
-    void resync();
+    void resync(resume);
   },
   disconnected() {
     synced = false;

@@ -91,11 +91,6 @@ export function markThreadRead(id: string) {
   api(`/api/mail/threads/${encodeURIComponent(id)}/read`, { method: 'POST', body: {} }).catch(() => {});
 }
 
-/** Pull to refresh: what changed on the servers, now. */
-export function refreshMail(accountId?: string) {
-  return api(`/api/mail/refresh${accountId ? `/${encodeURIComponent(accountId)}` : ''}`, { method: 'POST', body: {} });
-}
-
 /** "Delete now", for an account whose access ended. */
 export function deleteMailAccount(id: string) {
   return api(`/api/mail/accounts/${encodeURIComponent(id)}`, { method: 'DELETE' });

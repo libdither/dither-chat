@@ -56,8 +56,14 @@ const ask = (q: string, o: { cursor?: string | null; limit?: number; server?: bo
 /** Threads from a page go where the reader and the lists find them. */
 const absorb = (hits: P.MailSearchHit[]) => absorbMailThreads(hits.map((h) => h.thread), { notify: false });
 
+/** Unlike thread lists, a search needs to ask the hub again after a manual mail check. */
+export function refreshSearch(q: string) {
+  const f = held.get(q);
+  if (f && !f.loading && !f.serverLoading) return run(q);
+}
+
 async function run(q: string) {
-  keep({ q, hits: [], next: null, mode: null, corrected: null, loading: true, error: null, server: null, serverLoading: false });
+  keep({ q, hits: held.get(q)?.hits ?? [], next: null, mode: null, corrected: null, loading: true, error: null, server: null, serverLoading: false });
   try {
     const p = await ask(q);
     absorb(p.hits);

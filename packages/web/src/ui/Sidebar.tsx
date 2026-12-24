@@ -23,6 +23,7 @@ import { MailSidebarLazy } from './mail/lazy.tsx';
 import { RowTyping } from './Typing.tsx';
 import { Avatar, Count, variantIcon } from './bits.tsx';
 import { Icon } from './icons.tsx';
+import { InboxRefresh } from './InboxRefresh.tsx';
 import { InboxStatus } from './InboxStatus.tsx';
 import { linkUi } from './Offline.tsx';
 import { contextMenu, groups, onMenu, openMenu, useMenu, WhyHere, type MenuEntry, type MenuResult, type MenuSpec } from './menuState.tsx';
@@ -1034,6 +1035,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
       <header class="side-head inbox-head">
         <h1>Inbox</h1>
         <InboxStatus />
+        <InboxRefresh mailOnly={filter === 'mail'} list={mail} />
         <NewMessageButton />
       </header>
       <div class="inbox-search">
