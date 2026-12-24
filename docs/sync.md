@@ -415,7 +415,9 @@ forgot the mapping), requests that hang rather than fail, a link that drops ever
 download. `scripts/verify-link.ts` puts a TCP proxy between the page and a demo hub (`scripts/link-proxy.ts`) that can
 silence one connection or all of them, hang a request, cut everything, or shape the hub's bytes through one queue at a
 rate, and drives the app's clocks itself (the heartbeat's interval and the catch-up's quiet timeout are held; a probe is
-a `focus` event). What it found, and what the app does now (times are real, from one run on a laptop):
+a `focus` event). The test waits for startup previews to finish so one delta can cover all the loaded pages.
+A chat and mail preview still loading across a reconnect needs a separate check once its page arrives.
+What it found, and what the app does now (times are real, from one run on a laptop):
 
 | Case | Before | Now |
 |---|---|---|
