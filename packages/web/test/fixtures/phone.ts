@@ -31,6 +31,7 @@ const panelLift = signal(0);
 export const phoneMock = (): typeof import('../../src/phone.ts') => ({
   phone,
   touchOnly,
+  coarsePointer: signal(false),
   reducedMotion: () => false,
   haptic: () => {},
   pushLayer: pushEntry,

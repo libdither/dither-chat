@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, extname, join, resolve } from 'node:path';
+import { layoutMedia } from './src/layoutMedia.ts';
 import { compileWorker } from './build/worker.ts';
 import preact from '@preact/preset-vite';
 import { defineConfig, normalizePath, type Plugin, type Rollup } from 'vite';
@@ -210,8 +211,31 @@ function devBuildMeta(): Plugin {
 const budgets = join(import.meta.dirname, '../../budgets.json');
 const lazyBytes = existsSync(budgets) ? JSON.parse(readFileSync(budgets, 'utf8')).web?.['lazy.maxJs.bytes']?.budget : undefined;
 
+const media = layoutMedia(process.env.VITE_STATIC_DEMO === '1');
+const layoutQueries: Record<string, string> = {
+  '(--phone)': media.phone,
+  '(--desktop)': `not all and ${media.phone}`,
+  '(pointer: coarse)': media.coarse,
+  '(hover: none) and (pointer: coarse)': media.touchOnly,
+};
+
 export default defineConfig({
   plugins: [preact(), devBuildMeta(), serviceWorkerBuild(), chunkCycleGuard()],
+  // Expand whole queries after CSS imports, including styles loaded with lazy components. Negating the
+  // same query leaves no gap at fractional widths and keeps the CSS in step with phone.ts.
+  css: {
+    postcss: {
+      plugins: [{
+        postcssPlugin: 'layout-media',
+        AtRule: {
+          media(rule) {
+            const query = layoutQueries[rule.params];
+            if (query && query !== rule.params) rule.params = query;
+          },
+        },
+      }],
+    },
+  },
   server: {
     port: 5319,
     proxy: {

@@ -101,7 +101,7 @@
   text-transform: none;
   cursor: pointer;
 }
-@media (max-width: 820px) {
+@container center (max-width: 600px) {
   .mp-handle:not(.twin) {
     display: none;
   }

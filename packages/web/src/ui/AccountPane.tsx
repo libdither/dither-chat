@@ -12,7 +12,7 @@ import { netName } from '../model.ts';
 import { qrSvg } from '../qr.ts';
 import { askConfirm } from '../confirm.ts';
 import { callEndpoint, api, db, go, mailRev, rev, toast } from '../state.ts';
-import { dropLayer, pushLayer } from '../phone.ts';
+import { coarsePointer, dropLayer, pushLayer } from '../phone.ts';
 import { KindBadge } from './AccountFeatures.tsx';
 import { FeatureStrip } from './AccountFeatureStrip.tsx';
 import { Icon } from './icons.tsx';
@@ -30,8 +30,6 @@ type SelfParts = typeof import('./AccountSelf.tsx');
 const selfParts = signal<SelfParts | null>(null);
 let selfLoading: Promise<unknown> | null = null;
 const loadSelf = () => (selfLoading ??= import('./AccountSelf.tsx').then((m) => (selfParts.value = m), () => (selfLoading = null)));
-
-const coarsePointer = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) {
   const [full, setFull] = useState(false);
@@ -93,11 +91,11 @@ function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) 
           </ol>
         )}
         {timer && !pairCode && <p class="qr-timer">{timer}</p>}
-        {coarsePointer && !wa && <p class="qr-note">A phone can't scan its own screen. If this is the phone you're linking, open this page on a computer.</p>}
+        {coarsePointer.value && !wa && <p class="qr-note">A phone can't scan its own screen. If this is the phone you're linking, open this page on a computer.</p>}
         {(wa || tg) && !pairCode && (
           <div class="qr-pair">
             <p class="qr-note">
-              {coarsePointer ? "A phone can't scan its own screen. " : ''}
+              {coarsePointer.value ? "A phone can't scan its own screen. " : ''}
               {wa ? 'Or link with your phone number: WhatsApp then asks you to type a code instead.' : 'Or sign in with your phone number: Telegram sends you a code to type here.'}
             </p>
             <input class="input" type="tel" placeholder="+15551234567" value={phoneNo} onInput={(e) => setPhoneNo((e.target as HTMLInputElement).value)} />

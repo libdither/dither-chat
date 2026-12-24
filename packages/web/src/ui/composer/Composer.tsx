@@ -9,7 +9,7 @@ import { latestEditableMessage } from '../../composerDrafts.ts';
 import { captureFile } from '../../device.ts';
 import { loadEmoji } from '../../emoji.ts';
 import { attachmentLimitFor, composerSender, netName, plainBody, sendingAccounts } from '../../model.ts';
-import { closePanel, layerCount, openPanel, panelOpen, panelShown, phone } from '../../phone.ts';
+import { coarsePointer, closePanel, layerCount, openPanel, panelOpen, panelShown, phone } from '../../phone.ts';
 import { pollMaker } from '../../polls.ts';
 import { accountsRev, canEdit, convRev, db, editing, editMessage, identitiesRev, send, spacesRev, timelineKey, timelines, toast } from '../../state.ts';
 import { composerDone, composerTyped } from '../../typing.ts';
@@ -31,7 +31,7 @@ import { PollMakerLazy } from '../PollLazy.tsx';
 import { InsertPicker } from '../Reactions.tsx';
 import { ScheduledStrip, useSendExtras } from '../SendExtras.tsx';
 import { revealMessage } from '../timeline/jumps.ts';
-import { touchKeyboard, useComposerDraft } from './draft.ts';
+import { useComposerDraft } from './draft.ts';
 import { usePaneDrop } from './DropPane.tsx';
 import { ReplyBanner } from './reply.tsx';
 
@@ -367,11 +367,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         e.preventDefault();
         void addFiles(pasted);
       }}
-      enterkeyhint={touchKeyboard() ? 'enter' : 'send'}
+      enterkeyhint={coarsePointer.value ? 'enter' : 'send'}
       onKeyDown={(e) => {
         // A phone keyboard has no Shift+Enter, so there Enter is a new line and the button sends. Not the Enter that ends
         // an input method's word: Safari sends it with isComposing false, but keyCode 229.
-        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!touchKeyboard() || e.ctrlKey || e.metaKey)) {
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229 && (!coarsePointer.value || e.ctrlKey || e.metaKey)) {
           e.preventDefault();
           if (extras.shelfOpen && !edit) {
             countKey('composer: schedule (Enter)');
@@ -520,7 +520,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         {...sendHold}
         onContextMenu={(e) => {
           e.preventDefault();
-          if (!touchKeyboard()) toggle();
+          if (!coarsePointer.value) toggle();
         }}
         aria-label={primaryLabel}
         aria-haspopup="menu"
@@ -769,7 +769,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             setReview(false);
             setReviewAt(undefined);
           }}
-          enterSends={() => !touchKeyboard()}
+          enterSends={() => !coarsePointer.value}
           extra={viewOnceChip}
           network={conv?.network}
           start={reviewAt}

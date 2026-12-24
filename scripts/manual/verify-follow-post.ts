@@ -129,7 +129,7 @@ try {
 
   // ---------------------------------------------------------------- View, the chat in the inbox
   await page.eval(`[...document.querySelectorAll('.toast')].find((t) => /New replies will come/.test(t.textContent)).setAttribute('data-test', 'follow-toast')`);
-  await tap('.toast[data-test="follow-toast"]');
+  await tap('.toast[data-test="follow-toast"] .toast-action');
   await page.until(`location.hash.includes(${q(cid)}) && !!document.querySelector('.thread-pane .thread-focal')`, 15000);
   check('View opens the chat: the post’s thread', /Greedy routing/.test(await text('.thread-pane .thread-focal')), await page.eval(`location.hash`));
   await page.until(`document.querySelectorAll(${q(`.conv-row[data-row="${cid}"]`)}).length === 1`, 10000);
@@ -187,7 +187,7 @@ try {
   check('the bell follows it again: the note goes', (await json(`/api/posts/x/${post}/follow`)).stopped === null);
 
   // ---------------------------------------------------------------- a phone
-  await page.size(412, 900);
+  await page.size(412, 900, true);
   await page.until(`!!document.querySelector('.thread-pane .follow-btn')`, 10000);
   const ph = await bell();
   check('a phone keeps the bell, as an icon', ph?.pressed === 'true' && ph.shown === false && (await page.eval<number>(`document.querySelector('.thread-pane .follow-btn').getBoundingClientRect().width`)) < 60, ph);

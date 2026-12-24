@@ -45,7 +45,7 @@
     min-height: 0;
     background: var(--bg-center);
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .pg-close {
         display: none;
       }

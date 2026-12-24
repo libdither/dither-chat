@@ -233,7 +233,7 @@
     border-radius: 12px;
     background: var(--bg-raised);
   }
-  @media (max-width: 820px) {
+  @container center (max-width: 600px) {
     .requests-scroll {
         padding: 12px 12px 32px;
       }

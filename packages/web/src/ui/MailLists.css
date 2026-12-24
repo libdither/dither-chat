@@ -38,7 +38,7 @@
   text-overflow: ellipsis;
 }
 /* A phone's chips are bigger: the four still fit one row of a phone's list, More shortening first. */
-@media (max-width: 820px), (pointer: coarse) {
+@media (pointer: coarse) {
   .mail-list-chips {
     gap: 4px;
     padding-left: 10px;

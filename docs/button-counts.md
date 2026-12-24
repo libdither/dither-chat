@@ -22,7 +22,7 @@ One number per day, key, page and kind of device:
   `keys: Ctrl+K (switcher)`. Never a name, a message, an id or an address.
 - **page**: the kind of screen it was pressed on (`inbox`, `conversation`, `triage`, `model`, `people`, `settings`, …), from
   the route: never which conversation or person.
-- **device**: `phone` or `desktop`, from the layout in use (the phone layout is the one below 820 px).
+- **device**: `phone` or `desktop`, from the [layout in use](phone.md).
 
 ### How a click becomes a key
 

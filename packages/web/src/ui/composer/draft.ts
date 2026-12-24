@@ -1,5 +1,6 @@
 import type * as P from '@dither-chat/protocol';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { coarsePointer } from '../../phone.ts';
 import { android } from '../../android.ts';
 import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
 import { convById, isEmailRoute, isMailPlace, isMailThread, refill } from '../../mail/chats.ts';
@@ -11,12 +12,6 @@ import { dismissToast } from '../../toasts.ts';
 import { composerDone } from '../../typing.ts';
 import { createGrowState, syncGrow, useGrow } from '../grow.ts';
 import { takeQuietOpen } from '../NextUnreadLazy.tsx';
-
-let coarseMq: MediaQueryList | null | undefined;
-export const touchKeyboard = () => {
-  if (coarseMq === undefined) coarseMq = typeof matchMedia === 'function' ? matchMedia('(pointer: coarse)') : null;
-  return !!coarseMq?.matches;
-};
 
 /** Keep the live textarea, saved draft and temporary edit in sync across route changes. */
 export function useComposerDraft({
@@ -87,7 +82,7 @@ export function useComposerDraft({
       flushDraft();
     };
   }, [flushDraft]);
-  // The box is made again at times (a computer's window narrowed to a phone's, the poll maker closed). The @ and :
+  // The box is made again at times (a change of input device, the poll maker closed). The @ and :
   // lists listen on it, and are drawn again only when their props change: they are given the box, so a new one draws
   // them again and they move their listeners to it.
   const [taEl, setTaEl] = useState<HTMLTextAreaElement | null>(null);
@@ -120,7 +115,7 @@ export function useComposerDraft({
     const busy = document.activeElement instanceof HTMLInputElement || (document.activeElement instanceof HTMLTextAreaElement && document.activeElement !== el);
     // Gone to by `n` or the next-unread bar: the caret stays out of the box, so `n` goes on (ui/NextUnreadLazy.tsx).
     const quiet = takeQuietOpen(convId);
-    if (el && !busy && !quiet && !touchKeyboard()) {
+    if (el && !busy && !quiet && !coarsePointer.value) {
       el.focus({ preventScroll: true });
       el.setSelectionRange(draft.length, draft.length);
     }

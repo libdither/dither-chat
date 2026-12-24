@@ -67,7 +67,7 @@ try {
   check((await hash()) === opened, 'still so after a reload', await hash());
 
   // A phone opens the server on its list.
-  await p.size(400, 800);
+  await p.size(400, 800, true);
   await p.eval(`location.hash = '#/spaces'`);
   await p.until(`location.hash === '#/spaces'`, 5000);
   await p.until(`[...document.querySelectorAll('button')].some((e) => e.textContent.includes(${JSON.stringify(b0.spaces.find((s: any) => s.id === a)?.name ?? '')}))`, 5000);

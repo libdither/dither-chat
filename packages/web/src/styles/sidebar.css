@@ -15,6 +15,15 @@
     align-items: center;
     gap: 8px;
   }
+  @container list (max-width: 260px) {
+    .side-head {
+      padding-inline: 10px;
+    }
+    .side-head h1 {
+      gap: 3px;
+      font-size: 17px;
+    }
+  }
   /* The inbox's head: its title, what the app is doing with the hub (ui/InboxStatus.tsx), then its buttons. */
   .inbox-head {
     display: flex;

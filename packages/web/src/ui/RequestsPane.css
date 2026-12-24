@@ -272,7 +272,7 @@
   color: var(--text-dim);
 }
 
-@media (max-width: 820px) {
+@container center (max-width: 600px) {
   .req-feed-scroll {
     padding: 10px 12px 18px;
   }

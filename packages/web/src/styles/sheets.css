@@ -168,7 +168,7 @@
     }
   }
   /* Dialogs become sheets on a phone. */
-  @media (max-width: 820px) {
+  @media (--phone) {
     .modal-backdrop {
         place-items: end stretch;
         padding: 0;

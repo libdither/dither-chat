@@ -77,7 +77,7 @@
     width: 46px;
     height: 46px;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .ring-cards {
         top: calc(env(safe-area-inset-top) + 8px);
         width: calc(100vw - 24px);

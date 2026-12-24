@@ -79,7 +79,7 @@
       transform: rotate(360deg);
     }
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     html,
       body {
         overscroll-behavior: none;

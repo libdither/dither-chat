@@ -1,7 +1,14 @@
 # dither-chat on a phone
 
-The phone app is the installed PWA: the same Preact components as on a desktop, laid out differently below
-820px wide. There is no native wrapper and nothing here needed one.
+The phone and desktop layouts share the same Preact components. The phone layout uses a coarse primary
+pointer with no hover and a viewport up to 960 CSS pixels wide. This keeps the phone controls in landscape
+and the [desktop controls](desktop.md#panel-widths) in a narrow mouse window. On a wider touch screen
+there is room for both panes, with larger targets and touch keyboard behavior.
+
+[`layoutMedia.ts`](../packages/web/src/layoutMedia.ts) defines the queries once. [`phone.ts`](../packages/web/src/phone.ts)
+tracks changes to them, and Vite expands `@media (--phone)` and its inverse `@media (--desktop)` in every
+stylesheet. Use these for navigation and controls. Use a container query on `center` or `list` to fit the
+available space inside a pane, including after someone drags its edge.
 
 ![Home: the rail, the list and the tab bar](screenshots/36-phone-home.png)
 
@@ -28,8 +35,7 @@ release velocity, when a swipe commits, rubber banding, a settle that starts at 
 tested. A swipe that commits starts the card settling first and changes the route a frame later, so the render the
 new route brings never holds the card still at the moment it is let go; a card caught while still settling is
 picked up where it is on screen. `src/phone.ts` has the layers the
-back button closes, the keyboard handling and the sheet drag. Wider than 820px nothing of this applies, and
-the desktop is unchanged apart from the fixes listed below.
+back button closes, the keyboard handling and the sheet drag.
 
 ## Gestures
 
@@ -172,14 +178,16 @@ author (the pill borrowed the digest card's padding), and the settings list on t
 
 **Left as they are.** Folder names and confirmations use the browser's own `prompt` and `confirm`, which
 phones show as system dialogs: they work, but are not styled like the rest. Dropping files onto the composer
-has no phone equivalent beyond the attach button and paste. A phone held sideways is wider than 820px and
-gets the desktop layout, with finger-sized targets. The live view of a sandboxed client works on a phone,
+has no phone equivalent beyond the attach button and paste. The live view of a sandboxed client works on a phone,
 but solving a captcha on a phone-sized copy of a desktop browser is fiddly. The old Spaces tab is gone; the
 rail does its job, and hidden places are under Hidden in All communities.
 
 ## Checked how
 
-**In CI** (against fresh demo hubs in private headless Chromium at phone width):
+**In CI** (against fresh demo hubs in private headless Chromium):
+
+- `bun scripts/verify-layout.ts` checks a draft through desktop resizing, a change to touch at the same width,
+  phone rotation and a wider touch screen.
 
 - `bun scripts/verify-back.ts`: phone back navigation across every route, plus opening and dismissing `Sheet` and `Viewer` layers via Escape and `history.back()`.
 - `bun scripts/check-overflow.ts`: verifies no screen scrolls sideways at phone widths, even with long unbroken strings.

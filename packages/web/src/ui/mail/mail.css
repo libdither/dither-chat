@@ -315,7 +315,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .mail-undo {
       bottom: calc(var(--tabbar-h) + 12px);
     }
@@ -619,7 +619,7 @@
   .mc-out .link-btn {
     flex: none;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .mc-strip {
       left: 8px;
       right: 8px;
@@ -683,7 +683,7 @@
   .mail-sender-sub {
     display: none;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .mail-sender-head {
       display: none;
     }

@@ -793,7 +793,7 @@
   }
 }
 
-@media (max-width: 820px) {
+@media (--phone) {
   .elsewhere .ew-line,
   .elsewhere .ew-place-row {
     min-height: 30px;

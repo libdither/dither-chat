@@ -209,7 +209,7 @@ export function onMenu(build: () => MenuResult) {
     // Something inside answered it already (a reaction pill shows who reacted).
     if (e.shiftKey || e.menuTaken || e.defaultPrevented) return;
     // Android fires contextmenu for a long press as well; the long press opens it there.
-    if ((e as PointerEvent).pointerType === 'touch' || (phone.value && matchMedia('(pointer: coarse)').matches)) return void e.preventDefault();
+    if ((e as PointerEvent).pointerType === 'touch' || phone.value) return void e.preventDefault();
     const spec = build();
     if (!spec) return;
     e.menuTaken = true;

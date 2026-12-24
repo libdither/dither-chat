@@ -1,9 +1,10 @@
 /**
- * What the phone layout needs beyond CSS: the width that switches it on, layers that the back button
+ * What the phone layout needs beyond CSS: the input and window it fits, layers that the back button
  * closes before it leaves a page, the keyboard, and a haptic tick.
  */
 import { effect, signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
+import { layoutMedia } from './layoutMedia.ts';
 import { appHeight, clampPanel } from './keyboardroom.ts';
 import {
   blockingEntryCount,
@@ -20,20 +21,20 @@ import {
   useTransientEntry,
 } from './overlayStack.ts';
 
-const PHONE = '(max-width: 820px)';
-const phoneQuery = typeof matchMedia === 'function' ? matchMedia(PHONE) : null;
-/** One component tree; this only says which layout it is in. */
-export const phone = signal(!!phoneQuery?.matches);
-phoneQuery?.addEventListener('change', () => (phone.value = phoneQuery.matches));
+function mediaSignal(query: string) {
+  const mq = typeof matchMedia === 'function' ? matchMedia(query) : null;
+  const matches = signal(!!mq?.matches);
+  mq?.addEventListener('change', () => (matches.value = mq.matches));
+  return matches;
+}
 
-/**
- * A touch screen and no pointer that hovers, as styles.css's `(hover: none) and (pointer: coarse)`: what shows only on
- * hover (a message's action bar, the browser's tooltips) is not drawn at all.
- */
-const TOUCH_ONLY = '(hover: none) and (pointer: coarse)';
-const touchQuery = typeof matchMedia === 'function' ? matchMedia(TOUCH_ONLY) : null;
-export const touchOnly = signal(!!touchQuery?.matches);
-touchQuery?.addEventListener('change', () => (touchOnly.value = touchQuery.matches));
+const media = layoutMedia(import.meta.env.VITE_STATIC_DEMO === '1');
+/** Navigation, composer and sheets. CSS uses @media (--phone) and its exact inverse (--desktop). */
+export const phone = mediaSignal(media.phone);
+/** Hover-only affordances stay off even on a tablet with room for multiple panes. */
+export const touchOnly = mediaSignal(media.touchOnly);
+/** Target sizes and the on-screen keyboard follow the primary pointer, independent of pane layout. */
+export const coarsePointer = mediaSignal(media.coarse);
 
 export const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 

@@ -8,7 +8,6 @@ import { barShows } from './callbar.ts';
 import type { CallProgress } from './callmarks.ts';
 import { inboxKeyOf } from './model/inbox.ts';
 import { convById } from './mail/chats.ts';
-import { PANE_DEFAULT, paneWidths } from './panes.ts';
 import { phone } from './phone.ts';
 import { deviceCalls } from './ringing.ts';
 import { db } from './state.ts';
@@ -100,7 +99,6 @@ const callConv = computed(() => {
   const call = activeCall.value;
   return phone.value && call?.phase === 'ended' ? null : (call?.conversationId ?? null);
 });
-const listWidth = computed(() => paneWidths.value.sidebar ?? PANE_DEFAULT.sidebar);
 
 /** A call elsewhere uses one row, including on a desktop with its list open. */
 export const remoteCall = computed(() => {
@@ -128,8 +126,8 @@ export function isCallChat(shown: string | null, conv: string): boolean {
 }
 
 /** Does the bar show (callbar.ts barShows)? App.tsx gives it a row of the layout when it does. */
-export function barShown(listHidden: boolean): boolean {
-  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, callPage: callPageOpen.value, listHidden, listWidth: listWidth.value });
+export function barShown(listHidden: boolean, listWidth: number): boolean {
+  return !!remoteCall.value || barShows({ inCall: !!callConv.value, phone: phone.value, callPage: callPageOpen.value, listHidden, listWidth });
 }
 
 export function awayFromCall(shown: string | null, shownPerson: string | null): boolean {

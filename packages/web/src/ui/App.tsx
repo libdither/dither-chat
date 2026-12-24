@@ -1,5 +1,5 @@
 import type { ComponentChildren } from 'preact';
-import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { effect, untracked } from '@preact/signals';
 import { chatPersonOf, personTimelineKey } from '../model/conversation.ts';
 import { personRouteOf } from '../model/inbox.ts';
@@ -40,6 +40,7 @@ import { android } from '../android.ts';
 import { AppErrorBoundary, PaneErrorBoundary } from './ErrorBoundary.tsx';
 import { installEscape } from '../escape.ts';
 import { isPage, isTabRoot, listKey, listToWrite, ownList, restAfter, wayBack, type Places } from '../pages.ts';
+import { fitsSplit } from '../panes.ts';
 import { closeTopLayer, dropLayer, layerCount, phone, pushLayer, targetInTopLayer } from '../phone.ts';
 import { addingAccount } from './accountState.ts';
 import { activeCall, awayFromCall, barShown, callAway, callDockState, isCallChat, remoteCall } from '../callState.ts';
@@ -271,7 +272,7 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
   }
 }
 
-function sidebarFor(r: Route, onAdd: () => void): ComponentChildren {
+function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => void): ComponentChildren {
   switch (r.view) {
     case 'foryou':
     case 'model':
@@ -298,7 +299,7 @@ function sidebarFor(r: Route, onAdd: () => void): ComponentChildren {
       return <AccountsSidebar active={r.account} onAdd={onAdd} />;
     case 'settings':
     case 'attention':
-      return <div class="sidebar-inner settings-side"><SettingsNav /></div>;
+      return <div class="sidebar-inner settings-side"><SettingsNav onSection={onSection} /></div>;
     case 'directory':
       return <SpacesSidebar />;
     case 'search':
@@ -315,7 +316,7 @@ function sidebarFor(r: Route, onAdd: () => void): ComponentChildren {
   }
 }
 
-function SettingsNav() {
+function SettingsNav({ onSection = showSection }: { onSection?: (id: string) => void }) {
   rev.value;
   const active = route.value.view === 'settings' ? activeSettingsSection.value : null;
   const sections = visibleSections({
@@ -339,7 +340,7 @@ function SettingsNav() {
               aria-current={isActive ? 'location' : undefined}
               data-section={id}
               data-track={`settings: section ${t}`}
-              onClick={() => showSection(id)}
+              onClick={() => onSection(id)}
             >
               <Icon name={i} size={16} /> {t}
             </button>
@@ -419,10 +420,10 @@ const places: Places = {
 setListUnder((to, from) => (phone.value ? listToWrite(to, from, places) : null));
 
 // Opening a server goes back to the channel last opened in it, else its first channel to read, on a computer, where
-// its list stays beside it (docs/servers.md "Opening a server"). On a phone the server's list is the page you open.
+// its list stays beside it (docs/servers.md "Opening a server"). With one pane the server opens to its list.
 let lastChannels = readLastChannels();
 const serverOf = (space: string) => rootCommunity(space)?.id ?? space;
-setRouteFill((r) => (phone.value ? r : withLastChannel(r, lastChannels, serverOf, (space, conv) => convsUnder(space).some((c) => c.id === conv), firstChannel)));
+setRouteFill((r) => (phone.value || !fitsSplit() ? r : withLastChannel(r, lastChannels, serverOf, (space, conv) => convsUnder(space).some((c) => c.id === conv), firstChannel)));
 effect(() => {
   const r = route.value;
   // A channel's About page is not reading it.
@@ -575,8 +576,19 @@ function AppInner() {
   if (detailRoute) lastDetail = r;
   else if (!tabRoot && tabOf(r) === 'home') lastHome = r;
   const shown = p && !detailRoute && !tabRoot && lastDetail ? lastDetail : r;
+  // In a very narrow desktop window the rail and title bar stay put. Show the list on a list
+  // route, the page on a page route. The title bar can flip them without navigating or losing a draft.
+  const fullPage = r.view === 'directory' || r.view === 'calendar';
+  const single = !p && !fullPage && !fitsSplit();
+  const [flipped, flip] = useState<Route | null>(null);
+  const showPage = detailRoute || tabRoot;
+  const listOnly = single && (flipped === r ? showPage : !showPage);
+  const canFlip = single && (showPage || r.view === 'inbox');
+  useLayoutEffect(() => {
+    if (!single) flip(null);
+  }, [single]);
   const { pane, detail } = centerFor(shown, () => leave(shown));
-  const details = p ? panel.value === 'details' && !!detail : pref('details') && !!detail;
+  const details = p ? panel.value === 'details' && !!detail : !listOnly && pref('details') && !!detail;
   const rest: Rest = !p ? 'open' : detailRoute || tabRoot ? (details ? 'details' : 'open') : lastDetail && listKey(lastDetail, places) === listKey(r, places) ? 'peek' : 'away';
   // Exactly where leave(r) will land, so the card goes the way the page does.
   const backRest: Rest | null = detailRoute ? restAfter(r, wayBack(r, previousRoute(), places).to, places) : null;
@@ -608,22 +620,25 @@ function AppInner() {
     onRefresh: () => (route.value.view === 'foryou' ? Promise.all([refresh(), import('./ForYou.tsx').then((m) => m.refreshForYou())]) : refresh()),
   });
 
-  usePaneWidths(!p, details);
+  // An offscreen chat must stop reporting incoming messages as read. Settings still needs its
+  // scroll target when a section is chosen from the list.
+  const mountPage = (!listOnly || r.view === 'settings') && rest !== 'away';
+  const widths = usePaneWidths(!p, details);
 
   if (!loaded.value)
     return (
       <Boot connected={connected.value} load={firstLoad} />
     );
 
-  const full = r.view === 'directory' || r.view === 'calendar';
+  const full = fullPage || single;
   const tabs = p && (tabRoot || rest === 'peek' || rest === 'away');
   // While a page is open or peeking, the list beside it leaves room for its edge.
   const narrow = p && (detailRoute || rest === 'peek');
   // The call bar is a row of the layout where it shows (CallBar.tsx). The conversation (or person chat) on screen: on a
   // phone, none while the lists show, so a call there is the bar.
-  const onScreen = (p && tabs) || r.view === 'profile' || !('conv' in r) ? null : (r.conv ?? null);
-  const onScreenPerson = (p && tabs) || r.view === 'profile' || !('person' in r) ? null : (r.person ?? null);
-  const bar = barShown(!p && full);
+  const onScreen = listOnly || (p && tabs) || r.view === 'profile' || !('conv' in r) ? null : (r.conv ?? null);
+  const onScreenPerson = listOnly || (p && tabs) || r.view === 'profile' || !('person' in r) ? null : (r.person ?? null);
+  const bar = barShown(!p && full, widths.sidebar);
   const away = p && awayFromCall(onScreen, onScreenPerson);
   useLayoutEffect(() => void (callAway.value = away), [away]);
   // What the app's player plays, away from its chat, takes the same row (PlayingBar.tsx); a call's bar comes first.
@@ -632,7 +647,7 @@ function AppInner() {
   return (
     <div
       ref={app}
-      class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''} ${dockState === 'shown' ? 'has-call-dock' : ''}`}
+      class={`app ${p ? `phone rest-${rest}` : ''} ${!p && details ? 'with-details' : ''} ${full ? 'full' : ''} ${listOnly ? 'list-only' : ''} ${tabs ? 'tabs' : ''} ${tabRoot ? 'tab-root' : ''} ${narrow ? 'narrow' : ''} ${bar || playingBar ? 'with-bar' : ''} ${dockState === 'shown' ? 'has-call-dock' : ''}`}
       style={{ '--peek': `${PEEK}px` } as any}
     >
       {(readProgress.value.pending > 0 || readProgress.value.failed > 0) && (
@@ -645,12 +660,17 @@ function AppInner() {
         </div>
       )}
       <AppBadge />
-      {!p && <TitleBar />}
+      {!p && <TitleBar listShown={listOnly} toggleList={canFlip ? () => flip(flipped === r ? null : r) : undefined} />}
       <Rail />
-      <aside class="sidebar">{sidebarFor(r, openAddAccount)}</aside>
-      {!p && !full && <PaneEdge pane="sidebar" detailsOpen={details} />}
-      <main class="center" ref={card} inert={rest === 'away'}>
-        {!p || rest !== 'away' ? <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary> : <section class="pane" aria-hidden="true" />}
+      <aside class="sidebar">
+        {sidebarFor(r, openAddAccount, listOnly ? (id) => {
+          flip(null);
+          showSection(id, 'instant');
+        } : undefined)}
+      </aside>
+      {!p && !full && <PaneEdge pane="sidebar" width={widths.sidebar} other={details ? widths.details : 0} />}
+      <main class="center" ref={card} inert={listOnly || rest === 'away'}>
+        {mountPage ? <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary> : <section class="pane" aria-hidden="true" />}
         {p && (rest === 'peek' || rest === 'details') && (
           <button
             class="card-shield"
@@ -665,7 +685,7 @@ function AppInner() {
           {detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}
         </PaneErrorBoundary>
       )}
-      {!p && details && <PaneEdge pane="details" detailsOpen />}
+      {!p && details && <PaneEdge pane="details" width={widths.details} other={widths.sidebar} />}
       {p && <TabBar r={r} />}
       {p && (
         <div class="ptr" ref={pull} aria-hidden="true">

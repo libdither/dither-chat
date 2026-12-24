@@ -930,6 +930,13 @@
   transition: background-color 120ms ease, color 120ms ease;
 }
 
+@container center (max-width: 380px) {
+  .kit-seg-btn {
+    white-space: normal;
+    padding-inline: 6px;
+  }
+}
+
 .kit-seg-btn:last-child {
   border-right: none;
 }
@@ -964,7 +971,7 @@
 
 /* ------------------------------------------------------------------ Touch & Reduced Motion */
 
-@media (max-width: 820px), (pointer: coarse) {
+@media (pointer: coarse) {
   .kit-trigger.kit-icon.kit-compact {
     width: 36px;
     height: 36px;

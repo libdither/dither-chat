@@ -8,20 +8,40 @@ export type Pane = 'sidebar' | 'details';
 type PaneWidths = Partial<Record<Pane, number>>;
 
 /** The stylesheet's widths, which a double-click on an edge goes back to. */
-export const PANE_DEFAULT: Record<Pane, number> = { sidebar: 332, details: 320 };
+const PANE_DEFAULT: Record<Pane, number> = { sidebar: 332, details: 320 };
 const PANE_MIN: Record<Pane, number> = { sidebar: 220, details: 260 };
 const PANE_MAX: Record<Pane, number> = { sidebar: 640, details: 640 };
-/** The conversation keeps at least this much, however wide the panels beside it are dragged. */
+/** Room reserved for a conversation before the sidebar hits its own minimum. */
 export const CENTER_MIN = 380;
 const RAIL = 72;
+/** Half of a 1280px screen still fits two panes, with a 348px conversation and the list at minimum. */
+const SPLIT_MIN = 640;
+/** At or below this the details slide over the page (layout.css), so they take no room from the list. */
+const OVERLAY_AT = 1100;
+export const windowWidth = signal(typeof innerWidth === 'number' ? innerWidth : 1280);
+if (typeof addEventListener === 'function') addEventListener('resize', () => (windowWidth.value = innerWidth));
+export const fitsSplit = () => windowWidth.value >= SPLIT_MIN;
 
 /**
  * The width a pane may have in a window `windowW` wide, beside `other` (the other pane's width, 0 when it is not open).
  * The pane's own bounds win over the conversation's room, so a narrow window keeps a usable list.
  */
 export function clampPane(pane: Pane, w: number, windowW: number, other: number): number {
-  const room = windowW - RAIL - other - CENTER_MIN;
-  return Math.round(Math.max(PANE_MIN[pane], Math.min(PANE_MAX[pane], room, w)));
+  const overlay = windowW <= OVERLAY_AT;
+  const room = windowW - RAIL - CENTER_MIN - (overlay ? 0 : other);
+  const bounded = Math.max(PANE_MIN[pane], Math.min(PANE_MAX[pane], w));
+  if (overlay && pane === 'details') return Math.round(Math.min(bounded, Math.floor(windowW * 0.9)));
+  return Math.round(Math.min(bounded, Math.max(PANE_MIN[pane], room)));
+}
+
+/** Resolve stored and default widths together. A temporary squeeze never changes the user's choices. */
+export function fitPanes(width: number, kept: PaneWidths, detailsOpen: boolean) {
+  const details = kept.details ?? PANE_DEFAULT.details;
+  const sidebar = clampPane('sidebar', kept.sidebar ?? PANE_DEFAULT.sidebar, width, detailsOpen ? details : 0);
+  return {
+    sidebar,
+    details: clampPane('details', details, width, sidebar),
+  };
 }
 
 const KEY = 'dither-chat:panes';

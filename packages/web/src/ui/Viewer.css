@@ -279,7 +279,7 @@
     flex-direction: column;
     background: var(--bg-center, var(--bg-raised));
   }
-  @media (min-width: 821px) {
+  @media (--desktop) {
     .fviewer-card {
       flex: none;
       width: min(960px, 100%);
@@ -308,7 +308,7 @@
     border-bottom: 1px solid var(--border-soft);
     background: var(--bg-raised);
   }
-  @media (min-width: 821px) {
+  @media (--desktop) {
     .fviewer-bar {
       padding-top: 6px;
     }

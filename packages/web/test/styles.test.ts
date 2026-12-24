@@ -101,8 +101,8 @@ test('styles.css and layered component sheets declare cascade layers in order, -
   }
 
   // Standardized widths across styles.css and all extracted/layered component sheets:
-  // narrow (600), phone (820/821), profile two-column collapse (900), wide (1100/1101).
-  const allowedWidths = new Set([600, 820, 821, 900, 1100, 1101]);
+  // Phone and desktop have named queries. Raw widths are for content that needs the space.
+  const allowedWidths = new Set([600, 1100, 1101]);
   const layeredFiles = walkCss(srcDir).filter((file) => /@layer\b/.test(readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')));
   expect(layeredFiles.length).toBeGreaterThan(20);
   for (const file of layeredFiles) {

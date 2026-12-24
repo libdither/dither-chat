@@ -10,7 +10,7 @@ import { clearReactions, modOf } from '../moderate.ts';
 import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
 import { absorbIdentities, accountsRev, api, connected, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
 import { applyUpdate, updateReady } from '../pwa.ts';
-import { phone, useLayer } from '../phone.ts';
+import { coarsePointer, phone, useLayer } from '../phone.ts';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -19,8 +19,6 @@ import { useLongPress } from './longpress.ts';
 import { Loading } from './Loader.tsx';
 import { tipProps } from './Tooltip.tsx';
 import './Reactions.css';
-
-const isSheet = () => matchMedia('(max-width: 820px), (pointer: coarse)').matches;
 
 /** A reaction's face: an image for custom emoji, else its text. */
 export function Glyph({ k, emoji, size = 18 }: { k: string; emoji?: P.CustomEmojiView; size?: number }) {
@@ -475,7 +473,7 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   // Writing: no reaction rules apply (one per person, a limit on kinds, free text).
   const rules = inserting ? {} as Partial<(typeof REACTION_RULES)[P.Network]> : REACTION_RULES[network];
   const net = NETWORK_META[network].name;
-  const sheet = isSheet();
+  const sheet = phone.value;
   const [q, setQ] = useState('');
   // Both are usually known already, so the picker draws whole in its first frame instead of filling in.
   const [catalog, setCatalog] = useState(emojiNow);
@@ -513,7 +511,7 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   useEffect(() => {
     let live = true;
     reactionContext(conversationId).then((c) => live && setCtx(c));
-    if (!sheet && !inline) search.current?.focus();
+    if (!coarsePointer.value && !inline) search.current?.focus();
     return () => {
       live = false;
     };
@@ -532,7 +530,7 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
     const room = anchor.top - 8 >= h;
     el.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, anchor.right - w))}px`;
     el.style.top = `${room ? anchor.top - h - 6 : Math.max(8, Math.min(innerHeight - h - 8, anchor.bottom + 6))}px`;
-  }, [anchor]);
+  }, [anchor, sheet]);
 
   const style: P.ReactionStyle = superOn ? 'super' : 'normal';
   const onMessage = m ? m.reactions.filter((r, i, all) => all.findIndex((x) => x.key === r.key) === i) : [];
@@ -909,7 +907,7 @@ function Reactors({ m, reactionKey, style, anchor, onClose }: { m: P.MessageView
       .finally(() => setLoading(false));
   }, []);
   const { count, identityIds: ids, takenBack } = v;
-  const sheet = isSheet();
+  const sheet = phone.value;
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || sheet) return;

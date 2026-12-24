@@ -116,7 +116,7 @@
     gap: 8px;
   }
 
-  @media (max-width: 820px) {
+  @media (--phone) {
     .call-bar {
       position: absolute;
       z-index: calc(var(--z-dropdown) + 5);

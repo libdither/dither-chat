@@ -41,6 +41,9 @@
     opacity: 1;
     background: color-mix(in oklab, var(--titlebar-text) 12%, transparent);
   }
+  .tb-list {
+    transform: scaleX(-1);
+  }
   .tb-btn.tb-jump {
     width: auto;
     display: inline-flex;
@@ -136,7 +139,7 @@
     font-size: 12px;
     color: var(--text-faint);
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .ec-pop {
         left: 8px;
         right: 8px;

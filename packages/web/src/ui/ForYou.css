@@ -249,7 +249,7 @@
   .fy-quote {
     unicode-bidi: plaintext;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .foryou-scroll {
       padding: 10px 14px 0;
       overscroll-behavior-y: contain;

@@ -19,7 +19,7 @@
         transition: none;
       }
   }
-  @media (min-width: 821px) {
+  @media (--desktop) {
     .phone-only {
         display: none !important;
       }
