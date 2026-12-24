@@ -239,16 +239,22 @@ export class PageCache {
   /** Check the bounded cache once per removal batch. A malformed record cannot vouch for its contents. */
   forgetRooms(gone: Set<string>) {
     for (const id of gone) {
-      this.forget('c:' + id);
-      this.forget('k:' + id);
+      this.invalidate('c:' + id);
+      this.invalidate('k:' + id);
     }
-    for (const [key, page] of this.wrote) if (page.rooms.some((id) => gone.has(id))) this.forget(key);
+    for (const [key, page] of this.wrote) if (page.rooms.some((id) => gone.has(id))) this.invalidate(key);
     for (const [key, r] of this.unread) if (referencesRoom(r, gone)) this.forget(key);
   }
 
   /** Gone from the hub (a conversation removed, an account left): never shown again, and deleted at the next save. */
   forget(key: string) {
     this.at.delete(key);
+    this.invalidate(key);
+  }
+
+  // Invalidate the bytes without losing the recency of an open page. On save,
+  // surviving pages are rewritten from memory and absent rooms are forgotten.
+  private invalidate(key: string) {
     this.unread.delete(key);
     this.loose.delete(key);
     this.wrote.delete(key);

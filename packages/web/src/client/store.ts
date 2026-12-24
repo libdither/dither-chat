@@ -20,6 +20,8 @@ export interface Timeline extends TimelineCopy {
   prefetch?: boolean;
   /** When the first page was requested. Reconnect needs it during the load. A failed preview clears it. */
   fetchedAt?: number;
+  /** A full page may have seen a purge before the socket reports it. */
+  pageSeq?: number;
   /** Last proven position of a saved or skipped page. Only a matching answer lets it follow db.sync again. */
   from?: P.SyncPosition;
   /** Settle provisional quotes against the surviving replies, or release all on discard. */
@@ -103,6 +105,14 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     if (!m) return super.delete(id);
     this.set(id, m);
     return true;
+  }
+
+  /** A page at this position already covers the purge. Earlier unnumbered
+   * changes share the committing frame's object and must still be retired. */
+  retire(id: string, at: Pick<P.SyncPosition, 'seq'>) {
+    const previous = this.positions.get(id);
+    if (previous !== at && previous?.seq === at.seq) return false;
+    return this.apply(id, undefined, at);
   }
 
   override delete(id: string) {

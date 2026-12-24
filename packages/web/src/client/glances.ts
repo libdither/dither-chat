@@ -70,6 +70,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
         if (signal?.aborted) {
           const seq = Math.min(a.req.seq, a.t.from?.seq ?? syncPos.seq);
           a.t.from = { ...syncPos, seq };
+          if (!a.from) a.t.fetchedAt = undefined;
         } else if (!a.answered) missedGlance(a.t, a.from);
         a.t.loading = false;
         a.over();
@@ -109,7 +110,7 @@ export async function glanceBatch(keys: readonly string[]): Promise<void> {
           const tl = byKey.get(a.key);
           if (tl && timelines.get(a.key) === a.t) {
             reconcileRooms(a.t, tl, result);
-            applyTimeline(a.t, tl, true);
+            applyTimeline(a.t, tl, r.sync.seq, true);
             stripArrived(a.t);
             if (a.t.from === a.from) confirmPage(a.t);
             a.answered = true;

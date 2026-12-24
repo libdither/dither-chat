@@ -191,7 +191,8 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   about pages. When the socket goes away, the client cancels its pending batch prefetch and includes those
   pages in the reconnect request. Each keeps the earlier cursor from the prefetch or an overlapping sync.
   If the first page never arrived, a live message alone cannot stand in for it. The reconnect asks for the
-  whole page. A late prefetch answer cannot replace the result or start more requests.
+  whole page. Opening a cancelled cold preview before reconnect finishes also requests the missing
+  page. A late prefetch answer cannot replace the result or start more requests.
   A failed prefetch or a missing answer for one key leaves that chat available for a normal open.
   The client drops an empty placeholder, keeps a saved page with its cursor and quotes, and requests
   the whole page behind any live arrivals that came without history. An explicitly empty answer counts
@@ -559,7 +560,14 @@ may still show its old copy.
   is remembered until the reads that predate it finish, even if that room is closed. An old reply therefore
   cannot restore a message under its previous thread after a move. If the reply predates the rejoin,
   the live page supplies the new messages and room membership.
-  Replies that already cover both changes keep their full contents. Reads without a journal position
+  Replies that already cover both changes keep their full contents. Each replacement page remembers
+  its own journal position. When the socket replays held frames, a purge, move or edit already covered
+  by that page cannot undo it. The cache discards the old bytes and saves surviving open pages again.
+  A returning room can have history older than the newest message in its person chat or channel stream.
+  If that history is missing, the client checks the first page after any pending load finishes. A chat
+  that includes mail uses the combined page. If reconnect replaces only the chat rows, the client
+  keeps the email and loads older messages from the newer of the two incomplete ranges.
+  Reads without a journal position
   exclude rooms purged while they were in flight. A removed person loses their saved page. Every save drops the pages of
   conversations the hub no longer lists, and a start that cannot render the snapshot drops all of them.
 - Before 2026-11-11 the snapshot's rest held the 12 most recently opened timelines. A build with the page store
