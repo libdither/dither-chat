@@ -241,6 +241,39 @@ describe('hub load & query-plan gate', () => {
     people.stop();
   });
 
+  test('socket resume seeks metadata separately and bounds the inbox work before joining messages', () => {
+    const { store } = makeStore('resume');
+    const j = store.journal;
+    j.record([{ kind: 'account', id: 'before' }], NOW);
+    const pos = j.position();
+    j.record([
+      ...Array.from({ length: 10_000 }, (_, i) => ({ kind: 'message', id: 'm-' + i, conv: 'room' })),
+      { kind: 'movedOut', id: 'room', conv: 'room' },
+      { kind: 'purged', id: 'old', removed: true },
+      { kind: 'conversation', id: 'old' },
+    ], NOW);
+    j.record([{ kind: 'person', id: 'gone', removed: true }], NOW);
+    const ctx = { store, usage: new UsageStore(store.db), boot: 'test' };
+    const { result, queries } = capturePlans(store.db, () => syncResponse(ctx, { ...pos, since: pos.seq }, NOW));
+    if (result.full) throw new Error(result.reason);
+    expect(result.events).toEqual([{ t: 'conversation.removed', id: 'old' }, { t: 'person.removed', id: 'gone' }]);
+    expect(result.inboxReplace).toBe(true);
+    expect(result.reactionUsage).toBeDefined();
+    const journal = queries.filter((q) => /\bsync_change\b/.test(q.sql));
+    const metadata = journal.find((q) => q.sql.includes("'movedOut'"))!;
+    expect(metadata.plan.join(' ')).toContain('COVERING INDEX sync_change_meta (seq>?)');
+    expect(metadata.sorts).toBe(false);
+    const messages = journal.find((q) => q.sql.includes('LIMIT'))!;
+    expect(messages.plan.join(' ')).toContain('COVERING INDEX sync_change_message (seq>?)');
+    expect(journal.some((q) => /JOIN (message|triage)\b/.test(q.sql))).toBe(false);
+
+    // Count pruning must include message and move rows even when they share one position.
+    const { queries: pruning } = capturePlans(store.db, () => j.prune(NOW, 7 * DAY, 1));
+    expect(pruning.find((q) => q.sql.includes('OFFSET'))!.plan.join(' ')).toContain('COVERING INDEX sync_change_seq');
+    expect(j.floor).toBe(j.seq - 1);
+    expect(j.since(j.floor).map((r) => r.id)).toEqual(['gone']);
+  });
+
   test('Journal.prune() uses sync_change_at index over 20,000 sync_change rows', () => {
     const { store } = makeStore('journal');
     const journal = new Journal(store.db);

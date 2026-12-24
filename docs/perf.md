@@ -1941,6 +1941,12 @@ Rather than fragile wall-clock thresholds, it captures the real SQL executed by 
 `EXPLAIN QUERY PLAN` (zero full scans on `message_event`, `sync_change`, `mail_thread`, and `mail_feature`) and exact
 work counts (`JSON.parse` calls, post-prime `allChats()` calls, and coalesced `gatherSteps` scans).
 
+For socket and HTTP resumes, two partial indexes share the work of the old `(kind, seq)` index.
+`sync_change_meta` reads changed objects in sequence order, skipping message and move rows.
+`sync_change_message` counts up to 4,097 changed messages before any inbox joins. A larger gap than
+4,096 messages gets a fresh inbox even if few messages have triage decisions. The gate checks both
+covering index plans and that a large gap skips the joins. Pruning keeps the full `sync_change_seq` index.
+
 For a timeline delta, the conversation IDs drive both journal lookups. Each conversation uses the
 `sync_change_conv` index for changed messages and the journal primary key for moves out. The gate checks
 both query plans for a single chat and a merged timeline with 11,000 unrelated changes. A burst in one

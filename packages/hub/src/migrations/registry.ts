@@ -23,6 +23,8 @@ export function prepareSchema(host: MigrationHost, schema: string) {
   // Each inbox pick now breaks ties by message id without sorting even a large batch of equal scores.
   if (db.query("PRAGMA index_info('triage_tier_score')").all().length === 2) db.exec('DROP INDEX triage_tier_score');
   if (db.query("PRAGMA index_info('triage_notified')").all().length === 1) db.exec('DROP INDEX triage_notified');
+  // Two disjoint ranges replace the old (kind, seq) index without indexing each object twice.
+  db.exec('DROP INDEX IF EXISTS sync_change_kind');
   db.exec(schema);
   return { db, host, reactionsBefore, oldTriage, oldLog, hadAddRequestSeen, added, repairedConvs: [] as string[] };
 }

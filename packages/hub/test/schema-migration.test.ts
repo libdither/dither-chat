@@ -59,6 +59,38 @@ describe('hub schema migration convergence and integrity', () => {
     .filter((f) => f.endsWith('.sqlite.gz'))
     .sort();
 
+  test('splitting the journal index preserves saved positions, removals and message changes', () => {
+    const work = mkdtempSync(join(tmpdir(), 'dither-schema-journal-'));
+    try {
+      const path = join(work, 'hub.sqlite');
+      const first = openAll(path).store;
+      first.journal.record([{ kind: 'purged', id: 'old', removed: true }, { kind: 'message', id: 'next', conv: 'room' }]);
+      const pos = first.journal.position();
+      first.journal.close();
+      first.db.close();
+
+      const old = new Database(path);
+      old.exec(`DROP INDEX sync_change_meta;
+        DROP INDEX sync_change_message;
+        CREATE INDEX sync_change_kind ON sync_change(kind, seq);
+        UPDATE meta SET value = 'before-split' WHERE key = 'schema_sig'`);
+      old.close();
+
+      const next = openAll(path).store;
+      try {
+        expect(objects(next.db, 'index')).toEqual(freshIndexes);
+        expect(next.journal.position()).toEqual(pos);
+        expect(next.journal.since(pos.seq - 1)).toEqual([{ kind: 'purged', id: 'old', seq: pos.seq }]);
+        expect(next.raw("SELECT id, conv FROM sync_change WHERE kind = 'message'")).toEqual([{ id: 'next', conv: 'room' }]);
+        assertHealthy(next.db);
+      } finally {
+        next.db.close();
+      }
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   test('fresh database itself passes integrity and foreign-key checks and is idempotent on reopen', () => {
     const work = mkdtempSync(join(tmpdir(), 'dither-schema-fresh-'));
     try {
