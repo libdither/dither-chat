@@ -444,7 +444,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     // Cold: a device that has never seen this hub.
     stage('page load');
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
-    const cold = await loaded(page);
+    const cold = await loaded(page, { waitForInbox: true });
     put('cold.list', cold.list);
     put('cold.fresh', cold.fresh);
     put('cold.longest', cold.longest);
@@ -461,6 +461,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
       put(`${name}.max`, Math.max(...xs.map((x) => x.painted)));
       put(`${name}.longest`, Math.max(...xs.map((x) => x.longest)));
       put(`${name}.renders`, xs.reduce((s, x) => s + x.renders, 0), 'tally');
+      context.push(`[perf ${passName}] ${name} sidebar renders per switch: ${xs.map((x) => x.sidebarRenders).join(', ')}`);
       put(`${name}.sidebarRenders`, xs.reduce((s, x) => s + x.sidebarRenders, 0), 'tally');
       put(`${name}.messageRenders`, xs.reduce((s, x) => s + x.messageRenders, 0), 'tally');
       put(`${name}.layouts`, xs.reduce((s, x) => s + x.layouts, 0), 'tally');
@@ -504,7 +505,7 @@ async function run(cpu: number, world: World): Promise<Metrics> {
     await page.goto(`${base}/api/health`);
     await Bun.sleep(1000);
     await page.goto(`${base}/?perf=1&ahead=0#/inbox`);
-    const warm = await loaded(page);
+    const warm = await loaded(page, { waitForInbox: true });
     if (warm.source !== 'snapshot') console.warn(`relaunch loaded from the ${warm.source}, not the snapshot`);
     put('relaunch.list', warm.list);
     put('relaunch.fresh', warm.fresh);
@@ -1069,7 +1070,7 @@ const renders = (page: Page) => page.eval<Record<string, number>>('({ ...window.
 const diff = (a: Record<string, number>, b: Record<string, number>) => Object.fromEntries(Object.keys(b).map((k) => [k, b[k] - (a[k] ?? 0)]));
 
 /** Until neither tracked renders nor DOM node count has changed for half a second (or five seconds have gone). */
-async function settle(page: Page) {
+async function settle(page: Page, { waitForInbox = false } = {}) {
   const snap = async () => `${JSON.stringify(await renders(page))}:${await page.eval<number>(`document.getElementsByTagName('*').length`)}`;
   let last = await snap();
   let still = Date.now();
@@ -1079,6 +1080,9 @@ async function settle(page: Page) {
     const now = await snap();
     if (now !== last) (last = now), (still = Date.now());
   }
+  // A list update during settle can schedule a reorder beyond the quiet window. Count that work
+  // with the load or switch that scheduled it, before measuring the next chat or scroll.
+  if (waitForInbox) await page.until(`!window.__ditherPerf.held().inboxReorders`, 10_000);
 }
 
 async function loaded(page: Page, { waitForInbox = false } = {}) {
@@ -1088,9 +1092,7 @@ async function loaded(page: Page, { waitForInbox = false } = {}) {
   await page.until(`performance.getEntriesByName('dither:fresh').length > 0`, 30_000).catch(() => {
     throw new Error(`nothing fresh from the hub; page errors: ${JSON.stringify(page.errors.slice(0, 5))}`);
   });
-  // The inbox checks its order after a debounce longer than the gap settle() observes.
-  if (waitForInbox) await page.until(`!window.__ditherPerf.held().inboxReorders`, 10_000);
-  await settle(page);
+  await settle(page, { waitForInbox });
   const x = await page.eval<any>(`(() => {
     const fresh = performance.getEntriesByName('dither:fresh')[0];
     const content = performance.getEntriesByName('dither:content')[0];
@@ -1119,7 +1121,7 @@ async function open(page: Page, c: WorldConv, lastId: string) {
     location.hash = '#/inbox/c/${c.id}';
     return seen;
   })()`);
-  await settle(page);
+  await settle(page, { waitForInbox: true });
   const shown = await page.eval<boolean>(`!!document.getElementById(${JSON.stringify(`m-${lastId}`)})`);
   if (!shown) throw new Error(`${c.id}: its newest message is not on screen after the mark`);
   const lts = await page.eval<[number, number][]>(`__perf.lt.slice(${lt0})`);

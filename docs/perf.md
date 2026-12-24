@@ -67,6 +67,10 @@ Desktop size (1280 × 800) unless `--size` says otherwise, at each CPU throttle,
 | `arrival.*` | a message from someone else arriving while it is open (the demo's `say` action): time to show, main-thread busy until things settle, App, message and inbox list renders, layouts |
 | `relaunch.*` | the app opened again later, from the device's snapshot: time to the list, to fresh data, longest task, renders; then the six opened again |
 
+The desktop pass waits for any pending inbox reorder after loading and after each switch. A reorder can run after
+the page has stopped drawing for half a second. Its renders count toward the step that scheduled it. If a check
+fails, the log shows the sidebar render count for each switch.
+
 Then a phone (390 × 844, touch), `--phone-cpu` (4× here, 1× in CI), its keys starting `p4x.`: a cold load, then what
 a phone does that the desktop run does not:
 
