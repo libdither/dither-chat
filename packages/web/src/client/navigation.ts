@@ -247,7 +247,7 @@ const jumpingTo = new Map<string, Promise<boolean>>();
 type ContextPage = P.MessageContext & { conversationIds?: string[] };
 
 /** Fetch a context window around `messageId` once, install it as a detached timeline, or return 'legacy' / 'missing'. */
-function jumpContext(key: string, url: string, messageId: string, opts: { convId?: string; mailMarks?: boolean } = {}): Promise<'ok' | 'missing' | 'legacy'> {
+function jumpContext(key: string, url: string, messageId: string, opts: { convId?: string; mailMarks?: boolean; allowLegacy?: boolean } = {}): Promise<'ok' | 'missing' | 'legacy'> {
   const generation = pageGeneration;
   const fetchedAt = Date.now();
   waitOn(key, 'hub', { steps: ['hub'] });
@@ -259,7 +259,7 @@ function jumpContext(key: string, url: string, messageId: string, opts: { convId
         waitDone(key, false);
         return 'ok';
       }
-      if (typeof page.hasNewer !== 'boolean') {
+      if (opts.allowLegacy && typeof page.hasNewer !== 'boolean') {
         waitDone(key, false);
         return 'legacy';
       }
@@ -272,7 +272,7 @@ function jumpContext(key: string, url: string, messageId: string, opts: { convId
         hasMore: page.hasMore,
         loading: false,
         fetchedAt,
-        detached: page.hasNewer,
+        detached: !!page.hasNewer,
         ...(page.conversationIds ? { conversationIds: page.conversationIds } : {}),
         ...(page.elsewhere ? { elsewhere: page.elsewhere } : {}),
       });
@@ -331,7 +331,7 @@ export function jumpInChat(key: string, messageId: string): Promise<boolean> {
   if (timelines.get(key)?.messages.some((m) => m.id === messageId)) return Promise.resolve(true);
   return dedupeJump(`${key}\0${messageId}`, async () => {
     const { kind, mail, url } = timelineSource(key);
-    const r = await jumpContext(key, `${url}?around=${encodeURIComponent(messageId)}`, messageId, { mailMarks: mail || kind === 'p' });
+    const r = await jumpContext(key, `${url}?around=${encodeURIComponent(messageId)}`, messageId, { mailMarks: mail || kind === 'p', allowLegacy: true });
     if (r !== 'legacy') return r === 'ok';
     await loadTimeline(key);
     await timelineIdle(key);

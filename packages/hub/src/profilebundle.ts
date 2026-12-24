@@ -328,9 +328,13 @@ export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProf
     const days = clampDays(opts.days !== undefined && opts.days !== null ? String(opts.days) : null);
     const zone = resolveZone(opts);
 
+    let sliceStart = performance.now();
     const checkYield = async (): Promise<boolean> => {
       if (opts.signal?.aborted) return true;
-      if (opts.yieldTurn) await opts.yieldTurn();
+      if (opts.yieldTurn && performance.now() - sliceStart >= 50) {
+        await opts.yieldTurn();
+        sliceStart = performance.now();
+      }
       return !!opts.signal?.aborted;
     };
 
