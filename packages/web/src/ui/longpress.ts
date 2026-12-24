@@ -3,7 +3,7 @@
  * importing the reactions (docs/testing.md "Import cycles").
  */
 import { useRef } from 'preact/hooks';
-import { haptic } from '../phone.ts';
+import { coarsePointer, haptic } from '../phone.ts';
 
 /** A sheet can replace the pressed node before pointerup, so catch the lift on the window.
  * A slow lift must still be guarded, and the next tap may be in exactly the same place. */
@@ -66,7 +66,7 @@ export function longPress(onPress: (e: PointerEvent) => void, ms = 420, state: P
     onPointerUp: cancel,
     onPointerCancel: cancel,
     onContextMenu: (e: Event) => {
-      if (matchMedia('(pointer: coarse)').matches) e.preventDefault();
+      if (coarsePointer.value) e.preventDefault();
     },
   };
 }

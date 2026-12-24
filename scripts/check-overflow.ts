@@ -43,6 +43,7 @@ const SIZES: [string, number, number, boolean][] = [
   ["computer", 1280, 860, false],
   ["details", 1100, 800, true],
   ["narrow", 840, 760, false],
+  ["half-screen", 640, 760, false],
   ["phone", 390, 800, false],
 ];
 const LONG = " " + "x".repeat(40);
@@ -284,7 +285,7 @@ try {
     );
   });
   for (const [size, w, h, details] of SIZES) {
-    await p.size(w, h);
+    await p.size(w, h, size === "phone");
     await p.goto(`${base}/#/inbox`);
     await p.until(`!!document.querySelector('.app')`, 15_000);
     await p.eval(

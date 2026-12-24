@@ -3,45 +3,27 @@
  * make the panel wider or narrower, double-click it to go back to the usual width; arrow keys move it when focused.
  * Widths are kept per device (panes.ts). docs/desktop.md "Panel widths".
  */
-import { useEffect, useRef } from 'preact/hooks';
-import { signal } from '@preact/signals';
-import { PANE_DEFAULT, clampPane, paneWidths, setPaneWidth, type Pane } from '../panes.ts';
+import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
+import { clampPane, fitPanes, paneWidths, setPaneWidth, windowWidth, type Pane } from '../panes.ts';
 
 const VAR: Record<Pane, string> = { sidebar: '--sidebar-w', details: '--details-w' };
-/** At or under this the details panel lies over the conversation instead of beside it (styles.css "responsive"). */
-const OVERLAY_AT = 1100;
 
-const windowW = signal(typeof innerWidth === 'number' ? innerWidth : 1280);
-if (typeof addEventListener === 'function') addEventListener('resize', () => (windowW.value = innerWidth));
-
-/** The width the other pane takes from the conversation's room. */
-function otherOf(pane: Pane, detailsOpen: boolean, w: number): number {
-  if (pane === 'details') return paneWidths.value.sidebar ?? PANE_DEFAULT.sidebar;
-  return detailsOpen && w > OVERLAY_AT ? (paneWidths.value.details ?? PANE_DEFAULT.details) : 0;
-}
-
-/** The widths as the window allows them, on the page's root; none on a phone, which lays out its own way. */
+/** Install the same widths the handles and call dock see, before the browser paints. */
 export function usePaneWidths(on: boolean, detailsOpen: boolean) {
-  const kept = paneWidths.value;
-  const w = windowW.value;
-  useEffect(() => {
+  const widths = fitPanes(windowWidth.value, paneWidths.value, detailsOpen);
+  useLayoutEffect(() => {
     const root = document.documentElement.style;
-    for (const pane of ['sidebar', 'details'] as Pane[]) {
-      const v = kept[pane];
-      if (on && v != null) root.setProperty(VAR[pane], `${clampPane(pane, v, w, pane === 'details' && w <= OVERLAY_AT ? 0 : otherOf(pane, detailsOpen, w))}px`);
+    for (const pane of ['sidebar', 'details'] as const) {
+      if (on) root.setProperty(VAR[pane], `${widths[pane]}px`);
       else root.removeProperty(VAR[pane]);
     }
-  }, [on, detailsOpen, kept, w]);
+  }, [on, widths.sidebar, widths.details]);
+  return widths;
 }
 
-export function PaneEdge({ pane, detailsOpen }: { pane: Pane; detailsOpen: boolean }) {
-  const el = useRef<HTMLDivElement>(null);
+export function PaneEdge({ pane, width, other }: { pane: Pane; width: number; other: number }) {
   const drag = useRef<{ x: number; w: number; id: number; last: number } | null>(null);
-  const now = () => {
-    const v = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(VAR[pane]));
-    return Number.isFinite(v) ? v : PANE_DEFAULT[pane];
-  };
-  const fit = (w: number) => clampPane(pane, w, innerWidth, pane === 'details' && innerWidth <= OVERLAY_AT ? 0 : otherOf(pane, detailsOpen, innerWidth));
+  const fit = (w: number) => clampPane(pane, w, windowWidth.value, other);
   const sign = pane === 'sidebar' ? 1 : -1;
 
   // Gone mid-drag (the panel closed under it): keep where it got to.
@@ -56,20 +38,21 @@ export function PaneEdge({ pane, detailsOpen }: { pane: Pane; detailsOpen: boole
 
   return (
     <div
-      ref={el}
       class={`pane-edge pane-edge-${pane}`}
       role="separator"
       aria-orientation="vertical"
       aria-label={pane === 'sidebar' ? 'Width of the list' : 'Width of the details'}
-      aria-valuenow={Math.round(paneWidths.value[pane] ?? PANE_DEFAULT[pane])}
+      aria-valuenow={width}
+      aria-valuemin={fit(0)}
+      aria-valuemax={fit(Infinity)}
       tabIndex={0}
       title="Drag to resize · double-click for the usual width"
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();
-        const w = now();
+        const w = width;
         drag.current = { x: e.clientX, w, id: e.pointerId, last: w };
-        el.current!.setPointerCapture(e.pointerId);
+        e.currentTarget.setPointerCapture(e.pointerId);
         document.documentElement.classList.add('pane-dragging');
       }}
       onPointerMove={(e) => {
@@ -98,7 +81,7 @@ export function PaneEdge({ pane, detailsOpen }: { pane: Pane; detailsOpen: boole
         const by = e.key === 'ArrowRight' ? step : e.key === 'ArrowLeft' ? -step : 0;
         if (by) {
           e.preventDefault();
-          setPaneWidth(pane, fit(now() + sign * by));
+          setPaneWidth(pane, fit(width + sign * by));
         } else if (e.key === 'Home') {
           e.preventDefault();
           setPaneWidth(pane, null);

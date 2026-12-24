@@ -1270,7 +1270,7 @@
   margin-top: 4px;
 }
 
-@media (max-width: 820px) {
+@container center (max-width: 600px) {
   .ct-node {
     gap: 4px;
   }
@@ -1504,6 +1504,7 @@
   min-width: 0;
 }
 .feed-main {
+  container: feed / inline-size;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1774,7 +1775,7 @@
   display: flex;
   gap: 6px;
 }
-@media (max-width: 1100px) {
+@container center (max-width: 720px) {
   .feed-page.with-post .feed-main {
     display: none;
   }
@@ -1787,6 +1788,36 @@
 /* ---- the head over the posts: the order and Tune (a computer), Back (a phone's page off the feed) */
 .feed-head {
   gap: 8px;
+}
+@container feed (max-width: 550px) {
+  .feed-head {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .feed-head .conv-head-text {
+    flex-basis: 90px;
+  }
+  /* On a mixed feed the order and spacing share a second line. */
+  .feed-head:has(.feed-order-btn) .conv-head-text {
+    flex-basis: 50%;
+  }
+  .feed-head .feed-order-btn,
+  .feed-head:has(.feed-order-btn) .feed-density {
+    order: 1;
+  }
+  .feed-head .feed-density {
+    margin-left: auto;
+  }
+  .feed-compose-closed {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .feed-compose-closed .compose-closed-placeholder {
+    flex-basis: 100%;
+  }
+  .feed-compose-closed .compose-closed-btn {
+    margin-left: auto;
+  }
 }
 .feed-back {
   margin-left: -6px;
@@ -2533,7 +2564,7 @@
   margin: 8px 0;
   color: var(--accent);
 }
-@media (max-width: 820px) {
+@container center (max-width: 600px) {
   .follow-btn {
     width: 32px;
     padding: 0;

@@ -11,7 +11,7 @@ import { countKey } from '../clicklog.ts';
 import { fullKey, pageOf } from '../clicks.ts';
 import { readHoverKey } from '../hoverkeys.ts';
 import { isMailThread } from '../mail/chats.ts';
-import { layerCount, phone, touchOnly } from '../phone.ts';
+import { layerCount, touchOnly } from '../phone.ts';
 import { route } from '../state.ts';
 import { contextMenu, openHoverMenu, openMenu, peekMenuOrAsync, type MenuEntry, type MenuSpec } from './menuState.tsx';
 
@@ -57,7 +57,7 @@ export function HoverKeys() {
   useEffect(() => {
     let ptr: { x: number; y: number } | null = null;
     const syncBrowse = () => {
-      const on = !phone.value && !touchOnly.value && !isTyping(document.activeElement) && !isCovered();
+      const on = !touchOnly.value && !isTyping(document.activeElement) && !isCovered();
       document.documentElement.classList.toggle('browse-keys', on);
     };
     const onMove = (e: PointerEvent) => {
@@ -66,7 +66,7 @@ export function HoverKeys() {
     };
     const onFocus = () => queueMicrotask(syncBrowse);
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || phone.value || touchOnly.value) return;
+      if (e.defaultPrevented || touchOnly.value) return;
       const target = e.target instanceof Element ? e.target : null;
       const r = route.value;
       const mail = r.view === 'inbox' ? (isMailThread(r.conv) ? 'thread' : r.mail ? 'list' : 'none') : 'none';
@@ -152,7 +152,6 @@ export function HoverKeys() {
     };
 
     const stopSig = effect(() => {
-      phone.value;
       touchOnly.value;
       contextMenu.value;
       syncBrowse();

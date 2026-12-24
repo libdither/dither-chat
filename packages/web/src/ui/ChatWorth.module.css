@@ -39,6 +39,15 @@ button.button.uncertain:hover {
   font-weight: 700;
 }
 
+@container center (max-width: 460px) {
+  button.button.button {
+    padding: 0 4px;
+  }
+  .question {
+    display: none;
+  }
+}
+
 .popover {
   width: min(320px, calc(100vw - 24px));
   padding: 10px 12px;

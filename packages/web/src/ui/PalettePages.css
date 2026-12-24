@@ -140,7 +140,7 @@
     margin: 0;
     padding: 7px 10px;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .palette-crumbs {
       padding-top: 4px;
       padding-bottom: 4px;

@@ -1195,7 +1195,7 @@
     min-height: 52px;
   }
   /* The hero says the name; the bar is for the way back, which a phone needs. */
-  @media (min-width: 821px) {
+  @media (--desktop) {
     .pf-head {
         display: none;
       }
@@ -1438,8 +1438,8 @@
     gap: 10px;
     min-width: 0;
   }
-  /* One column below 900px: each side's lead (the glance, About, Between you, Accounts, In common) before the rest. */
-  @media (max-width: 900px) {
+  /* One column in a narrow pane: each side's lead (the glance, About, Between you, Accounts, In common) before the rest. */
+  @container center (max-width: 600px) {
     .pf-cols {
         display: flex;
         flex-direction: column;

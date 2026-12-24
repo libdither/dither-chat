@@ -86,7 +86,7 @@ probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`
 
 - **Compact top bar & hideable sidebar**: all navigation, perspective pill, **Find**, **Time / % Share**, decay window,
   **Filters**, **Select +**, **Tune**, **Same person?**, reload, and sidebar toggle live in one compact bar. The right-hand
-  hover-live inspector (a collapsible bottom sheet on narrow screens) updates live as you hover any person or place,
+  hover-live inspector (a collapsible bottom sheet when the graph pane is narrow) updates live as you hover any person or place,
   showing their shared time breakdown by channel, reciprocity, top people, top places, and direct links to open their
   **Profile**, **Chat**, or **Space**. Toggle the sidebar at any time with the panel button or `I` (remembered in
   `localStorage`) so the canvas fills the full window.

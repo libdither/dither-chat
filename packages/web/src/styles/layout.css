@@ -60,6 +60,7 @@
   .sidebar {
     grid-row: 1 / -1;
     background: var(--bg-sidebar);
+    container: list / inline-size;
     border-right: 1px solid var(--border);
     overflow: hidden;
     display: flex;
@@ -74,6 +75,7 @@
     flex-direction: column;
     min-width: 0;
     contain: style;
+    container: center / inline-size;
   }
   .details {
     grid-row: 1 / -1;
@@ -96,19 +98,18 @@
     .app.with-details .details {
         position: fixed;
         right: 0;
-        top: 0;
+        top: var(--titlebar-h);
         bottom: 0;
         width: min(var(--details-w), 90vw);
         z-index: calc(var(--z-overlay) + 20);
         box-shadow: var(--shadow);
       }
     .app.with-details .pane-edge-details {
-        top: 0;
         right: calc(min(var(--details-w), 90vw) - 5px);
         z-index: calc(var(--z-overlay) + 21);
       }
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .app,
       .app.with-details,
       .app.full {
@@ -253,7 +254,16 @@
   .app.full > .sidebar {
     display: none;
   }
-  @media (max-width: 820px) {
+  /* Settings links can scroll their target before the list gets out of the way. */
+  .app.list-only > .sidebar {
+    grid-column: 2;
+    display: flex;
+  }
+  .app.list-only > .center {
+    grid-column: 2;
+    visibility: hidden;
+  }
+  @media (--phone) {
     .app.full {
         grid-template-columns: 1fr;
       }
@@ -312,12 +322,6 @@
     /* The browser's own buttons sit right (or left, on a Mac) of this box: leave them a little air. */
     .titlebar-in {
         padding-left: calc(var(--rail-w) + 8px - env(titlebar-area-x, 0px));
-      }
-  }
-  /* Below the title bar: a drawer of details and the floating notices start under it. */
-  @media (min-width: 821px) and (max-width: 1100px) {
-    .app.with-details .details {
-        top: var(--titlebar-h);
       }
   }
 }

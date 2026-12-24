@@ -31,11 +31,15 @@ The list and the details panel are as wide as you drag them. Their edge beside t
 resize, double-click it for the usual width again. Focused (Tab), the arrow keys move it 16 px a press (64 with
 Shift) and Home puts the usual width back.
 
-Widths are kept per device, in this browser's storage ([`panes.ts`](../packages/web/src/panes.ts)), and set as
-`--sidebar-w` and `--details-w` on `<html>`, so whatever lines up with the list (the call dock; at 260 px or narrower the call bar, a row of its own under the list, docs/calls.md) follows. Each has
-bounds (the list 220 to 640 px, the details 260 to 640) and the conversation keeps at least 380 px; a window made
-narrower later narrows the panels with it, back to the width kept when there is room again. A phone has no
-handles: it lays out its own way (docs/phone.md).
+[`panes.ts`](../packages/web/src/panes.ts) fits both the default widths and the ones saved in this browser.
+The list ranges from 220 to 640 px and details from 260 to 640 px. The list shrinks to leave the conversation
+380 px until it reaches its minimum. At 640 px, half a 1280 px screen, the conversation still gets 348 px.
+Details float over the page at 1100 px and below. Widening the window restores the saved widths. The handles
+and [call bar](calls.md#the-call-bar) follow the fitted widths (`--sidebar-w` and `--details-w` on `<html>`).
+
+Below 640 px the rail and title bar stay in place. The title bar's list button switches between the list and
+the open page. The desktop composer, keyboard shortcuts and popovers still work. A [phone](phone.md) has its
+own navigation and no resize handles.
 
 `bun scripts/manual/verify-panes.ts <demo hub>` drags both edges in headless Chromium with real mouse input.
 

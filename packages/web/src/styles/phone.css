@@ -5,7 +5,7 @@
    The same component tree, laid out the way Discord's app lays it out. The rail and the list sit
    underneath; the page you are on is a card over them (.center) that slides right to show them, and left
    to show the details panel. Pager.ts moves it with the finger; these are where it rests. */
-  @media (max-width: 820px) {
+  @media (--phone) {
     .app > .rail .rail-foot,
     .app > .rail .rail-tab {
         display: none;
@@ -189,12 +189,6 @@
         right: 4px;
         bottom: 9px;
       }
-    .board-scroll,
-      .account-scroll,
-      .settings-scroll {
-        padding-left: 14px;
-        padding-right: 14px;
-      }
     .board-scroll {
         overscroll-behavior-y: contain;
       }
@@ -227,7 +221,7 @@
       }
   }
   /* Fingers need room: 44px targets, or an invisible margin around what is drawn smaller. */
-  @media (max-width: 820px), (pointer: coarse) {
+  @media (pointer: coarse) {
     .icon-btn {
         width: 44px;
         height: 44px;
@@ -280,7 +274,7 @@
         -webkit-tap-highlight-color: transparent;
       }
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .read-progress {
         bottom: calc(var(--tabbar-h) + 12px);
       }

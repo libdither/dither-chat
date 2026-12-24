@@ -193,7 +193,7 @@
   .people-find input::-webkit-search-cancel-button {
     cursor: pointer;
   }
-  @media (max-width: 820px) {
+  @container center (max-width: 600px) {
     .link-banner {
         margin: 6px 8px 0;
       }

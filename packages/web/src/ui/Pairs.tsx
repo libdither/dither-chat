@@ -357,7 +357,7 @@ function LastRoute({ directs, focus, onFocus }: { directs: P.ConversationView[];
   const body = (
     <>
       {tells === 'network' && <NetGlyph network={last.network} size={10} />}
-      last message {where}
+      <span class="pair-last-label">last message</span> {where}
     </>
   );
   return (

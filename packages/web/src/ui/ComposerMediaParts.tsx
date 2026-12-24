@@ -7,13 +7,11 @@ import './ChatTimeline.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { VOICE_MAX_SECONDS, waveformBase64 } from '@dither-chat/protocol';
-import { useLayer } from '../phone.ts';
+import { phone, useLayer } from '../phone.ts';
 import { api } from '../state.ts';
 import { bars, clock, loudness, voiceType, webmToOgg } from '../voicerec.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
-
-const isSheet = () => matchMedia('(max-width: 820px), (pointer: coarse)').matches;
 
 // ------------------------------------------------------------------ stickers
 
@@ -34,7 +32,7 @@ export function StickerPicker({ conversationId, accountId, anchor, onPick, onClo
   const [error, setError] = useState<string | null>(null);
   const [link, setLink] = useState('');
   const box = useRef<HTMLDivElement>(null);
-  const sheet = isSheet();
+  const sheet = phone.value;
   const fetchPage = async (cursor?: string) => {
     setBusy(true);
     setError(null);
@@ -235,7 +233,7 @@ export function GifPicker({ conversationId, anchor, onPick, onClose, inline }: {
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
-  const sheet = isSheet();
+  const sheet = phone.value;
   // Each list asked for is one request's worth; an answer for a list no longer showing is dropped.
   const asked = useRef(0);
   const q = query.trim();

@@ -14,7 +14,7 @@ function job(owner: string, names: string[]) {
   for (const name of names) add(automated, `scripts/verify-${name}.ts`, owner);
 }
 job('ci.yml/boot[1]', ['icons', 'login', 'clear', 'update', 'offline', 'link', 'arrived', 'notification-click']);
-job('ci.yml/boot[2]', ['loading', 'timeline-scroll', 'presence', 'calibration', 'edit', 'context-menus', 'x-kinds']);
+job('ci.yml/boot[2]', ['layout', 'loading', 'timeline-scroll', 'presence', 'calibration', 'edit', 'context-menus', 'x-kinds']);
 job('ci.yml/boot[3]', ['pictures', 'video', 'playing', 'their-time', 'sidebar-counts', 'surfaces', 'call-phone']);
 job('ci.yml/back', ['back']);
 job('ci.yml/response-seed', ['response']);

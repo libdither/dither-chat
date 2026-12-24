@@ -197,7 +197,7 @@ export async function bundleShim(): Promise<string> {
 /** Build one side's web app with `--base ./`, patch `index.html`, drop SW/source maps, and write `demo-shim.js`. */
 function buildStaticWeb(repoDir: string, sideOutDir: string, shimJs: string): void {
   mkdirSync(sideOutDir, { recursive: true });
-  sh(['bunx', '--bun', 'vite', 'build', '--base', './', '--outDir', sideOutDir, '--emptyOutDir'], join(repoDir, 'packages/web'));
+  sh(['bunx', '--bun', 'vite', 'build', '--base', './', '--outDir', sideOutDir, '--emptyOutDir'], join(repoDir, 'packages/web'), { VITE_STATIC_DEMO: '1' });
   // Remove service worker & manifest so static demos never register on a shared origin.
   rmSync(join(sideOutDir, 'sw.js'), { force: true });
   rmSync(join(sideOutDir, 'manifest.webmanifest'), { force: true });
@@ -324,12 +324,13 @@ async function verifyStaticDemo(outDir: string, sides: DemoSide[]): Promise<void
     await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 960`, 5_000);
     await page.eval(`document.querySelector('[data-vp-group="phone"]').click()`);
     await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 390`, 5_000);
+    for (const side of sides) await page.until(`!!document.getElementById('frame-${side}')?.contentDocument?.querySelector('.app.phone')`);
     await page.eval(`document.querySelector('[data-vp-group="full"]').click()`);
     await page.until(`document.getElementById('frame-${sides[0]}')?.contentWindow?.innerWidth === 1440`, 5_000);
     console.log(`  verified wrapper index.html (${sides.join(' + ')}, scaled ${defaultVp.w}x${defaultVp.h} @ ${Math.round(defaultVp.scale * 100)}%)`);
 
     if (sides.includes('before') && sides.includes('after')) {
-      // Sync nav at phone width (<= 820px phone layout, exercising state.ts listUnder() replaceState+pushState):
+      // Sync nav in the Phone preset (exercising state.ts listUnder() replaceState+pushState):
       // verify clicking a conversation in `before` syncs `after` with no hash-message ping-pong loop.
       stage = 'wrapper-sync-nav';
       await page.goto('about:blank');

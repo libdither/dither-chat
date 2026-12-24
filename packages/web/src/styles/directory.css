@@ -58,7 +58,7 @@
     flex: 1 1 260px;
     margin: 0;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .dir-back {
         display: inline-flex;
       }
@@ -95,7 +95,7 @@
   .profile-back {
     display: none;
   }
-  @media (max-width: 820px) {
+  @media (--phone) {
     .profile-back {
         display: inline-flex;
       }

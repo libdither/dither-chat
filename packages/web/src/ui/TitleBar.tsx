@@ -63,7 +63,7 @@ function placeTitle(r: Route): { title: string; icon: string } {
   });
 }
 
-export function TitleBar() {
+export function TitleBar({ listShown, toggleList }: { listShown: boolean; toggleList?: () => void }) {
   rev.value;
   mailRev.value;
   const { title, icon } = placeTitle(route.value);
@@ -73,6 +73,11 @@ export function TitleBar() {
   return (
     <header class="titlebar">
       <div class="titlebar-in">
+        {toggleList && (
+          <button class="tb-btn tb-list" aria-label="Toggle list" title={listShown ? 'Show page' : 'Show list'} aria-expanded={listShown} onClick={toggleList}>
+            <Icon name="panel" size={16} />
+          </button>
+        )}
         <span class="tb-title">
           <Icon name={icon} size={14} />
           <span>{title}</span>

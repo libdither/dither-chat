@@ -8,12 +8,12 @@ docs/chat.md "Servers"); the demo world answers the same way (`packages/hub/src/
 
 ## What works
 
-- **Opening a server.** On a computer, opening a server (its icon on the left, Ctrl+K, a search result, a link to it)
+- **Opening a server.** When both panes fit on a computer, opening a server (its icon on the left, Ctrl+K, a search result, a link to it)
   goes to the channel you last opened in it, here or from the inbox or search, while its channel list stays beside
   it. A server never opened, or whose last channel is gone, opens on its first channel to read (text, announcements
   or rules, in list order through its categories), as Discord does. One with none opens on its first forum (a Zulip
-  organization, whose channels are all forums, opens on its first channel's topics); one with neither shows its list. On a phone the
-  server's list is still the page it opens. Remembered per device, in the browser (`web/src/lastchannel.ts`).
+  organization, whose channels are all forums, opens on its first channel's topics); one with neither shows its list. On a phone
+  or a [single-pane desktop](desktop.md#panel-widths), a server opens on its list. Remembered per device, in the browser (`web/src/lastchannel.ts`).
 - **Threads under a channel.** A channel with threads (a Discord text channel's threads or a forum's posts, a Zulip
   channel's topics, a Matrix room's threads) lists some of them under it in the server's list, by one rule for every
   network (`web/src/model.ts` `shownThreads`): the open one first; then the unread ones, a mention first, a muted one

@@ -245,7 +245,7 @@
   .hist-cell.own {
     outline: 1.5px solid var(--accent);
   }
-  @media (max-width: 820px), (pointer: coarse) {
+  @media (pointer: coarse) {
     .hist-cell {
       width: 44px;
       height: 44px;
@@ -374,6 +374,10 @@
   .hist-off > .icon {
     flex: none;
     margin-top: 2px;
+  }
+  .hist-off .btn {
+    white-space: normal;
+    text-align: left;
   }
   .hist-off p {
     margin: 0 0 8px;

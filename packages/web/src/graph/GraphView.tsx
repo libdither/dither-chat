@@ -4,6 +4,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { JSX } from 'preact';
+import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { hubFetch } from '../api.ts';
 import { netName } from '../model.ts';
@@ -386,7 +387,21 @@ function Stage({
   const [hover, setHover] = useState<{ n: TNode | null; g: number }>({ n: null, g: -1 });
   const [tuneOpen, setTuneOpen] = useState(false);
   const [asideHidden, setAsideHidden] = useState<boolean>(readAsideHidden);
-  const [sheetCollapsed, setSheetCollapsed] = useState(() => innerWidth <= 620);
+  const [sheetCollapsed, setSheetCollapsed] = useState(true);
+  const sheet = useSignal(false);
+  const aside = useRef<HTMLDivElement>(null);
+  // The inspector changes position with the graph's pane, including when only the list is resized.
+  // Read the container query's result so the canvas and the inspector buttons agree with CSS.
+  useLayoutEffect(() => {
+    const el = aside.current!;
+    const update = () => {
+      sheet.value = getComputedStyle(el).position === 'absolute';
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el.parentElement!);
+    return () => observer.disconnect();
+  }, []);
   const [rev, setRev] = useState(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
@@ -429,7 +444,7 @@ function Stage({
   }, [filtersOpen]);
 
   const toggleAside = () => {
-    if (innerWidth <= 620) {
+    if (sheet.value) {
       setSheetCollapsed((c) => !c);
       return;
     }
@@ -450,7 +465,7 @@ function Stage({
   const applySelection = (next: SelItem[], opts?: { fly?: boolean }) => {
     const trimmed = next.slice(0, 6);
     setSel(trimmed);
-    if (innerWidth <= 620 && trimmed.length) setSheetCollapsed(false);
+    if (sheet.value && trimmed.length) setSheetCollapsed(false);
     canvasRef.current?.setSelection(trimmed, selModeRef.current, opts);
   };
 
@@ -508,7 +523,7 @@ function Stage({
         onOpenProfile: (n) => openProfile(n),
         onToggleAside: () => toggleAside(),
       },
-      () => (innerWidth <= 620 && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
+      () => (sheet.value && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
       cache.settled ? { skipSettle: true, view: cache.view } : undefined,
     );
     if (selRef.current.length) c.setSelection(selRef.current, selModeRef.current);
@@ -831,7 +846,7 @@ function Stage({
             const next = !tuneOpen;
             setTuneOpen(next);
             if (next) {
-              if (innerWidth <= 620) setSheetCollapsed(false);
+              if (sheet.value) setSheetCollapsed(false);
               else if (asideHidden) setAsideHidden(false);
             }
           }}
@@ -839,7 +854,7 @@ function Stage({
           Tune
         </button>
 
-        <HeaderTools onReload={onReload} asideHidden={innerWidth <= 620 ? sheetCollapsed : asideHidden} onToggleAside={toggleAside} refreshing={refreshing} />
+        <HeaderTools onReload={onReload} asideHidden={sheet.value ? sheetCollapsed : asideHidden} onToggleAside={toggleAside} refreshing={refreshing} />
       </div>
 
       {state.allNets.length > 1 && (
@@ -917,7 +932,7 @@ function Stage({
             aboveMini={tw.mini}
             onTune={() => {
               setTuneOpen(true);
-              if (innerWidth <= 620) setSheetCollapsed(false);
+              if (sheet.value) setSheetCollapsed(false);
               else if (asideHidden) setAsideHidden(false);
             }}
           />
@@ -937,7 +952,7 @@ function Stage({
           </div>
         </div>
 
-        <div class={`pgt-aside${sheetCollapsed ? ' collapsed' : ''}${asideHidden ? ' hidden' : ''}`}>
+        <div ref={aside} class={`pgt-aside${sheetCollapsed ? ' collapsed' : ''}${asideHidden ? ' hidden' : ''}`}>
           <Inspector
             state={state}
             tw={tw}

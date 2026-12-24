@@ -69,7 +69,7 @@ pushed fresh starts empty unless it was opened with text (a pasted link).
 | Where to make it | The accounts that could hold some of the picked, best first, each saying what it makes and with whom ("Group DM with 2 of 3: not Mom"); under them, why the others cannot. Skipped when one account holds everyone |
 | New <noun> on <account> | The input is the name. Under it the account, the people, who is left out and why, and Make group DM, Make group or Make room (Enter), off with the rule's words while the name is missing or too long |
 
-On a phone (narrower than 820 px) the palette is a bottom sheet, full width, its list scrolling inside it. The
+In the [phone layout](phone.md) the palette is a bottom sheet, full width, its list scrolling inside it. The
 keyboard comes up only on pages about typing (the root, New, a new group's name) and on any page on a desktop; a page
 opened by a tap that is a list or a card leaves it down, as the dialogs did. New's placeholder is shorter there ("Name,
 link, @name or phone"). While the palette is open, a page behind it that takes the focus (a conversation's message

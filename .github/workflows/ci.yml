@@ -9,7 +9,7 @@
 # bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts,
 # bun scripts/verify-notification-click.ts --web packages/web/dist,
 # bun scripts/verify-timeline-scroll.ts, bun scripts/verify-presence.ts, bun scripts/verify-video.ts,
-# bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts, bun scripts/verify-context-menus.ts,
+# bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts, bun scripts/verify-context-menus.ts, bun scripts/verify-layout.ts,
 # bun scripts/verify-sidebar-counts.ts, bun scripts/verify-pictures.ts, bun scripts/verify-their-time.ts,
 # bun scripts/verify-surfaces.ts, bun scripts/verify-x-kinds.ts --web packages/web/dist,
 # bun scripts/verify-back.ts, bun scripts/verify-response.ts, bun scripts/verify-memory.ts,
@@ -275,6 +275,8 @@ jobs:
       # (docs/testing.md, "Sideways overflow").
       - if: matrix.shard == 2
         run: bun scripts/check-overflow.ts --web packages/web/dist
+      - if: matrix.shard == 2
+        run: bun scripts/verify-layout.ts --web packages/web/dist
       # What the app says while it loads (docs/sync.md, "What the inbox says", "Opening a chat"): a chat opening with
       # Discord or the hub held slow, a hub restarting and gone beside "Inbox", and a first start's orb filling.
       - if: matrix.shard == 2

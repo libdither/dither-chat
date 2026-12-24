@@ -91,7 +91,7 @@
     width: 4px;
     height: 4px;
   }
-  @media (max-width: 820px) {
+  @container center (max-width: 600px) {
     .typing-bar {
         padding: 0 10px 0 16px;
       }

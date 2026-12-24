@@ -106,7 +106,7 @@
     white-space: nowrap;
   }
 
-  @media (max-width: 820px) {
+  @container center (max-width: 600px) {
     .voice-lobby {
       padding: 12px 14px;
     }

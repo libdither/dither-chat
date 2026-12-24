@@ -16,7 +16,7 @@
  */
 import { createPortal, type ComponentChildren } from 'preact';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
-import { haptic, imeHeight, phone, reducedMotion, useOverlay } from '../../phone.ts';
+import { coarsePointer, haptic, imeHeight, phone, reducedMotion, useOverlay } from '../../phone.ts';
 import { Icon } from '../icons.tsx';
 import { Sheet } from '../Sheet.tsx';
 import {
@@ -54,7 +54,6 @@ const easeOutCubic = (k: number) => 1 - Math.pow(1 - k, 3);
 const easeInOutCubic = (k: number) => (k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
 const easeMenuOpen = (k: number) => 0.45 * easeInOutCubic(k) + 0.55 * easeOutCubic(k);
 const easeMenuCloseRemain = (k: number) => Math.pow(Math.max(0, 1 - k), 1.8);
-const isCoarsePointer = () => typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 
 function readViewportBounds(extraBounds?: HTMLElement | null | (() => HTMLElement | null)): WheelBounds {
   const vv = typeof window !== 'undefined' ? window.visualViewport : null;
@@ -324,7 +323,7 @@ export function Picker<T>({
   };
 
   const computeRowH = (forMode: 'drum' | 'menu') => {
-    const coarse = isCoarsePointer();
+    const coarse = coarsePointer.value;
     if (forMode === 'menu' && latestRef.current.hasDetail) return coarse ? 48 : 42;
     if (coarse) return variant === 'ghost' ? 30 : 34;
     if (variant === 'ghost') return 24;
@@ -818,7 +817,7 @@ export function Picker<T>({
     const rounded = Math.round(g);
     if (rounded !== lastHapticIdxRef.current) {
       lastHapticIdxRef.current = rounded;
-      if (isCoarsePointer()) haptic(6);
+      if (coarsePointer.value) haptic(6);
       // For wrapping numeric pickers without continuous onScrub (like TimePicker HH:MM), emit live wrapDelta ticks.
       if (latestRef.current.wrap && !latestRef.current.onScrub) {
         const { index, wraps } = settleIndexWithWrap(g, n, true);
