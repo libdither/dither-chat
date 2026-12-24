@@ -199,16 +199,22 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     const r = query<TableRow<'space'>>(host.db, 'SELECT * FROM space WHERE id = ?').get(id);
     if (r) out.push({ t: 'space', space: host.spaceView(r), edges: host.edgesOfSpace(id) });
   }
+  function pushConversation(conversation: P.ConversationView) {
+    // Only the simultaneous arrival of a live preview hides the backfill.
+    const last = conversation.lastMessage;
+    const backfilled = last && d.messages.has(last.id) && d.backfilled.has(conversation.id);
+    out.push({ t: 'conversation', conversation, ...(backfilled ? { backfilled: true } : {}) });
+  }
   if (d.conversations.size === 1) {
     for (const id of d.conversations) {
       const c = host.conversationView(id);
-      if (c) out.push({ t: 'conversation', conversation: c });
+      if (c) pushConversation(c);
     }
   } else if (d.conversations.size > 1) {
     const byId = new Map(host.conversationViews([...d.conversations]).map((c) => [c.id, c]));
     for (const id of d.conversations) {
       const c = byId.get(id);
-      if (c) out.push({ t: 'conversation', conversation: c });
+      if (c) pushConversation(c);
     }
   }
   if (d.messages.size) {
@@ -241,6 +247,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
   host.dirty.persons.clear();
   host.dirty.spaces.clear();
   host.dirty.conversations.clear();
+  host.dirty.backfilled.clear();
   host.dirty.messages.clear();
   host.dirty.sends = false;
   host.dirty.requests = false;

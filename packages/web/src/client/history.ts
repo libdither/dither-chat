@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import type { LiveTimeline } from '../keptpages.ts';
 import { cachedTimeline, cachedTimelineAsync, forgetRooms, pageGeneration, pagesReady, touchTimeline } from '../snapshot.ts';
 import { db, quoted, timelines, type Timeline } from '../store.ts';
-import { mergeMessages } from '../syncmodel.ts';
+import { mergeMessages, pageCovers } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import { waitDone } from '../waits.ts';
 
@@ -117,10 +117,12 @@ export function readKept(key: string) {
 }
 
 /** Apply the same exclusions to held windows and to late answers, without disturbing other rooms. */
-export function stripRooms(t: LiveTimeline, gone: Removed, single = false) {
+export function stripRooms(t: LiveTimeline, gone: Removed, activityOnly = false) {
   if (!gone.rooms.size) return;
-  if (!single && t.messages.some((m) => gone.has(m))) t.messages = t.messages.filter((m) => !gone.has(m));
-  if (t.conversationIds?.some((id) => gone.rooms.has(id))) t.conversationIds = t.conversationIds.filter((id) => !gone.rooms.has(id));
+  if (!activityOnly) {
+    if (t.messages.some((m) => gone.has(m))) t.messages = t.messages.filter((m) => !gone.has(m));
+    if (t.conversationIds?.some((id) => gone.rooms.has(id))) t.conversationIds = t.conversationIds.filter((id) => !gone.rooms.has(id));
+  }
   if (t.elsewhere?.some((e) => gone.activity(e))) t.elsewhere = t.elsewhere.filter((e) => !gone.activity(e));
 }
 
@@ -143,6 +145,12 @@ export function discardTimeline(key: string, replacement?: Timeline) {
   if (replacement) timelines.set(key, replacement);
   else timelines.delete(key);
   old?.withdrawQuotes?.();
+}
+
+export function sharedTimeline(room: P.ConversationView) {
+  const key = room.shape === 'thread' && room.parentId ? 'k:' + room.parentId
+    : room.shape === 'direct' && room.peerPersonId ? 'p:' + room.peerPersonId : undefined;
+  return key ? timelines.get(key) : undefined;
 }
 
 /** A space can take thousands of rooms with it. Process the whole frame as one batch. */
@@ -171,27 +179,33 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   // set before filtering any surviving pages, including their activity rows.
   const needIds = readers.size || [...timelines.values()].some((t) => t.elsewhere?.length);
   if (needIds) for (const [key, t] of timelines) {
-    if (key.startsWith('c:') && !gone.has(key.slice(2))) continue;
+    if (pageCovers(t, at.seq) || (key.startsWith('c:') && !gone.has(key.slice(2)))) continue;
     for (const m of t.messages) if (gone.has(m.conversationId)) removed.ids.add(m.id);
   }
   // A later reconnect batch may already have a post-rejoin copy. Withdraw
   // older quotes at the purge position so live messages can fill them again.
   for (const [id, m] of quoted.peekEntries()) if (gone.has(m.conversationId)) {
-    if (quoted.apply(id, undefined, at) && needIds) removed.ids.add(id);
+    if (quoted.live(id, undefined, at) && needIds) removed.ids.add(id);
   }
   const affected = new Map<Timeline, Timeline>();
   // An initial load can still be waiting for its first row and room list.
   // The rejoined room already tells us which shared page must check again.
   for (const room of back.values()) {
-    const key = room.shape === 'thread' && room.parentId ? 'k:' + room.parentId
-      : room.shape === 'direct' && room.peerPersonId ? 'p:' + room.peerPersonId : undefined;
-    const t = key && timelines.get(key);
-    if (t) affected.set(t, t);
+    const t = sharedTimeline(room);
+    if (t && !pageCovers(t, at.seq)) affected.set(t, t);
   }
   for (const [key, t] of timelines) {
     const id = key.slice(2);
     const single = key.startsWith('c:');
-    if (key.startsWith('p:') || !gone.has(id)) {
+    const own = !key.startsWith('p:') && gone.has(id);
+    // A later batch can already contain the room's new history. Even then
+    // the separate activity rows were not part of the replacement.
+    if (pageCovers(t, at.seq)) {
+      if (own) t.elsewhere = undefined;
+      else stripRooms(t, removed, true);
+      continue;
+    }
+    if (!own) {
       const { messages, conversationIds } = t;
       stripRooms(t, removed, single);
       if (t.messages !== messages || t.conversationIds !== conversationIds) affected.set(t, t);

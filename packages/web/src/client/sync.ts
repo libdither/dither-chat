@@ -2,7 +2,7 @@ import { batch } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { afterContent } from '../boot.ts';
 import { dropPages, pages, persistSoon } from '../snapshot.ts';
-import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, NOT_DB, sameJson, streamChannelOf, prefKey } from '../syncmodel.ts';
+import { applyBootstrapTo, applyEventTo, applySyncTo, conversationMetaChanged, diffRules, identityShown, indexThreads, onlyOpens, leaveOtherTimelines, pageCovers, NOT_DB, sameJson, streamChannelOf, prefKey } from '../syncmodel.ts';
 import { applyPresence } from '../presence.ts';
 import { changed, evictConv, mailChanged, notifyBootstrapReset, presenceRev, pruneConvRevs, pruneIdentityRevs, pruneTimelineRevs, reactionUsageChanged, timelineChanged, type ScopedChanges } from '../versions.ts';
 import { applyTyping } from '../typers.ts';
@@ -13,8 +13,9 @@ import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesF
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
-import { noteDestination, retireRooms, type FramePosition } from './history.ts';
-import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
+import { noteDestination, retireRooms, sharedTimeline, type FramePosition } from './history.ts';
+import { visibleTimelines } from './banners.ts';
+import { mailMoved, catchUp, loadTimeline, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -62,6 +63,7 @@ export function applyBootstrap(b: P.Bootstrap, refused = false) {
 function applyBootstrapBatch(b: P.Bootstrap, reset: boolean) {
   if (reset) {
     unnumbered = undefined;
+    for (const t of timelines.values()) t.pageSeq = undefined;
     void dropPages();
     quoted.clear();
     inbox.value = [];
@@ -114,34 +116,42 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
   return { shown, unasked };
 }
 
-// A failed journal write leaves the frame unnumbered. Its changes go into the
-// next successful frame. Pending page reads share that position until it is known.
-function framePosition(position?: FramePosition): FramePosition {
-  if (!position) return unnumbered ??= { seq: Infinity };
-  if (unnumbered) {
-    unnumbered.seq = position.seq;
-    unnumbered = undefined;
+// Pending frames share the position of the next successful write. Older
+// hubs leave it unknown until the numbered frame actually reaches us.
+function framePosition(position?: FramePosition, committedAt?: number): FramePosition {
+  if (!position) {
+    const pending = unnumbered ??= { seq: Infinity };
+    if (committedAt !== undefined) pending.seq = committedAt;
+    return pending;
   }
-  return position;
+  if (!unnumbered) return position;
+  const held = unnumbered;
+  unnumbered = undefined;
+  held.seq = position.seq;
+  return held;
 }
 
-export function applyEvents(events: P.ClientEvent[]) {
+export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
   batch(() => {
     const end = events.at(-1);
-    const at = framePosition(end?.t === 'sync' ? end : undefined);
-    retireRooms(events, at);
-    applyEventsBatch(events, at);
+    const at = framePosition(end?.t === 'sync' ? end : undefined, end?.t === 'sync.pending' ? end.seq : committedAt);
+    const affected = retireRooms(events, at);
+    applyEventsBatch(events, at, affected);
     liveInbox(events);
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
+function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
   /** Timelines a newer message may be missing from, and that message's id. */
   const behind = new Map<string, string>();
-  const regrouped = new Set<string>();
+  // A returning route can have older history missing from the live frame.
+  // A full-page check takes precedence over a last-message hint for the same key.
+  const regrouped = new Map<string, boolean>();
+  let delivered: Set<string> | undefined;
+  let joined = false;
   let list = false;
   let attention = false;
   let meta = false;
@@ -175,6 +185,19 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         case 'conversation': {
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
+          if (!prev) joined = true;
+          // A newly joined room may first arrive empty, then get its history in a later frame.
+          if (!prev?.lastMessage && c.lastMessage) {
+            const t = sharedTimeline(c);
+            if (t && !t.detached && !regrouped.get(t.key) && !pageCovers(t, at.seq)) {
+              // A reconnect delta delivers its messages on the page, outside this event list.
+              const id = c.lastMessage.id;
+              delivered ??= new Set(events.flatMap((e) => e.t === 'message' ? [e.message.id] : []));
+              if (affected?.has(t) || ev.backfilled || (!delivered.has(id) && !t.messages.some((m) => m.id === id))) {
+                regrouped.set(t.key, true);
+              }
+            }
+          }
           if (!prev || !sameJson(prev, c)) {
             list = true;
             if (conversationMetaChanged(prev, c)) meta = true;
@@ -404,7 +427,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         }
         // People merged or split: a person timeline may now span other conversations.
         const key = 'p:' + (ev.t === 'person' ? ev.person.id : ev.id);
-        if (timelines.has(key)) regrouped.add(key);
+        if (timelines.has(key) && !regrouped.has(key)) regrouped.set(key, false);
         break;
       }
       case 'conversation': {
@@ -432,7 +455,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
         // Moved here from another conversation (MessageFact.moved, a Zulip topic renamed or messages moved to another
         // topic): whatever timeline still holds it from before lets it go, even where a page loaded since holds it here.
         const ch = streamChannelOf(db, m.conversationId);
-        for (const k of leaveOtherTimelines(timelines.values(), m, ch)) liveMessage(timelines.get(k)!, m, at, true);
+        for (const k of leaveOtherTimelines(timelines.values(), m, ch, at.seq)) liveMessage(timelines.get(k)!, m, at, true);
         // A detached window only takes updates to what it holds: a new message would leave a silent gap.
         if (t && (!t.detached || held)) liveMessage(t, m, at);
         // Its channel's stream, every thread's messages together (docs/threads.md "The channel stream").
@@ -443,7 +466,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.known(m.id) && quoted.apply(m.id, m, at)) timelineChanged();
+        if (quoted.known(m.id) && quoted.live(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':
@@ -506,11 +529,17 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition) {
   if (accountsDirty) rebuildSelfAccounts();
   if (presenceChanged) presenceRev.value++;
   if (threadsDirty) indexThreads(db);
+  // A purge in an earlier frame discarded the page. A mounted view with
+  // the same key will not issue another open when the room comes back.
+  if (joined) for (const key of visibleTimelines()) {
+    const id = key.slice(2);
+    if (!timelines.has(key) && touchedConvs.has(id) && db.conversations.peekHas(id)) void loadTimeline(key);
+  }
   for (const [key, last] of behind) {
     const t = timelines.get(key);
-    if (t && !t.loading && !t.messages.some((m) => m.id === last)) void catchUp(key);
+    if (t && !t.loading && !pageCovers(t, at.seq) && !regrouped.has(key) && !t.messages.some((m) => m.id === last)) void catchUp(key);
   }
-  for (const key of regrouped) if (!timelines.get(key)?.loading) void catchUp(key);
+  for (const [key, firstPage] of regrouped) if (firstPage || !timelines.get(key)?.loading) void catchUp(key, firstPage);
   if (meta) changed('meta', undefined, scope);
   else {
     if (opened) changed('open', undefined, {});

@@ -148,6 +148,7 @@ export function changesOf(events: P.ClientEvent[]): Change[] {
       case 'readProgress':
       case 'mail.progress':
       case 'sync':
+      case 'sync.pending':
       case 'interaction':
       case 'appModal':
       case 'stopping':
@@ -208,20 +209,33 @@ export class Journal {
 
   /**
    * Changes a write could not keep (a full disk, a file that would not open), by `kind:id`. They go in with the next
-   * frame that is written, at its position. Only devices connected throughout saw the unnumbered frames.
+   * frame that is written, at its position. Only devices connected throughout saw the pending frames.
    * A device joining now needs a snapshot before it can accept the next position.
    */
   private held = new Map<string, Change>();
 
+  // While changes are held, even movedOut waits for this same write. HTTP can
+  // return a page at that position before the socket delivers its confirmation.
+  private get nextSeq() {
+    return this.seq + 1;
+  }
+
+  recordFrame(events: P.ClientEvent[]): P.ClientEvent[] {
+    const changes = changesOf(events);
+    if (!changes.length) return events;
+    const seq = this.record(changes);
+    return [...events, seq === null ? { t: 'sync.pending', seq: this.nextSeq } : { t: 'sync', seq }];
+  }
+
   /**
    * One frame's changes at the next position. Returns it, or null when nothing here is kept, or when the write failed:
-   * the changes are then held for the next frame, and the frame goes out with no position. Never throws for a failed
+   * the changes are then held for the next frame, and the frame goes out with a pending position. Never throws for a failed
    * write, because the frame still has to reach the devices that are connected (server.ts flush).
    */
   record(changes: Change[], now = Date.now()): number | null {
     if (!changes.length) return null;
     const all = this.held.size ? [...this.held.values(), ...changes] : changes;
-    const seq = this.seq + 1;
+    const seq = this.nextSeq;
     const put = this.db.query(
       `INSERT INTO sync_change (kind, id, seq, conv, removed, at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT (kind, id) DO UPDATE SET seq = excluded.seq, conv = COALESCE(excluded.conv, conv), removed = excluded.removed, at = excluded.at`,

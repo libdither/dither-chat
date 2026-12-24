@@ -99,6 +99,8 @@ export class Dirty {
   persons = new Set<string>();
   spaces = new Set<string>();
   conversations = new Set<string>();
+  /** Rooms with history inserted without a corresponding message event this turn. */
+  backfilled = new Set<string>();
   /** live message id -> true; backfill only dirties the conversation */
   messages = new Map<string, boolean>();
   sends = false;

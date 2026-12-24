@@ -6,7 +6,7 @@ import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stri
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, externalQuoteIds, receiveMessage, firstHeld, leaveOtherTimelines, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, externalQuoteIds, receiveMessage, firstHeld, leaveOtherTimelines, pageCovers, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -210,6 +210,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
         // replace just the returned range. mergeMessages puts the hub's current copies back below.
         t.messages = t.messages.filter((m) => !stale!.has(m) || (!delta && page.hasMore && (!first || messageOrder(m, first) < 0)));
       }
+      if (!older && !t.messages.length) t.pageSeq = page.seq;
       mergeMessages(t.messages, page.messages);
       if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
       t.hasMore = page.hasMore;
@@ -370,15 +371,22 @@ function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView
  * A timeline with mail or elsewhere rows, brought up to date by its newest page laid over what it holds, so nothing it
  * shows goes away meanwhile.
  */
-async function refreshMail(key: string) {
-  const t = timelines.get(key);
-  if (t?.loading) await underWay.whenDone(key);
-  if (!t || timelines.get(key) !== t || t.loading || t.detached) return;
+async function refreshMail(t: Timeline) {
+  const { key } = t;
+  while (t.loading && timelines.get(key) === t) {
+    const done = underWay.whenDone(key);
+    if (!done) return;
+    await done;
+  }
+  if (timelines.get(key) !== t || t.detached) return;
   const { url } = timelineSource(key);
-  const { page, gone } = await pageRead(withMailMarks(api<P.MessagePage>(`${url}?limit=60`)).catch(() => null));
+  const result = await readMessages(withMailMarks(api<P.MessagePage & { conversationIds?: string[] }>(`${url}?limit=60`))).catch(() => null);
+  const page = result?.page;
   if (!page || timelines.get(key) !== t) return;
   absorbIdentities(page.identities);
-  stripRooms(page, gone);
+  absorbQuotes([page], { read: result, quiet: true });
+  reconcileRooms(t, page, result);
+  if (page.conversationIds) t.conversationIds = page.conversationIds;
   for (const m of page.messages) upsertInto(t.messages, m);
   if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
   timelineChanged(key);
@@ -435,6 +443,8 @@ export function reload(key: string, reset = false) {
     const fresh = timelines.get(key);
     if (fresh && !reset && generation === pageGeneration) {
       const history = t.messages.filter((m) => !isArrivedCopy(m) && !gone.has(m));
+      // A merged window is only as current as its older rows.
+      if (history.length && fresh.pageSeq !== undefined) fresh.pageSeq = Math.min(fresh.pageSeq, t.pageSeq ?? -1);
       mergeMessages(history, fresh.messages);
       fresh.messages = history;
       timelineChanged(key);
@@ -494,19 +504,32 @@ async function resumePage(t: Timeline) {
   return result;
 }
 
-const refreshingMail = new WeakSet<Timeline>();
+// Ordinary mail hints share the pending refresh. A rejoin needs a page
+// requested after the room came back, even when the earlier request succeeds.
+const refreshingMail = new WeakMap<Timeline, boolean>();
 /** A timeline missed something (a message stored without a live event): ask for what is newer than it holds. */
-export async function catchUp(key: string) {
+export async function catchUp(key: string, firstPage = false) {
   const t = timelines.get(key);
   if (!t) return;
   if (!byPages(key)) {
+    if (firstPage && db.sync) {
+      // A returning thread can predate both edges. Check the whole page
+      // after any older load, even if the socket already passed the purge.
+      t.from = { ...db.sync, seq: -1 };
+      return resumeAfterLoad(t);
+    }
     await resumePage(t);
     return;
   }
-  if (refreshingMail.has(t)) return;
-  refreshingMail.add(t);
+  if (refreshingMail.has(t)) {
+    if (firstPage) refreshingMail.set(t, true);
+    return;
+  }
   try {
-    await refreshMail(key);
+    do {
+      refreshingMail.set(t, false);
+      await refreshMail(t);
+    } while (refreshingMail.get(t) && timelines.get(key) === t);
   } finally {
     refreshingMail.delete(t);
   }
@@ -573,7 +596,7 @@ export function timelineResume(pos: P.SyncPosition) {
         // A page already current before the drop has no saved cursor to invalidate.
         // Supersede any earlier request even when both cursors are undefined.
         syncing.delete(page.t);
-        applyTimeline(page.t, tl);
+        applyTimeline(page.t, tl, answer.sync.seq);
         confirmPage(page.t);
         page.t.fetchedAt = now;
         pending.delete(tl.key);
@@ -594,13 +617,16 @@ export function timelineResume(pos: P.SyncPosition) {
 
 /** A replacement verifies only the replies in its new window. All callers have
  * already installed their targets, so release any remaining saved-only copies. */
-export function applyTimeline(t: Timeline, tl: P.SyncTimeline, quiet = false) {
-  applyTimelineDelta(t, tl);
-  if (tl.replace) t.withdrawQuotes?.();
+export function applyTimeline(t: Timeline, tl: P.SyncTimeline, seq: number, quiet = false) {
+  applyTimelineDelta(t, tl, tl.replace && t.key.startsWith('p:') && byPages(t.key));
+  if (tl.replace) {
+    t.pageSeq = seq;
+    t.withdrawQuotes?.();
+  }
   if (!quiet) timelineChanged(t.key);
   // A topic move can affect other open pages, including ones outside this batch.
   if (tl.key.startsWith('c:') || tl.key.startsWith('k:')) {
-    for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId))) timelineChanged(k);
+    for (const m of tl.messages) for (const k of leaveOtherTimelines(timelines.values(), m, streamChannelOf(db, m.conversationId), seq)) timelineChanged(k);
   }
 }
 
@@ -611,6 +637,7 @@ const syncing = new WeakMap<Timeline, { from?: P.SyncPosition; changes: PageChan
 /** Unlike a reconnect, a single-page request doesn't hold socket frames. Retain just the latest
  * change per affected message until the answer arrives. A move out leaves no message here. */
 export function liveMessage(t: Timeline, m: P.MessageView, at: FramePosition, left = false) {
+  if (pageCovers(t, at.seq)) return;
   if (!left) receive(t, m);
   syncing.get(t)?.changes.set(m.id, { at, message: left ? undefined : m });
   timelineChanged(t.key);
@@ -656,7 +683,7 @@ async function requestTimeline(t: Timeline, { v, epoch, seq }: P.SyncPosition, c
   for (const [id, { at }] of changes) if (at.seq <= r.sync.seq) changes.delete(id);
   if (changes.size) tl.messages = tl.messages.filter((m) => !changes.has(m.id));
   reconcileRooms(t, tl, result);
-  applyTimeline(t, tl);
+  applyTimeline(t, tl, r.sync.seq);
   if (tl.replace || tl.conversationIds) {
     for (const { message } of changes.values()) if (message && !gone.rooms.has(message.conversationId)) receive(t, message);
   }

@@ -31,7 +31,8 @@ export type ClientEvent =
   | { t: 'person.removed'; id: HubId }
   | { t: 'space'; space: SpaceView; edges: SpaceEdgeView[] }
   | { t: 'space.removed'; id: HubId }
-  | { t: 'conversation'; conversation: ConversationView }
+  /** A delivered last message can share this frame with older history that wasn't sent. */
+  | { t: 'conversation'; conversation: ConversationView; backfilled?: true }
   | { t: 'conversation.removed'; id: HubId }
   | { t: 'message'; message: MessageView; identities: IdentityView[]; live: boolean }
   | { t: 'message.deleted'; id: HubId; conversationId: HubId }
@@ -134,6 +135,8 @@ export type ClientEvent =
   | { t: 'scheduled'; items: ScheduledSendView[] }
   /** Ends a frame whose changes went into the journal: a client holding everything up to here can resume from `seq`. */
   | { t: 'sync'; seq: number }
+  /** A failed write will join the next commit. Orders this frame against pages but cannot advance a resume cursor. */
+  | { t: 'sync.pending'; seq: number }
   /** How an interaction with a bot went (apps.ts, docs/apps.md). Of the moment: not journaled. */
   | { t: 'interaction'; interaction: InteractionView }
   /** A bot opened a form in answer to one of yours (apps.ts). Of the moment. */

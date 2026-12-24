@@ -210,6 +210,7 @@ export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t'
   'notify',
   'cleared',
   'sync',
+  'sync.pending',
   'readProgress',
   'resync',
   'sent',
@@ -449,8 +450,10 @@ export function applySyncTo(db: Db, r: Extract<P.SyncResponse, { sync: unknown }
 
 // ------------------------------------------------------------------ messages and usage
 
+type MessageEdge = Pick<P.MessageView, 'ts' | 'id'>;
+
 /** The SQLite (ts, id) cursor order. Hub IDs are ASCII, so compare them without locale rules. */
-export function messageOrder(a: Pick<P.MessageView, 'ts' | 'id'>, b: Pick<P.MessageView, 'ts' | 'id'>) {
+export function messageOrder(a: MessageEdge, b: MessageEdge) {
   return a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
@@ -552,18 +555,23 @@ export function quoteSlots(all: P.MessageView[], ids: Set<string>) {
   return slots;
 }
 
+/** A complete answer has already incorporated socket changes through its own position. */
+export function pageCovers(t: { pageSeq?: number }, seq: number) {
+  return (t.pageSeq ?? -1) >= seq;
+}
+
 /**
  * A message now in `m.conversationId` goes from every other conversation's timeline (keys `c:<id>`) that holds it: it
  * moved (MessageFact.moved, a Zulip topic renamed or messages moved to another topic). A channel's stream (`k:<id>`)
  * keeps it while it moved within the channel (`channel`: the stream its conversation is in now), and lets it go when
  * it moved to another. Person timelines span conversations and keep it. Returns the keys of the timelines it left.
  */
-export function leaveOtherTimelines(timelines: Iterable<{ key: string; messages: P.MessageView[] }>, m: P.MessageView, channel?: string): string[] {
+export function leaveOtherTimelines(timelines: Iterable<{ key: string; messages: P.MessageView[]; pageSeq?: number }>, m: P.MessageView, channel?: string, seq = Infinity): string[] {
   const here = 'c:' + m.conversationId;
   const stream = channel === undefined ? undefined : 'k:' + channel;
   const left: string[] = [];
   for (const o of timelines) {
-    if (o.key === here || o.key === stream || !(o.key.startsWith('c:') || (o.key.startsWith('k:') && channel !== undefined))) continue;
+    if (pageCovers(o, seq) || o.key === here || o.key === stream || !(o.key.startsWith('c:') || (o.key.startsWith('k:') && channel !== undefined))) continue;
     const ms = o.messages;
     if (!ms.length || m.ts < ms[0]!.ts || m.ts > ms[ms.length - 1]!.ts) continue;
     let found = -1;
@@ -596,7 +604,12 @@ export interface TimelineCopy {
 export const pushCopies = new WeakSet<P.MessageView>();
 export const firstHeld = (messages: P.MessageView[]) => messages.find((m) => !pushCopies.has(m));
 
-export const messageCursor = (m: P.MessageView) => `${m.ts}:${encodeURIComponent(m.id)}`;
+export const messageCursor = (m: MessageEdge) => `${m.ts}:${encodeURIComponent(m.id)}`;
+
+function cursorEdge(cursor: string): MessageEdge {
+  const [ts, id] = cursor.split(':');
+  return { ts: Number(ts), id: decodeURIComponent(id!) };
+}
 
 export function receiveMessage(t: TimelineCopy, m: P.MessageView) {
   const first = firstHeld(t.messages);
@@ -605,12 +618,24 @@ export function receiveMessage(t: TimelineCopy, m: P.MessageView) {
 }
 
 /** What a sync answer says about one timeline: new and changed messages, or a fresh page to replace it. */
-export function applyTimelineDelta(t: TimelineCopy, tl: P.SyncTimeline) {
+export function applyTimelineDelta(t: TimelineCopy, tl: P.SyncTimeline, keepMail = false) {
   if (tl.replace) {
-    t.messages = [...tl.messages];
-    t.hasMore = tl.hasMore ?? true;
+    const messages = [...tl.messages];
+    let more = tl.hasMore ?? true;
+    if (keepMail) {
+      // Sync replaces only chat. Keep the mail rows and page back from the
+      // newer of the two incomplete edges so neither source can skip a gap.
+      // A prior chat replacement may already have removed the anchor row.
+      const held = t.before ? cursorEdge(t.before) : firstHeld(t.messages);
+      let edge: MessageEdge | undefined = more ? messages[0] : undefined;
+      if (t.hasMore && held && (!edge || messageOrder(held, edge) > 0)) edge = held;
+      mergeMessages(messages, t.messages.filter(m => m.network === 'email'));
+      t.before = edge && messages[0] && messageOrder(messages[0], edge) < 0 ? messageCursor(edge) : undefined;
+      more ||= t.hasMore;
+    } else t.before = undefined;
+    t.messages = messages;
+    t.hasMore = more;
     t.detached = false;
-    t.before = undefined;
   } else for (const m of tl.messages) receiveMessage(t, m);
   if (tl.conversationIds) t.conversationIds = tl.conversationIds;
 }
