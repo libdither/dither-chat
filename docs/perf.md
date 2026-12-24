@@ -254,6 +254,11 @@ bun scripts/verify-perf.ts --ci                          # what CI runs: compare
 bun scripts/verify-perf.ts --ci --update --runs 5        # a new CI baseline, and which of its numbers are steady
 ```
 
+CI seeds the world in the fixed-offset time zone where it is between noon and 1 pm. The hub and browser inherit
+that zone, including when reusing a kept world. This keeps the newest bulk messages (yesterday at 23:59) about
+twelve hours behind the demo accounts' latest activity. Just after midnight those messages used to rank alongside
+new demo messages, changing the mix and number of rows in the phone's Home tab. The real clock still runs normally.
+
 Its phone pass runs once at 1× after the desktop's (about 20 s more), and CI judges only those of its counts that came
 out the same in five runs on GitHub's runners. On 2026-11-11 (#103's run and four dispatched with `gh workflow run
 ci.yml --ref <branch>`) 24 of its 25 did: DOM nodes on each screen, renders and layouts of the flicks, the open and
