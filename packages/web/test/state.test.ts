@@ -114,6 +114,7 @@ interface MockHub {
   port: number;
   allowWs: boolean;
   silent?: boolean;
+  onRecovery?: (socket: Bun.ServerWebSocket<unknown>, report: P.ClientRecovery) => void;
   resume?: P.SyncResponse;
   sockets: Bun.ServerWebSocket<unknown>[];
   requests: { method: string; path: string; body: unknown }[];
@@ -223,6 +224,10 @@ function createMockHub(): MockHub {
       },
       message(ws, data) {
         if (data === 'ping' && !hub.silent) ws.send('pong');
+        if (hub.onRecovery && typeof data === 'string' && data.startsWith('{')) {
+          const report = JSON.parse(data);
+          if (report.t === 'recovery') hub.onRecovery(ws, report);
+        }
       },
     },
   });
@@ -651,6 +656,54 @@ for (const queued of ['before', 'after']) {
     await hub!.waitWs(2);
   });
 }
+
+test('one recovery spans a failed catch-up and ends on the socket that applied the delta', async () => {
+  const boot = Promise.withResolvers<P.ClientRecovery>();
+  const back = Promise.withResolvers<P.ClientRecovery>();
+  const reports: P.ClientRecovery[] = [];
+  hub!.onRecovery = (ws, report) => {
+    reports.push(report);
+    if (ws === hub!.sockets[0]) boot.resolve(report);
+    if (ws === hub!.sockets[2]) back.resolve(report);
+  };
+  state.connect();
+  const first = await hub!.waitWs(1);
+  expect(await boot.promise).toMatchObject({ via: 'bootstrap', attempts: 1, posts: 0 });
+  first.close();
+  await waitUntil(() => !state.connected.value);
+  const unanswered = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === '/api/sync' ? unanswered.promise : null;
+  state.wakeLink('network');
+  const second = await hub!.waitWs(2);
+  await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).since === 10);
+  second.close();
+  await waitUntil(() => !state.connected.value);
+  unanswered.resolve(Response.json({ full: true }));
+  hub!.routeHandler = null;
+  hub!.resume = { boot: 'test', sync: { ...state.db.sync!, seq: 12 }, events: [], timelines: [], identities: [], quoted: [] };
+  state.wakeLink('network');
+  const report = await back.promise;
+  expect(state.db.sync?.seq).toBe(12);
+  expect(report).toMatchObject({ reason: 'close', networkChange: true, via: 'socket', attempts: 2 });
+  expect(report.posts).toBe(hub!.requests.filter((r) => r.path === '/api/sync').length);
+  expect(reports).toHaveLength(2);
+});
+
+test('a wake racing a silent socket preserves the network signal that started the probe', async () => {
+  const boot = Promise.withResolvers<void>();
+  const back = Promise.withResolvers<P.ClientRecovery>();
+  hub!.onRecovery = (ws, report) => {
+    if (ws === hub!.sockets[0]) boot.resolve();
+    if (ws === hub!.sockets[1]) back.resolve(report);
+  };
+  state.connect();
+  await boot.promise;
+  hub!.silent = true;
+  const { nudge } = await import('../src/client/connection.ts');
+  nudge('network');
+  nudge('wake', 120_000);
+  expect(await back.promise).toMatchObject({ reason: 'network', networkChange: true, attempts: 1, via: 'post', posts: 1 });
+});
 
 async function reconnectFrom(seq: number) {
   const { syncSettled } = await import('../src/client/connection.ts');

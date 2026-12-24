@@ -97,6 +97,26 @@ export interface LiveResume {
   resume: SyncResponse | null;
 }
 
+/** Sent once on the live socket after its first successful catch-up. No identifiers or absolute times. */
+export interface ClientRecovery {
+  t: 'recovery';
+  reason: 'start' | 'close' | 'restart' | 'network' | 'wake' | 'action' | 'interact' | 'manual' | 'heartbeat';
+  via: 'socket' | 'post' | 'bootstrap';
+  android: boolean;
+  hidden: boolean;
+  networkChange: boolean;
+  /** Silence before the first signal. The actual moment of a silent loss is unknown. */
+  quietMs: number;
+  /** Signal to final attempt (including retries), handshake, then open to applied. */
+  waitMs: number;
+  openMs: number;
+  syncMs: number;
+  /** Part of syncMs spent applying the answer and releasing queued frames. */
+  applyMs: number;
+  attempts: number;
+  posts: number;
+}
+
 export interface SyncTimelineRequest {
   /** `c:<conversation>`, `p:<person>` or `k:<channel>` (a channel's stream), as the client keys its timelines. */
   key: string;

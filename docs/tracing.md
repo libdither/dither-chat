@@ -86,6 +86,39 @@ reported once and its batch dropped; tracing never stops the hub. `DITHER_TRACE=
 **The record** follows OpenTelemetry's span where it can (`traceId`, `spanId`, `parentSpanId`, W3C `traceparent`),
 so an exporter can be added later without changing what the hub records.
 
+## Client reconnects
+
+```sh
+bun scripts/trace-summary.ts --data "$DITHER_DATA" --reconnects --since 24h
+bun scripts/trace-summary.ts --data "$DITHER_DATA" --reconnects --since 24h --json
+```
+
+After each connection, the page reports once over that socket when it has applied the catch-up and released held frames. A
+`client recovery` span records the report on receipt. Use `--reconnects` for counts and p50/p95 in milliseconds,
+grouped by web or Android app, visibility, trigger and how the inbox arrived (socket, POST or bootstrap).
+`start` includes launches from a snapshot. `restart` means an announced hub restart. `background` means the page
+was hidden during recovery, so those times can include a long suspension. A manual refresh on a current socket
+doesn't add a sample.
+
+- `waitMs` runs from the observed close or the probe that led to replacement until the final socket attempt. It
+  includes backoff and earlier failed attempts, even if an earlier socket opened and failed during sync.
+- `openMs` is the final socket's time to open. `syncMs` runs from open through applying the data, including any
+  requests for held pages. `applyMs` is the part spent processing the answer and releasing frames.
+- `totalMs` is wait + open + sync for each sample. Percentiles of the parts needn't sum to the total percentile.
+  `quietMs` measures silence **before** the trigger. An idle connection can be healthy during that silence.
+- `attempts` counts socket attempts and `posts` counts sync requests, including concurrent requests for held pages
+  and repeated requests. The retry column counts recoveries with more than one socket attempt. `networkChange`
+  records a network signal during recovery. It doesn't identify a transport or prove that Wi-Fi failed.
+- For a socket that requested a delta, the hub adds its own `hubMs` and `payloadBytes` for that socket's opening
+  reply. The hub time overlaps the client measurements. The `live resume` span has offsets after flushing pending
+  writes, gathering events, reaction usage, inbox and final assembly. Its remaining time includes encoding,
+  compression and queuing the frame. Payload size is after compression, excluding transport headers.
+
+Reports use fixed categories, flags, counts and durations. They contain no device or account identifiers, network
+names, addresses or content. The hub accepts one validated report per socket and keeps it in the rotating local
+trace. As with other spans, `DITHER_TRACE=0` disables recording. A page that never recovers, closes early or loses
+the report leaves no sample. These times describe successful recoveries only.
+
 ## Reading it after a deploy
 
 ```sh
