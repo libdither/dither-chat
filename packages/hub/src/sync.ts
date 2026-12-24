@@ -22,6 +22,7 @@ import { newestMessages } from './store/shared.ts';
 type Row = Record<string, any>;
 
 const PAGE = 60;
+const INBOX_SCAN_LIMIT = 4096;
 const INBOX_MAX = INBOX_LIMITS.notified + INBOX_LIMITS.digest + INBOX_LIMITS.drop;
 
 interface SyncContext {
@@ -48,17 +49,15 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     out.selfPersonId = (store.one<Row>('SELECT id FROM person WHERE is_self = 1')?.id as string | undefined) ?? null;
     out.categoryProvider = store.categoryProvider;
     out.accountsManager = store.accountsManager;
-    // Your most used reactions change only with reactions, which change messages.
-    if (store.one('SELECT 1 FROM sync_change WHERE kind = ? AND seq > ? LIMIT 1', 'message', req.since)) out.reactionUsage = store.reactionUsage();
-    // A truncated list of changes could omit a removal or a higher ranked item. Bound the work by
-    // switching to the same complete selection as /api/inbox once a patch would exceed a full window.
-    const changes = store.raw<{ id: string; decision: P.TriageDecision | null }>(
-      `SELECT c.id, t.decision FROM sync_change c
-       LEFT JOIN message m ON m.id = c.id LEFT JOIN triage t ON t.message_id = c.id
-       WHERE c.kind = 'message' AND c.seq > ? AND (t.message_id IS NOT NULL OR m.id IS NULL OR m.deleted = 1)
-       LIMIT ?`, req.since, INBOX_MAX + 1,
-    );
-    const changed = changes.length <= INBOX_MAX ? new Map(changes.map((c) => [c.id, c.decision])) : undefined;
+    // History imports can change thousands of messages without a single inbox candidate.
+    // Count a bounded prefix in the covering index before doing any message or triage lookups.
+    const { n } = store.one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM sync_change INDEXED BY sync_change_message
+       WHERE kind = 'message' AND seq > ? LIMIT ?)`,
+      req.since, INBOX_SCAN_LIMIT + 1,
+    )!;
+    if (n) out.reactionUsage = store.reactionUsage();
+    const changed = inboxChanges(store, req.since, n);
     out.inbox = store.inboxMessages(now - INBOX_DAYS * 86_400_000, now, changed);
     if (!changed) out.inboxReplace = true;
     else {
@@ -97,6 +96,19 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   if (want.size) Object.assign(out, store.quoteTargets(want));
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);
   return out;
+}
+
+/** Both limits fall back to the complete inbox. Truncating a patch could lose a removal or a higher ranked item. */
+function inboxChanges(store: Store, since: number, count: number) {
+  if (count > INBOX_SCAN_LIMIT) return undefined;
+  if (!count) return new Map<string, P.TriageDecision | null>();
+  const changes = store.raw<{ id: string; decision: P.TriageDecision | null }>(
+    `SELECT c.id, t.decision FROM sync_change c INDEXED BY sync_change_message
+     LEFT JOIN message m ON m.id = c.id LEFT JOIN triage t ON t.message_id = c.id
+     WHERE c.kind = 'message' AND c.seq > ? AND (t.message_id IS NOT NULL OR m.id IS NULL OR m.deleted = 1)
+     LIMIT ?`, since, INBOX_MAX + 1,
+  );
+  return changes.length <= INBOX_MAX ? new Map(changes.map((c) => [c.id, c.decision])) : undefined;
 }
 
 /** The events that bring a client from a position to now, in the order the live socket would send them. */

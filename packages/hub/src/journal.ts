@@ -33,8 +33,6 @@ export interface ChangeRow {
   kind: string;
   id: string;
   seq: number;
-  conv: string | null;
-  removed: number;
 }
 
 /** What a broadcast changed, in journal terms. Typing, notifications and progress are of the moment and not kept. */
@@ -275,7 +273,9 @@ export class Journal {
 
   /** Objects changed after `seq`, messages and what left a conversation aside. */
   since(seq: number): ChangeRow[] {
-    return this.db.query(`SELECT kind, id, seq, conv, removed FROM sync_change WHERE seq > ? AND kind NOT IN ('message', 'movedOut') ORDER BY seq`).all(seq) as ChangeRow[];
+    // The partial index carries the (kind, id) primary key alongside seq.
+    return this.db.query(`SELECT kind, id, seq FROM sync_change INDEXED BY sync_change_meta
+      WHERE seq > ? AND kind NOT IN ('message', 'movedOut') ORDER BY seq`).all(seq) as ChangeRow[];
   }
 
   /**

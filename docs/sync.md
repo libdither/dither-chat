@@ -66,8 +66,9 @@ the journal, or changes still waiting for the journal. A successful response car
   `categories`, `rules`, `attention`, `usage`, `arrange`, mail events including `mail.chats`, and `rung`.
   The client applies them exactly as it applies live frames.
 - `inbox` carries changed messages that belong in the current chat inbox. `inboxRemoved` gives just the IDs of
-  changed messages that have left it. If more than 490 candidates changed, `inboxReplace: true` makes `inbox`
-  the complete selection, even when empty.
+  changed messages that have left it. The hub sends the complete selection with `inboxReplace: true`,
+  even when empty, if more than 490 candidates changed or more than 4,096 messages would need checking.
+  The second limit bounds work when an import adds many messages without inbox decisions.
 - `timelines`: for each one the client holds, the messages after its newest, and the ones it holds (between `oldest`
   and `newest`) that changed since its `seq`. The optional IDs break ties in the same order as history pages
   (docs/chats.md, “The cursor”), including both edges of a window around a jump. When there are more than

@@ -720,7 +720,9 @@ CREATE TABLE IF NOT EXISTS sync_change (
   PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS sync_change_seq ON sync_change(seq);
-CREATE INDEX IF NOT EXISTS sync_change_kind ON sync_change(kind, seq);
+-- Pruning needs every position. Resume reads metadata and messages separately. Moves are checked by room ID.
+CREATE INDEX IF NOT EXISTS sync_change_meta ON sync_change(seq) WHERE kind NOT IN ('message', 'movedOut');
+CREATE INDEX IF NOT EXISTS sync_change_message ON sync_change(seq) WHERE kind = 'message';
 CREATE INDEX IF NOT EXISTS sync_change_conv ON sync_change(conv, seq) WHERE conv IS NOT NULL;
 CREATE INDEX IF NOT EXISTS sync_change_at ON sync_change(at);
 

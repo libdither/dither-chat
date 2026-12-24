@@ -92,6 +92,30 @@ test('490 withdrawals fit a patch and 491 replace the inbox even when nothing is
   expect(full.inbox).toEqual([]);
 });
 
+test('sparse message changes stay a patch up to the scan limit, then replace the whole inbox', () => {
+  using w = world();
+  const unchanged = w.add('quiet');
+  const history = Array.from({ length: 4096 }, (_, i) => 'history-' + i);
+  const insert = w.store.db.query(`INSERT INTO message (id, conversation_id, network, native_id, ts)
+    SELECT ?, id, 'discord', ?, ? FROM conversation`);
+  w.store.db.transaction(() => {
+    for (const [i, id] of history.entries()) insert.run(id, id, now - 10 * DAY + i);
+  })();
+  const patch = w.delta(history);
+  expect(patch.inboxReplace).toBeUndefined();
+  expect(patch.inboxRemoved).toBeUndefined();
+  expect(patch.inbox).toEqual([]);
+  expect(patch.reactionUsage).toBeDefined();
+
+  // The one new alert is past the scan limit. A truncated patch would lose it.
+  const alert = w.add('push', now - 1);
+  const full = w.delta([...history, alert]);
+  expect(full.inboxReplace).toBe(true);
+  expect(full.inboxRemoved).toBeUndefined();
+  expect(ids(full.inbox!)).toEqual([unchanged, alert]);
+  expect(full.inbox).toEqual(w.fresh());
+});
+
 test('a small delta removes silenced and deleted items without sending their text, and includes lower tiers', () => {
   using w = world();
   const silenced = w.add('quiet'), deleted = w.add('digest'), promoted = w.add('drop');
