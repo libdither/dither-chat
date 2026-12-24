@@ -139,9 +139,8 @@ export function useComposerDraft({
       const el = ta.current;
       if (el) {
         el.focus();
-        requestAnimationFrame(() => {
-          if (ta.current === el && editShown.current === edit.id) el.setSelectionRange(el.value.length, el.value.length);
-        });
+        // A selection made before the next frame already belongs to the user.
+        el.setSelectionRange(el.value.length, el.value.length);
       }
     } else if (editShown.current) {
       editShown.current = null;
