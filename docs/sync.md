@@ -451,8 +451,27 @@ So:
   that is dead from one whose pong is behind 4 s of someone else's bytes; a new socket asked for at the same moment
   can, because it waits in the same queue.
 
-Not covered: a link that loses packets without closing anything (TCP retransmits, which the shaping cannot show), and
-uploads over a flapping link ([uploads.md](uploads.md) has their own retries).
+### Measuring recovery with packet loss
+
+On Linux with user and network namespaces, Chromium, `unshare`, `ip`, `tc` and kernel support for
+[netem](https://man7.org/linux/man-pages/man8/tc-netem.8.html), run these on an otherwise idle machine.
+
+```sh
+bun run web:build
+bun scripts/measure-reconnect.ts --runs 20 --rtt 80 --loss 0
+bun scripts/measure-reconnect.ts --runs 20 --rtt 80 --loss 5
+```
+
+The script creates a private network namespace with only loopback, starts a temporary demo hub and headless
+browser, then adds half the specified round trip (ms) and independent packet loss (percent) in each direction
+on the browser's connection to the proxy. Each trial silences the old socket and fires an `online` signal. New
+connections go through the impaired link, including TCP retransmissions. The script waits for the hub to record
+each [client report](tracing.md#client-reconnects) before the next cut. The final line summarizes the samples.
+
+These times start **at the signal**. In a visible, idle page without a signal, a silent failure can also wait up to
+one 25 s heartbeat interval before the probe runs. This experiment uses local HTTP and a small demo journal. It
+doesn't reproduce phone suspension, radio handoff, the actual network route, TLS or a large inbox. Compare against
+the live reports before changing timers. See [uploads](uploads.md) for file retries.
 
 ## Keeping a connection open
 

@@ -11,6 +11,7 @@ import { INBOX_DAYS, INBOX_LIMITS, MAX_SYNC_TIMELINES } from '@dither-chat/proto
 import type { Attention } from './attention.ts';
 import type { ChangeRow } from './journal.ts';
 import type { Store } from './store.ts';
+import type { Span } from './trace.ts';
 import type { UsageStore } from './usage.ts';
 import type { Devices } from './devices.ts';
 import type { MailHub } from './mail/index.ts';
@@ -34,6 +35,7 @@ interface SyncContext {
   boot: string;
   sends?: SendQueue;
   build?: string;
+  trace?: Span;
 }
 
 export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.now()): P.SyncResponse {
@@ -46,6 +48,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
 
   if (req.since !== undefined) {
     out.events = changedSince(ctx, j.since(req.since));
+    ctx.trace?.event('events', { count: out.events.length });
     out.selfPersonId = (store.one<Row>('SELECT id FROM person WHERE is_self = 1')?.id as string | undefined) ?? null;
     out.categoryProvider = store.categoryProvider;
     out.accountsManager = store.accountsManager;
@@ -57,6 +60,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
       req.since, INBOX_SCAN_LIMIT + 1,
     )!;
     if (n) out.reactionUsage = store.reactionUsage();
+    ctx.trace?.event('reaction usage', { changes: n });
     const changed = inboxChanges(store, req.since, n);
     out.inbox = store.inboxMessages(now - INBOX_DAYS * 86_400_000, now, changed);
     if (!changed) out.inboxReplace = true;
@@ -64,6 +68,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
       for (const m of out.inbox) changed.delete(m.id);
       if (changed.size) out.inboxRemoved = [...changed.keys()];
     }
+    ctx.trace?.event('inbox', { count: out.inbox.length, replace: !changed });
     msgs.push(...out.inbox);
   }
 

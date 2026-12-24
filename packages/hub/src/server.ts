@@ -89,7 +89,31 @@ import { registerTriageRoutes } from './routes/triage.ts';
 /** A page's socket, and what it says it is watching (`P.ClientWatching`), with when it said so. */
 /** `resume`: the position it asked to be caught up from, as its first frame (docs/sync.md "On the socket"). */
 type Watching = { device: string | null; label: string; phone: boolean; active: boolean; present: boolean; conversationIds: string[]; at: number };
-type ClientData = { kind: 'client'; device?: string; watching?: Watching; resume?: P.SyncPosition };
+type ClientData = {
+  kind: 'client';
+  device?: string;
+  watching?: Watching;
+  resume?: P.SyncPosition;
+  resumeCost?: { hubMs: number; payloadBytes: number };
+  reported?: boolean;
+};
+
+/** Record only known fields from the page. Keep the hub's own cost on the socket to match it without a device id. */
+function recordRecovery(data: ClientData, m: Partial<P.ClientRecovery>) {
+  if (data.reported) return;
+  const { reason, via, android, hidden, networkChange, quietMs, waitMs, openMs, syncMs, applyMs, attempts, posts } = m;
+  if (!reason || !['start', 'close', 'restart', 'network', 'wake', 'action', 'interact', 'manual', 'heartbeat'].includes(reason)) return;
+  if (!via || !['socket', 'post', 'bootstrap'].includes(via)) return;
+  if (typeof android !== 'boolean' || typeof hidden !== 'boolean' || typeof networkChange !== 'boolean') return;
+  const count = (n: unknown, max = 7 * 86_400_000): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= max;
+  if (!count(quietMs) || !count(waitMs) || !count(openMs) || !count(syncMs) || !count(applyMs) || applyMs > syncMs) return;
+  if (!count(attempts, 100_000) || !attempts || !count(posts, 100_000)) return;
+  data.reported = true;
+  startSpan('client recovery', {
+    reason, via, android, hidden, networkChange, quietMs, waitMs, openMs, syncMs, applyMs, attempts, posts,
+    totalMs: waitMs + openMs + syncMs, ...data.resumeCost,
+  }).end();
+}
 /** A catch-up on the socket longer than this goes gzip'd, as the same answer by POST would go compressed. */
 const RESUME_GZIP_OVER = 2048;
 
@@ -1064,21 +1088,27 @@ export class HubServer {
   }
 
   resumeOn(ws: ServerWebSocket<ClientData>, pos: P.SyncPosition) {
+    const started = performance.now();
     const s = startSpan('live resume');
     let answer: P.SyncResponse | null = null;
     try {
       this.flush();
-      answer = syncResponse(this.syncContext(), { v: pos.v, epoch: pos.epoch, since: pos.seq });
+      s.event('flushed');
+      answer = syncResponse({ ...this.syncContext(), trace: s }, { v: pos.v, epoch: pos.epoch, since: pos.seq });
     } catch (e) {
       console.error('live resume failed', e);
       s.fail(e);
     }
+    s.event('assembled');
     const text = JSON.stringify({ resume: answer } satisfies P.LiveResume);
+    let payloadBytes = 0;
     try {
-      if (text.length > RESUME_GZIP_OVER) ws.send(Bun.gzipSync(Buffer.from(text)));
-      else ws.send(text);
+      const frame = text.length > RESUME_GZIP_OVER ? Bun.gzipSync(Buffer.from(text)) : text;
+      payloadBytes = typeof frame === 'string' ? Buffer.byteLength(frame) : frame.byteLength;
+      ws.send(frame);
     } catch {}
-    s.set({ bytes: text.length });
+    ws.data.resumeCost = { hubMs: Math.round(performance.now() - started), payloadBytes };
+    s.set({ bytes: text.length, payloadBytes });
     s.end();
   }
 
@@ -1956,12 +1986,13 @@ export class HubServer {
   }
 
   private clientSaid(ws: ServerWebSocket<ClientData>, msg: string, now = Date.now()) {
-    let m: Partial<P.ClientWatching>;
+    let m: Partial<P.ClientWatching> | Partial<P.ClientRecovery>;
     try {
       m = JSON.parse(msg);
     } catch {
       return;
     }
+    if (m?.t === 'recovery') return recordRecovery(ws.data, m);
     if (m?.t !== 'watching' || !Array.isArray(m.conversationIds)) return;
     const ids = m.conversationIds.filter((x): x is string => typeof x === 'string').slice(0, 20);
     const active = typeof m.active === 'boolean' ? m.active : ids.length > 0;

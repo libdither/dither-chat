@@ -13,7 +13,7 @@ import { applyBootstrap, applyEvents, isSelfIdentity, loadInbox, applySync } fro
 import { reload, timelineResume } from './timelines.ts';
 import { flushOutgoing } from './sends.ts';
 import { takeEarly, type Resume } from './handshake.ts';
-import { bindSync, openMs, ws, socketGen, link, catchFrom, noAnswer, sawHub, caughtUp, openedAt, socketOpen, resume, nudge } from './connection.ts';
+import { bindSync, openMs, ws, socketGen, link, catchFrom, noAnswer, sawHub, caughtUp, openedAt, socketOpen, resume, nudge, noteSyncPost, reportRecovery } from './connection.ts';
 
 /** A catch-up or bootstrap with nothing coming for this long is given up, as no answer (api.ts hubFetch). */
 const SYNC_QUIET = 20_000;
@@ -102,6 +102,7 @@ function bootstrap(refused = false) {
     const first = !loaded.value;
     if (!first) catchingUp.value ??= Date.now();
     let done = false;
+    let applyingAt = 0;
     const since = openedAt;
     const gen = socketGen;
     const early = takeEarly(gen);
@@ -125,6 +126,7 @@ function bootstrap(refused = false) {
         firstLoad.value = { ...firstLoad.value, phase: 'draw' };
         await painted();
       }
+      applyingAt = Date.now();
       const b = JSON.parse(text) as P.Bootstrap;
       // What pushes laid over the snapshot goes in the same task as the hub's state comes (arrived.ts).
       dropArrived();
@@ -153,6 +155,7 @@ function bootstrap(refused = false) {
     } finally {
       if (!done && !first) catchingUp.value = null;
       release();
+      if (done) reportRecovery(gen, 'bootstrap', applyingAt);
     }
   });
 }
@@ -202,7 +205,10 @@ function resync(opening?: Resume | null) {
     let asked = Date.now();
     let onSocket = false;
     const every = Math.max(HEDGE_MIN, HEDGE_ROUNDS * openMs);
-    const ask = (body: P.SyncRequest) => hedged((o) => api<P.SyncResponse>('/api/sync', { body, quiet: SYNC_QUIET, ...o }), { every, tries: HEDGE_TRIES, signal: link.signal });
+    const ask = (body: P.SyncRequest) => hedged((o) => {
+      noteSyncPost(gen);
+      return api<P.SyncResponse>('/api/sync', { body, quiet: SYNC_QUIET, ...o });
+    }, { every, tries: HEDGE_TRIES, signal: link.signal });
     const tlAsk = batch(0);
     try {
       // The socket's own catch-up, asked from this copy's position or one before it, came as its first frame (docs/sync.md
@@ -247,6 +253,7 @@ function resync(opening?: Resume | null) {
       return;
     }
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
+    const applyingAt = Date.now();
     dropArrived();
     applySync(r, pages);
     // An opening or repaired socket needs the calls missing from snapshots. A manual check on
@@ -261,6 +268,7 @@ function resync(opening?: Resume | null) {
     performance.mark('dither:fresh', { detail: { socket: onSocket } });
     for (const h of freshHooks) h();
     release();
+    reportRecovery(gen, onSocket ? 'socket' : 'post', applyingAt);
     persistSoon();
     void flushOutgoing();
   });

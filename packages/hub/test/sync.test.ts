@@ -23,6 +23,8 @@ import { Journal } from '../src/journal.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
+import { setTraceSink, type SpanRecord } from '../src/trace.ts';
+import { summarizeRecoveries } from '../../../scripts/trace-summary.ts';
 import {
   applyBootstrapTo,
   applyEventTo,
@@ -527,6 +529,44 @@ describe('a client applying deltas ends up where a fresh bootstrap puts it', () 
 describe('the catch-up on the socket (docs/sync.md "On the socket")', () => {
   const pos = () => store.journal.position();
   const parse = (f: { text: string }) => JSON.parse(f.text);
+
+  test('recovery traces accept one bounded report per socket and use only server-measured resume costs', async () => {
+    const spans: SpanRecord[] = [];
+    setTraceSink((s) => spans.push(s));
+    try {
+      const { sock, firstFrame } = await resumeSocket(pos());
+      try {
+        await firstFrame;
+        const report: P.ClientRecovery = {
+          t: 'recovery', reason: 'network', via: 'socket', android: true, hidden: false, networkChange: true,
+          quietMs: 8000, waitMs: 400, openMs: 180, syncMs: 120, applyMs: 10, attempts: 2, posts: 1,
+        };
+        const send = (extra: object) => sock.send(JSON.stringify({ ...report, ...extra }));
+        for (const bad of [{ reason: 'unknown' }, { via: ['socket'] }, { applyMs: 121 }, { openMs: -1 }, { posts: 1.5 }, { attempts: 0 }, { hidden: 'yes' }]) send(bad);
+        send({ label: 'untrusted', device: 'ignored', totalMs: -1, hubMs: -1, payloadBytes: -1 });
+        send({ reason: 'close' });
+        // An ordered barrier, including the duplicate.
+        const pong = new Promise<void>((resolve) => sock.addEventListener('message', (e) => { if (e.data === 'pong') resolve(); }));
+        sock.send('ping');
+        await pong;
+        const reports = spans.filter((s) => s.name === 'client recovery');
+        expect(reports).toHaveLength(1);
+        const resume = spans.find((s) => s.name === 'live resume')!;
+        expect(resume.events?.map((e) => e.name)).toEqual(['flushed', 'events', 'reaction usage', 'inbox', 'assembled']);
+        const { t, ...attrs } = report;
+        expect(reports[0].attrs).toEqual({ ...attrs, totalMs: 700, hubMs: expect.any(Number), payloadBytes: resume.attrs.payloadBytes });
+        expect(reports[0].attrs.hubMs).toBeGreaterThanOrEqual(0);
+        expect(resume.attrs.payloadBytes).toBeGreaterThan(0);
+        expect(summarizeRecoveries(spans)).toMatchObject([{
+          group: 'android visible network socket', count: 1, retried: 1, total: { p50: 700, p95: 700 },
+        }]);
+      } finally {
+        sock.close();
+      }
+    } finally {
+      setTraceSink(null);
+    }
+  });
 
   test('what comes after it on the socket is newer: applied in order, nothing is lost or doubled', async () => {
     const annPerson = store.one<{ person_id: string }>('SELECT person_id FROM identity WHERE id = ?', idn(d1, 'ann'))!.person_id;

@@ -7,6 +7,7 @@
  *   bun scripts/trace-summary.ts --slow 20             # the 20 slowest spans, with their trace ids
  *   bun scripts/trace-summary.ts --failed              # every failed span
  *   bun scripts/trace-summary.ts --trace <traceId>     # one trace as a tree, each span at its offset
+ *   bun scripts/trace-summary.ts --reconnects          # client signal to fresh, by trigger and sync path
  *   bun scripts/trace-summary.ts --stalls              # holds of the event loop: what was on the thread, CPU or waiting
  *   bun scripts/trace-summary.ts --errors              # traces/errors.ndjson: occurrences by source, where and name
  *   bun scripts/trace-summary.ts --json ...            # the same as JSON, for a script or an agent
@@ -86,6 +87,28 @@ export function summarizeErrors(errors: ErrorRecord[]): ErrorSummary[] {
 }
 
 const pct = (sorted: number[], p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil((p / 100) * sorted.length) - 1)]! : 0);
+
+/** A recovery span is written on receipt. Its durations are the page's observations in attrs. */
+export function summarizeRecoveries(spans: SpanRecord[]) {
+  const groups = new Map<string, SpanRecord['attrs'][]>();
+  for (const { name, attrs: a } of spans) {
+    if (name !== 'client recovery') continue;
+    const key = [a.android ? 'android' : 'web', a.hidden ? 'background' : 'visible', a.reason, a.via].join(' ');
+    (groups.get(key) ?? groups.set(key, []).get(key)!).push(a);
+  }
+  return [...groups].map(([group, rows]) => {
+    const timing = (key: string) => {
+      const xs = rows.map((a) => a[key]).filter((x): x is number => typeof x === 'number').sort((a, b) => a - b);
+      return xs.length ? { p50: pct(xs, 50), p95: pct(xs, 95) } : null;
+    };
+    return {
+      group, count: rows.length, retried: rows.filter((a) => Number(a.attempts) > 1).length,
+      networkChanges: rows.filter((a) => a.networkChange).length,
+      total: timing('totalMs'), wait: timing('waitMs'), open: timing('openMs'), sync: timing('syncMs'),
+      apply: timing('applyMs'), hub: timing('hubMs'), quiet: timing('quietMs'),
+    };
+  }).sort((a, b) => b.count - a.count);
+}
 
 export interface NameSummary {
   name: string;
@@ -200,6 +223,18 @@ function main() {
         const faults = s.majorFaults ? ` ${s.majorFaults} major faults` : '';
         return `${new Date(s.atMs).toISOString()}  ${dirs.length > 1 ? `${s.from} ` : ''}${lpad(ms(s.heldMs), 8)}${kind}${cpu !== undefined ? ` (cpu ${ms(cpu)})` : ''}${faults}  ${s.work}${s.spans.length ? `  [${s.spans.map((x) => `${x.name} ${x.traceId.slice(0, 8)}`).join(', ')}]` : ''}`;
       }),
+    ]);
+    return;
+  }
+
+  if (has('reconnects')) {
+    const rows = summarizeRecoveries(readSpans(dir, since));
+    const pair = (v: { p50: number; p95: number } | null) => lpad(v ? `${v.p50}/${v.p95}` : '-', 12);
+    print(rows, () => [
+      'Client recoveries, p50/p95 in ms. Total = wait + open + sync. Hub work overlaps. Quiet precedes the signal.',
+      `${pad('client visibility trigger path', 40)} count retry        total         wait         open         sync        apply          hub        quiet`,
+      ...rows.map((r) => [pad(r.group, 40), lpad(String(r.count), 5), lpad(String(r.retried), 5),
+        ...[r.total, r.wait, r.open, r.sync, r.apply, r.hub, r.quiet].map(pair)].join(' ')),
     ]);
     return;
   }

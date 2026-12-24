@@ -75,6 +75,40 @@ let hubBoot: string | null = null;
 const isVisible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
 export const isNavOffline = () => typeof navigator !== 'undefined' && navigator.onLine === false;
 
+// One observation across retries, including sockets that opened but failed to sync. A spare that
+// loses to the original socket never starts an observation. Use the same clock as index.html.
+let recovery: ReturnType<typeof observation> | null = null;
+// Multiple network callbacks can restart a race. Keep the first ping until a reply or replacement.
+let probing: ReturnType<typeof observation> | null = null;
+let lastHidden = isVisible() ? 0 : Date.now();
+
+function observation(reason: P.ClientRecovery['reason'], at: number) {
+  return { reason, at, quietMs: lastHeard ? Math.max(0, at - lastHeard) : 0, hidden: !isVisible(), networkChange: reason === 'network', attempts: 0, posts: 0 };
+}
+
+export function noteSyncPost(gen: number) {
+  if (gen === socketGen && recovery) recovery.posts++;
+}
+
+/** Report through this very socket, once. A manual refresh or a stale answer cannot complete another connection. */
+export function reportRecovery(gen: number, via: P.ClientRecovery['via'], applyingAt: number) {
+  const r = recovery;
+  if (!r || gen !== socketGen || !readyToSend() || ws?.readyState !== WebSocket.OPEN) return;
+  recovery = null;
+  const now = Date.now();
+  const syncMs = Math.max(0, now - socketStartedAt - openMs);
+  sayLive(JSON.stringify({
+    t: 'recovery', reason: r.reason, via,
+    android: 'DitherAndroid' in globalThis,
+    hidden: r.hidden || lastHidden >= r.at,
+    networkChange: r.networkChange,
+    quietMs: r.quietMs,
+    waitMs: Math.max(0, socketStartedAt - r.at),
+    openMs, syncMs, applyMs: Math.min(syncMs, Math.max(0, now - applyingAt)),
+    attempts: r.attempts, posts: r.posts,
+  } satisfies P.ClientRecovery));
+}
+
 /** Since when the hub has not answered; null while it does. A start counts as not answering yet. */
 let downSince: number | null = Date.now();
 /** Since when the current disconnect has been observed while visible; resets when returning to the app. */
@@ -213,7 +247,7 @@ export function socketOpen(): Promise<void> {
 /** Called each time the live socket opens: what the hub held about this page went with the old one. */
 export const socketOpenHooks = new Set<() => void>();
 
-/** Says something to the hub over the live socket (`P.ClientWatching`); false when it is not open. */
+/** Says something to the hub over the live socket. False when it is not open. */
 export function sayLive(msg: string): boolean {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
   try {
@@ -289,11 +323,14 @@ export function connect() {
   const e = initialSocket();
   // Signed out: nothing to connect to until the sign-in screen has reloaded the page (login.ts).
   if (login.value) {
+    recovery = null;
     if (e) (e.taken = true), e.abort?.(), e.ws?.close();
     return;
   }
   if (!connected.value) setConnected(false);
   lastAttemptAt = Date.now();
+  recovery ??= observation(everConnected ? 'close' : 'start', e?.at ?? lastAttemptAt);
+  recovery.attempts++;
   if (e?.ws && e.ws.readyState <= WebSocket.OPEN) {
     socketStartedAt = e.at;
     use(e.ws, e.at, e, e.from ?? null);
@@ -318,6 +355,7 @@ export function connect() {
  */
 function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition | null = null) {
   ws = sock;
+  probing = null;
   sync.disconnected();
   socketGen++;
   link.abort();
@@ -351,6 +389,7 @@ function use(sock: WebSocket, startedAt: number, e?: Early, from: P.SyncPosition
     lastHeard = Date.now();
     // A data frame may have been queued before the probe, even in the same clock tick.
     // Wait for a pong. Once a spare is racing, fresh traffic still wins the race.
+    if (race || e.data === 'pong') probing = null;
     endRace();
     if (e.data === 'pong') {
       clearTimeout(pongTimer);
@@ -398,6 +437,7 @@ async function checkSignedIn() {
 /** The socket is gone, or as good as: forget it now rather than wait for its close to time out. */
 function dropped(since = Date.now()) {
   retire(ws);
+  recovery ??= observation(restarting.peek() ? 'restart' : 'close', since);
   ws = null;
   clearConnectTimers();
   sync.disconnected();
@@ -416,6 +456,11 @@ function dropped(since = Date.now()) {
 
 /** A socket no longer the app's: closed without a word to its handlers. */
 function retire(old: WebSocket | null) {
+  if (probing?.attempts) {
+    if (recovery) recovery.attempts += probing.attempts;
+    else recovery = probing;
+  }
+  probing = null;
   clearTimeout(pongTimer);
   pongTimer = undefined;
   if (!old) return;
@@ -433,9 +478,10 @@ function socketState(): SocketState {
   return 'closed';
 }
 
-function sendPing(sock: WebSocket, pongWaitMs: number, raceNow: boolean) {
+function sendPing(sock: WebSocket, pongWaitMs: number, raceNow: boolean, reason: NudgeReason) {
   const sent = Date.now();
   lastPingAt = sent;
+  probing ??= observation(reason, sent);
   try {
     sock.send('ping');
   } catch {
@@ -461,6 +507,10 @@ function sendPing(sock: WebSocket, pongWaitMs: number, raceNow: boolean) {
 export function nudge(reason: NudgeReason, awayMs = 0) {
   if (login.value) return;
   const now = Date.now();
+  if (reason === 'network') {
+    if (recovery) recovery.networkChange = true;
+    if (probing) probing.networkChange = true;
+  }
   const state = socketState();
   const plan = planNudge({
     now,
@@ -501,12 +551,12 @@ export function nudge(reason: NudgeReason, awayMs = 0) {
       }
       return;
     case 'ping':
-      if (ws?.readyState === WebSocket.OPEN) sendPing(ws, plan.pongWaitMs, false);
+      if (ws?.readyState === WebSocket.OPEN) sendPing(ws, plan.pongWaitMs, false, reason);
       return;
     case 'race_now':
       if (ws?.readyState === WebSocket.OPEN) {
         if (plan.restart) endRace();
-        sendPing(ws, 0, true);
+        sendPing(ws, 0, true, reason);
       }
       return;
   }
@@ -566,6 +616,7 @@ function startRace(old: WebSocket, sent: number) {
   const startedAt = Date.now();
   const frames: unknown[] = [];
   spare.onmessage = (ev) => frames.push(ev.data);
+  if (probing) probing.attempts++;
   const lost = () => {
     if (race?.spare !== spare) return;
     endRace();
@@ -602,7 +653,7 @@ function endRace() {
 if (typeof window !== 'undefined') {
   const onVisible = () => {
     if (document.visibilityState === 'hidden') {
-      hiddenAt = Date.now();
+      lastHidden = hiddenAt = Date.now();
       visibleDownSince = null;
       syncLinkPhase();
       return;
