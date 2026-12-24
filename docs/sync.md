@@ -210,7 +210,10 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   message and reapplies changes newer than the answer, including moves out of the page. Pending edits,
   moves and purges share the position of the next successful write. Older hubs omit the pending marker.
   If both frames are queued during reconnect, the client can still use their shared position from the start.
-  A pull to refresh reloads everything.
+  A pull to refresh reloads everything. The desktop Inbox refresh button asks for changes from the current
+  position over HTTP. Only the initial catch-up can use the socket’s opening reply. Mail checks go directly to
+  the [mail refresh endpoint](mail-design.md) and changes arrive on the live socket. With Mail selected the
+  button only checks mail, leaving loaded lists in place.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a

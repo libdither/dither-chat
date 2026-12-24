@@ -2396,6 +2396,36 @@ test('a same-epoch reset discards in-flight prefetch and older scrollback from a
   await waitUntil(() => !waits.value.has('c:first'));
 });
 
+test('desktop refresh asks for changes from the current position even after a socket resume', async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const answer = { sync: { ...state.db.sync!, seq: 12 }, boot: 'test', events: [], timelines: [], identities: [], quoted: [] };
+  hub!.resume = answer;
+  const { apiHooks } = await import('../src/api.ts');
+  const reads: string[] = [];
+  const record = (path: string) => {
+    if (path === '/api/calls/ringing' || path === '/api/voice') reads.push(path);
+  };
+  apiHooks.add(record);
+  try {
+    state.connect();
+    await waitUntil(() => state.connected.value && state.caught.value !== null);
+    expect(state.db.sync?.seq).toBe(12);
+    const since: (number | undefined)[] = [];
+    hub!.syncHandler = (r) => {
+      since.push(r.since);
+      return Response.json({ ...answer, sync: { ...answer.sync, seq: r.since! + 1 } });
+    };
+    await state.refresh('changes');
+    await state.refresh('changes');
+    expect(since).toEqual([12, 13]);
+    expect(state.db.sync?.seq).toBe(14);
+    expect(hub!.requests.some((r) => r.path.startsWith('/api/bootstrap'))).toBe(false);
+    expect(reads).toEqual(['/api/calls/ringing', '/api/voice']);
+  } finally {
+    apiHooks.delete(record);
+  }
+});
+
 test('normal same-epoch refresh keeps older history and unopened saved pages', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);

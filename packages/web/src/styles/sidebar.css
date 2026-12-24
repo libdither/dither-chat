@@ -21,6 +21,18 @@
     align-items: center;
     gap: 8px;
   }
+  .inbox-refresh {
+    transition: color 0.5s;
+  }
+  .inbox-head .inbox-refresh[aria-busy='true'] {
+    color: var(--accent);
+    transition: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .inbox-refresh.turning .icon {
+      animation: spin 0.7s linear infinite;
+    }
+  }
   .inbox-status-slot {
     flex: 1;
     min-width: 0;
