@@ -25,8 +25,8 @@
  * arriving message moves the long timeline's window by one), and of those only the ones the baseline marks as steady
  * (`gate`, from the spread of `--ci --update --runs 5`): after the warm-up they come out the same in every run, so one
  * is enough. Times are printed, never judged; with GITHUB_STEP_SUMMARY set they all go in the job's summary too. No
- * run is tried again. The profile checks also require one successful read per endpoint and its first three
- * independent reads in parallel. Any stall the hub records during the measured passes fails CI.
+ * run is tried again. The profile check requires one successful bundle read and a live lookup
+ * exactly when the bundle lacks a fresh network profile. Any stall the hub records during the measured passes fails CI.
  *
  * For trying a change (docs/perf.md, "A/B a change"):
  *
@@ -38,6 +38,7 @@
  *   --world <dir>                      run on a copy of a kept or aged world instead of seeding: refused when its scale,
  *                                      its day or the code that seeds it differ from this run's
  */
+import type { PersonProfileBundle } from '../packages/protocol/src/api/profiles.ts';
 import type { ToWorker } from '../packages/web/src/worker/messages.ts';
 import { Database } from 'bun:sqlite';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -526,7 +527,7 @@ async function profileRequests(page: Page, person: string, identity: string) {
   const base = `/api/persons/${person}/`;
   const chart = `/api/people/${person}/`;
   const about = `/api/identities/${identity}/about`;
-  const expected = [bundle, about];
+  const expected = [bundle];
   const reads = new Map<string, { path: string; status?: number; done?: boolean }>();
   page.on('Network.requestWillBeSent', ({ requestId, request }) => {
     const path = decodeURIComponent(new URL(request.url).pathname);
@@ -549,13 +550,24 @@ async function profileRequests(page: Page, person: string, identity: string) {
   const all = () => [...reads.values()];
   return {
     async loaded() {
-      await until(async () => reads.size >= expected.length && all().every((r) => r.done), 10_000, 'profile requests did not finish')
+      // Repeated runs get a new browser but share a hub. Check the bundle the page received,
+      // since an earlier pass may have fetched the network profile (Profile.tsx, ABOUT_FRESH_MS).
+      const deadline = Date.now() + 10_000;
+      const bundled = () => [...reads].find(([, r]) => r.path === bundle && r.done);
+      await until(async () => !!bundled(), 10_000, 'profile bundle did not finish');
+      const [requestId, result] = bundled()!;
+      if (result.status !== 200) throw new Error(`profile bundle returned ${result.status}`);
+      const { body, base64Encoded } = await page.send<{ body: string; base64Encoded: boolean }>('Network.getResponseBody', { requestId });
+      const data: PersonProfileBundle = JSON.parse(base64Encoded ? Buffer.from(body, 'base64').toString() : body);
+      const kept = data.profile.abouts.find((a) => a.identityId === identity);
+      if (!kept || kept.unasked || data.fetchedAt - kept.fetchedAt >= 10 * 60_000) expected.push(about);
+      await until(async () => expected.every((path) => all().some((r) => r.path === path && r.done)), deadline - Date.now(), 'profile requests did not finish')
         .catch((e) => { throw new Error(`${e}. Received ${JSON.stringify(all())}`); });
     },
     check() {
       const got = all();
       if (got.some((r) => !r.done || r.status !== 200) || got.map((r) => r.path).sort().join() !== expected.sort().join()) {
-        throw new Error(`expected bundled profile read plus live about (${expected.join(', ')}); got ${JSON.stringify(got)}`);
+        throw new Error(`expected profile reads (${expected.join(', ')}); got ${JSON.stringify(got)}`);
       }
       return got.length;
     },
