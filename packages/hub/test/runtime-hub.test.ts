@@ -25,6 +25,11 @@ test('an embedded demo hub serves health and bootstrap and disposes without chan
     const boot = await response.json() as { accounts: { id: string }[]; conversations: unknown[] };
     expect(boot.accounts.map((a) => a.id).sort()).toEqual(hub.store.accounts().map((a) => a.id).sort());
     expect(boot.conversations.length).toBeGreaterThan(0);
+    const organized = () => hub.store.one("SELECT 1 FROM meta WHERE key = 'demo_overlay'");
+    expect(organized()).not.toBeNull();
+    const reset = await fetch(hub.url + '/api/demo/reset', { method: 'POST', headers: { origin: hub.url } });
+    expect(reset.status).toBe(200);
+    expect(organized()).not.toBeNull();
   } finally {
     await Promise.all([hub.stop(), hub.stop()]);
   }

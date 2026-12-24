@@ -533,7 +533,7 @@ export class Supervisor implements AdapterSupervisor {
       .then(done.resolve, done.reject);
   }
 
-  /** Once what is queued is applied (held events aside): a test's wait. */
+  /** Wait for queued work to finish (held events aside), including the initial demo accounts. */
   async drained(): Promise<void> {
     while (this.applying) await this.applying;
   }
