@@ -6,7 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import { threadNameProblem } from '@dither-chat/protocol';
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { convLabel, convTitle, threadWords } from '../model.ts';
-import { api, db, editing, openMessage, rev, timelineKey, timelineRev, timelines, toast } from '../state.ts';
+import { api, db, editing, notificationMessage, openMessage, rev, timelineKey, timelineRev, timelines, toast } from '../state.ts';
 import { openConv } from '../opening.ts';
 import { reactionContext } from '../reactions.ts';
 import { chipDefault, pickedThread, pickThread, streamConvIds, takesOwn } from '../stream.ts';
@@ -79,13 +79,14 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
         if (t) openConv(t);
       },
       onPick: pickByClick,
-      // A message linked to further back than the stream pages: its thread alone, at it.
+      // A message linked to or notified further back than the stream pages: its thread alone, at it.
       onMissing: () => {
-        if (focus)
-          void api<P.MessageContext>(`/api/messages/${focus}/context`).then(
+        const target = focus ?? notificationMessage.peek() ?? undefined;
+        if (target)
+          void api<P.MessageContext>(`/api/messages/${target}/context`).then(
             (p) => {
-              const m = p.messages.find((x) => x.id === focus);
-              if (m && m.conversationId !== c.id) openMessage(m.conversationId, focus);
+              const m = p.messages.find((x) => x.id === target);
+              if (m && m.conversationId !== c.id) openMessage(m.conversationId, target);
               else toast({ kind: 'info', title: 'That message is further back', body: 'Scroll up in the stream to reach it.' }, 4000);
             },
             () => toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' }),

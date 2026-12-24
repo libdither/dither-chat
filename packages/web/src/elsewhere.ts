@@ -46,8 +46,14 @@ export interface TimeBucket {
   key: string;
   label: string;
   items: P.ElsewhereView[];
+  /** Unique places in this chapter (used for summaries and preloading). */
   runs: PlaceRun[];
+  /** Chronological place clusters: messages from the same place around the same time grouped together. */
+  clusters: PlaceRun[];
 }
+
+/** Max gap between two messages in the same place to fold into one chronological cluster in "By time". */
+export const TIME_CLUSTER_GAP_MS = 2 * 3_600_000;
 
 type TranscriptEntry =
   | { kind: 'theirs'; item: P.ElsewhereView }
@@ -59,6 +65,28 @@ export function elsewhereTitle(e: Pick<P.ElsewhereView, 'placeKind' | 'title'>):
   return e.title || 'Group';
 }
 
+function toPlaceRun(place: string, xs: P.ElsewhereView[]): PlaceRun {
+  xs.sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+  const latest = xs[xs.length - 1];
+  let relevance = 0;
+  let tier: P.ElsewhereTier = 'all';
+  for (const x of xs) {
+    const r = x.relevance ?? (x.awaits ? 1 : 0.5);
+    if (r > relevance) relevance = r;
+    const t = x.tier ?? 'relevant';
+    if (TIER_RANK[t] < TIER_RANK[tier]) tier = t;
+  }
+  return {
+    place,
+    placeKind: latest.placeKind,
+    items: xs,
+    row: { place, e: latest, ts: latest.ts, waits: xs.some((x) => x.awaits) },
+    relevance,
+    tier,
+    toYou: xs.some((x) => x.why === 'reply' || x.why === 'mention' || x.why === 'continuation'),
+  };
+}
+
 /** Gather one gap's items by place, oldest first by each place's newest message. */
 export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
   const by = new Map<string, P.ElsewhereView[]>();
@@ -68,27 +96,32 @@ export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
     else by.set(e.place, [e]);
   }
   return [...by.entries()]
-    .map(([place, xs]): PlaceRun => {
-      xs.sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
-      const latest = xs[xs.length - 1];
-      let relevance = 0;
-      let tier: P.ElsewhereTier = 'all';
-      for (const x of xs) {
-        const r = x.relevance ?? (x.awaits ? 1 : 0.5);
-        if (r > relevance) relevance = r;
-        const t = x.tier ?? 'relevant';
-        if (TIER_RANK[t] < TIER_RANK[tier]) tier = t;
-      }
-      return {
-        place,
-        placeKind: latest.placeKind,
-        items: xs,
-        row: { place, e: latest, ts: latest.ts, waits: xs.some((x) => x.awaits) },
-        relevance,
-        tier,
-        toYou: xs.some((x) => x.why === 'reply' || x.why === 'mention' || x.why === 'continuation'),
-      };
-    })
+    .map(([place, xs]) => toPlaceRun(place, xs))
+    .sort((a, b) => a.row.ts - b.row.ts || (a.row.e.messageId < b.row.e.messageId ? -1 : 1));
+}
+
+/**
+ * Group chronological items into per-place bursts: messages from the same place within `gapMs` of that place's
+ * previous message fold into one `PlaceRun` (even if another place interleaves nearby), ordered oldest first by each
+ * cluster's newest message.
+ */
+export function timePlaceRuns(items: P.ElsewhereView[], gapMs = TIME_CLUSTER_GAP_MS): PlaceRun[] {
+  if (!items.length) return [];
+  const sorted = [...items].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1));
+  const active = new Map<string, P.ElsewhereView[]>();
+  const groups: P.ElsewhereView[][] = [];
+  for (const e of sorted) {
+    const cur = active.get(e.place);
+    if (cur && e.ts - cur[cur.length - 1].ts <= gapMs) {
+      cur.push(e);
+    } else {
+      const next = [e];
+      groups.push(next);
+      active.set(e.place, next);
+    }
+  }
+  return groups
+    .map((xs) => toPlaceRun(xs[0].place, xs))
     .sort((a, b) => a.row.ts - b.row.ts || (a.row.e.messageId < b.row.e.messageId ? -1 : 1));
 }
 
@@ -211,7 +244,7 @@ export function timeBuckets(items: P.ElsewhereView[], now = Date.now()): TimeBuc
       else if (key === 'this-week') label = sameDay(xs[0].ts, xs[xs.length - 1].ts) ? weekdayName(xs[0].ts) : 'This week';
       else if (key === 'last-week') label = 'Last week';
       else label = sameDay(xs[0].ts, xs[xs.length - 1].ts) ? shortDate(xs[0].ts) : `${shortDate(xs[0].ts)} – ${shortDate(xs[xs.length - 1].ts)}`;
-      return { key, label, items: xs, runs: placeRuns(xs) };
+      return { key, label, items: xs, runs: placeRuns(xs), clusters: timePlaceRuns(xs) };
     });
 }
 

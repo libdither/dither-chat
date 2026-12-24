@@ -8,7 +8,7 @@ import { calendarAt } from '../plans.ts';
 import { api } from '../api.ts';
 import { pageGeneration } from '../snapshot.ts';
 import { waitDone } from '../waits.ts';
-import { absorbIdentities, db, timelines, route, notificationMessage, pref } from '../store.ts';
+import { absorbIdentities, db, timelines, route, notificationMessage, notificationTapSeq, pref } from '../store.ts';
 import { isMailPlace } from '../mail/chats.ts';
 import { readIn, tidyNotifications, trackNotification } from '../shade.ts';
 import { dismissToastsWhere, toast } from '../toasts.ts';
@@ -73,7 +73,11 @@ export function openFromNotification(hash: string, o: { wake?: boolean } = {}) {
   const r = parseHash(hash);
   instantNavAt = performance.now();
   go(r, false);
-  if (r.view === 'inbox' && r.conv) notificationMessage.value = new URLSearchParams(hash.split('?')[1]).get('nm');
+  if (r.view === 'inbox' && r.conv) {
+    const nm = new URLSearchParams(hash.split('?')[1]).get('nm');
+    notificationMessage.value = nm;
+    if (nm) notificationTapSeq.value++;
+  }
   for (const h of openRouteHooks) h(r);
 }
 
@@ -179,7 +183,7 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   // A notice (docs/notices.md) opens under Notices; approval notices open their own approval chat in the inbox.
   const notice = ev.noticeId;
   const approvalChat = ev.approvalChat;
-  const messageId = !ev.keep && ev.messageId?.startsWith('msg_') ? ev.messageId : undefined;
+  const messageId = !ev.keep && (ev.messageId?.startsWith('msg_') || ev.messageId?.startsWith('mml_')) ? ev.messageId : undefined;
   const open = cal
     ? () => go({ view: 'calendar', at: calendarAt(cal.open) })
     : approvalChat
@@ -190,6 +194,7 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
           ? () => {
               go({ view: 'inbox', conv: ev.conversationId });
               notificationMessage.value = messageId;
+              notificationTapSeq.value++;
             }
           : undefined;
   const conversationId = notice ? undefined : ev.conversationId;

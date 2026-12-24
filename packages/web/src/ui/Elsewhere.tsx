@@ -337,7 +337,7 @@ function useEver(flag: boolean): boolean {
 export function ElsewhereRows({ person, items }: { view?: string; person: P.PersonView; items: P.ElsewhereView[] }) {
   const gapKey = `${person.id}:${items[0]?.messageId ?? ''}`;
   const [rollupOpen, setRollupOpen] = useHeldState(`${gapKey}:rollup`, false);
-  const [mode, setMode] = useHeldState<'group' | 'time'>(`${gapKey}:mode`, 'group');
+  const [mode, setMode] = useHeldState<'group' | 'time'>(`${gapKey}:mode`, 'time');
   const [quieterOpen, setQuieterOpen] = useHeldState(`${gapKey}:quieter`, false);
   const rollupMounted = useEver(rollupOpen);
   const quieterMounted = useEver(quieterOpen);
@@ -411,19 +411,6 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                       <span class="ew-switch" role="tablist" aria-label="Group activity view">
                         <button
                           role="tab"
-                          aria-selected={mode === 'group'}
-                          class={`ew-link ${mode === 'group' ? 'on' : ''}`}
-                          data-track="elsewhere mode group"
-                          onClick={(e) => {
-                            pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-switch-bar'));
-                            setMode('group');
-                          }}
-                        >
-                          By group
-                        </button>
-                        <span aria-hidden="true">·</span>
-                        <button
-                          role="tab"
                           aria-selected={mode === 'time'}
                           class={`ew-link ${mode === 'time' ? 'on' : ''}`}
                           data-track="elsewhere mode time"
@@ -433,6 +420,19 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                           }}
                         >
                           By time
+                        </button>
+                        <span aria-hidden="true">·</span>
+                        <button
+                          role="tab"
+                          aria-selected={mode === 'group'}
+                          class={`ew-link ${mode === 'group' ? 'on' : ''}`}
+                          data-track="elsewhere mode group"
+                          onClick={(e) => {
+                            pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-switch-bar'));
+                            setMode('group');
+                          }}
+                        >
+                          By group
                         </button>
                       </span>
                     </div>
@@ -494,6 +494,11 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                         </div>
                       )}
                     </>
+                  ) : buckets.length === 1 ? (
+                    buckets[0].clusters.map((r) => {
+                      const rk = clusterKey(r);
+                      return <PlaceRow key={rk} runKey={rk} gapKey={gapKey} person={person} r={r} variant="rollup" />;
+                    })
                   ) : (
                     buckets.map((b) => <TimeBucketRow key={b.key} gapKey={gapKey} person={person} bucket={b} />)
                   )}
@@ -511,13 +516,29 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
   );
 }
 
+const clusterKey = (r: PlaceRun) => `${r.place}:${r.items[0]?.messageId ?? ''}`;
+
 /**
- * Uniform place row used for whispers, standalone quiet places, and nested `By group` rows alike:
- * - Left-side `↗` button jumps to that place and multi-highlights all of the person's messages in this gap.
+ * Uniform place row used for whispers, standalone quiet places, nested `By group` rows, and chronological `By time`
+ * clusters alike:
+ * - Left-side `↗` button jumps to that place and multi-highlights all of the person's messages in this run.
  * - Clicking the place name or anywhere else on the header toggles collapse/expand (or jumps when holding Shift/Ctrl/Alt).
  */
-function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.PersonView; r: PlaceRun; variant: 'whisper' | 'rollup' | 'quiet' }) {
-  const [open, setOpen] = useHeldState(`${gapKey}:p:${r.place}`, false);
+function PlaceRow({
+  gapKey,
+  runKey,
+  person,
+  r,
+  variant,
+}: {
+  gapKey: string;
+  runKey?: string;
+  person: P.PersonView;
+  r: PlaceRun;
+  variant: 'whisper' | 'rollup' | 'quiet';
+}) {
+  const rk = runKey ?? r.place;
+  const [open, setOpen] = useHeldState(`${gapKey}:p:${rk}`, false);
   const mounted = useEver(open);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);
@@ -598,17 +619,22 @@ function PlaceRow({ gapKey, person, r, variant }: { gapKey: string; person: P.Pe
       </div>
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
-          {mounted && <PlaceTranscript gapKey={gapKey} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />}
+          {mounted && <PlaceTranscript gapKey={gapKey} runKey={rk} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />}
         </div>
       </div>
     </div>
   );
 }
 
-/** One chronological time chapter inside "By time" — left `↗` button opens that message; clicking anything else collapses (Shift/Ctrl/Alt+click jumps). */
+/** One chronological time chapter inside "By time", grouping messages from the same place around the same time into collapsible place rows. */
 function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.PersonView; bucket: TimeBucket }) {
-  const [open, setOpen] = useHeldState(`${gapKey}:b:${bucket.key}`, false);
+  const bucketGapKey = `${gapKey}:b:${bucket.key}`;
+  const [open, setOpen] = useHeldState(bucketGapKey, false);
   const mounted = useEver(open);
+  const cueRun =
+    bucket.clusters.find((r) => replyKindOf(focusItem(r)) === 'direct') ??
+    bucket.clusters.find((r) => replyKindOf(focusItem(r)) === 'odds') ??
+    null;
 
   const expand = (e: MouseEvent) => {
     pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
@@ -629,6 +655,7 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
               <b>{bucket.label}</b> · {rollupSummary(bucket.items, bucket.runs, Date.now(), false)}
             </span>
             <span class="ew-line-meta">
+              {cueRun && <ReplyCue e={focusItem(cueRun)} compact />}
               <span class="ew-fold-ic" aria-hidden="true">
                 <Icon name="unfold" size={11} />
               </span>
@@ -647,47 +674,10 @@ function TimeBucketRow({ gapKey, person, bucket }: { gapKey: string; person: P.P
                 <Icon name="fold" size={11} />
               </span>
             </button>
-            <div class="ew-msgs">
-              {bucket.items.map((x) => {
-                const title = elsewhereTitle(x);
-                const shown = x.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
-                const rk = replyKindOf(x);
-                return (
-                  <div
-                    class={`ew-msg ew-msg-fold ${x.awaits || x.why === 'reply' || x.why === 'mention' ? 'hi' : ''}`}
-                    key={x.messageId}
-                    title={`Click to collapse (${jumpKeyLabel()}+click to open in ${title})`}
-                    onMouseDown={preventModSelect}
-                    onClick={(e) => {
-                      if (!clickOnBody(e)) return;
-                      if (jumpModPressed(e)) {
-                        e.preventDefault();
-                        follow(x.place, person.name, x.messageId);
-                      } else {
-                        collapse(e);
-                      }
-                    }}
-                  >
-                    <button
-                      class={`ew-go-btn ${goTint(rk)}`}
-                      data-track="elsewhere message jump"
-                      aria-label={`Open message in ${title}`}
-                      title={`Open message in ${title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        follow(x.place, person.name, x.messageId);
-                      }}
-                    >
-                      <Icon name="external" size={11} />
-                    </button>
-                    <span class="ew-msg-place">{shown}:</span>
-                    <span class="ew-msg-body">{oneLine(x.excerpt) || <i>no text</i>}</span>
-                    <ReplyCue e={x} compact />
-                    <span class="ew-msg-t">{stamp(x.ts, undefined, pref('dayDivider') ?? 'date')}</span>
-                  </div>
-                );
-              })}
-            </div>
+            {bucket.clusters.map((r) => {
+              const rk = clusterKey(r);
+              return <PlaceRow key={rk} runKey={rk} gapKey={bucketGapKey} person={person} r={r} variant="rollup" />;
+            })}
           </div>
           )}
         </div>
@@ -891,6 +881,7 @@ function ElsewhereMedia({
  */
 function PlaceTranscript({
   gapKey,
+  runKey,
   person,
   r,
   cueKind,
@@ -898,13 +889,14 @@ function PlaceTranscript({
   onCollapse,
 }: {
   gapKey: string;
+  runKey?: string;
   person: P.PersonView;
   r: PlaceRun;
   cueKind: ReplyCueKind;
   hideSub?: boolean;
   onCollapse: () => void;
 }) {
-  const [showEarlier, setShowEarlier] = useHeldState(`${gapKey}:e:${r.place}`, false);
+  const [showEarlier, setShowEarlier] = useHeldState(`${gapKey}:e:${runKey ?? r.place}`, false);
   const earlierMounted = useEver(showEarlier);
   const first = person.name.split(' ')[0];
   const target = focusItem(r);

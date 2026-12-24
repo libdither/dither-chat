@@ -80,6 +80,7 @@ const mailTriage = signal<P.MailTriageItem[]>([]);
 const loaded = signal(false);
 const noticesBoot = signal<P.NoticesBoot | null>(null);
 export const notificationMessage = signal<string | null>(null);
+export const notificationTapSeq = signal(0);
 export const route = signal<Route>({ view: 'inbox' });
 export const editing = signal<P.MessageView | null>(null);
 export const savingIds = signal<ReadonlySet<string>>(new Set());
@@ -131,6 +132,7 @@ export function resetStateMock() {
   loaded.value = false;
   noticesBoot.value = null;
   notificationMessage.value = null;
+  notificationTapSeq.value = 0;
   route.value = { view: 'inbox' };
   editing.value = null;
   savingIds.value = new Set();
@@ -198,6 +200,7 @@ export const stateMock = () => ({
   timelineRev,
   route,
   notificationMessage,
+  notificationTapSeq,
   href,
   parseHash,
   go: (r: Route) => {

@@ -105,7 +105,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       t.prefetch = false;
       timelineChanged(key);
     }
-    return;
+    return underWay.whenDone(key);
   }
   const { kind, id, mail, url } = timelineSource(key);
   if (t && !older) {

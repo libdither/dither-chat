@@ -75,7 +75,7 @@ object Notifications {
     internal fun chatHash(conv: String, nid: String?, messageId: String?): String {
         val params = listOfNotNull(
             nid?.let { "n=${encodePathSegment(it)}" },
-            messageId?.takeIf { it.startsWith("msg_") }?.let { "nm=${encodePathSegment(it)}" },
+            messageId?.takeIf { it.startsWith("msg_") || it.startsWith("mml_") }?.let { "nm=${encodePathSegment(it)}" },
         )
         return "/inbox/c/$conv" + if (params.isEmpty()) "" else params.joinToString("&", "?")
     }

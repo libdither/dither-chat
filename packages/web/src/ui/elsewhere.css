@@ -518,22 +518,14 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.elsewhere .ew-msg-who,
-.elsewhere .ew-msg-place {
+.elsewhere .ew-msg-who {
   flex: none;
   font-size: 12px;
   font-weight: 600;
   color: var(--text-dim);
 }
-.elsewhere .ew-msg.hi .ew-msg-who,
-.elsewhere .ew-msg.hi .ew-msg-place {
+.elsewhere .ew-msg.hi .ew-msg-who {
   color: var(--text);
-}
-.elsewhere .ew-msg-place {
-  max-width: 38%;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .elsewhere .ew-msg-body {
   flex: 1 1 auto;

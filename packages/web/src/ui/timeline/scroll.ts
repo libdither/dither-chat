@@ -76,7 +76,17 @@ export interface ChatOpts {
 }
 
 /** Owns the drawn range and scroll position, including jumps and pagination, on the Timeline render. */
-export function useTimelineScroll(tkey: string, convIds: string[], focus?: string, chat?: ChatOpts, stream?: StreamOpts) {
+export function useTimelineScroll(
+  tkey: string,
+  convIds: string[],
+  focus?: string,
+  chat?: ChatOpts,
+  stream?: StreamOpts,
+  focusOpts?: { fromNotification?: boolean; seq?: number },
+) {
+  const focusSeq = focusOpts?.seq ?? 0;
+  const fromNotification = !!focusOpts?.fromNotification;
+  const focusKey = focus ? `${tkey}\0${focus}\0${focusSeq}` : null;
   const tRev = timelineRev(tkey).value;
   const scroller = useRef<HTMLDivElement>(null);
   const t = timelines.get(tkey);
@@ -88,17 +98,24 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
   const newCount = useSignal(0);
   const cancelJumpGlide = useRef<(() => void) | null>(null);
   const itemCount = useRef(0);
-  // A message gone to via quote or link is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
+  // A message gone to via quote, link or notification is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
+  const flashRaf = useRef(0);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const flashIt = (id: string) => {
     if (jumpHighlightsFor(placeKeys)?.has(id)) return;
+    cancelAnimationFrame(flashRaf.current);
     clearTimeout(flashTimer.current);
     setFlash(null);
-    requestAnimationFrame(() => setFlash(id));
-    flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
+    // Start the clear timer once the frame actually paints so a background-to-foreground window raise never eats the flash.
+    flashRaf.current = requestAnimationFrame(() => {
+      flashRaf.current = 0;
+      setFlash(id);
+      flashTimer.current = setTimeout(() => setFlash((f) => (f === id ? null : f)), 1700);
+    });
   };
   const onUnshade = useMemo(() => (id: string) => unshadeMessage(id), []);
   useEffect(() => () => {
+    cancelAnimationFrame(flashRaf.current);
     clearTimeout(flashTimer.current);
     cancelJumpGlide.current?.();
   }, []);
@@ -144,6 +161,7 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
     return true;
   };
   useEffect(() => {
+    let cancelled = false;
     cancelJumpGlide.current?.();
     jumping.current = false;
     away.value = false;
@@ -154,22 +172,45 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
     following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
     lastShown = tkey;
-    // A person's chat pages back through every route to the message, a stream through every thread; one too far
-    // back shows its route, or its thread, alone.
-    if (focus && (tkey.startsWith('p:') || tkey.startsWith('k:'))) void jumpInChat(tkey, focus).then((found) => !found && (chat ?? stream)?.onMissing());
-    else if (focus) void jumpTo(convIds[0], focus);
-    else loadTimeline(tkey);
-    scrolledTo.current = null;
-  }, [tkey, focus]);
+    // A tapped notification is almost always on the newest page (or already warmed / arrived offline). Load the newest
+    // page first so elsewhere, sync cursors and offline arrived copies stay intact; only fetch surrounding context if
+    // the message is not in that page after a successful hub load.
+    if (focus && fromNotification) {
+      void loadTimeline(tkey).then(() => {
+        if (cancelled) return;
+        const cur = timelines.get(tkey);
+        if (cur?.messages.some((m) => m.id === focus) || !cur?.fetchedAt) return;
+        if (tkey.startsWith('p:') || tkey.startsWith('k:')) void jumpInChat(tkey, focus).then((found) => !cancelled && !found && (chat ?? stream)?.onMissing());
+        else void jumpTo(convIds[0], focus);
+      });
+    } else if (focus && (tkey.startsWith('p:') || tkey.startsWith('k:'))) {
+      // A person's chat pages back through every route to the message, a stream through every thread; one too far
+      // back shows its route, or its thread, alone.
+      void jumpInChat(tkey, focus).then((found) => !cancelled && !found && (chat ?? stream)?.onMissing());
+    } else if (focus) {
+      void jumpTo(convIds[0], focus);
+    } else {
+      loadTimeline(tkey);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [tkey, focus, focusSeq]);
   const flushFocus = () => {
-    if (!focus || scrolledTo.current === focus) return;
+    if (!focus || scrolledTo.current === focusKey) return;
     const el = document.getElementById(`m-${focus}`);
     if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
-    scrolledTo.current = focus;
+    scrolledTo.current = focusKey;
     jumped.current.f = undefined;
-    following.current = false;
     el.scrollIntoView({ block: 'center' });
-    if (scroller.current) syncAway(scroller.current.scrollTop);
+    if (scroller.current) {
+      const top = scroller.current.scrollTop;
+      topSeen.current = top;
+      following.current = Math.abs(top) < FOLLOW && drawn.current.to === null && !t?.detached;
+      syncAway(top);
+    } else {
+      following.current = false;
+    }
     flashIt(focus);
   };
   useEffect(flushFocus);
@@ -253,8 +294,8 @@ export function useTimelineScroll(tkey: string, convIds: string[], focus?: strin
     }
     return { start: Math.max(0, end - WINDOW), end };
   };
-  // A message linked to (?m=) that is held but not drawn: draw what is around it.
-  if (focus && scrolledTo.current !== focus) {
+  // A message linked to (?m=) or opened from a notification (?nm=) that is held but not drawn: draw what is around it.
+  if (focus && scrolledTo.current !== focusKey) {
     const i = at.get(focus);
     const b = bounds();
     if (i !== undefined && (i < b.start || i >= b.end)) {

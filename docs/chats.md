@@ -380,7 +380,7 @@ coming back):
   indicator: warm orange (`--warn`) for a direct `@` mention or direct reply, muted accent (`--accent`) with
   conversation odds (`%`) otherwise, with matching whisper-soft veil tinting both folded and unfolded.
 - **One rule for jumping vs. collapsing:** everything is shown at its natural level of collapse (no `Always show` /
-  `Hide` footer). Every jumpable place header, `N earlier messages` stub, individual message, and `By time` row carries
+  `Hide` footer). Every jumpable place header, `N earlier messages` stub, and individual message carries
   a dedicated `↗` button on its left. Clicking `↗` jumps to that chat (`Back to <name>` over the pane) and steadily
   shades the referenced message(s) — multi-highlighting every message in the place or earlier-messages range, keeping
   `@mention` orange highlights intact, with an `Unshade` button in `BackBar` and click-to-unshade on each shaded
@@ -394,11 +394,14 @@ coming back):
 - **Switchable quiet rollup:** everything else in the gap — from one quiet place (`↗  # pb-showcase · 1 message  ⇕`)
   to dozens of messages across weeks and places (`•••• Nov 13 – Today · 25 messages across 4 places  ⇕`) — sits on one
   soft-veiled line with tiny colored place-kind dots. Clicking a single-place gap glides straight into its transcript;
-  clicking a multi-place or multi-day gap glides open an inline **`By group` · `By time`** switcher:
+  clicking a multi-place or multi-day gap glides open an inline **`By time` · `By group`** switcher (defaulting to
+  **By time**):
+  - **By time** (default) groups the gap into natural chronological chapters (`Nov 13 – 19`, `Last week`, `Yesterday`,
+    `Today`, or directly when all items fall in one chapter) and clusters messages from the same place within 2 hours
+    (`timePlaceRuns`) into the same collapsible place rows, transcripts, context interleaving and multi-highlight jumps
+    as **By group**.
   - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
     quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
-  - **By time** groups the gap into natural chronological chapters (`Nov 13 – 19`, `Last week`, `Yesterday`, `Today`),
-    each unfolding into chronological messages with a left `↗` jump button on every row.
 
 Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 

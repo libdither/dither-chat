@@ -12,7 +12,7 @@ import type * as P from '@dither-chat/protocol';
 import { WATCH_EVERY } from '@dither-chat/protocol';
 import { inboxKeyOf, inboxRows, rowConvs, rowMuted, type InboxRow } from './model/inbox.ts';
 import { placeConv, rootCommunity } from './model/places.ts';
-import { api, apiHooks, db, eventHooks, href, listUnderHooks, notificationMessage, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
+import { api, apiHooks, db, eventHooks, href, listUnderHooks, notificationMessage, notificationTapSeq, parseHash, route, sayLive, showsHere, socketOpenHooks, type Route } from './state.ts';
 import { shownInbox } from './inbox.ts';
 import { NEW_VISIT_AFTER } from './tracker.ts';
 import { typedHooks } from './typing.ts';
@@ -538,7 +538,10 @@ export function startActivity() {
   } else pending = { source: 'start', at: Date.now() };
   // Cold notification launches carry the message separately from the optional activity id.
   const opened = params.get('nm');
-  if (opened && (nid || !hashId) && route.peek().view === 'inbox') notificationMessage.value = opened;
+  if (opened && (nid || !hashId) && route.peek().view === 'inbox') {
+    notificationMessage.value = opened;
+    notificationTapSeq.value++;
+  }
   if (hashId || opened) history.replaceState(history.state, '', href(route.value));
 
   document.addEventListener('click', (e) => (pending = { ...arrivalOf(e.target as Element), at: Date.now() }), true);
