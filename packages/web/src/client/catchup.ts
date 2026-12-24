@@ -249,12 +249,13 @@ function resync(opening?: Resume | null) {
     // What pushes laid over the snapshot goes in the same task as the hub's answer comes (arrived.ts).
     dropArrived();
     applySync(r, pages);
+    // An opening or repaired socket needs the calls missing from snapshots. A manual check on
+    // a synced socket already has live call and voice events, so keep the row indicators intact.
+    if (!synced) void loadCalls();
     synced = ws?.readyState === WebSocket.OPEN && gen === socketGen;
     sawHub(r.boot, r.build);
     freshFromHub();
     doneArrived(asked);
-    // Device ownership and rings are live events, absent from a saved snapshot.
-    void loadCalls();
     caughtUp(r.events.reduce((n, e) => n + (e.t === 'message' && e.message.ts > catchFrom && !e.message.editedTs && !isSelfIdentity(e.message.authorId) ? 1 : 0), 0));
     // Which way the catch-up came, for scripts/manual/verify-sync.ts.
     performance.mark('dither:fresh', { detail: { socket: onSocket } });
