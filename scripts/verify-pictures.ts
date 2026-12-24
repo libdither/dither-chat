@@ -80,10 +80,15 @@ p.on('Network.requestWillBeSent', (e) => {
   sendBodies.set(e.requestId, JSON.parse(e.request.postData ?? '{}').body ?? '');
 });
 const sendStatus = new Map<string, number>();
-const uploadStatus = new Map<string, number>();
+const uploadStatus = new Map<string, number | 'cancelled'>();
 p.on('Network.responseReceived', (e) => {
   if (sendBodies.has(e.requestId)) sendStatus.set(e.requestId, e.response.status);
   if (e.response.url.includes('/api/uploads/')) uploadStatus.set(e.requestId, e.response.status);
+});
+p.on('Network.loadingFailed', (e) => {
+  // The socket can announce the send before the last PUT answers. carryOn stops
+  // the upload then, so Chromium reports a cancellation instead of a response.
+  if (e.canceled && !uploadStatus.has(e.requestId)) uploadStatus.set(e.requestId, 'cancelled');
 });
 // Its queue row, once the answer is all in: whether the hub took it waiting for its files.
 p.on('Network.loadingFinished', (e) => {
@@ -104,29 +109,25 @@ p.on('Network.loadingFinished', (e) => {
 /** The first answer to the send with these words. */
 const firstSend = (body: string) => until(`the send of "${body}" to reach the hub`, () => sends.find((x) => x.body === body));
 const uploadId = (u: string) => new URL(u).pathname.split('/').pop()!;
-/**
- * How much of this upload the hub has. Once its last piece lands, a held send waiting on it goes at once, and the hub
- * answers 410 `sent` from then on (uploads.ts `sentAlready`): all of it, as far as the page is concerned.
- */
-async function received(id: string, size: number): Promise<number> {
-  const r = await fetch(`${hubUrl}/api/uploads/${id}`);
-  const j = (await r.json()) as any;
-  if (r.status === 410 && j.sent) return size;
-  if (!r.ok) throw new Error(`/api/uploads/${id}: ${r.status}`);
-  return j.received as number;
-}
 /** Let the next piece of this upload go, and wait for the hub to have it. */
 async function letGo(id: string, size: number): Promise<number> {
   const h = await until(`a piece of ${id}`, () => held.find((x) => uploadId(x.url) === id));
   held.splice(held.indexOf(h), 1);
   went.set(id, [...(went.get(id) ?? []), h.offset]);
   await p.send('Fetch.continueRequest', { requestId: h.requestId });
-  // GET reports the file length even partway through a PUT. Only after this PUT answers is it the
-  // count the page sees, with the next piece still paused.
-  const status = await until(`the PUT at ${h.offset} to answer`, () => uploadStatus.get(h.networkId));
-  if (status !== 200) throw new Error(`PUT at ${h.offset}: ${status}`);
-  const got = await received(id, size);
-  if (got <= h.offset) throw new Error(`PUT at ${h.offset} left the hub with ${got} bytes`);
+  // GET can see a partial write. Wait for this exact request to finish, and
+  // accept a cancellation only with the hub's sent marker for this upload.
+  const status = await until(`the PUT at ${h.offset} to finish`, () => uploadStatus.get(h.networkId));
+  if (status !== 200 && status !== 'cancelled') throw new Error(`PUT at ${h.offset}: ${status}`);
+  const r = await fetch(`${hubUrl}/api/uploads/${id}`);
+  const j = (await r.json()) as { sent?: boolean; received: number };
+  // A held send can go as soon as the last piece lands. The hub then
+  // reports 410 sent. The test checks the delivered JPEG's full size below.
+  if (r.status === 410 && j.sent === true) return size;
+  if (status === 'cancelled') throw new Error(`PUT at ${h.offset} cancelled before the hub sent ${id}`);
+  if (!r.ok) throw new Error(`/api/uploads/${id}: ${r.status}`);
+  const got = j.received;
+  if (!Number.isSafeInteger(got) || got <= h.offset || got > size) throw new Error(`PUT at ${h.offset} left the hub with ${got} bytes`);
   return got;
 }
 
