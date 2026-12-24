@@ -140,11 +140,14 @@ export function openMenu(at: { x: number; y: number }, spec: MenuResult, from?: 
     const el = (from ?? undefined) as Element | undefined;
     if (el && contextMenu.value?.from === el) return void closeMenu();
     const seq = ++openSeq;
-    void p.then((resolved) => {
-      if (seq !== openSeq || !resolved || !resolved.items.length) return;
-      lastAt = { x: at.x, y: at.y };
-      contextMenu.value = { ...resolved, x: at.x, y: at.y, from: el };
-    });
+    void p.then(
+      (resolved) => {
+        if (seq !== openSeq || !resolved || !resolved.items.length) return;
+        lastAt = { x: at.x, y: at.y };
+        contextMenu.value = { ...resolved, x: at.x, y: at.y, from: el };
+      },
+      () => {},
+    );
     return;
   }
   const syncSpec = spec as MenuSpec | null;

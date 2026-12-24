@@ -6,7 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import { answers, db, resetStateMock, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { reactedAt, reactionTip, toggleReaction, whenTitle } = await import('../src/reactions.ts');
+const { knownReactionContext, reactedAt, reactionContext, reactionTip, toggleReaction, whenTitle } = await import('../src/reactions.ts');
 const { fullTime, stamp } = await import('../src/format.ts');
 
 const now = new Date(2026, 10, 7, 15, 0).getTime();
@@ -237,4 +237,62 @@ test('exclusive network: failed replacement restores previous reaction only when
   await pRem2;
   expect(currentMsg().reactions).toEqual([]);
   expect(db.reactionUsage).toEqual([]);
+});
+
+test('reactionContext preserves known custom emoji on offline failure and does not pin the failed fallback', async () => {
+  const convId = `conv_ctx_${crypto.randomUUID()}`;
+  resetStateMock();
+  selfIds.add('idn_me');
+  db.accounts.set('acct_1', {
+    id: 'acct_1',
+    network: 'discord',
+    label: 'test',
+    status: 'online',
+    color: '#5c7cfa',
+    selfIdentityId: 'idn_me',
+    capabilities: [],
+  } as unknown as P.AccountView);
+  db.conversations.set(convId, {
+    id: convId,
+    network: 'discord',
+    shape: 'direct',
+    name: 'Test',
+    spaceIds: [],
+    vantages: [{ accountId: 'acct_1' }],
+  } as unknown as P.ConversationView);
+
+  let calls = 0;
+  let online = true;
+  const customA = [{ id: 'g1', name: 'Guild', icon: null, emoji: [{ key: 'wave:1', name: 'wave', url: '/emoji/1', animated: false }] }];
+  const customB = [{ id: 'g1', name: 'Guild', icon: null, emoji: [{ key: 'party:2', name: 'party', url: '/emoji/2', animated: false }] }];
+  answers.set(`/api/conversations/${convId}/reaction-context?account=acct_1`, () => {
+    calls++;
+    if (!online) return Promise.reject(new TypeError('Failed to fetch'));
+    return Promise.resolve({ accountId: 'acct_1', canReact: true, custom: calls === 1 ? customA : customB });
+  });
+
+  // First load caches customA.
+  const c1 = await reactionContext(convId);
+  expect(c1.custom).toEqual(customA);
+  expect(knownReactionContext(convId)?.custom).toEqual(customA);
+
+  // Expire TTL by advancing Date.now() and simulate offline.
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 200_000;
+    online = false;
+    const c2 = await reactionContext(convId);
+    // Keeps previously known custom emoji instead of wiping them out.
+    expect(c2.custom).toEqual(customA);
+    expect(knownReactionContext(convId)?.custom).toEqual(customA);
+
+    // Coming back online immediately re-fetches instead of waiting another 2 minutes.
+    online = true;
+    const c3 = await reactionContext(convId);
+    expect(calls).toBe(3);
+    expect(c3.custom).toEqual(customB);
+    expect(knownReactionContext(convId)?.custom).toEqual(customB);
+  } finally {
+    Date.now = realNow;
+  }
 });

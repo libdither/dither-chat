@@ -193,4 +193,33 @@ describe('lazyPane', () => {
     expect(attempt).toBe(2);
     expect(dom.container.querySelector('[data-loaded="Analytics"]')?.textContent).toBe('Analytics');
   });
+
+  test('layer lazyPane invokes onFail when its chunk fails and loads cleanly when remounted after recovery', async () => {
+    let attempt = 0;
+    let failedCount = 0;
+    const Layer = lazyPane(
+      async () => {
+        attempt++;
+        if (attempt === 1) throw new Error('offline 404');
+        return function LoadedLayer() {
+          return <div data-layer="ok">open</div>;
+        };
+      },
+      'reactions',
+      { layer: true, onFail: () => failedCount++ },
+    );
+
+    await dom.mount(<Layer />);
+    await dom.flush();
+    expect(attempt).toBe(1);
+    expect(failedCount).toBe(1);
+    expect(dom.container.querySelector('[data-layer="ok"]')).toBeNull();
+
+    // Unmounting (as onFail clearing the trigger signal does) and remounting retries cleanly.
+    await dom.rerender(<div />);
+    await dom.rerender(<Layer />);
+    await dom.flush();
+    expect(attempt).toBe(2);
+    expect(dom.container.querySelector('[data-layer="ok"]')?.textContent).toBe('open');
+  });
 });

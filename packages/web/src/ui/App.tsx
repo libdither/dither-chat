@@ -31,6 +31,7 @@ import {
   setRouteFill,
   showsHere,
   timelines,
+  toast,
   type Route,
 } from '../state.ts';
 import { afterContent } from '../boot.ts';
@@ -46,7 +47,7 @@ import { held } from '../nowplaying.ts';
 import { ringingCalls } from '../ringing.ts';
 import { DragLayer } from './dnd.tsx';
 import { Icon } from './icons.tsx';
-import { contextMenu } from './menuState.tsx';
+import { closeMenu, contextMenu } from './menuState.tsx';
 import { warmStartupMenus } from './menusLazy.ts';
 import { TooltipLayer } from './Tooltip.tsx';
 import { feedOn, PlaceKeys } from './PlaceKeys.tsx';
@@ -57,7 +58,7 @@ import { AppsHostLazy } from './apps/lazy.tsx';
 import { sendPanel } from './sendExtrasState.ts';
 import { indexing } from '../indexjobs.ts';
 import { PaletteHost } from './paletteOpen.tsx';
-import { loadEmoji } from '../emoji.ts';
+import { emojiNow, loadEmoji } from '../emoji.ts';
 import { pickerFor, reactorsFor } from '../reactionState.ts';
 import { MessageHistoryLayer } from './MessageHistoryLazy.tsx';
 import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
@@ -134,7 +135,7 @@ const PlayingBarLazy = lazyPane(() => import('./PlayingBar.tsx').then((m) => m.P
 const RingCardsLazy = lazyPane(() => import('./Ringing.tsx').then((m) => m.RingCards), 'Calls', { layer: true });
 const ForwardLayerLazy = lazyPane(() => import('./Forward.tsx').then((m) => m.ForwardLayer), 'Forward', { layer: true });
 const SendingLayerLazy = lazyPane(() => import('./SendExtras.tsx').then((m) => m.SendingLayer), 'Scheduled sends', { layer: true });
-const ContextMenuLayerLazy = lazyPane(() => import('./ContextMenu.tsx').then((m) => m.ContextMenuLayer), 'the menu', { layer: true });
+const ContextMenuLayerLazy = lazyPane(() => import('./ContextMenu.tsx').then((m) => m.ContextMenuLayer), 'the menu', { layer: true, onFail: closeMenu });
 const sidebarsChunk = lazyChunk(() => import('./Sidebars.tsx'));
 function PeopleSidebar(p: { activePerson?: string }) {
   const { mod } = sidebarsChunk.use();
@@ -175,7 +176,14 @@ function playingBarShown(shown: string | null): boolean {
 // Layers over the app that draw nothing until they are opened: the picture and file viewer, the index dialog.
 const Viewer = lazyPane(() => import('./Viewer.tsx').then((m) => m.Viewer), 'the viewer', { layer: true });
 const IndexDialog = lazyPane(() => import('./Indexing.tsx').then((m) => m.IndexLayer), 'indexing', { layer: true });
-const Reactions = lazyPane(() => import('./Reactions.tsx').then((m) => m.ReactionLayer), 'reactions', { layer: true });
+const Reactions = lazyPane(() => import('./Reactions.tsx').then((m) => m.ReactionLayer), 'reactions', {
+  layer: true,
+  onFail: () => {
+    pickerFor.value = null;
+    reactorsFor.value = null;
+    if (!updateReady.peek()) toast({ kind: 'error', title: 'Could not open reactions', body: 'Check your connection and try again.' });
+  },
+});
 const ViewerLayer = () => (viewer.value || fileViewer.value ? <Viewer /> : null);
 const IndexLayer = () => (indexing.value ? <IndexDialog /> : null);
 // An account's own client over the page: its screen, or the app it is in (Surface.tsx, docs/surfaces.md).
@@ -184,10 +192,17 @@ const SurfaceHost = () => (surfaceShown.value ? <Surface /> : null);
 
 /** The reaction picker and who reacted, while one is open. The emoji catalog loads once the app is idle, so even the first picker opens whole rather than filling in. */
 function ReactionLayer() {
-  useEffect(
-    () => schedulePreload(() => void loadEmoji().catch(() => {}), 4000, () => !updateReady.value),
-    [],
-  );
+  useEffect(() => {
+    const stop = schedulePreload(() => void loadEmoji().catch(() => {}), 4000, () => !updateReady.value);
+    const onReconnect = () => {
+      if (!emojiNow() && !updateReady.peek() && connectionAllows()) void loadEmoji().catch(() => {});
+    };
+    window.addEventListener('dither:reconnected', onReconnect);
+    return () => {
+      stop();
+      window.removeEventListener('dither:reconnected', onReconnect);
+    };
+  }, []);
   return pickerFor.value || reactorsFor.value ? <Reactions /> : null;
 }
 

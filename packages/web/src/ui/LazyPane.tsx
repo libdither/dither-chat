@@ -7,6 +7,7 @@
  * per idle moment, so a first open is drawn at once, as it was when they were in the startup chunk.
  */
 import type { FunctionComponent } from 'preact';
+import { useEffect } from 'preact/hooks';
 import { connectionAllows, schedulePreload } from '../link.ts';
 import { updateReady } from '../pwa.ts';
 import { inTurn } from '../slices.ts';
@@ -87,11 +88,14 @@ export function whenTouched(): () => void {
  * not load, says so); `what` names the page in that message. A `layer` over the app shows nothing meanwhile. A pane
  * loaded `soon` is preloaded as soon as the data is in, the rest a few seconds later.
  */
-export function lazyPane<P extends object>(load: () => Promise<FunctionComponent<P>>, what: string, o: { layer?: boolean; soon?: boolean } = {}): FunctionComponent<P> & { preload: () => void } {
+export function lazyPane<P extends object>(load: () => Promise<FunctionComponent<P>>, what: string, o: { layer?: boolean; soon?: boolean; onFail?: () => void } = {}): FunctionComponent<P> & { preload: () => void } {
   const chunk = lazyChunk(load);
   (o.soon ? soon : later).push(chunk.load);
   function LazyPane(p: P) {
     const { mod: V, failed, retry } = chunk.use();
+    useEffect(() => {
+      if (o.layer && failed) o.onFail?.();
+    }, [failed]);
     if (V) return <V {...p} />;
     if (o.layer) return null;
     return (

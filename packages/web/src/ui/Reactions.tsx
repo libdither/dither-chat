@@ -8,7 +8,8 @@ import { customMarkup } from '../emojiComplete.ts';
 import { authorName, faceOf } from '../model.ts';
 import { clearReactions, modOf } from '../moderate.ts';
 import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
-import { absorbIdentities, accountsRev, api, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
+import { absorbIdentities, accountsRev, api, connected, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
+import { applyUpdate, updateReady } from '../pwa.ts';
 import { phone, useLayer } from '../phone.ts';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
 import { Avatar } from './bits.tsx';
@@ -360,7 +361,7 @@ function AddButton({ m, class: cls, label, dataKey }: { m: P.MessageView; class:
       title={look.title}
       aria-label={label ?? look.title}
       // The catalog loads while the pointer is on its way, so the picker opens whole.
-      onPointerEnter={() => void loadEmoji()}
+      onPointerEnter={() => void loadEmoji().catch(() => {})}
       onClick={(e) => (pickerFor.value = { message: m, anchor: (e.currentTarget as HTMLElement).getBoundingClientRect() })}
     >
       <Icon name={look.icon} size={15} />
@@ -478,6 +479,8 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   const [q, setQ] = useState('');
   // Both are usually known already, so the picker draws whole in its first frame instead of filling in.
   const [catalog, setCatalog] = useState(emojiNow);
+  const [catalogErr, setCatalogErr] = useState(false);
+  const [catalogTry, setCatalogTry] = useState(0);
   const [ctx, setCtx] = useState(() => knownReactionContext(conversationId));
   const [superOn, setSuperOn] = useState(false);
   const [tonesOpen, setTonesOpen] = useState(false);
@@ -495,10 +498,31 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   const [whole, setWhole] = useState(false);
   useEffect(() => setWhole(true), []);
   useEffect(() => {
-    if (!catalog) loadEmoji().then(setCatalog);
-    reactionContext(conversationId).then(setCtx);
+    let live = true;
+    if (!catalog) {
+      setCatalogErr(false);
+      loadEmoji().then(
+        (c) => live && setCatalog(c),
+        () => live && setCatalogErr(true),
+      );
+    }
+    return () => {
+      live = false;
+    };
+  }, [catalog, catalogTry]);
+  useEffect(() => {
+    let live = true;
+    reactionContext(conversationId).then((c) => live && setCtx(c));
     if (!sheet && !inline) search.current?.focus();
+    return () => {
+      live = false;
+    };
   }, [m?.id ?? conversationId]);
+  const online = connected.value;
+  const pendingUpdate = updateReady.value;
+  useEffect(() => {
+    if (online && catalogErr && !catalog && !pendingUpdate) setCatalogTry((n) => n + 1);
+  }, [online, catalogErr, catalog, pendingUpdate]);
 
   // Place it next to whatever opened it, inside the window.
   useLayoutEffect(() => {
@@ -538,11 +562,12 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
       // Four rows of the computer picker's nine.
       const frequent = db.reactionUsage.filter((u, i, all) => (u.network === network || !u.emoji) && (!isCustomKey(u.key) || customs.has(u.key)) && all.findIndex((x) => x.key === u.key) === i).slice(0, FREQUENT_SHOWN);
       if (frequent.length) sections.push({ id: 'frequent', title: 'Frequently used', kind: 'custom', icon: 'clock', items: frequent.map((u) => item(u.key, u.emoji)) });
+      else if (!catalog && catalogErr) sections.push({ id: 'common', title: 'Common', kind: 'custom', icon: 'smile', items: quickReactions(network).map((k) => item(k)) });
       groups.forEach((g) => sections.push({ id: `custom:${g.id}`, title: g.name, kind: 'custom', img: g.icon, items: g.emoji.map((e) => item(e.key, e)) }));
       for (const c of catalog ?? []) sections.push({ id: c.id, title: c.name, kind: 'unicode', icon: CATEGORY_ICON[c.id] ?? 'smile', items: c.emoji.map((e) => ({ key: skinOf(e, tone), name: `:${e.id}:` })) });
     }
     return { sections, customs, names };
-  }, [catalog, groups, tone, existingOnly]);
+  }, [catalog, catalogErr, groups, tone, existingOnly, network]);
 
   const query = q.trim().toLowerCase();
   const hits = useMemo((): Item[] => {
@@ -664,6 +689,30 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
             : `${net} keeps one reaction per person.`
           : null;
   const rail = !query && sections.filter((s) => s.kind !== 'here');
+  const catalogNotice =
+    catalogErr && !catalog && !existingOnly ? (
+      <div class="ep-none ep-offline" role="status">
+        {pendingUpdate ? (
+          <>
+            Full emoji list is in the new version.{' '}
+            <button type="button" class="link-btn" onClick={applyUpdate}>
+              Switch now
+            </button>
+            {' · '}
+            <button type="button" class="link-btn" onClick={() => setCatalogTry((n) => n + 1)}>
+              Try again
+            </button>
+          </>
+        ) : (
+          <>
+            Full emoji list needs a connection to load.{' '}
+            <button type="button" class="link-btn" onClick={() => setCatalogTry((n) => n + 1)}>
+              Try again
+            </button>
+          </>
+        )}
+      </div>
+    ) : null;
 
   return (
     <Shell sheet={sheet} inline={inline} box={box} onClose={onClose} label={inserting ? 'Emoji' : undefined}>
@@ -761,8 +810,8 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
             </button>
           )}
           {grid}
-          {!!query && !hits.length && !rules.freeText && (catalog ? <div class="ep-none">Nothing matches that.</div> : <Loading label="Loading…" />)}
-          {!query && !catalog && !existingOnly && <Loading label="Loading…" />}
+          {!!query && !hits.length && !rules.freeText && (catalog ? <div class="ep-none">Nothing matches that.</div> : (catalogNotice ?? <Loading label="Loading…" />))}
+          {!query && !catalog && !existingOnly && (catalogNotice ?? <Loading label="Loading…" />)}
         </div>
       </div>
 

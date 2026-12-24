@@ -431,18 +431,21 @@ export function registerServiceWorker() {
     stale = true;
     step();
   });
-  // A stale page asking for a part of the app it has not loaded yet (the call, the live view, the emoji list) may
-  // find that the new build no longer has it: say so rather than fail without a word.
+  // A page asking for a part of the app it has not loaded yet (the call, the live view, the emoji list) while a new
+  // build is waiting or active may find that the hub no longer has the old chunk: say so rather than fail without a word.
   window.addEventListener('vite:preloadError', () => {
-    if (!stale) return;
-    updateReady.value = true;
-    toast({
-      kind: 'info',
-      title: 'A new version is ready',
-      body: 'This part of the app changed with it.',
-      action: applyUpdate,
-      actionLabel: 'Switch now',
-    });
+    if (stale || updateReady.peek() || !!registration?.waiting) {
+      updateReady.value = true;
+      toast({
+        kind: 'info',
+        title: 'A new version is ready',
+        body: 'This part of the app changed with it.',
+        action: applyUpdate,
+        actionLabel: 'Switch now',
+      });
+      return;
+    }
+    if (navigator.onLine) check(true);
   });
   // Each time the hub's data is in, the worker hears which accounts there are: pictures kept for one that left go.
   new PerformanceObserver((list) => {

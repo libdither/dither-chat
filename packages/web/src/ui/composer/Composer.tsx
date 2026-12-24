@@ -311,10 +311,17 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     if (panelOpen.value && at === panelTab) return ta.current?.focus();
     setPanelTab(at);
     if (panelOpen.value) return;
-    void panels.load().then((m) => {
-      setPanelMod(m);
-      openPanel();
-    });
+    void panels.load().then(
+      (m) => {
+        setPanelMod(m);
+        openPanel();
+      },
+      () => {
+        // Fall back to the emoji sheet directly if the panel chunk could not load.
+        if (at === 'emoji') setEmojiAt(new DOMRect(0, 0, 0, 0));
+        else toast({ kind: 'error', title: 'Could not open panel', body: 'Check your connection and try again.' });
+      },
+    );
   };
   useEffect(() => {
     if (!useNativeCam) return;
@@ -459,7 +466,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       aria-label={onEmojiTab ? 'Back to the keyboard' : 'Emoji'}
       aria-expanded={!!emojiAt}
       // The catalog loads while the pointer is on its way, so the picker opens whole.
-      onPointerEnter={() => void loadEmoji()}
+      onPointerEnter={() => void loadEmoji().catch(() => {})}
       // On a phone the panel's Emoji tab, in the keyboard's place; it keeps the box focused until then.
       onPointerDown={(e) => onPhone && e.preventDefault()}
       onClick={(e) => (onPhone ? togglePanel('emoji') : setEmojiAt(emojiAt ? null : (e.currentTarget as HTMLElement).getBoundingClientRect()))}
