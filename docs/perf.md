@@ -67,6 +67,10 @@ Desktop size (1280 × 800) unless `--size` says otherwise, at each CPU throttle,
 | `arrival.*` | a message from someone else arriving while it is open (the demo's `say` action): time to show, main-thread busy until things settle, App, message and inbox list renders, layouts |
 | `relaunch.*` | the app opened again later, from the device's snapshot: time to the list, to fresh data, longest task, renders; then the six opened again |
 
+The desktop pass waits for any pending inbox reorder after loading and after each switch. A reorder can run after
+the page has stopped drawing for half a second. Its renders count toward the step that scheduled it. If a check
+fails, the log shows the sidebar render count for each switch.
+
 Then a phone (390 × 844, touch), `--phone-cpu` (4× here, 1× in CI), its keys starting `p4x.`: a cold load, then what
 a phone does that the desktop run does not:
 
@@ -1964,10 +1968,11 @@ once per cached run.
 Every GET registered on the main API router must be exercised or explicitly listed in the test's `exempt` list.
 This covers string and regex registrations. Subrouters attached with `mount` have their own dispatch.
 
-The phone run opens `#/p/:id` after `#/people/:id`. In the default demo settings the seven reads are the profile,
-message counts, closeness, voice, history, the activity chart and one network profile. In CI the browser holds
-the first three reads until all three have started, so a new dependency between them fails the check. Same-person
-suggestions can refresh on a separate event. The hub test also covers the status and presence filters with history logging enabled.
+The phone run opens `#/p/:id` after `#/people/:id`. It checks for one successful profile bundle request. If the
+bundle lacks a network profile fetched in the last ten minutes, the page must also ask for that profile once.
+Repeated runs share a hub, so the next browser may get a fresh network profile in its first response. Duplicate,
+unexpected or unsuccessful reads fail the check. Same-person suggestions can refresh on a separate event.
+The hub test also covers the status and presence filters with history logging enabled.
 The performance world gives the contact calls, reactions, reads and changes without changing the inbox week used
 for payload budgets. The Linux CI job runs the disposable hub and browser with `TMPDIR=/dev/shm` to limit
 interference from disk contention. A stall failure includes the work in progress and process CPU and fault counts.
