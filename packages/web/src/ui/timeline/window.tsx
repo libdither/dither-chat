@@ -25,6 +25,7 @@ import {
   identitiesRev,
   isSelfIdentity,
   notificationMessage,
+  notificationTapSeq,
   pref,
   quoted,
   savingIds,
@@ -181,11 +182,13 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   if (counting) rendered('Timeline');
   const editingId = editing.value?.id;
   const openedId = notificationMessage.value;
+  const tapSeq = notificationTapSeq.value;
+  const targetFocus = focus ?? openedId ?? undefined;
   const {
     t, msgs, all, at, start, end, off, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
-  } = useTimelineScroll(tkey, convIds, focus, chat, stream);
+  } = useTimelineScroll(tkey, convIds, targetFocus, chat, stream, { fromNotification: !focus && !!openedId, seq: focus ? 0 : tapSeq });
 
   // A switch is done once the newest message is on screen, or the hub has answered (docs/perf.md).
   const painted = useRef('');
@@ -364,7 +367,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
       prev = m;
       continue;
     }
-    const isQuiet = !!keptInterest && !keptInterest.has(m.id) && flash !== m.id;
+    const isQuiet = !!keptInterest && !keptInterest.has(m.id) && flash !== m.id && targetFocus !== m.id;
     const prevInGroup = isQuiet ? quietBuf[quietBuf.length - 1]?.m ?? null : above;
     const grouped = isQuiet ? quietBuf.length > 0 && groups(quietBuf[quietBuf.length - 1].m, m) : groups(above, m);
     const originCue = nextOriginCue(originTracker, m, { self: isSelfIdentity(m.authorId), grouped, prevInGroup });

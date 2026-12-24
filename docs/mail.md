@@ -242,7 +242,8 @@ asked for, never copied into the message table.
   nor opened the thread since (where mail's attention has folded the thread, the turn it says you owe must cover it).
   An awaiting relevant thread peeks inside a soft borderless veil (`↗  ✉ <subject>  <name>: <preview>  ↩ @ 2h  ⇕`) that
   smoothly expands downward into its transcript; other threads in the gap (including large `Cc:` blasts) collapse into
-  one soft-veiled rollup line that switches between `By group` and `By time` in place. Every place header, earlier-mail
+  one soft-veiled rollup line that defaults to `By time` (grouping messages from the same place around the same time)
+  and switches to `By group` in place. Every place header, earlier-mail
   stub and message row puts its `↗` jump button on the left (multi-highlighting referenced messages in the opened thread
   until unshaded), while clicking anywhere else expands/collapses (`Shift`/configurable modifier click jumps directly).
 - **Rungs** (`RUNGS`: `hidden`, `closed`, `open`): how a thread shows in a person's chat, when you chose

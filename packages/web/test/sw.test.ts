@@ -362,13 +362,15 @@ test('a mark from the notification tells the hub what it says, closes it, and op
   expect(old.opened).toEqual(['/#/inbox/c/cnv_1?nm=msg_1']);
 });
 
-test('opening a notification identifies its exact chat message with or without activity logging', async () => {
+test('opening a notification identifies its exact chat or mail message with or without activity logging', async () => {
   const w = worker();
   await w.push({ title: 'Chat', conversationId: 'cnv_1', nid: 'n1', messageId: 'msg_1' });
   await w.click(w.shown[0].o.data);
   await w.click({ conversationId: 'cnv_1', messageId: 'msg_2' });
+  await w.click({ conversationId: 'mth_1', messageId: 'mml_1' });
   await w.click({ conversationId: 'cnv_1', nid: 'n3', messageId: 'msg_3', keep: true });
-  expect(w.opened).toEqual(['/#/inbox/c/cnv_1?n=n1&nm=msg_1', '/#/inbox/c/cnv_1?nm=msg_2', '/#/inbox/c/cnv_1?n=n3']);
+  await w.click({ conversationId: 'cnv_1', messageId: 'ntc_1' });
+  expect(w.opened).toEqual(['/#/inbox/c/cnv_1?n=n1&nm=msg_1', '/#/inbox/c/cnv_1?nm=msg_2', '/#/inbox/c/mth_1?nm=mml_1', '/#/inbox/c/cnv_1?n=n3', '/#/inbox/c/cnv_1']);
 });
 
 test('a conversation shows its unread lines, and sounds only when the hub says so', async () => {

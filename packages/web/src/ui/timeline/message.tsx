@@ -214,7 +214,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
 
   if (m.kind === 'system')
     return (
-      <div class={`msg system${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
+      <div class={`msg system${highlight ? ' flash' : ''}${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
         <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
         {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />

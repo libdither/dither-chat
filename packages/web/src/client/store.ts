@@ -179,6 +179,8 @@ export function createClientStore(options: ClientOptions = {}) {
   const route = signal<Route>({ ...initialRoute });
   /** Only the message whose notification opened this visit. A normal link, back or a new open clears it. */
   const notificationMessage = signal<string | null>(null);
+  /** Monotonic counter bumped on each notification open so re-tapping the same message scrolls and flashes again. */
+  const notificationTapSeq = signal(0);
   route.subscribe(() => { notificationMessage.value = null; });
   /** The message the composer is rewriting. */
   const editing = signal<P.MessageView | null>(null);
@@ -436,6 +438,7 @@ export function createClientStore(options: ClientOptions = {}) {
       typing.value = {};
       route.value = { ...initialRoute };
       notificationMessage.value = null;
+      notificationTapSeq.value = 0;
       editing.value = null;
       savingIds.value = new Set();
       deletingIds.value = new Set();
@@ -459,7 +462,7 @@ export function createClientStore(options: ClientOptions = {}) {
 
   return {
     versions, reset, tableSignalCount, loaded, retention, db, timelines, quoted, inbox, mailTriage, eventHooks, connected,
-    noticesBoot, pending, hubSends, sentHere, typing, route, notificationMessage, editing, savingIds, deletingIds,
+    noticesBoot, pending, hubSends, sentHere, typing, route, notificationMessage, notificationTapSeq, editing, savingIds, deletingIds,
     editDrafts, readProgress, linkPhase, unreachable, everLinked, restarting, nextTry, catchingUp, caught,
     firstLoad, translation, absorbIdentitiesInto, absorbIdentities, absorbMailThreadsInto, absorbMailThreads,
     markMailThreadReadInto, markMailThreadReadLocal, setMailListLocalInto, setMailListLocal, putMailOutboxInto,

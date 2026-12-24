@@ -1296,7 +1296,7 @@ self.addEventListener('notificationclick', (e) => {
   // The message belongs to this tap only. Ordinary message links (?m=) and summaries have no inline bell.
   const query = new URLSearchParams();
   if (nid && (approvalChat || notice || conv || request || inbox)) query.set('n', nid);
-  if (conv && !notice && !approvalChat && !noticesOnly && !e.notification.data.keep && typeof mid === 'string' && mid.startsWith('msg_')) query.set('nm', mid);
+  if (conv && !notice && !approvalChat && !noticesOnly && !e.notification.data.keep && typeof mid === 'string' && (mid.startsWith('msg_') || mid.startsWith('mml_'))) query.set('nm', mid);
   const params = query.toString();
   const target = cal
     ? '/#/calendar/' + String(cal.open).replace(/^#\/?/, '')

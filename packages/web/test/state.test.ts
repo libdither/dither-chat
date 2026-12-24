@@ -3471,9 +3471,14 @@ test('openFromNotification wakes the link, sets one-shot instant pager snap, nav
 
 test('only the tapped message gets feedback inline, for this visit even when opening the same chat twice', () => {
   const open = (query: string) => state.openFromNotification('#/inbox/c/cnv_1?' + query, { wake: false });
+  const seq0 = state.notificationTapSeq.value;
   open('n=nid_1&nm=msg_1');
   expect(state.notificationMessage.value).toBe('msg_1');
+  expect(state.notificationTapSeq.value).toBe(seq0 + 1);
   expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
+  open('nm=msg_1');
+  expect(state.notificationMessage.value).toBe('msg_1');
+  expect(state.notificationTapSeq.value).toBe(seq0 + 2);
   open('nm=msg_2');
   expect(state.notificationMessage.value).toBe('msg_2');
   open('n=nid_3');
@@ -3491,10 +3496,19 @@ test('receiving a toast leaves the timeline alone until the user opens that spec
   state.go({ view: 'inbox' });
   state.applyEvents([{ t: 'notify', title: 'Chat', body: 'Hello', conversationId: 'cnv_1', messageId: 'msg_toast', reasons: [] }]);
   expect(state.notificationMessage.value).toBeNull();
+  const seqBefore = state.notificationTapSeq.value;
   const toast = toasts.value.find((t) => t.conversationId === 'cnv_1');
   toast?.action?.();
   expect(state.href(state.route.value)).toBe('#/inbox/c/cnv_1');
   expect(state.notificationMessage.value).toBe('msg_toast');
+  expect(state.notificationTapSeq.value).toBe(seqBefore + 1);
+  // Mail toasts carry their mml_ message id too so opening scrolls and highlights the email.
+  state.applyEvents([{ t: 'notify', title: 'Mail', body: 'Hi', conversationId: 'mth_1', mailThreadId: 'mth_1', messageId: 'mml_toast', reasons: [] }]);
+  const mailToast = toasts.value.find((t) => t.conversationId === 'mth_1');
+  mailToast?.action?.();
+  expect(state.href(state.route.value)).toBe('#/inbox/c/mth_1');
+  expect(state.notificationMessage.value).toBe('mml_toast');
+  expect(state.notificationTapSeq.value).toBe(seqBefore + 2);
 });
 
 test('mail updates replace one banner, and opening the thread or its person clears just that conversation', () => {

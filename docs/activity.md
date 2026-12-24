@@ -81,8 +81,9 @@ Passing through on the way elsewhere is not kept.
 Each notification gets an id when it is sent (`activity.notification` in `notify.ts`): an alert, a Conversation's
 silent row, a row on the list, a request, the quiet-hours summary. It rides in the payload as `nid`, with `device`,
 the push registration it was sent to, and in the in-app `notify` event. A tap opens the app at a hash carrying it
-(`#/inbox/c/<conv>?n=<nid>`), so the page knows which visit it led to. Chat notifications also carry
-`nm=<messageId>` so only the tapped message gets an inline feedback bell, even without an activity id. The app
+(`#/inbox/c/<conv>?n=<nid>`), so the page knows which visit it led to. Chat and mail notifications also carry
+`nm=<messageId>` so the opened chat scrolls to and flashes the tapped message (and shows the inline feedback bell on
+tapped chat messages), even without an activity id. The app
 removes both parameters from the address bar. A device opens
 from one push only once (`visits.ts` `firstTap`, the last 200 ids in `localStorage`): the Android app's activity, made
 again after Android stopped it, starts from the intent that first launched it, so an old push's hash comes back, and

@@ -449,13 +449,28 @@ try {
   const completedMsgFetchesBeforeClick = (await fetches()).filter((f) => isWarmFetch(f) && f.end > 0).length;
   link.hangOn(msgFetchRe);
   await clickNotification(convWarm.id);
+  // Headless Chromium's WindowClient.focus() does not undo blankTab's CDP Page.bringToFront(); bring the app tab to
+  // front as a real OS window raise does so rAF runs and the flash highlight plays.
+  await switchToApp();
 
   await p.until(
     `location.hash === ${JSON.stringify(`#/inbox/c/${convWarm.id}`)} && [...document.querySelectorAll('.timeline-scroll .msg')].some((e) => e.textContent.includes(${JSON.stringify(notifyEv.body!)}))`,
     10_000,
   );
   await p.until(`!!document.querySelector('#m-${notifyEv.messageId} .msg-main > .msg-bell')`);
+  await p.until(`document.querySelector('#m-${notifyEv.messageId}')?.classList.contains('flash')`, 5_000);
   check(await p.eval<boolean>(`document.querySelectorAll('.msg-main > .msg-bell').length === 1`), 'only the tapped reply has inline notification feedback');
+  check(
+    await p.eval<boolean>(`(() => {
+      const s = document.querySelector('.timeline-scroll');
+      const m = document.querySelector('#m-${notifyEv.messageId}');
+      if (!s || !m) return false;
+      const sr = s.getBoundingClientRect();
+      const mr = m.getBoundingClientRect();
+      return mr.top >= sr.top - 2 && mr.bottom <= sr.bottom + 2;
+    })()`),
+    'clicking the notification scrolls the notified message into view and flashes it',
+  );
   const completedMsgFetchesAfterClick = (await fetches()).filter((f) => isWarmFetch(f) && f.end > 0).length;
   check(
     completedMsgFetchesAfterClick === completedMsgFetchesBeforeClick,
@@ -464,6 +479,41 @@ try {
   );
   link.clear();
   dropSilentConns();
+
+  // Also verify clicking a notification for an older off-screen message scrolls it to center and flashes it.
+  const olderPick = await p.eval<{ id: string; count: number } | null>(`(() => {
+    const s = document.querySelector('.timeline-scroll');
+    const msgs = [...document.querySelectorAll('.timeline-scroll .msg[id^="m-msg_"]')];
+    if (!s || msgs.length < 2) return null;
+    const sr = s.getBoundingClientRect();
+    const off = msgs.find((el) => el.getBoundingClientRect().bottom < sr.top);
+    const chosen = off ?? msgs[0];
+    return { id: chosen.id.slice(2), count: msgs.length };
+  })()`);
+  if (olderPick) {
+    await switchToBlank();
+    await pushAndShow({
+      title: convWarm.name ?? 'DM',
+      body: 'Older notified message',
+      conversationId: convWarm.id,
+      messageId: olderPick.id,
+      tier: 'push',
+      alert: true,
+      lines: [{ author: 'Someone', key: 'ko', body: 'Older notified message', ts: Date.now() }],
+    });
+    await switchToApp();
+    await clickNotification(convWarm.id);
+    await p.until(`document.querySelector('#m-${olderPick.id}')?.classList.contains('flash')`, 5_000);
+    const centered = await p.eval<{ inView: boolean; scrollTop: number }>(`(() => {
+      const s = document.querySelector('.timeline-scroll');
+      const m = document.querySelector('#m-${olderPick.id}');
+      if (!s || !m) return { inView: false, scrollTop: 0 };
+      const sr = s.getBoundingClientRect();
+      const mr = m.getBoundingClientRect();
+      return { inView: mr.top >= sr.top - 2 && mr.bottom <= sr.bottom + 2, scrollTop: s.scrollTop };
+    })()`);
+    check(centered.inView, 'clicking a notification for an older message scrolls it into view and flashes it', { ...olderPick, ...centered });
+  }
 
   // ==================================================================
   // 3. Multi-window selection: skip focused /calendar/ tab, route to open app tab

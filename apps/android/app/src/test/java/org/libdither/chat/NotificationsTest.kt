@@ -20,7 +20,8 @@ class NotificationsTest {
         assertEquals("/inbox/c/cnv_1?n=n1&nm=msg_1", Notifications.chatHash("cnv_1", "n1", "msg_1"))
         assertEquals("/inbox/c/cnv_1?nm=msg_2", Notifications.chatHash("cnv_1", null, "msg_2"))
         assertEquals("/inbox/c/cnv_1?n=n1", Notifications.chatHash("cnv_1", "n1", null))
-        assertEquals("/inbox/c/mail", Notifications.chatHash("mail", null, "mml_1"))
+        assertEquals("/inbox/c/mth_1?nm=mml_1", Notifications.chatHash("mth_1", null, "mml_1"))
+        assertEquals("/inbox/c/cnv_1", Notifications.chatHash("cnv_1", null, "ntc_1"))
     }
 
     @Test

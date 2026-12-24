@@ -10,10 +10,17 @@ import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
+import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, notificationTapSeq, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 const marked: string[] = [];
-mock.module('../src/state.ts', () => ({ ...stateMock(), markRead: (id: string) => marked.push(id) }));
+const jumpedTo: [string, string][] = [];
+mock.module('../src/state.ts', () => ({
+  ...stateMock(),
+  markRead: (id: string) => marked.push(id),
+  jumpTo: async (convId: string, msgId: string) => {
+    jumpedTo.push([convId, msgId]);
+  },
+}));
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
@@ -86,6 +93,7 @@ function makeMsg(id: string, authorId: string, body: string, ts: number, extra: 
 beforeEach(() => {
   dom = createDom();
   marked.length = 0;
+  jumpedTo.length = 0;
   resetStateMock();
   seedTimelineWorld();
 });
@@ -713,4 +721,169 @@ test('Timeline keeps message actions keyboard-accessible with roving tabindex an
   expect(css).toContain('.msg:focus-visible > .msg-actions');
   expect(css).toContain('.msg:has(:focus-visible) > .msg-actions');
   expect(globalCss).toContain('.menu-item:focus-visible');
+});
+
+test('ElsewhereRows defaults to By time and groups messages from the same group around the same time', async () => {
+  const MIN = 60_000;
+  const H = 60 * MIN;
+  const DAY = 24 * H;
+  const now = Date.now();
+  const runId = crypto.randomUUID().slice(0, 8);
+  const person = { id: `peer_ew_${runId}`, name: 'Maren Lind' } as P.PersonView;
+  const mk = (place: string, title: string, ts: number, id: string, excerpt: string): P.ElsewhereView => ({
+    place,
+    placeKind: 'conversation',
+    title,
+    others: [],
+    messageId: id,
+    ts,
+    excerpt,
+    unread: false,
+    awaits: false,
+    relevance: 0.3,
+    tier: 'active',
+  });
+
+  // 1. Single-chapter multi-place gap (all within Yesterday, immune to local clock hour): defaults to By time and
+  // renders grouped PlaceRows directly without a redundant chapter wrapper.
+  const d0 = new Date(now);
+  const todayStart = new Date(d0.getFullYear(), d0.getMonth(), d0.getDate()).getTime();
+  const yStart = todayStart - DAY;
+  const sameDayItems = [
+    mk('g_alpha', 'Alpha crew', yStart + 9 * H, 'ew_a1', 'alpha morning 1'),
+    mk('g_beta', 'Beta club', yStart + 9 * H + 2 * MIN, 'ew_b1', 'beta morning'),
+    mk('g_alpha', 'Alpha crew', yStart + 9 * H + 5 * MIN, 'ew_a2', 'alpha morning 2'),
+    mk('g_alpha', 'Alpha crew', yStart + 15 * H, 'ew_a3', 'alpha afternoon'),
+  ];
+  await dom.mount(<ElsewhereRows person={person} items={sameDayItems} />);
+  const rollupBtn = dom.container.querySelector<HTMLButtonElement>('[data-track="elsewhere rollup"]')!;
+  rollupBtn.click();
+  await dom.flush();
+
+  const tabs = [...dom.container.querySelectorAll<HTMLButtonElement>('.ew-switch [role="tab"]')];
+  expect(tabs.map((t) => [t.textContent?.trim(), t.getAttribute('aria-selected')])).toEqual([
+    ['By time', 'true'],
+    ['By group', 'false'],
+  ]);
+  expect(dom.container.querySelectorAll('[data-track="elsewhere bucket"]').length).toBe(0);
+  const placeRows = [...dom.container.querySelectorAll<HTMLElement>('.ew-place-row')];
+  // Ordered oldest first by each cluster's newest message: Beta club (9:02), Alpha crew (9:00–9:05), Alpha crew (15:00).
+  expect(placeRows.map((r) => [r.querySelector('.ew-place')?.textContent, r.querySelector('.ew-line-count')?.textContent?.trim()])).toEqual([
+    ['Beta club', '· 1 message'],
+    ['Alpha crew', '· 2 messages'],
+    ['Alpha crew', '· 1 message'],
+  ]);
+
+  // Expanding the first Alpha crew cluster only unfolds its 2 messages, leaving the later cluster collapsed.
+  placeRows[1].querySelector<HTMLButtonElement>('.ew-place-toggle')!.click();
+  await dom.flush();
+  expect(placeRows[1].querySelector('.ew-place-toggle')?.getAttribute('aria-expanded')).toBe('true');
+  expect(placeRows[2].querySelector('.ew-place-toggle')?.getAttribute('aria-expanded')).toBe('false');
+  expect(dom.container.textContent).toContain('alpha morning 1');
+  expect(dom.container.textContent).toContain('alpha morning 2');
+
+  // Switching to By group merges all 3 Alpha crew messages into one place row.
+  tabs[1].click();
+  await dom.flush();
+  const groupRows = [...dom.container.querySelectorAll<HTMLElement>('.ew-place-row')];
+  expect(groupRows.map((r) => [r.querySelector('.ew-place')?.textContent, r.querySelector('.ew-line-count')?.textContent?.trim()])).toEqual([
+    ['Alpha crew', '· 3 messages'],
+    ['Beta club', '· 1 message'],
+  ]);
+
+  // 2. Multi-day gap: expands chronological time chapters containing grouped PlaceRows (not flat ungrouped rows).
+  const multiDayItems = [
+    mk('g_alpha', 'Alpha crew', now - 2 * DAY, 'ew_old1', 'earlier day'),
+    mk('g_alpha', 'Alpha crew', now - 15 * MIN, 'ew_new1', 'today one'),
+    mk('g_alpha', 'Alpha crew', now - 10 * MIN, 'ew_new2', 'today two'),
+    mk('g_beta', 'Beta club', now - 5 * MIN, 'ew_new3', 'today beta'),
+  ];
+  await dom.mount(<ElsewhereRows person={{ id: `peer_ew2_${runId}`, name: 'Devon Park' } as P.PersonView} items={multiDayItems} />);
+  dom.container.querySelector<HTMLButtonElement>('[data-track="elsewhere rollup"]')!.click();
+  await dom.flush();
+  const bucketBtns = [...dom.container.querySelectorAll<HTMLButtonElement>('[data-track="elsewhere bucket"]')];
+  expect(bucketBtns.length).toBeGreaterThanOrEqual(2);
+  bucketBtns[bucketBtns.length - 1].click();
+  await dom.flush();
+  const todayRows = [...dom.container.querySelectorAll<HTMLElement>('.ew-place-row')];
+  expect(todayRows.map((r) => [r.querySelector('.ew-place')?.textContent, r.querySelector('.ew-line-count')?.textContent?.trim()])).toEqual([
+    ['Alpha crew', '· 2 messages'],
+    ['Beta club', '· 1 message'],
+  ]);
+});
+
+test('tapping a notification scrolls to and flashes the notified message, including re-taps, quiet folds, and off-page fallback', async () => {
+  const scrolled: { id: string; opts: unknown }[] = [];
+  const origScrollIntoView = dom.window.HTMLElement.prototype.scrollIntoView;
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement, opts?: unknown) {
+    scrolled.push({ id: this.id, opts });
+  };
+  const rafs: FrameRequestCallback[] = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafs.push(cb);
+    return rafs.length;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = (() => {}) as typeof cancelAnimationFrame;
+  const drainRaf = async () => {
+    while (rafs.length) rafs.shift()!(0);
+    await dom.flush();
+  };
+
+  try {
+    const t0 = Date.now() - 60_000;
+    const messages = [
+      makeMsg('msg_0', 'idn_alice', 'First message', t0),
+      makeMsg('msg_1', 'idn_alice', 'Second message', t0 + 1000),
+      makeMsg('msg_2', 'idn_bob', 'Third message', t0 + 2000),
+    ];
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading: false, fetchedAt: Date.now() });
+    notificationMessage.value = 'msg_1';
+    notificationTapSeq.value = 1;
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    await drainRaf();
+
+    expect(scrolled).toEqual([{ id: 'm-msg_1', opts: { block: 'center' } }]);
+    expect(dom.container.querySelector('#m-msg_1')?.classList.contains('flash')).toBe(true);
+    expect(dom.container.querySelector('#m-msg_2')?.classList.contains('flash')).toBe(false);
+
+    // Re-tapping a notification for the same message bumps notificationTapSeq and scrolls/flashes again.
+    scrolled.length = 0;
+    notificationTapSeq.value = 2;
+    await dom.flush();
+    await drainRaf();
+    expect(scrolled).toEqual([{ id: 'm-msg_1', opts: { block: 'center' } }]);
+    expect(dom.container.querySelector('#m-msg_1')?.classList.contains('flash')).toBe(true);
+
+    // A notified message is not hidden inside a collapsed QuietRunFold when collapseQuiet is enabled.
+    const quietMsgs = [
+      makeMsg('msg_q0', 'idn_alice', 'ok', t0),
+      makeMsg('msg_q1', 'idn_alice', 'lol', t0 + 1000),
+      makeMsg('msg_q2', 'idn_bob', 'nice', t0 + 2000),
+    ];
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: quietMsgs, hasMore: false, loading: false, fetchedAt: Date.now() });
+    const { setPrefs } = await import('../src/state.ts');
+    setPrefs({ collapseQuiet: { cnv_1: true } });
+    scrolled.length = 0;
+    notificationMessage.value = 'msg_q1';
+    notificationTapSeq.value = 3;
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    await drainRaf();
+    expect(dom.container.querySelector('#m-msg_q1')).not.toBeNull();
+    expect(scrolled).toEqual([{ id: 'm-msg_q1', opts: { block: 'center' } }]);
+    expect(dom.container.querySelector('#m-msg_q1')?.classList.contains('flash')).toBe(true);
+
+    // A notified message not in the loaded newest page falls back to jumpTo after loadTimeline finishes.
+    notificationMessage.value = 'msg_older';
+    notificationTapSeq.value = 4;
+    await dom.flush();
+    await Promise.resolve();
+    await dom.flush();
+    expect(jumpedTo).toEqual([['cnv_1', 'msg_older']]);
+  } finally {
+    dom.window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
 });

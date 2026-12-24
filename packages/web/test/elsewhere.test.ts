@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { elsewhereNoun, placeRuns, rollupSummary, spanLabel, splitWhisper, timeBuckets } from '../src/elsewhere.ts';
+import { elsewhereNoun, placeRuns, rollupSummary, spanLabel, splitWhisper, TIME_CLUSTER_GAP_MS, timeBuckets, timePlaceRuns } from '../src/elsewhere.ts';
 
 // Whisper + switchable elsewhere helpers (docs/chats.md "Elsewhere").
 const DAY = 86_400_000;
@@ -93,4 +93,35 @@ test('timeBuckets groups multi-week inter-DM gaps into chronological human chapt
   expect(buckets.map((b) => b.key)).toEqual(['week-2', 'last-week', 'this-week', 'yesterday', 'today']);
   expect(buckets.at(-2)!.label).toBe('Yesterday');
   expect(buckets.at(-1)!.label).toBe('Today');
+});
+
+test('timePlaceRuns groups messages in the same place around the same time while preserving chronological splits', () => {
+  const MIN = 60_000;
+  const H = 60 * MIN;
+  const t0 = NOW - 6 * H;
+  const items = [
+    // Morning burst: g1 and g2 interleaved within minutes -> grouped into one run per place
+    item('g1', t0, { messageId: 'm1' }),
+    item('g2', t0 + 2 * MIN, { messageId: 'm2' }),
+    item('g1', t0 + 5 * MIN, { messageId: 'm3' }),
+    item('g2', t0 + 6 * MIN, { messageId: 'm4' }),
+    // Later burst in g1 past TIME_CLUSTER_GAP_MS -> separate chronological cluster
+    item('g1', t0 + 5 * MIN + TIME_CLUSTER_GAP_MS + MIN, { messageId: 'm5' }),
+    item('g1', t0 + 5 * MIN + TIME_CLUSTER_GAP_MS + 10 * MIN, { messageId: 'm6' }),
+  ];
+
+  const clusters = timePlaceRuns(items);
+  expect(clusters.map((c) => [c.place, c.items.map((x) => x.messageId)])).toEqual([
+    ['g1', ['m1', 'm3']],
+    ['g2', ['m2', 'm4']],
+    ['g1', ['m5', 'm6']],
+  ]);
+
+  const buckets = timeBuckets(items, NOW);
+  expect(buckets).toHaveLength(1);
+  expect(buckets[0].clusters.map((c) => [c.place, c.items.length])).toEqual([
+    ['g1', 2],
+    ['g2', 2],
+    ['g1', 2],
+  ]);
 });
