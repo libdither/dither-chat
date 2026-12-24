@@ -40,7 +40,7 @@
     "startup.gzip": { "budget": 227904, "reason": "Notifications: track tap sequence and mail message IDs so pressing a notification scrolls to and flashes the message" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2282752, "reason": "Elsewhere chronological clustering by default and notification click scroll/highlight in Timeline" },
+    "total.gzip": { "budget": 2283008, "reason": "Combined gzip total for Elsewhere time clustering, notification scroll/flash (#740) and composer edit selection guard (#741)" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
