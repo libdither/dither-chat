@@ -249,6 +249,7 @@ export function ingestMessage(
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
   if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
+  else if (!existed) host.dirty.backfilled.add(cid);
   if (arrival) host.onLiveMessage?.(id, cid, f.ts, recovered);
   return !existed && (live || late) && !fromSelf ? id : null;
 }

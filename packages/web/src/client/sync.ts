@@ -14,7 +14,8 @@ import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, sharedTimeline, type FramePosition } from './history.ts';
-import { mailMoved, catchUp, liveMessage, type timelineResume } from './timelines.ts';
+import { visibleTimelines } from './banners.ts';
+import { mailMoved, catchUp, loadTimeline, liveMessage, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -115,8 +116,8 @@ function classifyIdentities(list: readonly P.IdentityView[]): { shown: boolean; 
   return { shown, unasked };
 }
 
-// A failed journal write leaves the frame unnumbered. Its changes go into the
-// next successful frame. Pending page reads share that position until it is known.
+// Pending frames share the position of the next successful write. Older
+// hubs leave it unknown until the numbered frame actually reaches us.
 function framePosition(position?: FramePosition, committedAt?: number): FramePosition {
   if (!position) {
     const pending = unnumbered ??= { seq: Infinity };
@@ -133,7 +134,7 @@ function framePosition(position?: FramePosition, committedAt?: number): FramePos
 export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
   batch(() => {
     const end = events.at(-1);
-    const at = framePosition(end?.t === 'sync' ? end : undefined, committedAt);
+    const at = framePosition(end?.t === 'sync' ? end : undefined, end?.t === 'sync.pending' ? end.seq : committedAt);
     const affected = retireRooms(events, at);
     applyEventsBatch(events, at, affected);
     liveInbox(events);
@@ -146,10 +147,11 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
   let presenceChanged = false;
   /** Timelines a newer message may be missing from, and that message's id. */
   const behind = new Map<string, string>();
-  // A returning route can have older history and no live messages in this frame.
+  // A returning route can have older history missing from the live frame.
   // A full-page check takes precedence over a last-message hint for the same key.
   const regrouped = new Map<string, boolean>();
   let delivered: Set<string> | undefined;
+  let joined = false;
   let list = false;
   let attention = false;
   let meta = false;
@@ -183,12 +185,17 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
         case 'conversation': {
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
+          if (!prev) joined = true;
           // A newly joined room may first arrive empty, then get its history in a later frame.
           if (!prev?.lastMessage && c.lastMessage) {
             const t = sharedTimeline(c);
-            if (t && !t.detached && !pageCovers(t, at.seq)) {
+            if (t && !t.detached && !regrouped.get(t.key) && !pageCovers(t, at.seq)) {
+              // A reconnect delta delivers its messages on the page, outside this event list.
+              const id = c.lastMessage.id;
               delivered ??= new Set(events.flatMap((e) => e.t === 'message' ? [e.message.id] : []));
-              if (affected?.has(t) || !delivered.has(c.lastMessage.id)) regrouped.set(t.key, true);
+              if (affected?.has(t) || ev.backfilled || (!delivered.has(id) && !t.messages.some((m) => m.id === id))) {
+                regrouped.set(t.key, true);
+              }
             }
           }
           if (!prev || !sameJson(prev, c)) {
@@ -522,6 +529,12 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
   if (accountsDirty) rebuildSelfAccounts();
   if (presenceChanged) presenceRev.value++;
   if (threadsDirty) indexThreads(db);
+  // A purge in an earlier frame discarded the page. A mounted view with
+  // the same key will not issue another open when the room comes back.
+  if (joined) for (const key of visibleTimelines()) {
+    const id = key.slice(2);
+    if (!timelines.has(key) && touchedConvs.has(id) && db.conversations.peekHas(id)) void loadTimeline(key);
+  }
   for (const [key, last] of behind) {
     const t = timelines.get(key);
     if (t && !t.loading && !pageCovers(t, at.seq) && !regrouped.has(key) && !t.messages.some((m) => m.id === last)) void catchUp(key);

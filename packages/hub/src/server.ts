@@ -36,7 +36,6 @@ import { firstLink, unfurl } from './unfurl.ts';
 import { UsageStore } from './usage.ts';
 import { ClickCounts } from './clicks.ts';
 import type { Attention } from './attention.ts';
-import { changesOf } from './journal.ts';
 import { syncResponse } from './sync.ts';
 import { TypingGate } from './typing.ts';
 import { hostAllowed, hostNames } from './hosts.ts';
@@ -1122,8 +1121,7 @@ export class HubServer {
   private record(events: P.ClientEvent[]): string | null {
     if (!events.length) return null;
     if (events.some((e) => e.t === 'resync')) this.store.journal.restart();
-    const seq = this.store.journal.record(changesOf(events));
-    return JSON.stringify(seq === null ? events : [...events, { t: 'sync', seq } satisfies P.ClientEvent]);
+    return JSON.stringify(this.store.journal.recordFrame(events));
   }
 
   private openLiveView(ws: ServerWebSocket<LiveViewData>) {

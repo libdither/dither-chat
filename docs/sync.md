@@ -34,8 +34,10 @@ objects that changed, not with the number of changes.
   or a kill can lose the last 80 ms of changes, which were in the database but not yet in a frame), the demo world was
   reset, or the database is new. A clean stop flushes and marks the journal closed (`main.ts`).
 - **A write that fails** (a full disk, a file that will not open): the frame still goes out to every connected device,
-  with no position, and its changes are held in memory and go in with the next frame that is written, at that frame's
-  position. Until then, both HTTP and the socket's first frame refuse a delta, even from the current position or
+  ending in `{ t: 'sync.pending', seq }`. The journal holds the changes for the next successful write at that
+  position. The marker lets the client order a pending edit or purge against an HTTP page even when the page
+  arrives before the socket confirms the write. Only `sync` advances the resume cursor. Until then, both HTTP
+  and the socket's first frame refuse a delta, even from the current position or
   for timelines alone. A joining device needs a fresh copy because the next numbered frame carries only the newer
   events. A bootstrap reads the current state and keeps the last committed position. Once the journal catches up,
   a device resuming from that position gets both sets of changes. A flush whose own transaction fails takes back
@@ -205,11 +207,10 @@ store exported by `store.ts` one directory up. `state.ts` keeps the existing imp
   rejoined room identifies its channel stream or person chat. Until the hub answers for the same page, the
   client keeps the earlier position in memory and on disk for the next open or reconnect ([kept pages](#kept-pages)).
   An individual page refresh leaves the socket running. It keeps the last live change to each affected
-  message and reapplies changes newer than the answer, including moves out of the page. An unnumbered frame
-  stays pending until the next journal position covers it. Edits, moves and purges share that position so a
-  delayed answer cannot replay a change the hub already accounted for. When both frames are queued
-  during reconnect, replay uses their shared position from the start. Only the numbered frame advances
-  the inbox. A pull to refresh reloads everything.
+  message and reapplies changes newer than the answer, including moves out of the page. Pending edits,
+  moves and purges share the position of the next successful write. Older hubs omit the pending marker.
+  If both frames are queued during reconnect, the client can still use their shared position from the start.
+  A pull to refresh reloads everything.
 - **Heartbeat, wakes, and hedged connects** (`reconnect.ts`): a `ping` text frame every 25 s while in sight, and
   immediate nudges on `visibilitychange`, `focus`, `pageshow`, `resume`, `online`, `navigator.connection` `change`,
   Android `onResume` / `ConnectivityManager` callbacks, capture-phase `pointerdown`/`keydown` (throttled), opening a
@@ -567,6 +568,9 @@ may still show its old copy.
   by that page cannot undo it. The cache discards the old bytes and saves surviving open pages again.
   A room can return empty and receive its history in a later frame. When the hub reports that history,
   the client checks the first page after pending loads finish, even if another thread has a newer message.
+  A reconnect delta that already supplied the message keeps the loaded scrollback. If a live message and
+  older history arrive together, the conversation event carries `backfilled: true` so a new route can
+  fetch the missing rows. A room still on screen opens again if its old page was discarded.
   Chats with mail use the combined page. If reconnect replaces only the chat rows, the client keeps
   the email and loads older messages from the newer of the two incomplete ranges.
   Reads without a journal position exclude rooms purged while they were in flight.

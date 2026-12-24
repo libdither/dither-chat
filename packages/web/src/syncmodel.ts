@@ -210,6 +210,7 @@ export const NOT_DB: ReadonlySet<P.ClientEvent['t']> = new Set<P.ClientEvent['t'
   'notify',
   'cleared',
   'sync',
+  'sync.pending',
   'readProgress',
   'resync',
   'sent',
@@ -449,8 +450,10 @@ export function applySyncTo(db: Db, r: Extract<P.SyncResponse, { sync: unknown }
 
 // ------------------------------------------------------------------ messages and usage
 
+type MessageEdge = Pick<P.MessageView, 'ts' | 'id'>;
+
 /** The SQLite (ts, id) cursor order. Hub IDs are ASCII, so compare them without locale rules. */
-export function messageOrder(a: Pick<P.MessageView, 'ts' | 'id'>, b: Pick<P.MessageView, 'ts' | 'id'>) {
+export function messageOrder(a: MessageEdge, b: MessageEdge) {
   return a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
@@ -601,7 +604,12 @@ export interface TimelineCopy {
 export const pushCopies = new WeakSet<P.MessageView>();
 export const firstHeld = (messages: P.MessageView[]) => messages.find((m) => !pushCopies.has(m));
 
-export const messageCursor = (m: P.MessageView) => `${m.ts}:${encodeURIComponent(m.id)}`;
+export const messageCursor = (m: MessageEdge) => `${m.ts}:${encodeURIComponent(m.id)}`;
+
+function cursorEdge(cursor: string): MessageEdge {
+  const [ts, id] = cursor.split(':');
+  return { ts: Number(ts), id: decodeURIComponent(id!) };
+}
 
 export function receiveMessage(t: TimelineCopy, m: P.MessageView) {
   const first = firstHeld(t.messages);
@@ -617,8 +625,9 @@ export function applyTimelineDelta(t: TimelineCopy, tl: P.SyncTimeline, keepMail
     if (keepMail) {
       // Sync replaces only chat. Keep the mail rows and page back from the
       // newer of the two incomplete edges so neither source can skip a gap.
-      const held = t.before ? t.messages.find(m => messageCursor(m) === t.before) ?? t.messages.at(-1) : firstHeld(t.messages);
-      let edge = more ? messages[0] : undefined;
+      // A prior chat replacement may already have removed the anchor row.
+      const held = t.before ? cursorEdge(t.before) : firstHeld(t.messages);
+      let edge: MessageEdge | undefined = more ? messages[0] : undefined;
       if (t.hasMore && held && (!edge || messageOrder(held, edge) > 0)) edge = held;
       mergeMessages(messages, t.messages.filter(m => m.network === 'email'));
       t.before = edge && messages[0] && messageOrder(messages[0], edge) < 0 ? messageCursor(edge) : undefined;

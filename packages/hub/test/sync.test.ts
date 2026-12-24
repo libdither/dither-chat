@@ -670,7 +670,7 @@ describe('when the hub refuses a delta', () => {
     const p = pos();
     const online = await resumeSocket(p);
     const sockets = [online.sock];
-    // Match the message itself. A frame without a position is significant here.
+    // Match the message itself, including before its journal write commits.
     const frameWith = (sock: WebSocket, id: string) =>
       new Promise<P.ClientEvent[]>((resolve) => {
         const receive = (e: MessageEvent) => {
@@ -694,7 +694,9 @@ describe('when the hub refuses a delta', () => {
       }
       const unnumbered = await delivered;
       expect(unnumbered.some((e) => e.t === 'sync')).toBe(false);
+      expect(unnumbered.at(-1)).toEqual({ t: 'sync.pending', seq: p.seq + 1 });
       applyLive(connected, unnumbered);
+      expect(connected.db.sync).toEqual(p);
       expect(pos()).toEqual(p);
       expect(store.journal.since(p.seq)).toEqual([]);
 
@@ -738,6 +740,23 @@ describe('when the hub refuses a delta', () => {
     expect(pos().seq).toBeGreaterThanOrEqual(p.seq);
     expect(await syncReq({ v: p.v, epoch: p.epoch, since: p.seq })).toMatchObject({ full: true });
   });
+});
+
+test('a live message sharing a frame with older backfill still signals missing history', () => {
+  const id = 'alongside';
+  const room = cnv(d1, id);
+  store.ingest(d1, { t: 'conversation', conversation: { nativeId: id, shape: 'direct', participants: ['me1', 'history-peer'] } });
+  const older = say(d1, id, 'history-peer', {}, false);
+  const latest = say(d1, id, 'history-peer');
+  const frame = store.flush(true);
+  hub.broadcast(frame);
+  expect(frame.some(e => e.t === 'message' && e.message.id === msg(d1, older))).toBe(false);
+  expect(frame.some(e => e.t === 'message' && e.message.id === msg(d1, latest))).toBe(true);
+  expect(frame.find(e => e.t === 'conversation' && e.conversation.id === room)).toMatchObject({ backfilled: true });
+  say(d1, id, 'history-peer');
+  const next = store.flush(true);
+  hub.broadcast(next);
+  expect(next.find(e => e.t === 'conversation' && e.conversation.id === room)).not.toHaveProperty('backfilled');
 });
 
 for (const sameFrame of [false, true]) {
