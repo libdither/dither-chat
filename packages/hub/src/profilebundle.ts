@@ -57,11 +57,16 @@ interface BundleOptions {
   preloadedClose?: ClosenessRun | null;
   /** Pre-loaded 90-day voice stretches shared across a batch request. */
   sharedVoice90d?: VoiceStretch[] | null;
+  /** Cooperative yield between heavy SQLite sections so profile builds do not block interactive requests. */
+  yieldTurn?: () => Promise<void>;
+  /** Client abort signal checked across yields so cancelled prefetches stop promptly. */
+  signal?: AbortSignal;
 }
 
 type BundleResult =
   | { status: 'notFound' }
   | { status: 'notModified'; etag: string }
+  | { status: 'aborted' }
   | { status: 'ok'; bundle: P.ProfileBundle };
 
 /** Maximum profiles accepted in one POST /api/profiles/batch call. */
@@ -106,11 +111,12 @@ function personEtag(
   const aboutRows = db
     .query(`SELECT target_id, account_id, fetched_at, data FROM about WHERE target_id IN (${ph}) ORDER BY target_id, account_id`)
     .all(...ids) as Row[];
+  // Message bodies/extras shown in the bundle (`profile.recent`) are fingerprinted verbatim in `recentMeta` below;
+  // omit SUM(LENGTH(body/extra)) across full history so ETag checks avoid reading overflow pages for every past message.
   const msgAgg = db
     .query(
       `SELECT COUNT(*) AS n, COALESCE(MAX(ts), 0) AS last, COALESCE(MIN(ts), 0) AS first,
-              COALESCE(MAX(edited_ts), 0) AS ed, COALESCE(SUM(LENGTH(body)), 0) AS blen,
-              COALESCE(SUM(LENGTH(COALESCE(extra, ''))), 0) AS elen
+              COALESCE(MAX(edited_ts), 0) AS ed
        FROM message WHERE author_id IN (${ph}) AND deleted = 0`,
     )
     .get(...ids) as Row;
@@ -322,40 +328,55 @@ export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProf
     const days = clampDays(opts.days !== undefined && opts.days !== null ? String(opts.days) : null);
     const zone = resolveZone(opts);
 
+    let sliceStart = performance.now();
+    const checkYield = async (): Promise<boolean> => {
+      if (opts.signal?.aborted) return true;
+      if (opts.yieldTurn && performance.now() - sliceStart >= 50) {
+        await opts.yieldTurn();
+        sliceStart = performance.now();
+      }
+      return !!opts.signal?.aborted;
+    };
+
     // Fast path: when closeness is already warm (or not needed), validate If-None-Match before doing any work.
+    let fastEtag: string | null = null;
     if (opts.ifNoneMatch && (coreOnly || isSelf || ctx.closeness.lastAt > 0)) {
-      const fastEtag = personEtag(ctx, parsed, ids, personRow, isSelf, coreOnly, days, zone);
+      fastEtag = personEtag(ctx, parsed, ids, personRow, isSelf, coreOnly, days, zone);
       if (sameEtag(opts.ifNoneMatch, fastEtag)) return { status: 'notModified', etag: fastEtag };
     }
 
     // Resolve async dependencies BEFORE reading the synchronous SQLite snapshot so ETag and payload always match.
+    const needsCloseAwait = !coreOnly && !isSelf && opts.preloadedClose === undefined;
     const closeRun = !coreOnly && !isSelf
-      ? (opts.preloadedClose !== undefined ? opts.preloadedClose : await ctx.closeness.get().catch(() => null))
+      ? (needsCloseAwait ? await ctx.closeness.get().catch(() => null) : opts.preloadedClose ?? null)
       : null;
+    if (opts.signal?.aborted) return { status: 'aborted' };
 
-    // Re-read person/identity rows synchronously after the await so payload and ETag come from one consistent state.
-    const freshPerson =
-      parsed.kind === 'person'
+    // Only re-read person/identity rows and recompute ETag when an await happened above.
+    const freshPerson = needsCloseAwait
+      ? parsed.kind === 'person'
         ? s.one<Row>('SELECT * FROM person WHERE id = ?', parsed.id)
-        : s.one<Row>('SELECT p.* FROM person p JOIN identity i ON i.person_id = p.id WHERE i.id = ?', parsed.id);
-    const freshIds =
-      parsed.kind === 'person'
+        : s.one<Row>('SELECT p.* FROM person p JOIN identity i ON i.person_id = p.id WHERE i.id = ?', parsed.id)
+      : personRow;
+    const freshIds = needsCloseAwait
+      ? parsed.kind === 'person'
         ? freshPerson
           ? (s.db.query('SELECT id FROM identity WHERE person_id = ?').all(parsed.id) as Row[]).map((r) => r.id as string)
           : []
         : s.one('SELECT 1 FROM identity WHERE id = ?', parsed.id)
           ? [parsed.id]
-          : [];
+          : []
+      : ids;
     if (!freshIds.length && !freshPerson) return { status: 'notFound' };
-    const freshSelf = !!freshPerson?.is_self || freshIds.some((id) => s.isSelf(id));
+    const freshSelf = needsCloseAwait ? !!freshPerson?.is_self || freshIds.some((id) => s.isSelf(id)) : isSelf;
 
     const ref = parsed.kind === 'person' ? { personId: parsed.id } : { identityId: parsed.id };
     const base = s.profile(ref);
     if (!base) return { status: 'notFound' };
     const key = parsed.kind === 'person' ? parsed.id : (freshPerson?.id ?? parsed.id);
     const matchView = !coreOnly && !freshSelf ? ctx.matches.view({ side: key }) : undefined;
-    const etag = personEtag(ctx, parsed, freshIds, freshPerson, freshSelf, coreOnly, days, zone);
-    if (sameEtag(opts.ifNoneMatch, etag)) return { status: 'notModified', etag };
+    const etag = !needsCloseAwait && fastEtag ? fastEtag : personEtag(ctx, parsed, freshIds, freshPerson, freshSelf, coreOnly, days, zone);
+    if (needsCloseAwait && sameEtag(opts.ifNoneMatch, etag)) return { status: 'notModified', etag };
 
     const mail = mailPeople(ctx.opts.mail)?.profile(base.identityIds);
     const ev = eventsOf(s, base.identityIds);
@@ -380,10 +401,12 @@ export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProf
     };
 
     if (!coreOnly) {
+      if (await checkYield()) return { status: 'aborted' };
       const act = s.messageActivity(ref);
       if (act) bundle.counts = Object.fromEntries(act.spaces.map((e) => [e.spaceId, e]));
 
       if (zone && (profile.totalMessages > 0 || profile.conversations.length > 0)) {
+        if (await checkYield()) return { status: 'aborted' };
         const chart = s.activityChart(ref, days, zone);
         if (chart) {
           bundle.chart = chart;
@@ -391,6 +414,7 @@ export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProf
         }
       }
 
+      if (await checkYield()) return { status: 'aborted' };
       const keyOf = s.db.query('SELECT person_id FROM identity WHERE id = ?');
       const voice = personVoice(
         s.db,
@@ -409,6 +433,7 @@ export async function buildProfileBundle(ctx: ProfileContext, parsed: ParsedProf
         bundle.matches = matchView;
       }
 
+      if (await checkYield()) return { status: 'aborted' };
       const targets = freshIds.map((id) => ({ kind: 'identity' as const, id }));
       const readChanges = (limit: number, filter: { fields?: string[]; except?: string[]; rolesOf?: string[] }): P.ProfileChangesBundle => {
         const changes = s.changes(targets, limit, filter);

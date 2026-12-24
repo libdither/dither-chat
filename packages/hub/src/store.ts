@@ -1063,6 +1063,12 @@ export class Store {
   mergedTimeline(convs: string[], before: msgsMod.MessageCursor | null, limit: number): P.MessagePage & { conversationIds: string[] } {
     return { ...msgsMod.messages(this, convs, before, limit), conversationIds: convs };
   }
+  mergedTimelineAfter(convs: string[], after: msgsMod.MessageCursor, limit: number): P.MessagePage & { conversationIds: string[] } {
+    return { ...msgsMod.messagesAfter(this, convs, after, limit), conversationIds: convs };
+  }
+  mergedContext(convs: string[], messageId: string, around: number): (P.MessageContext & { conversationIds?: string[] }) | null {
+    return msgsMod.messageContext(this, messageId, around, convs);
+  }
   inbox(sinceTs: number, now = Date.now()): P.InboxPage {
     return msgsMod.inbox(this, sinceTs, now);
   }
@@ -1076,7 +1082,7 @@ export class Store {
     return msgsMod.messageContext(this, messageId, around);
   }
   messagesAfter(conversationId: string, after: number | msgsMod.MessageCursor, limit: number): P.MessagePage {
-    return msgsMod.messagesAfter(this, conversationId, typeof after === 'number' ? { ts: after, id: null } : after, limit);
+    return msgsMod.messagesAfter(this, [conversationId], typeof after === 'number' ? { ts: after, id: null } : after, limit);
   }
 
   // ------------------------------------------------------------ search

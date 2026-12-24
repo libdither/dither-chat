@@ -21,6 +21,7 @@ import {
   isDeletedSql,
   json,
   newestMessages,
+  oldestMessages,
   normalizeForCompare,
   PRESENCE_DEVICES,
   PRESENCE_STATES,
@@ -1533,20 +1534,44 @@ export function inbox(host: MessagesHost, sinceTs: number, now = Date.now()): P.
   return { items: msgs.map((m) => ({ message: m, conversationId: m.conversationId })), identities: identitiesOf(host, msgs) };
 }
 
-export function messageContext(host: MessagesHost, messageId: string, around: number): P.MessageContext | null {
+export function messageContext(host: MessagesHost, messageId: string, around: number, convs?: string[]): (P.MessageContext & { conversationIds?: string[] }) | null {
   const t = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE id = ?').get(messageId);
   if (!t) return null;
-  const older = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) < (?, ?) ORDER BY ts DESC, id DESC LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
-  const newer = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) > (?, ?) ORDER BY ts, id LIMIT ?').all(t.conversation_id, t.ts, t.id, around + 1);
+  if (convs && !convs.includes(t.conversation_id)) return null;
+  const scope = convs ?? [t.conversation_id];
+  const olderQ = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) < (?, ?) ORDER BY ts DESC, id DESC LIMIT ?');
+  const newerQ = query<TableRow<'message'>>(host.db, 'SELECT * FROM message WHERE conversation_id = ? AND (ts, id) > (?, ?) ORDER BY ts, id LIMIT ?');
+  const older = newestMessages(scope, around + 1, (id) => olderQ.all(id, t.ts, t.id, around + 1) as Row[]);
+  const newer = oldestMessages(scope, around + 1, (id) => newerQ.all(id, t.ts, t.id, around + 1) as Row[]);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
-  return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: older.length > around, hasNewer: newer.length > around };
+  const inPage = new Set(rows.map((p) => p.id as string));
+  const want = new Set<string>();
+  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
+  return {
+    messages: msgs,
+    identities,
+    hasMore: older.length > around,
+    hasNewer: newer.length > around,
+    seq: host.journal?.seq,
+    ...targets,
+    ...(convs ? { conversationIds: convs } : {}),
+  };
 }
 
-export function messagesAfter(host: MessagesHost, conversationId: string, after: MessageCursor, limit: number): P.MessagePage {
+export function messagesAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number): P.MessagePage {
+  if (!convs.length) return { messages: [], identities: [], hasMore: false };
   const range = after.id ? '(ts, id) > (?, ?)' : 'ts > ?';
-  const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts, id LIMIT ?`)
-    .all(conversationId, after.ts, ...(after.id ? [after.id] : []), limit + 1);
-  const msgs = messageViews(host, rows.slice(0, limit));
-  return { messages: msgs, identities: identitiesOf(host, msgs), hasMore: rows.length > limit };
+  const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts, id LIMIT ?`);
+  const rows = oldestMessages(convs, limit + 1, (id) => q.all(id, after.ts, ...(after.id ? [after.id] : []), limit + 1) as Row[]);
+  const page = rows.slice(0, limit);
+  const msgs = messageViews(host, page);
+  const inPage = new Set(page.map((p) => p.id as string));
+  const want = new Set<string>();
+  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
+  return { messages: msgs, identities, hasMore: rows.length > limit, seq: host.journal?.seq, ...targets };
 }

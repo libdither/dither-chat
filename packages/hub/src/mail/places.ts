@@ -21,7 +21,8 @@ import { placeRungs } from '../rungs.ts';
 import type { MailHub } from './index.ts';
 import { mailPeople } from './people.ts';
 import type { MailRouter } from './routes.ts';
-import { chatMailPage } from './chatpage.ts';
+import { chatMailAfter, chatMailContext, chatMailPage } from './chatpage.ts';
+import { parseCursor } from '../chats.ts';
 
 type Row = Record<string, any>;
 type MailChatEvent = Extract<P.ClientEvent, { t: 'mail.chats' }>;
@@ -339,6 +340,13 @@ export const placesRoutes: MailRouter = (hub) => {
           threads = c.threadIds;
         } else if (hub.store.thread(id)) threads = [id];
         else return bad('no such mail chat', 404);
+        const aroundId = url.searchParams.get('around');
+        if (aroundId) {
+          const page = chatMailContext(hub, places, chat, threads, aroundId, Math.min(Number(url.searchParams.get('limit')) || 30, 100), { collapse: false });
+          return page ? ok(page) : bad('no such message', 404);
+        }
+        const after = parseCursor(url.searchParams.get('after'));
+        if (after) return ok(chatMailAfter(hub, places, chat, threads, after, limit, { collapse: false }) satisfies P.MessagePage);
         return ok(chatMailPage(hub, places, chat, threads, before, limit, { collapse: false }) satisfies P.MessagePage);
       },
     },

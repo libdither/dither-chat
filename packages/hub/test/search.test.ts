@@ -192,6 +192,30 @@ describe('jumping to a message', () => {
     expect(c.hasNewer).toBe(true);
     expect(store.messagesAfter(c.messages[0].conversationId, 20_006, 10).messages.map((m) => m.nativeId)).toEqual(['j7', 'j8']);
   });
+
+  test('mergedContext and mergedTimelineAfter span multiple conversations in time order', () => {
+    store.ingest(d, { t: 'conversation', conversation: { nativeId: 'mc_a', shape: 'channel', name: 'mc-a' } });
+    store.ingest(d, { t: 'conversation', conversation: { nativeId: 'mc_b', shape: 'channel', name: 'mc-b' } });
+    say(d, 'mc0', 'mc_a', 'bob', 30_000, 'mc_alpha 0');
+    say(d, 'mc1', 'mc_b', 'alice', 30_001, 'mc_beta 1');
+    say(d, 'mc2', 'mc_a', 'bob', 30_002, 'mc_alpha 2');
+    say(d, 'mc3', 'mc_b', 'alice', 30_003, 'mc_beta 3');
+    say(d, 'mc4', 'mc_a', 'bob', 30_004, 'mc_alpha 4');
+    say(d, 'mc5', 'mc_b', 'alice', 30_005, 'mc_beta 5');
+    const c1 = store.search('"mc_alpha 0"').hits[0].message.conversationId;
+    const c2 = store.search('"mc_beta 1"').hits[0].message.conversationId;
+    const targetId = store.search('"mc_alpha 2"').hits[0].message.id;
+    const ctx = store.mergedContext([c1, c2], targetId, 1)!;
+    expect(ctx.messages.map((m) => m.nativeId)).toEqual(['mc1', 'mc2', 'mc3']);
+    expect(ctx.hasMore).toBe(true);
+    expect(ctx.hasNewer).toBe(true);
+    expect(ctx.conversationIds).toEqual([c1, c2]);
+    const after = store.mergedTimelineAfter([c1, c2], { ts: 30_003, id: ctx.messages[2].id }, 2);
+    expect(after.messages.map((m) => m.nativeId)).toEqual(['mc4', 'mc5']);
+    expect(after.hasMore).toBe(false);
+    // Target outside scope returns null.
+    expect(store.mergedContext([c2], targetId, 1)).toBeNull();
+  });
 });
 
 describe('more like Discord', () => {

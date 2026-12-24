@@ -227,9 +227,10 @@ export async function warmProfile(key: P.ProfileBundleKey, opts: { coreOnly?: bo
  */
 export async function prefetchProfileBatch(
   keys: P.ProfileBundleKey[],
-  opts: { coreOnly?: boolean } = {},
+  opts: { coreOnly?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ fetched: number; notModified: number }> {
   await ensureProfileIndex();
+  if (opts.signal?.aborted) return { fetched: 0, notModified: 0 };
   const startGen = getCacheGen();
   const now = Date.now();
   const coreOnly = opts.coreOnly === true;
@@ -254,8 +255,8 @@ export async function prefetchProfileBatch(
     ...(!coreOnly ? { days, ...(z.tz ? { tz: z.tz } : { offset: z.offset }) } : {}),
   };
 
-  const resp = await callEndpoint(http.profileBatch, { body });
-  if (startGen !== getCacheGen()) return { fetched: 0, notModified: 0 };
+  const resp = await callEndpoint(http.profileBatch, { body, signal: opts.signal });
+  if (startGen !== getCacheGen() || opts.signal?.aborted) return { fetched: 0, notModified: 0 };
   let fetched = 0;
   let notModified = 0;
 

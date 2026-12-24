@@ -3780,24 +3780,88 @@ test('email opened over HTTP during a disconnect catches up even without a repla
   expect(hub!.requests.filter((r) => r.path === path + '?limit=60')).toHaveLength(2);
 });
 
-test('a jump in email-only history pages the full account and address, including a plus tag', async () => {
+test('a jump in email-only history requests context with the full account and address, including a plus tag', async () => {
   state.connect();
   await hub!.waitWs(1);
   await waitUntil(() => state.loaded.value && state.connected.value);
   const id = 'email:macc_1:peer+plans@example.com';
   const key = state.timelineKey('c', id);
   const path = '/api/mail/chats/' + encodeURIComponent(id) + '/messages';
-  const msg = (name: string) => makeMsg(name, id, 'peer', name, 1000, { network: 'email' });
-  const pages = [[msg('b'), msg('c')], [msg('a')]];
+  const msg = (name: string, ts = 1000) => makeMsg(name, id, 'peer', name, ts, { network: 'email' });
   hub!.routeHandler = (_method, url) => {
     if (url !== path) return null;
-    const messages = pages.shift()!;
-    return Response.json({ messages, identities: [], hasMore: pages.length > 0 });
+    const full = hub!.requests.at(-1)!.path;
+    if (full === path + '?around=a') {
+      return Response.json({ messages: [msg('a', 1000), msg('b', 1001)], identities: [], hasMore: false, hasNewer: true });
+    }
+    if (full === path + '?after=1001:b&limit=60') {
+      return Response.json({ messages: [msg('c', 1002)], identities: [], hasMore: false });
+    }
+    return null;
   };
   await state.jumpTo(id, 'a');
-  expect(hub!.requests.filter((r) => r.path.includes('/messages?')).map((r) => r.path)).toEqual([path + '?limit=60', path + '?limit=60&before=1000:b']);
+  expect(hub!.requests.filter((r) => r.path.includes('/messages?')).map((r) => r.path)).toEqual([path + '?around=a']);
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['a', 'b']);
+  expect(state.timelines.get(key)?.detached).toBe(true);
+  await state.loadNewer(key);
   expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['a', 'b', 'c']);
-  expect(state.timelines.get(key)?.hasMore).toBe(false);
+  expect(state.timelines.get(key)?.detached).toBe(false);
+});
+
+test('concurrent jumpTo calls deduplicate into one context request and openMessage fires openRouteHooks', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const target = makeMsg('m_old', 'cnv_1', 'idn_alice', 'hello', 500);
+  const deferred = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_method, path) => (path === '/api/messages/m_old/context' ? deferred.promise : null);
+  const j1 = state.jumpTo('cnv_1', 'm_old');
+  const j2 = state.jumpTo('cnv_1', 'm_old');
+  await hub!.waitReq((r) => r.path === '/api/messages/m_old/context');
+  deferred.resolve(Response.json({ messages: [target], identities: [], hasMore: false, hasNewer: true }));
+  await Promise.all([j1, j2]);
+  expect(hub!.requests.filter((r) => r.path === '/api/messages/m_old/context')).toHaveLength(1);
+  expect(state.timelines.get('c:cnv_1')?.messages.map((m) => m.id)).toEqual(['m_old']);
+
+  const seen: unknown[] = [];
+  const hook = (r: unknown) => seen.push(r);
+  state.openRouteHooks.add(hook);
+  try {
+    state.openMessage('cnv_1', 'm_old');
+  } finally {
+    state.openRouteHooks.delete(hook);
+  }
+  expect(seen).toHaveLength(1);
+  expect(seen[0]).toMatchObject({ conv: 'cnv_1', msg: 'm_old' });
+});
+
+test('jumpInChat on a person chat fetches context in one ?around= request and loadNewer pages ?after=', async () => {
+  state.connect();
+  await hub!.waitWs(1);
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = state.timelineKey('p', 'per_alice');
+  const m1 = makeMsg('pm_1', 'cnv_1', 'idn_alice', 'old', 1000);
+  const m2 = makeMsg('pm_2', 'cnv_1', 'idn_alice', 'mid', 2000);
+  const m3 = makeMsg('pm_3', 'cnv_1', 'idn_alice', 'newer', 3000);
+  hub!.routeHandler = (_method, path) => {
+    if (path !== '/api/chats/person:per_alice/messages') return null;
+    const full = hub!.requests.at(-1)!.path;
+    if (full === '/api/chats/person:per_alice/messages?around=pm_1') {
+      return Response.json({ messages: [m1, m2], identities: [], hasMore: true, hasNewer: true, conversationIds: ['cnv_1'] });
+    }
+    if (full === '/api/chats/person:per_alice/messages?after=2000:pm_2&limit=60') {
+      return Response.json({ messages: [m3], identities: [], hasMore: false, conversationIds: ['cnv_1'] });
+    }
+    return null;
+  };
+  expect(await state.jumpInChat(key, 'pm_1')).toBe(true);
+  expect(hub!.requests.filter((r) => r.path.startsWith('/api/chats/person:per_alice/messages?')).map((r) => r.path)).toEqual([
+    '/api/chats/person:per_alice/messages?around=pm_1',
+  ]);
+  expect(state.timelines.get(key)?.detached).toBe(true);
+  await state.loadNewer(key);
+  expect(state.timelines.get(key)?.messages.map((m) => m.id)).toEqual(['pm_1', 'pm_2', 'pm_3']);
+  expect(state.timelines.get(key)?.detached).toBe(false);
 });
 
 test('opening prefetched mail keeps each account separate and never requests chat network history', async () => {
