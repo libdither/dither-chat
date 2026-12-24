@@ -311,6 +311,24 @@ describe('Composer edit-mode isolation, ArrowUp quick-edit, and route-aware Undo
     observer.observe(dom.container, { childList: true, subtree: true });
   });
 
+  test('selecting text as an edit opens keeps the selection through the next frame', async () => {
+    await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />);
+    const ta = dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+    const opened = editBanner(true);
+    const message = makeMsg('m_2', 'idn_self', 'Original body');
+    editing.value = message;
+    await opened;
+    expect(ta.value).toBe(message.body);
+    ta.select();
+    await dom.flush();
+    expect([ta.selectionStart, ta.selectionEnd]).toEqual([0, message.body.length]);
+    ta.setRangeText('Corrected body');
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    fireKey(ta, 'Enter');
+    expect(editMessage).toHaveBeenCalledWith(message, 'Corrected body');
+    expect(send).not.toHaveBeenCalled();
+  });
+
   test('an immediate save after opening an edit cannot replace the message with the draft', async () => {
     localStorage.setItem('dither-chat:draft:cnv_1', 'Unsent draft');
     await dom.mount(<Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />);
