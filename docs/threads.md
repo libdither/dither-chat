@@ -136,12 +136,13 @@ says the room's name. Under a header, messages group by author as anywhere else;
 - **Read.** Reaching the newest end marks read the threads that have messages drawn on the page (up to the newest 150
   or so), not every topic of the channel. The "New" line goes by each thread's own read mark: before the first
   message past where its thread was read when the stream opened.
-- **Links.** A message link to the channel (`#/inbox/c/<channel>?m=<message>`) pages back through the stream to it;
-  a thread's message further back than ten pages opens in its thread alone, and a room's own message that far back
-  says so (scroll up to reach it).
+- **Links.** A message link to the channel (`#/inbox/c/<channel>?m=<message>`) loads a context window around it via
+  `GET /api/conversations/:id/stream?around=<message>` (and pages newer messages with `?after=`); if the message is not
+  in that stream, it falls back to opening the message's own conversation.
 
 The stream's timeline is `k:<channel>` (docs/sync.md): `GET /api/conversations/:id/stream?before=<ts>:<id>&limit=`
-pages it (`Store.channelStream`, `Store.mergedTimeline`), sync brings it up to date as it does a person's chat, and a
+(with `?after=` and `?around=<message>` for detached context jumps) pages it (`Store.channelStream`,
+`Store.mergedTimeline`), sync brings it up to date as it does a person's chat, and a
 live message joins the stream of its thread's channel, a thread new since included. A message moved to another topic
 of the channel stays in the stream; one moved to another channel leaves it (`syncmodel.ts` `leaveOtherTimelines`).
 The page and its chip are a lazy chunk (`web/src/ui/Stream.tsx`). The headers live in `ui/timeline/window.tsx`

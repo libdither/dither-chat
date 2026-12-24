@@ -277,3 +277,33 @@ test('POST /api/profiles/batch rejects oversized batches explicitly', async () =
   });
   expect(r.status).toBe(400);
 });
+
+test('POST /api/profiles/batch yields to the event loop between items so concurrent requests are not starved', async () => {
+  const items = [
+    { key: `p:${alicePerson}` },
+    { key: `i:${strangerId}` },
+    { key: `c:${groupConvId}` },
+    { key: `s:${spaceId}` },
+  ];
+  let turns = 0;
+  const timer = setInterval(() => {
+    turns++;
+  }, 0);
+  try {
+    const [batchRes, ctxRes] = await Promise.all([
+      fetch(`${base}/api/profiles/batch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ items, days: 30, tz: 'UTC' } satisfies P.ProfileBatchRequest),
+      }),
+      fetch(`${base}/api/messages/${hubId('msg', 'discord', 'm1')}/context`),
+    ]);
+    expect(batchRes.status).toBe(200);
+    expect(ctxRes.status).toBe(200);
+    const data = (await batchRes.json()) as P.ProfileBatchResponse;
+    expect(data.items).toHaveLength(4);
+    expect(turns).toBeGreaterThanOrEqual(1);
+  } finally {
+    clearInterval(timer);
+  }
+});

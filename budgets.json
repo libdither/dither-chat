@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 700928, "reason": "Reactions: recover from failed lazy layer/preload loads while offline or when an update is pending" },
-    "startup.gzip": { "budget": 228160, "reason": "Reactions: recover from failed lazy layer/preload loads while offline or when an update is pending" },
+    "startup.bytes": { "budget": 702976, "reason": "Search and message jumps: single-request ?around= context jump and ?after= forward paging for person chats, channel streams, and mail chats, plus jump deduplication and pre-render warming" },
+    "startup.gzip": { "budget": 228864, "reason": "Search and message jumps: single-request ?around= context jump and ?after= forward paging for person chats, channel streams, and mail chats, plus jump deduplication and pre-render warming" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7263241, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
-    "total.gzip": { "budget": 2283776, "reason": "Reactions: precache ReactionLayer facade, recover failed emoji catalog loads, and show offline/update fallback in Picker" },
+    "total.bytes": { "budget": 7265280, "reason": "Search and message jumps: single-request ?around= context jump, jump deduplication, and abortable idle profile prefetch" },
+    "total.gzip": { "budget": 2284544, "reason": "Search and message jumps: single-request ?around= context jump, jump deduplication, and abortable idle profile prefetch" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

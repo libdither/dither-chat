@@ -31,8 +31,12 @@ const json = <T>(s: string | null | undefined, fallback: T): T => {
 const lc = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
 /** Newest first by (ts, id), as the chats' pages go. */
 const newer = (a: { ts: number; id: string }, b: { ts: number; id: string }) => b.ts - a.ts || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+/** Oldest first by (ts, id), for forward paging (`?after=`) and newer context halves. */
+const older = (a: { ts: number; id: string }, b: { ts: number; id: string }) => a.ts - b.ts || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 /** Newest first for raw mail_message rows by (received_at, id). */
 const newerMailRow = (a: Row, b: Row) => b.received_at - a.received_at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
+/** Oldest first for raw mail_message rows by (received_at, id). */
+const olderMailRow = (a: Row, b: Row) => a.received_at - b.received_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** Merge the head of each ordered index range so SQLite avoids temp-B-tree sorting the full history across an IN list. */
 function newestMailRows(keys: string[], limit: number, read: (key: string) => Row[]): Row[] {
@@ -108,6 +112,65 @@ function mailRows(
     for (const r of got) {
       if (copiesQ && r.message_id_hdr) {
         // Shown once, as its earliest copy: a later copy is passed over wherever the page falls.
+        const cs = copiesByHdr.get(r.message_id_hdr);
+        if (cs && cs.length > 1) {
+          if (cs[0]!.id !== r.id) continue;
+          via.set(r.id, [...new Set(cs.map((c) => c.account_id as string))]);
+        }
+      }
+      rows.push(r);
+      if (rows.length > limit) return { rows: rows.slice(0, limit), via, hasMore: true };
+    }
+    if (got.length < batch) return { rows, via, hasMore: false };
+    const last = got[got.length - 1];
+    at = { ts: last.received_at, id: last.id };
+  }
+}
+
+/** Ascending mirror of `mailRows`: oldest first after `after`, for `?after=` and context jumps. */
+function mailRowsAfter(
+  hub: MailHub,
+  threads: string[],
+  after: Cursor,
+  limit: number,
+  collapse: boolean,
+): { rows: Row[]; via: Map<string, string[]>; hasMore: boolean } {
+  const db = hub.store.db;
+  const via = new Map<string, string[]>();
+  const rows: Row[] = [];
+  if (!threads.length) return { rows, via, hasMore: false };
+  const threadSet = new Set(threads);
+  const copiesQ = collapse
+    ? db.query(`SELECT id, account_id, thread_id, message_id_hdr, received_at FROM mail_message WHERE message_id_hdr IN (SELECT value FROM json_each(?)) AND draft = 0`)
+    : null;
+  const byCursor = db.query(`SELECT * FROM mail_message WHERE thread_id = ? AND draft = 0 AND (received_at, id) > (?, ?) ORDER BY received_at ASC, id ASC LIMIT ?`);
+  const byTs = db.query(`SELECT * FROM mail_message WHERE thread_id = ? AND draft = 0 AND received_at > ? ORDER BY received_at ASC, id ASC LIMIT ?`);
+  const uniq = [...threadSet];
+  let at = after;
+  const batch = Math.max(limit + 1, 32);
+  for (;;) {
+    let got: Row[] = [];
+    for (const tid of uniq) {
+      const part = (at.id ? byCursor.all(tid, at.ts, at.id, batch) : byTs.all(tid, at.ts, batch)) as Row[];
+      if (!part.length) continue;
+      if (!got.length) got = part;
+      else got = got.concat(part).sort(olderMailRow).slice(0, batch);
+    }
+    const copiesByHdr = new Map<string, Row[]>();
+    if (copiesQ && got.length) {
+      const hdrs = [...new Set(got.map((r) => r.message_id_hdr as string | null).filter((h): h is string => !!h))];
+      if (hdrs.length) {
+        for (const c of copiesQ.all(JSON.stringify(hdrs)) as Row[]) {
+          if (!threadSet.has(c.thread_id as string)) continue;
+          (copiesByHdr.get(c.message_id_hdr) ?? copiesByHdr.set(c.message_id_hdr, []).get(c.message_id_hdr)!).push(c);
+        }
+        for (const cs of copiesByHdr.values()) {
+          if (cs.length > 1) cs.sort((a, b) => a.received_at - b.received_at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+        }
+      }
+    }
+    for (const r of got) {
+      if (copiesQ && r.message_id_hdr) {
         const cs = copiesByHdr.get(r.message_id_hdr);
         if (cs && cs.length > 1) {
           if (cs[0]!.id !== r.id) continue;
@@ -276,6 +339,28 @@ export function chatMailPage(hub: MailHub, places: MailPlaces, chat: Store, thre
   return { messages: v.messages, identities: v.identities, hasMore: page.hasMore };
 }
 
+/** Newer page of a mail chat after `after`, oldest first (`?after=`). */
+export function chatMailAfter(hub: MailHub, places: MailPlaces, chat: Store, threads: string[], after: Cursor, limit: number, o: { collapse: boolean }): P.MessagePage {
+  const page = mailRowsAfter(hub, threads, after, limit, o.collapse);
+  const placed = places.placed({ threads: [...new Set(page.rows.map((r) => r.thread_id as string))] });
+  const v = mailViews(hub, places, chat, page.rows, placed, page.via);
+  return { messages: v.messages, identities: v.identities, hasMore: page.hasMore };
+}
+
+/** Context window around a mail message inside these threads (`?around=`). */
+export function chatMailContext(hub: MailHub, places: MailPlaces, chat: Store, threads: string[], messageId: string, around: number, o: { collapse: boolean }): P.MessageContext | null {
+  const target = hub.store.db.query('SELECT * FROM mail_message WHERE id = ? AND draft = 0').get(messageId) as Row | null;
+  if (!target || !threads.includes(target.thread_id as string)) return null;
+  const cursor: Cursor = { ts: target.received_at as number, id: target.id as string };
+  const prev = mailRows(hub, threads, cursor, around, o.collapse);
+  const next = mailRowsAfter(hub, threads, cursor, around, o.collapse);
+  const via = new Map<string, string[]>([...prev.via, ...next.via]);
+  const rows = [...prev.rows.reverse(), target, ...next.rows];
+  const placed = places.placed({ threads: [...new Set(rows.map((r) => r.thread_id as string))] });
+  const v = mailViews(hub, places, chat, rows, placed, via);
+  return { messages: v.messages, identities: v.identities, hasMore: prev.hasMore, hasNewer: next.hasMore };
+}
+
 /**
  * A person's chat (GET /api/chats/person:<id>/messages): their chat timeline and their mail with you alone, merged by
  * `(ts, id)` under one cursor, `limit` over both; and what they wrote in threads with others in the page's range.
@@ -300,6 +385,123 @@ export function personPage(hub: MailHub, places: MailPlaces, chat: Store, person
   const elsewhere = elsewhereIn(hub, places, chat, personId, new Set(threads), lo, hi, now);
   for (const i of elsewhere.identities) if (!identities.has(i.id)) identities.set(i.id, i);
   return { ...chats, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
+}
+
+/** Newer page of a person's unified chat (chat + 1-on-1 mail) after `after` (`?after=`). */
+export function personPageAfter(hub: MailHub, places: MailPlaces, chat: Store, personId: string, after: Cursor, limit: number, now = Date.now()): P.MessagePage & { conversationIds: string[] } {
+  const directs = chat.personDirects(personId);
+  const chats = chat.mergedTimelineAfter(directs, after, limit);
+  const placed = places.personPlaced(personId);
+  const threads = [...placed.values()].map((p) => p.row.id as string);
+  const page = mailRowsAfter(hub, threads, after, limit, true);
+  const mail = mailViews(hub, places, chat, page.rows, placed, page.via);
+  const all = [...chats.messages, ...mail.messages].sort(older);
+  const messages = all.slice(0, limit);
+  const hasMore = chats.hasMore || page.hasMore || all.length > limit;
+  const identities = new Map<string, P.IdentityView>();
+  for (const i of [...chats.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
+  const lo = after.ts;
+  const hi = hasMore && messages.length ? messages[messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
+  const elsewhere = elsewhereIn(hub, places, chat, personId, new Set(threads), lo, hi, now);
+  for (const i of elsewhere.identities) if (!identities.has(i.id)) identities.set(i.id, i);
+  return { ...chats, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
+}
+
+/** Context window around a chat or mail message inside a person's unified chat (`?around=`). */
+export function personPageContext(
+  hub: MailHub,
+  places: MailPlaces,
+  chat: Store,
+  personId: string,
+  messageId: string,
+  around: number,
+  now = Date.now(),
+): (P.MessageContext & { conversationIds: string[] }) | null {
+  const directs = chat.personDirects(personId);
+  const placed = places.personPlaced(personId);
+  const sortedPlaced = [...placed.values()].sort((a, b) => b.row.last_at - a.row.last_at);
+  const threads = sortedPlaced.map((p) => p.row.id as string);
+  const lastAtByThread = new Map(sortedPlaced.map((p) => [p.row.id as string, p.row.last_at as number]));
+  const threadSet = new Set(threads);
+
+  const chatRow = chat.db.query('SELECT * FROM message WHERE id = ?').get(messageId) as Row | null;
+  let anchor: Cursor | null = null;
+  let anchorMsg: P.MessageView | null = null;
+  const identities = new Map<string, P.IdentityView>();
+  const addIdents = (xs: P.IdentityView[]) => {
+    for (const i of xs) if (!identities.has(i.id)) identities.set(i.id, i);
+  };
+
+  if (chatRow && directs.includes(chatRow.conversation_id as string)) {
+    anchor = { ts: chatRow.ts as number, id: chatRow.id as string };
+    anchorMsg = chat.messageViews([chatRow])[0]!;
+    addIdents(chat.identitiesOf([anchorMsg]));
+  } else {
+    const mailRow = hub.store.db.query('SELECT * FROM mail_message WHERE id = ? AND draft = 0').get(messageId) as Row | null;
+    if (mailRow && threadSet.has(mailRow.thread_id as string)) {
+      anchor = { ts: mailRow.received_at as number, id: mailRow.id as string };
+      const via = new Map<string, string[]>();
+      if (mailRow.message_id_hdr) {
+        const copies = (
+          hub.store.db
+            .query('SELECT id, account_id, thread_id, received_at FROM mail_message WHERE message_id_hdr = ? AND draft = 0')
+            .all(mailRow.message_id_hdr) as Row[]
+        ).filter((c) => threadSet.has(c.thread_id as string));
+        if (copies.length > 1) via.set(mailRow.id as string, [...new Set(copies.map((c) => c.account_id as string))]);
+      }
+      const v = mailViews(hub, places, chat, [mailRow], placed, via);
+      anchorMsg = v.messages[0]!;
+      addIdents(v.identities);
+    }
+  }
+  if (!anchor || !anchorMsg) return null;
+
+  const prevChat = chat.mergedTimeline(directs, anchor, around);
+  const prevMailPage = mailRows(hub, threads, anchor, around, true, lastAtByThread);
+  const prevMail = mailViews(hub, places, chat, prevMailPage.rows, placed, prevMailPage.via);
+  const prevAll = [...prevChat.messages, ...prevMail.messages].sort(newer);
+  const prevMsgs = prevAll.slice(0, around).reverse();
+  const hasMore = prevChat.hasMore || prevMailPage.hasMore || prevAll.length > around;
+
+  const nextChat = chat.mergedTimelineAfter(directs, anchor, around);
+  const nextMailPage = mailRowsAfter(hub, threads, anchor, around, true);
+  const nextMail = mailViews(hub, places, chat, nextMailPage.rows, placed, nextMailPage.via);
+  const nextAll = [...nextChat.messages, ...nextMail.messages].sort(older);
+  const nextMsgs = nextAll.slice(0, around);
+  const hasNewer = nextChat.hasMore || nextMailPage.hasMore || nextAll.length > around;
+
+  const messages = [...prevMsgs, anchorMsg, ...nextMsgs];
+  addIdents(prevChat.identities);
+  addIdents(prevMail.identities);
+  addIdents(nextChat.identities);
+  addIdents(nextMail.identities);
+
+  const quotedMap = new Map<string, P.MessageView>();
+  for (const q of [...(prevChat.quoted ?? []), ...(nextChat.quoted ?? [])]) quotedMap.set(q.id, q);
+  if (anchorMsg.replyToId && !messages.some((m) => m.id === anchorMsg!.replyToId) && !quotedMap.has(anchorMsg.replyToId)) {
+    const q = chat.messageView(anchorMsg.replyToId);
+    if (q) {
+      quotedMap.set(q.id, q);
+      addIdents(chat.identitiesOf([q]));
+    }
+  }
+  const removedQuotes = [...new Set([...(prevChat.removedQuotes ?? []), ...(nextChat.removedQuotes ?? [])])];
+
+  const lo = hasMore && messages.length ? messages[0]!.ts : 0;
+  const hi = hasNewer && messages.length ? messages[messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
+  const elsewhere = elsewhereIn(hub, places, chat, personId, threadSet, lo, hi, now);
+  addIdents(elsewhere.identities);
+  return {
+    messages,
+    identities: [...identities.values()],
+    hasMore,
+    hasNewer,
+    seq: prevChat.seq ?? nextChat.seq,
+    conversationIds: directs,
+    ...(quotedMap.size ? { quoted: [...quotedMap.values()] } : {}),
+    ...(removedQuotes.length ? { removedQuotes } : {}),
+    elsewhere: elsewhere.items,
+  };
 }
 
 /** Multi-person mail threads this person wrote in over [lo, hi), scored on the unified elsewhere scale. */

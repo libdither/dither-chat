@@ -20,7 +20,7 @@ import { AboutError } from '../about.ts';
 import { asked, attempt, candidatesAttempt } from '../attempts.ts';
 import { chatIdOf, chatRef, chatRoutes, chatView, chooseRoute, isEmailRoute, parseCursor } from '../chats.ts';
 import { chatElsewhere } from '../elsewhere.ts';
-import { personPage } from '../mail/chatpage.ts';
+import { personPage, personPageAfter, personPageContext } from '../mail/chatpage.ts';
 import { mailPlaces } from '../mail/places.ts';
 import { setNativeMute } from '../nativemute.ts';
 import { HttpError, safeDecode, type Router } from '../router.ts';
@@ -86,9 +86,37 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
     const s = ctx.store;
     const ref = chatRef(s, safeDecode(match[1]!));
     if (!ref) return bad('no such chat', 404);
-    const before = parseCursor(url.searchParams.get('before'));
-    const limit = Math.min(num('limit') ?? 60, 200);
     const places = ref.kind === 'person' ? mailPlaces(ctx.opts.mail) : null;
+    const aroundId = url.searchParams.get('around');
+    if (aroundId) {
+      const around = Math.min(num('limit') ?? 30, 100);
+      if (ref.kind !== 'person') {
+        const page = s.mergedContext([ref.conversationId], aroundId, around);
+        return page ? ok(page) : bad('no such message', 404);
+      }
+      const page = places?.chat
+        ? personPageContext(ctx.opts.mail!, places, s, ref.personId, aroundId, around)
+        : s.mergedContext(s.personDirects(ref.personId), aroundId, around);
+      if (!page) return bad('no such message', 404);
+      const lo = page.hasMore && page.messages.length ? page.messages[0]!.ts : 0;
+      const hi = page.hasNewer && page.messages.length ? page.messages[page.messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
+      const chat = chatElsewhere(s, ref.personId, lo, hi, { triage: ctx.triage });
+      if (!chat.length) return ok(page);
+      return ok({ ...page, elsewhere: [...(page.elsewhere ?? []), ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1)) });
+    }
+    const limit = Math.min(num('limit') ?? 60, 200);
+    const after = parseCursor(url.searchParams.get('after'));
+    if (after) {
+      if (ref.kind !== 'person') return ok(s.mergedTimelineAfter([ref.conversationId], after, limit));
+      const page: P.MessagePage = places?.chat
+        ? personPageAfter(ctx.opts.mail!, places, s, ref.personId, after, limit)
+        : s.mergedTimelineAfter(s.personDirects(ref.personId), after, limit);
+      const hi = page.hasMore && page.messages.length ? page.messages[page.messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
+      const chat = chatElsewhere(s, ref.personId, after.ts, hi, { triage: ctx.triage });
+      if (!chat.length) return ok(page);
+      return ok({ ...page, elsewhere: [...(page.elsewhere ?? []), ...chat].sort((a, b) => a.ts - b.ts || (a.messageId < b.messageId ? -1 : 1)) });
+    }
+    const before = parseCursor(url.searchParams.get('before'));
     if (ref.kind !== 'person') return ok(s.mergedTimeline([ref.conversationId], before, limit));
     const page: P.MessagePage = places?.chat
       ? personPage(ctx.opts.mail!, places, s, ref.personId, before, limit)
@@ -145,7 +173,16 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
   router.get(/^\/api\/conversations\/([\w-]+)\/stream$/, ({ match, url, num, ctx, ok, bad }) => {
     const s = ctx.store;
     if (!s.one('SELECT 1 FROM conversation WHERE id = ?', match[1]!)) return bad('no such conversation', 404);
-    return ok(s.mergedTimeline(s.channelStream(match[1]!), parseCursor(url.searchParams.get('before')), Math.min(num('limit') ?? 60, 200)));
+    const convs = s.channelStream(match[1]!);
+    const aroundId = url.searchParams.get('around');
+    if (aroundId) {
+      const page = s.mergedContext(convs, aroundId, Math.min(num('limit') ?? 30, 100));
+      return page ? ok(page) : bad('no such message', 404);
+    }
+    const limit = Math.min(num('limit') ?? 60, 200);
+    const after = parseCursor(url.searchParams.get('after'));
+    if (after) return ok(s.mergedTimelineAfter(convs, after, limit));
+    return ok(s.mergedTimeline(convs, parseCursor(url.searchParams.get('before')), limit));
   });
 
   router.get(/^\/api\/conversations\/([\w-]+)\/notify$/, ({ match, ctx, ok }) => ok(ctx.triage.effectiveLevel(match[1]!)));

@@ -7,13 +7,15 @@ import { href, parseHash, type Route } from '../routes.ts';
 import { calendarAt } from '../plans.ts';
 import { api } from '../api.ts';
 import { pageGeneration } from '../snapshot.ts';
-import { waitDone } from '../waits.ts';
+import { waitDone, waitOn } from '../waits.ts';
 import { absorbIdentities, db, timelines, route, notificationMessage, notificationTapSeq, pref } from '../store.ts';
 import { isMailPlace } from '../mail/chats.ts';
+import { withMailMarks } from '../mail/feedback.ts';
 import { readIn, tidyNotifications, trackNotification } from '../shade.ts';
 import { dismissToastsWhere, toast } from '../toasts.ts';
-import { discardTimeline, pageRead, stripRooms } from './history.ts';
-import { timelineKey, loadTimeline } from './timelines.ts';
+import { discardTimeline, readMessages, stripRooms } from './history.ts';
+import { absorbQuotes } from './quotes.ts';
+import { timelineKey, timelineSource, loadTimeline } from './timelines.ts';
 import { inTimeline } from './banners.ts';
 import { wakeLink } from './connection.ts';
 
@@ -239,28 +241,73 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
   }
 }
 
+/** Single-flight deduplication for context jumps (pre-render hook + Timeline effect share one request). */
+const jumpingTo = new Map<string, Promise<boolean>>();
+
+type ContextPage = P.MessageContext & { conversationIds?: string[] };
+
+/** Fetch a context window around `messageId` once, install it as a detached timeline, or return 'legacy' / 'missing'. */
+function jumpContext(key: string, url: string, messageId: string, opts: { convId?: string; mailMarks?: boolean } = {}): Promise<'ok' | 'missing' | 'legacy'> {
+  const generation = pageGeneration;
+  const fetchedAt = Date.now();
+  waitOn(key, 'hub', { steps: ['hub'] });
+  const req = api<ContextPage>(url);
+  return readMessages(opts.mailMarks ? withMailMarks(req) : req).then(
+    (result) => {
+      const { page, gone } = result;
+      if (generation !== pageGeneration || gone.ids.has(messageId) || (opts.convId && gone.rooms.has(opts.convId))) {
+        waitDone(key, false);
+        return 'ok';
+      }
+      if (typeof page.hasNewer !== 'boolean') {
+        waitDone(key, false);
+        return 'legacy';
+      }
+      stripRooms(page, gone);
+      absorbIdentities(page.identities);
+      absorbQuotes([page], { read: result, quiet: true });
+      discardTimeline(key, {
+        key,
+        messages: page.messages,
+        hasMore: page.hasMore,
+        loading: false,
+        fetchedAt,
+        detached: page.hasNewer,
+        ...(page.conversationIds ? { conversationIds: page.conversationIds } : {}),
+        ...(page.elsewhere ? { elsewhere: page.elsewhere } : {}),
+      });
+      waitDone(key, false);
+      timelineChanged(key);
+      return 'ok';
+    },
+    () => (waitDone(key, false), 'missing'),
+  );
+}
+
+function dedupeJump(slot: string, run: () => Promise<boolean>): Promise<boolean> {
+  const existing = jumpingTo.get(slot);
+  if (existing) return existing;
+  const p = run().finally(() => jumpingTo.get(slot) === p && jumpingTo.delete(slot));
+  jumpingTo.set(slot, p);
+  return p;
+}
+
 /** Make sure a message is loaded, replacing the window around it if it is not. */
 export async function jumpTo(conversationId: string, messageId: string) {
   const key = timelineKey('c', conversationId);
   if (timelines.get(key)?.messages.some((m) => m.id === messageId)) return;
-  // A mail place has no page around a message (its messages are mail, not the hub's): page back to it instead.
   if (isMailPlace(conversationId)) {
     if (!(await jumpInChat(key, messageId))) toast({ kind: 'error', title: 'Message not found', body: 'It may have been moved or deleted.' });
     return;
   }
-  const generation = pageGeneration;
-  const fetchedAt = Date.now();
-  const { page, gone } = await pageRead(api<P.MessageContext>(`/api/messages/${messageId}/context`).catch(() => null));
-  if (generation !== pageGeneration || gone.rooms.has(conversationId) || gone.ids.has(messageId)) return;
-  if (!page) return toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
-  stripRooms(page, gone);
-  absorbIdentities(page.identities);
-  discardTimeline(key, { key, messages: page.messages, hasMore: page.hasMore, loading: false, fetchedAt, detached: page.hasNewer });
-  waitDone(key, false);
-  timelineChanged(key);
+  await dedupeJump(`${key}\0${messageId}`, async () => {
+    const r = await jumpContext(key, `/api/messages/${messageId}/context`, messageId, { convId: conversationId });
+    if (r === 'missing') toast({ kind: 'error', title: 'Message not found', body: 'It may have been deleted.' });
+    return r === 'ok';
+  });
 }
 
-/** Pages a person's chat may go back to reach a message linked to (60 each), before its route alone shows it. */
+/** Pages a fallback crawl may go back if an older hub ignores `?around=`. */
 const CHAT_JUMP_PAGES = 10;
 
 /** Once a timeline is not loading. */
@@ -277,25 +324,31 @@ function timelineIdle(key: string): Promise<void> {
 }
 
 /**
- * Open a person's chat (`p:` timeline) or a channel's stream (`k:`) at a message: page back through every route or
- * thread until it is held, so it shows interleaved like any other. The hub has no page around a message across
- * conversations, so a message more than CHAT_JUMP_PAGES pages back is not reached: false, and the page shows its
- * route alone (Timeline.tsx PersonChat), or its thread alone (StreamPane).
+ * Open a person's chat (`p:`), channel stream (`k:`), or mail chat (`c:`) at a message: fetches the context window
+ * around the target in a single request (`?around=`), falling back to backward paging only if an older hub ignores it.
  */
-export async function jumpInChat(key: string, messageId: string): Promise<boolean> {
-  await loadTimeline(key);
-  await timelineIdle(key);
-  for (let i = 0; ; i++) {
-    const t = timelines.get(key);
-    if (t?.messages.some((m) => m.id === messageId)) return true;
-    if (!t?.hasMore || i >= CHAT_JUMP_PAGES) return false;
-    await loadTimeline(key, true);
+export function jumpInChat(key: string, messageId: string): Promise<boolean> {
+  if (timelines.get(key)?.messages.some((m) => m.id === messageId)) return Promise.resolve(true);
+  return dedupeJump(`${key}\0${messageId}`, async () => {
+    const { kind, mail, url } = timelineSource(key);
+    const r = await jumpContext(key, `${url}?around=${encodeURIComponent(messageId)}`, messageId, { mailMarks: mail || kind === 'p' });
+    if (r !== 'legacy') return r === 'ok';
+    await loadTimeline(key);
     await timelineIdle(key);
-  }
+    for (let i = 0; ; i++) {
+      const t = timelines.get(key);
+      if (t?.messages.some((m) => m.id === messageId)) return true;
+      if (!t?.hasMore || i >= CHAT_JUMP_PAGES) return false;
+      await loadTimeline(key, true);
+      await timelineIdle(key);
+    }
+  });
 }
 
-/** Open a conversation at a message. */
+/** Open a conversation at a message, warming its pane chunk and context request before Preact renders. */
 export function openMessage(conversationId: string, messageId: string) {
   const r = route.value;
   go(r.view === 'search' ? { view: 'search', q: r.q, conv: conversationId, msg: messageId } : { view: 'inbox', conv: conversationId, msg: messageId });
+  const next = route.peek();
+  for (const h of openRouteHooks) h(next);
 }
