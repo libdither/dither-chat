@@ -38,7 +38,7 @@ import { dayClick, TimeStamps } from '../TheirTime.tsx';
 import { Ticks } from '../Ticks.tsx';
 import { MsgActionsSlot } from './actions.tsx';
 import { Attachments, Embeds, MediaFold, PlainGif } from './attachments.tsx';
-import { Body, Edited, Moved, SystemLine } from './body.tsx';
+import { Body, Edited, Moved, PendingBody, SystemLine } from './body.tsx';
 import { ShiftWorthPill } from './header.tsx';
 
 /**
@@ -157,7 +157,7 @@ function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | '
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: boolean; deleting?: boolean; originCue?: OriginCue }) {
+export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -338,6 +338,11 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
         {grouped && <ShiftWorthPill m={m} self={self} bot={!!author?.isBot} repliedToSelf={!!target && isSelfIdentity(target.authorId)} />}
         {mail ? (
           <MailWords m={m} quoteAbove={quoteAbove} />
+        ) : saving ? (
+          <>
+            <PendingBody body={saving} conversationId={m.conversationId} />
+            <Attachments m={m} run={run} absorbed={absorbed} layout={pictures} switchable collapsible />
+          </>
         ) : m.forward && !m.deleted ? (
           <ForwardCardLazy m={m}>
             <RichHead m={m} />
@@ -402,7 +407,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
           m={m}
           bell={opened ? undefined : bell}
           mail={mail}
-          saving={saving}
+          saving={!!saving}
           deleting={deleting}
           reply={reply}
           onReply={onReply}

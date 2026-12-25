@@ -32,6 +32,8 @@ export const timeZone = () => {
 interface Local {
   draft: P.MailDraft;
   at: number;
+  /** The version typing began on, until we have checked the hub for intervening changes. */
+  baseAt?: number;
 }
 
 function readLocal(key: string): Local | null {
@@ -42,9 +44,9 @@ function readLocal(key: string): Local | null {
     return null;
   }
 }
-function writeLocal(key: string, draft: P.MailDraft) {
+function writeLocal(key: string, draft: P.MailDraft, baseAt?: number) {
   try {
-    localStorage.setItem(LOCAL + key, JSON.stringify({ draft, at: Date.now() }));
+    localStorage.setItem(LOCAL + key, JSON.stringify({ draft, at: Date.now(), baseAt }));
   } catch {}
 }
 function dropLocal(key: string) {
@@ -75,15 +77,63 @@ interface Opened {
   start: P.MailComposeStart | null;
   /** It is a draft you left, not a fresh reply. */
   resumed: boolean;
+  preview?: DraftPreview;
+}
+
+async function hubDraft(key: string) {
+  const { drafts } = await api<{ drafts: P.MailDraftView[] }>(`/api/mail/drafts?key=${encodeURIComponent(key)}`);
+  return drafts.find((d) => d.key === key);
+}
+
+export interface DraftPreview extends Local {
+  key: string;
+  /** A list entry must still exist. Undo and a composer moved between panes already supply the draft. */
+  source?: 'list' | 'supplied';
+}
+
+export function acceptHubDraft({ key, draft, updatedAt }: P.MailDraftView) {
+  clearTimeout(timers.get(key));
+  timers.delete(key);
+  waiting.delete(key);
+  dropLocal(key);
+  drafts.value = [{ key, draft, updatedAt }, ...drafts.peek().filter((d) => d.key !== key)].sort((a, b) => b.updatedAt - a.updatedAt);
+  setState(key, 'saved');
+}
+
+export function draftPreview(key: string): DraftPreview | undefined {
+  const local = readLocal(key);
+  if (local) return { key, ...local };
+  const listed = drafts.peek().find((d) => d.key === key);
+  if (listed) return { key, draft: listed.draft, at: listed.updatedAt, source: 'list' };
+}
+
+/** Typing before reconciliation stays on this device, even if the composer closes. */
+export function keepPreview(preview: DraftPreview, d: P.MailDraft) {
+  writeLocal(preview.key, d, preview.baseAt ?? preview.at);
+  setState(preview.key, 'local');
+}
+
+/** Check what this draft answers and which account can send it. New drafts get a fresh key from compose. */
+async function checkedStart(key: string, d: P.MailDraft) {
+  const start = await startFor(d);
+  if (start.draft.accountId !== d.accountId || start.draft.kind !== d.kind || start.draft.replyTo !== d.replyTo ||
+    (d.kind !== 'new' ? start.draftKey !== key : key.startsWith('t:'))) throw new Error('This draft no longer matches its account or thread.');
+  return start;
+}
+
+export async function checkPreview(p: DraftPreview) {
+  const [hub, start] = await Promise.all([p.source === 'supplied' ? undefined : hubDraft(p.key), checkedStart(p.key, p.draft)]);
+  if (!hub && p.source === 'list') throw new Error('This draft is no longer on the hub.');
+  if (!hub || hub.updatedAt < (p.baseAt ?? p.at)) return { start };
+  const d = hub.draft;
+  const same = p.draft.accountId === d.accountId && p.draft.replyTo === d.replyTo && p.draft.kind === d.kind;
+  return { start, remote: { ...hub, start: same ? start : await checkedStart(p.key, d) } };
 }
 
 /** The hub's draft and this device's: the newer. */
 export async function readDraft(key: string): Promise<{ draft: P.MailDraft; at: number } | null> {
   const local = readLocal(key);
-  const hub = await api<{ drafts: P.MailDraftView[] }>(`/api/mail/drafts?key=${encodeURIComponent(key)}`).then(
-    (r) => r.drafts[0] ?? null,
-    () => null,
-  );
+  const hub = await hubDraft(key).catch(() => null);
   if (hub && (!local || hub.updatedAt >= local.at)) return { draft: hub.draft, at: hub.updatedAt };
   return local ? { draft: local.draft, at: local.at } : null;
 }
@@ -94,10 +144,16 @@ export async function readDraft(key: string): Promise<{ draft: P.MailDraft; at: 
  */
 export async function openDraft(o: { kind: P.MailComposeKind; messageId?: string; threadId?: string; accountId?: string; draftKey?: string; draft?: P.MailDraft }): Promise<Opened> {
   const key = o.draftKey ?? (o.threadId && o.kind !== 'new' ? `t:${o.threadId}` : null);
-  if (o.draft && key) return { key, draft: o.draft, start: await startFor(o.draft).catch(() => null), resumed: true };
+  if (key?.startsWith('t:') && o.threadId && key !== `t:${o.threadId}`) throw new Error('This draft belongs to another thread.');
+  if (o.draft && key) {
+    const preview: DraftPreview = { key, draft: o.draft, at: Date.now(), source: 'supplied' };
+    return { key, draft: o.draft, start: null, resumed: true, preview };
+  }
   if (key) {
-    const had = await readDraft(key);
-    if (had) return { key, draft: had.draft, start: await startFor(had.draft).catch(() => null), resumed: true };
+    const preview = draftPreview(key);
+    if (preview) return { key, draft: preview.draft, start: null, resumed: true, preview };
+    const had = await hubDraft(key);
+    if (had) return { key, draft: had.draft, start: await checkedStart(key, had.draft), resumed: true };
   }
   const q = new URLSearchParams({ kind: o.kind, ...(o.messageId ? { message: o.messageId } : {}), ...(o.accountId ? { account: o.accountId } : {}), ...(timeZone() ? { tz: timeZone()! } : {}) });
   const start = await api<P.MailComposeStart>(`/api/mail/compose?${q}`);
@@ -142,8 +198,10 @@ export async function flushDraft(key: string): Promise<void> {
   try {
     await api(`/api/mail/drafts/${encodeURIComponent(key)}`, { method: 'PUT', body: d });
     // The hub has it: this device's copy is only needed until then (unless it changed meanwhile).
-    if (!waiting.has(key)) dropLocal(key);
-    setState(key, 'saved');
+    if (!waiting.has(key) && readLocal(key)?.baseAt === undefined) {
+      dropLocal(key);
+      setState(key, 'saved');
+    }
   } catch {
     setState(key, 'local');
   }

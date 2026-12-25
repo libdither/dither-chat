@@ -7,6 +7,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { clock, dayLabel } from '../format.ts';
 import { convLabel } from '../model.ts';
 import { netName } from '../model.ts';
@@ -243,6 +244,7 @@ function AccountChecks({ holes, reload }: { holes: P.CatchUpHoleView[]; reload: 
 
 /** Settings → Catching up: looked at every 2 s while a hole is open, every 30 s otherwise. */
 export function CatchUpSettings() {
+  const { section, visible } = useSectionVisible(true);
   rev.value;
   const [holes, setHoles] = useState<P.CatchUpHoleView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -250,6 +252,7 @@ export function CatchUpSettings() {
   const reload = () => setTick((t) => t + 1);
   const working = !!holes?.some(open);
   useEffect(() => {
+    if (!visible) return;
     let live = true;
     api<P.CatchUpView>('/api/catch-up').then(
       (r) => {
@@ -262,13 +265,14 @@ export function CatchUpSettings() {
     return () => {
       live = false;
     };
-  }, [tick]);
+  }, [visible, tick]);
   useEffect(() => {
+    if (!visible) return;
     const t = setTimeout(reload, working ? 2000 : 30_000);
     return () => clearTimeout(t);
-  }, [tick, working]);
+  }, [visible, tick, working]);
   return (
-    <section class="set-block" id="set-catchup">
+    <section class="set-block" id="set-catchup" ref={section}>
       <h3>Catching up</h3>
       <p class="set-help">
         When the hub may have missed messages (it was restarted or lost events, an account was offline, or a network says a chat has newer messages than the hub), it works out which chats and when, and fetches them through your account at the

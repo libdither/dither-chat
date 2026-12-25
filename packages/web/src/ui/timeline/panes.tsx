@@ -19,6 +19,7 @@ import {
   go,
   identitiesRev,
   isSelfIdentity,
+  ownAccount,
   pref,
   requestsRev,
   setPrefs,
@@ -182,7 +183,8 @@ function PlainPane({ convId, onBack, focus }: { convId: string; onBack?: () => v
   const shows = channelView(c);
   if (shows === 'stream') return <StreamLazy key={c.id} c={c} onBack={onBack} focus={focus} />;
   const accounts = sendingAccounts(c);
-  const sendAsValue = composerSender(accounts, pref('sendAs')[c.id])?.id;
+  const edit = editing.value;
+  const sendAsValue = composerSender(accounts, edit?.conversationId === c.id ? ownAccount(edit)?.id : pref('sendAs')[c.id])?.id;
   const voice = c.variant === 'voice' || c.variant === 'stage';
   const held = heldRequest(db.requests, c.id);
   // A chat with one person: when they are likely to answer you, at the typing line's end (docs/profile.md "When they answer").
@@ -393,6 +395,7 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
   };
   // A message too far back to page to: its route alone (the list under the name says so; one pick returns to all).
   const onMissing = () => at && onView(at.id);
+  const sender = composerSender(sendingAccounts(focus), ed?.conversationId === focus.id ? ownAccount(ed)?.id : pref('sendAs')[focus.id])?.id;
   const held = heldRequest(db.requests, focus.id);
   const frozenPlace = frozenPlaceOf(focus);
   const fp = useFrozenParts(!!frozenPlace);
@@ -419,7 +422,7 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
           !held &&
           !editorIn(focus.id) && (
             <>
-              <PairLead person={person} directs={directs} focus={focus} onFocus={onFocus} />
+              <PairLead person={person} directs={directs} focus={focus} accountId={sender} onFocus={onFocus} />
               {/* An email route: the thread it goes into, or a new subject (MailChat.tsx SubjectChip). */}
               {focus.network === 'email' && !reply && <SubjectChip key={focus.id} routeId={focus.id} subjects={heldSubjects(tkey)} />}
               {focus.network === 'email' && reply?.mail && <ReplySubject m={reply} />}
@@ -437,13 +440,13 @@ function PersonChat({ person, directs, at, openedThread, onBack, msg }: { person
         <MailBox
           tkey={isMailPlace(focus.id) ? tkey : null}
           timeline={tkey}
-          targets={{ convId: focus.id }}
+          targets={{ convId: focus.id, accountId: sender }}
           draftFlush={draftFlush}
           also={shown.map((d) => d.id)}
           placeholder={focus.network === 'email' ? `Email ${person.name}` : `Message ${person.name}`}
           reply={reply}
           clearReply={() => setDraftReply(focus.id, null)}
-          disabledReason={composerBlocker(focus)}
+          disabledReason={composerBlocker(focus, sender)}
           routed
           post={isMailPlace(focus.id) ? mailPost(focus.id, tkey, reply) : undefined}
         />

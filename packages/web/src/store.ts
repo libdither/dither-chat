@@ -25,7 +25,7 @@ export const timelines = defaultClient.timelines;
 export const quoted = defaultClient.quoted;
 export const {
   loaded, retention, inbox, mailTriage, eventHooks, connected, noticesBoot, pending, hubSends, sentHere, typing,
-  route, notificationMessage, notificationTapSeq, editing, savingIds, deletingIds, editDrafts, readProgress, linkPhase, unreachable,
+  route, notificationMessage, notificationTapSeq, editing, savingEdits, deletingIds, editDrafts, readProgress, linkPhase, unreachable,
   everLinked, restarting, nextTry, catchingUp, caught, firstLoad, translation, absorbIdentitiesInto,
   absorbIdentities, absorbMailThreadsInto, absorbMailThreads, markMailThreadReadInto, markMailThreadReadLocal,
   setMailListLocalInto, setMailListLocal, putMailOutboxInto, putMailOutbox, removeMailOutboxInto,

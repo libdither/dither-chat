@@ -223,7 +223,8 @@ export function showSection(id: string, behavior?: ScrollBehavior) {
   cancelShowSection?.();
   cancelShowSection = null;
   const nav = route.value.view !== 'settings';
-  const how = behavior ?? (nav ? 'auto' : 'smooth');
+  // Jump directly. Scrolling through intervening sections would load them and move the destination.
+  const how = behavior ?? 'instant';
   if (nav) go({ view: 'settings' });
   const scroll = () => {
     const el = document.getElementById(id);

@@ -214,3 +214,9 @@ export function routeTitle(r: Route, lookup: RouteTitleLookup = {}): { title: st
   }
 }
 
+
+/** The person whose chat composer is visible, excluding profile and graph views. */
+export function personChatOnRoute(r: Route) {
+  if (r.view === 'people' && !r.same && !r.graph) return r.person;
+  if (r.view === 'folder' && !r.conv) return r.person;
+}

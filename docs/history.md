@@ -218,6 +218,8 @@ name, so a new picture is not seen as a change yet).
 
 One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `messageHistory.ts`), oldest first
 so the latest is at the bottom, as in a chat, and it opens scrolled there. What the message says now sits above it.
+For quick reopens the tab keeps up to twelve answers for 15 seconds, only for unchanged messages that do not
+disappear. Changes refresh an open history. Deletion, a retention change or signing out closes it.
 
 - **Sent**, with who and when (and, for your own messages since origin tracking began, whether they were sent from
   dither-chat or the platform's own app) but no words: the first edit shows what it first said, and the top what it

@@ -14,7 +14,10 @@ import { historyOf, type HistoryFocus } from '../messageHistory.ts';
 import { identityLabel, identityName, netName, plainBody } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
 import { whenTitle } from '../reactions.ts';
-import { absorbIdentities, api, db, isSelfIdentity, metaRev, rev } from '../state.ts';
+import { logoutHooks } from '../login.ts';
+import { recentReads } from '../recentReads.ts';
+import { onBootstrapReset } from '../versions.ts';
+import { absorbIdentities, api, db, eventHooks, isSelfIdentity, metaRev, rev } from '../state.ts';
 import { wordDiff, type Part } from '../wordDiff.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { DitherMark, Icon } from './icons.tsx';
@@ -24,6 +27,21 @@ import './MessageHistory.css';
 
 import { STATE } from './Ticks.tsx';
 const TITLE: Record<HistoryFocus, string> = { all: 'History', edits: 'Edits', reactions: 'Reactions' };
+
+// The immutable message is the version key, including its network, accounts, reactions and receipts.
+const histories = recentReads<P.MessageView, P.MessageHistoryView>(12);
+const closeHistory = () => { historyOf.value = null; };
+logoutHooks.add(closeHistory);
+onBootstrapReset(closeHistory);
+eventHooks.add((ev) => {
+  if (ev.t === 'retention' || ev.t === 'account.removed' || ev.t === 'conversation.removed') closeHistory();
+  if (ev.t !== 'message' && ev.t !== 'message.deleted') return;
+  const id = ev.t === 'message' ? ev.message.id : ev.id;
+  for (const m of histories.keys()) if (m.id === id) histories.drop(m);
+  const open = historyOf.peek();
+  if (open?.m.id !== id) return;
+  historyOf.value = ev.t === 'message' && !ev.message.deleted ? { ...open, m: ev.message } : null;
+});
 
 export function MessageHistoryLayer() {
   const open = historyOf.value;
@@ -93,14 +111,20 @@ function MessageHistory({ m, focus, onAll, page }: { m: P.MessageView; focus: Hi
   rev.value;
   const [h, setH] = useState<P.MessageHistoryView | null>(null);
   useEffect(() => {
-    api<P.MessageHistoryView>(`/api/messages/${m.id}/history`).then(
+    let live = true;
+    setH(null);
+    const load = () => api<P.MessageHistoryView>(`/api/messages/${m.id}/history`);
+    const answer = m.deleted || m.gone || m.disappears ? load() : histories.read(m, load);
+    answer.then(
       (x) => {
+        if (!live) return;
         absorbIdentities(x.identities, { overwrite: false, quietUnasked: true });
         setH(x);
       },
-      () => setH({ versions: [{ body: m.body, at: m.editedTs ?? m.ts }], events: [], reactions: [], receipts: [], identities: [] }),
+      () => live && setH({ versions: [{ body: m.body, at: m.editedTs ?? m.ts }], events: [], reactions: [], receipts: [], identities: [] }),
     );
-  }, [m.id, m.body, m.events, m.reactions, m.receipts?.read, m.receipts?.delivered]);
+    return () => { live = false; };
+  }, [m]);
   const items = useMemo(() => (h ? historyItems(m, h, focus) : []), [h, focus, m]);
   const list = useRef<HTMLDivElement>(null);
   // The latest is at the bottom: start there, and again when the list changes under you.

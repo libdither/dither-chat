@@ -6,18 +6,20 @@
 import type * as P from '@dither-chat/protocol';
 import { languageName, NETWORK_META, TRANSLATE_TARGETS } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { api, loadTranslation, setTranslation, translation } from '../state.ts';
 import { Picker, Segmented } from './kit/index.ts';
 
 export function TranslateSettings() {
-  useEffect(() => void loadTranslation(true), []);
+  const { section, visible } = useSectionVisible();
+  useEffect(() => { if (visible) void loadTranslation(true); }, [visible]);
   const tr = translation.value;
   const [url, setUrl] = useState<string | null>(null);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   if (!tr)
     return (
-      <section class="set-block" id="set-translate">
+      <section class="set-block" id="set-translate" ref={section}>
         <h3>Translation</h3>
         <p class="set-help">Asking the hub…</p>
       </section>
@@ -50,7 +52,7 @@ export function TranslateSettings() {
     );
   };
   return (
-    <section class="set-block" id="set-translate">
+    <section class="set-block" id="set-translate" ref={section}>
       <h3>Translation</h3>
       <label class="toggle-row">
         <input type="checkbox" checked={s.auto} onChange={(e) => change({ auto: (e.target as HTMLInputElement).checked })} />

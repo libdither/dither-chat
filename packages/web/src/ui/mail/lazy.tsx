@@ -63,11 +63,11 @@ export async function sendMailFromChat(o: Parameters<typeof import('../../mail/c
 }
 
 /** Settings → Indexing → Mail (MailKeep.tsx), in Mail's chunk: loaded there only when the hub has mail accounts. */
-export function MailKeepLazy() {
+export function MailKeepLazy({ visible }: { visible: boolean }) {
   mailRev.value;
   const want = db.mail.access.state === 'granted' && db.mail.accounts.size > 0;
   const { mod: m } = screensChunk.use(want);
-  return want && m ? <m.MailKeepSection /> : null;
+  return want && m ? <m.MailKeepSection visible={visible} /> : null;
 }
 
 // ------------------------------------------------------------------ the composer (slice 5)

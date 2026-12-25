@@ -64,11 +64,12 @@ export function StickerPicker({ conversationId, accountId, anchor, onSend, onClo
 }
 
 /** The GIF picker beside `anchor` (the + menu's GIF on a computer), or in the phone's panel (`inline`). */
-export function GifPicker({ conversationId, anchor, onSend, onClose, inline }: { conversationId: string; anchor?: DOMRect; onSend: (g: GifPick) => void; onClose: () => void; inline?: boolean }) {
+export function GifPicker({ conversationId, accountId, anchor, onSend, onClose, inline }: { conversationId: string; accountId?: string; anchor?: DOMRect; onSend: (g: GifPick) => void; onClose: () => void; inline?: boolean }) {
   const m = useParts(true);
   if (!m) return null;
   return (
     <m.GifPicker
+      accountId={accountId}
       conversationId={conversationId}
       anchor={anchor}
       inline={inline}

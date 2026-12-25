@@ -8,7 +8,7 @@ import { db } from '../state.ts';
 import { mailChanged } from '../versions.ts';
 import { details } from './held.ts';
 import { chatSends, isEmailRoute, loadMailThread, mailThread } from './chats.ts';
-import { readDraft, saveDraft, send as sendDraft, timeZone } from './drafts.ts';
+import { draftPreview, readDraft, saveDraft, send as sendDraft, timeZone } from './drafts.ts';
 import { openCompose } from '../ui/mail/lazy.tsx';
 
 /**
@@ -83,6 +83,11 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
 export async function editFromChat(o: ChatMail): Promise<{ ok: true; moved: boolean } | { ok: false; error: string }> {
   if (o.threadId && o.subject == null) {
     const threadId = o.threadId;
+    const preview = draftPreview(`t:${threadId}`);
+    if (preview) {
+      openCompose({ kind: preview.draft.kind, draftKey: preview.key, threadId, inPlace: o.place });
+      return { ok: true, moved: false };
+    }
     const had = await readDraft(`t:${threadId}`);
     if (had) {
       openCompose({ kind: had.draft.kind, draftKey: `t:${threadId}`, draft: had.draft, threadId, inPlace: o.place });

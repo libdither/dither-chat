@@ -1741,6 +1741,8 @@ async function filing() {
 
   await layersSettled();
   await page.goto(`${base}/#/settings`);
+  await holds(`!!document.querySelector('#set-mail')`);
+  await click(await at('.settings-side [data-section="set-mail"]'));
   await holds(`!!document.querySelector('#set-mail .mail-read-set')`);
   check('filing: Settings → Mail has the read setting', (await page.eval<string>(`document.querySelector('#set-mail .mail-read-set')?.textContent ?? ''`)).includes('Only when I mark it'));
 }

@@ -1,6 +1,19 @@
 /** Which accounts can start a direct conversation. No browser needed, so it can be tested alone. */
 import type * as P from '@dither-chat/protocol';
 import { directTarget } from '@dither-chat/protocol';
+import { heldRequest } from './requestsSummary.ts';
+
+/** Require the exact identity, not a person's other identity or a changeable handle. */
+export function knownDirect(account: P.AccountView | undefined, identityId: string | undefined, conversations: Iterable<P.ConversationView>, requests: P.RequestView[]) {
+  if (!identityId || !account?.selfIdentityId || identityId === account.selfIdentityId || account.status !== 'online' || !account.capabilities.includes('openDirect')) return;
+  let match: P.ConversationView | undefined;
+  for (const c of conversations) {
+    if (c.network !== account.network || c.shape !== 'direct' || !c.participantIds.includes(identityId) || !c.vantages.some((v) => v.accountId === account.id)) continue;
+    if (match || c.frozen || c.pending || c.archived || heldRequest(requests, c.id)) return;
+    match = c;
+  }
+  return match;
+}
 
 /** Accounts on this network that can open a DM right now. Empty means no button, not a dead one. */
 export function openers(accounts: Iterable<P.AccountView>, network: P.Network): P.AccountView[] {

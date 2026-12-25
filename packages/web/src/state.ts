@@ -45,7 +45,7 @@ export {
   setPrefs,
   connected,
   noticesBoot,
-  pending, hubSends, sentHere, typing, route, notificationMessage, notificationTapSeq, editing, savingIds, deletingIds, editDrafts,
+  pending, hubSends, sentHere, typing, route, notificationMessage, notificationTapSeq, editing, savingEdits, deletingIds, editDrafts,
   readProgress, linkPhase, unreachable, everLinked, restarting, nextTry, catchingUp, caught, firstLoad,
   translation,
 } from './store.ts';

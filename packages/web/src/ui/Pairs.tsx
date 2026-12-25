@@ -43,8 +43,8 @@ interface Pair {
   mail: P.MailAccountView | null;
 }
 
-function pairOf(conv: P.ConversationView): Pair {
-  const acc = conv.vantages.map((v) => db.accounts.get(v.accountId)).find((a): a is P.AccountView => !!a) ?? null;
+function pairOf(conv: P.ConversationView, accountId?: string): Pair {
+  const acc = (accountId && db.accounts.get(accountId)) || conv.vantages.map((v) => db.accounts.get(v.accountId)).find((a): a is P.AccountView => !!a) || null;
   const mine = acc?.selfIdentityId ? (db.identities.get(acc.selfIdentityId) ?? null) : null;
   const peer = conv.participantIds.find((p) => !isSelfIdentity(p));
   const theirs = peer ? (db.identities.get(peer) ?? null) : null;
@@ -297,11 +297,11 @@ export function SendAsLead({ c, accounts, value, onPick }: { c: P.ConversationVi
  * (chatroutes.ts leadTells). The parts that can change switch. It sits at the start of the typing line's row, over the
  * box (ui/Typing.tsx): "To Kit on Signal".
  */
-export function PairLead({ person, directs, focus, onFocus }: { person: P.PersonView; directs: P.ConversationView[]; focus: P.ConversationView; onFocus: (convId: string) => void }) {
+export function PairLead({ person, directs, focus, accountId, onFocus }: { accountId?: string; person: P.PersonView; directs: P.ConversationView[]; focus: P.ConversationView; onFocus: (convId: string) => void }) {
   metaRev.value; // names on both sides
   const keys = directs.map(routeKey);
-  const pairs = directs.map(pairOf);
-  const cur = pairOf(focus);
+  const cur = pairOf(focus, accountId);
+  const pairs = directs.map((d) => d.id === focus.id ? cur : pairOf(d));
   const t = leadTells(routeKey(focus), keys);
   // Theirs you can reach, each once; picking one keeps your account when it talks with them too.
   const theirs: Pair[] = [];
@@ -334,7 +334,7 @@ export function PairLead({ person, directs, focus, onFocus }: { person: P.Person
           <Token label={myName(cur)} picture={<MyPicture p={cur} size={16} />} options={mine.map((p) => ({ id: p.conv.id, label: myName(p), picture: <MyPicture p={p} size={16} /> }))} onPick={onFocus} />
         </>
       )}
-      <TimerLabel conv={focus} />
+      <TimerLabel conv={focus} accountId={accountId} />
       <LastRoute directs={directs} focus={focus} onFocus={onFocus} />
     </span>
   );

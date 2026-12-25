@@ -462,6 +462,8 @@ try {
   // ---------------------------------------------------------------- 4. Settings → Sending
   {
     await p.goto(`${url}/#/settings`);
+    await p.until(`!!document.querySelector('#set-sending')`, 20_000);
+    await p.eval(`document.querySelector('#set-sending').scrollIntoView({ block: 'center' })`);
     await p.until(`!!document.querySelector('#set-sending [data-wait]:not([disabled])')`, 20_000);
     const on = () =>
       p.eval<{ wait: string; quality: string }>(

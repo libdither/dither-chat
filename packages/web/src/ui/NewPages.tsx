@@ -10,14 +10,14 @@ import { addRows, isLink, offlineNetworks } from '../add.ts';
 import { directNote, openers } from '../direct.ts';
 import { directsOf, identityName, netName } from '../model.ts';
 import { newMenu, paletteStack, rankPeople, type Entry, type Reachable } from '../palette.ts';
-import { api, applyEvents, db, go, openDirect, pref, rev, route, setPrefs } from '../state.ts';
+import { api, applyEvents, db, rev, route } from '../state.ts';
 import { hasMyCode } from '../qrApps.ts';
 import { phone } from '../phone.ts';
 import { addableGroups } from './AddMembers.tsx';
 import { AccountChip, Avatar, NetBadge } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Segmented } from './kit/index.ts';
-import { actOn, AddCard, openAdded, type Card } from './NewMessage.tsx';
+import { actOn, AddCard, enterChat, existingChat, openChat, openAdded, type Card } from './NewMessage.tsx';
 import { accountsTo, backPage, closePalette, lookUp, pushPage, scanned } from './Palette.tsx';
 import { Frame, type Row } from './PaletteFrame.tsx';
 import { MyCodes, ScanCode } from './QrCodes.tsx';
@@ -54,10 +54,10 @@ const canStart = (n: P.Network) => openers(db.accounts.values(), n).length > 0;
 
 /** Someone you already have a DM with on this network: go there, nothing to create. Else "Message X on Network". */
 function choose(i: P.IdentityView) {
-  const dm = i.personId ? directsOf(i.personId).find((d) => d.network === i.network) : undefined;
-  if (dm) {
-    closePalette();
-    return go({ view: 'inbox', conv: dm.id });
+  const accounts = accountsTo(i.network, i.nativeId);
+  if (accounts.length === 1) {
+    const dm = existingChat(accounts[0].id, i.network, i.nativeId);
+    if (dm) return enterChat(dm, accounts[0].id, closePalette);
   }
   pushPage({ kind: 'message', network: i.network, peer: i.nativeId, name: identityName(i.id) });
 }
@@ -221,10 +221,6 @@ export function ReachPage({ e }: { e: Entry & { kind: 'reach' } }) {
   return <Frame e={e} class="new-message" rows={rows} empty={<p class="set-help palette-help">No connected account can message them now.</p>} />;
 }
 
-/** One of your own accounts is `peer` on `network`. */
-const ownAccount = (network: P.Network, peer: string) =>
-  [...db.accounts.values()].some((a) => a.network === network && !!a.selfIdentityId && db.identities.get(a.selfIdentityId)?.nativeId === peer);
-
 /** "Message X on Network": which account sends, what opening does there, and Open conversation. */
 export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
   rev.value;
@@ -244,14 +240,7 @@ export function MessagePage({ e }: { e: Entry & { kind: 'message' } }) {
     setBusy(true);
     setError(null);
     try {
-      const r = await openDirect(account.id, address.peer);
-      if (!r.conversation) throw new Error('The network did not say which conversation it opened.');
-      // Another account of yours in it (the one you message: Discord has one DM for both sides, which the other
-      // account may see only later): it sends and rings from the account you chose here (Timeline's send as, call.ts
-      // canRing), not from the one you messaged.
-      if (r.conversation.vantages.length > 1 || ownAccount(e.network, address.peer)) setPrefs({ sendAs: { ...pref('sendAs'), [r.conversation.id]: account.id } });
-      closePalette();
-      go({ view: 'inbox', conv: r.conversation.id });
+      await openChat(account.id, e.network, address.peer, closePalette);
     } catch (err: any) {
       setError(String(err?.message ?? err));
     } finally {

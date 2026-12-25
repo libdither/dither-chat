@@ -327,6 +327,9 @@ Tests: `hub/test/mail-chats.test.ts`.
   once, so a draft written without the hub, or cut off by a reload, is still there. One per thread (`t:<thread>`:
   answering a thread that has one opens it) or `new:<uuid>`. "N drafts" under the views opens them. A draft's files
   stay on the hub an hour after it was last saved or opened (the uploads' own limit).
+  A draft on this device or already in the list opens while the app checks the hub copy, sender and original message.
+  Until then, typing stays on this device and Send waits. An untouched draft follows a newer hub copy. If you have
+  typed in the meantime, choose which copy to keep before the app saves to the hub or sends.
 - **Writing** (`web/src/ui/mail/editor/`): one document, four ways to see and edit it, switched at the right of the
   format bar (Rich · Markdown · HTML · Plain). Each message opens in Rich, or in Plain if it was left there; the view
   is the draft's, not a setting. The old view fades and lifts away as the new one settles in, at the same place in the

@@ -184,8 +184,8 @@ export function createClientStore(options: ClientOptions = {}) {
   route.subscribe(() => { notificationMessage.value = null; });
   /** The message the composer is rewriting. */
   const editing = signal<P.MessageView | null>(null);
-  /** Message ids whose edit or delete request is currently in flight (Timeline.tsx inline status marks). */
-  const savingIds = signal<ReadonlySet<string>>(new Set());
+  /** Submitted edits awaiting the network version. These never enter the message store or snapshots. */
+  const savingEdits = signal<ReadonlyMap<string, { original: P.MessageView; body: string }>>(new Map());
   const deletingIds = signal<ReadonlySet<string>>(new Set());
   /** What you wrote in an edit the hub refused, by message: editing it again starts from there, not from the old text. */
   const editDrafts = new Map<string, string>();
@@ -440,7 +440,7 @@ export function createClientStore(options: ClientOptions = {}) {
       notificationMessage.value = null;
       notificationTapSeq.value = 0;
       editing.value = null;
-      savingIds.value = new Set();
+      savingEdits.value = new Map();
       deletingIds.value = new Set();
       editDrafts.clear();
       readProgress.value = { pending: 0, failed: 0 };
@@ -462,7 +462,7 @@ export function createClientStore(options: ClientOptions = {}) {
 
   return {
     versions, reset, tableSignalCount, loaded, retention, db, timelines, quoted, inbox, mailTriage, eventHooks, connected,
-    noticesBoot, pending, hubSends, sentHere, typing, route, notificationMessage, notificationTapSeq, editing, savingIds, deletingIds,
+    noticesBoot, pending, hubSends, sentHere, typing, route, notificationMessage, notificationTapSeq, editing, savingEdits, deletingIds,
     editDrafts, readProgress, linkPhase, unreachable, everLinked, restarting, nextTry, catchingUp, caught,
     firstLoad, translation, absorbIdentitiesInto, absorbIdentities, absorbMailThreadsInto, absorbMailThreads,
     markMailThreadReadInto, markMailThreadReadLocal, setMailListLocalInto, setMailListLocal, putMailOutboxInto,

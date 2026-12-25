@@ -226,7 +226,7 @@ describe('cancelled checkbox sync and fresh retention snapshot', () => {
 
     await dom.mount(
       <>
-        <MailKeepSection />
+        <MailKeepSection visible />
         <ConfirmLayer />
       </>,
     );

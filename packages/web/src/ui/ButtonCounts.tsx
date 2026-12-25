@@ -3,6 +3,7 @@
  * pressed ones on the hub over a week or a month, by kind of device.
  */
 import { useEffect, useState } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { clickTotals, countingClicks, forgetClicks, loadClickTotals, setCountingClicks } from '../clicklog.ts';
 import { phone } from '../phone.ts';
 import { askConfirm } from '../confirm.ts';
@@ -17,16 +18,17 @@ const SHOWN = 25;
 const failed = (e: any) => connected.value && toast({ kind: 'error', title: 'Button counts', body: String(e?.message ?? e) });
 
 export function UsageSettings() {
+  const { section, visible } = useSectionVisible();
   const on = countingClicks();
   const [days, setDays] = useState(7);
   const [all, setAll] = useState(false);
-  useEffect(() => void loadClickTotals(days).catch(failed), [days, on]);
+  useEffect(() => { if (visible) void loadClickTotals(days).catch(failed); }, [visible, days, on]);
   const v = clickTotals.value?.days === days ? clickTotals.value : null;
   const keys = v?.keys ?? [];
   const shown = all ? keys : keys.slice(0, SHOWN);
   const n = (x: number | undefined) => (x ? x.toLocaleString() : '–');
   return (
-    <section class="set-block" id="set-usage">
+    <section class="set-block" id="set-usage" ref={section}>
       <h3>Usage</h3>
       <label class="toggle-row">
         <input type="checkbox" checked={on} onChange={(e) => setCountingClicks((e.target as HTMLInputElement).checked)} />

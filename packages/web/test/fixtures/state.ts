@@ -83,7 +83,7 @@ export const notificationMessage = signal<string | null>(null);
 export const notificationTapSeq = signal(0);
 export const route = signal<Route>({ view: 'inbox' });
 export const editing = signal<P.MessageView | null>(null);
-export const savingIds = signal<ReadonlySet<string>>(new Set());
+export const savingEdits = signal<ReadonlyMap<string, { original: P.MessageView; body: string }>>(new Map());
 export const deletingIds = signal<ReadonlySet<string>>(new Set());
 const readProgress = signal<{ pending: number; failed: number }>({ pending: 0, failed: 0 });
 const linkPhase = signal<'quiet' | 'connecting' | 'slow' | 'offline'>('quiet');
@@ -135,7 +135,7 @@ export function resetStateMock() {
   notificationTapSeq.value = 0;
   route.value = { view: 'inbox' };
   editing.value = null;
-  savingIds.value = new Set();
+  savingEdits.value = new Map();
   deletingIds.value = new Set();
   readProgress.value = { pending: 0, failed: 0 };
   linkPhase.value = 'quiet';
@@ -279,7 +279,7 @@ export const stateMock = () => ({
     if (id) navigated.push({ view: 'profile', identity: id });
   },
   editing,
-  savingIds,
+  savingEdits,
   deletingIds,
   ownAccount,
   canEdit: (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit'),
