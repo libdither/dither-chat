@@ -88,8 +88,8 @@ export function MailBox({ tkey, ...p }: Parameters<typeof Composer>[0] & { /** T
       full={async (text) => {
         const o = mailFrom(place, tkey, reply);
         const r = await editMailFromChat({ place, text, subject: reply ? null : o.pick.subject, threadId: o.threadId, reference: o.pick.messageId, replyTo: reply?.mail ? reply : null, latest: o.latest, only: o.one ? [o.one] : null });
-        if (!r.ok) toast({ kind: 'error', title: 'The editor did not open', body: r.error });
-        return r.ok && r.moved;
+        if (!r.ok) throw new Error(r.error);
+        return r;
       }}
     />
   );

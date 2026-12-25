@@ -75,26 +75,30 @@ async function draftFromChat(o: ChatMail, editor = false): Promise<{ draft: P.Ma
 }
 
 /**
- * The box's words opened in the full editor, in the box's place (docs/mail.md "The full editor in a chat"): the mail
+ * Prepare the full editor for the box's words (docs/mail.md "The full editor in a chat"): the mail
  * the box would have sent (the same people, the same thread), with no quote, since the thread is right above. Kept as
- * a draft at once, so the words are safe whatever closes the editor. A thread that has a draft already opens that
- * draft as it is, and the box keeps its words: `moved` says whether the box's words went into the editor.
+ * a draft when opened. The caller commits the handoff synchronously while its box is still mounted.
+ * If a draft already exists, open that instead and leave the box's words alone.
  */
-export async function editFromChat(o: ChatMail): Promise<{ ok: true; moved: boolean } | { ok: false; error: string }> {
+export async function editFromChat(o: ChatMail): Promise<{ ok: true; moved: boolean; open: () => void } | { ok: false; error: string }> {
   if (o.threadId && o.subject == null) {
     const threadId = o.threadId;
     const had = await readDraft(`t:${threadId}`);
     if (had) {
-      openCompose({ kind: had.draft.kind, draftKey: `t:${threadId}`, draft: had.draft, threadId, inPlace: o.place });
-      return { ok: true, moved: false };
+      return { ok: true, moved: false, open: () => openCompose({ kind: had.draft.kind, draftKey: `t:${threadId}`, draft: had.draft, threadId, inPlace: o.place }) };
     }
   }
   const made = await draftFromChat(o, true);
   if ('error' in made) return { ok: false, error: made.error };
-  if (!made.key) return { ok: false, error: 'This mail has nowhere to be kept as a draft.' };
-  if (o.text.trim()) saveDraft(made.key, made.draft);
-  openCompose({ kind: made.draft.kind, draftKey: made.key, draft: made.draft, threadId: made.threadId ?? undefined, messageId: made.draft.replyTo ?? undefined, accountId: made.draft.accountId, inPlace: o.place });
-  return { ok: true, moved: true };
+  const { key, draft } = made;
+  if (!key) return { ok: false, error: 'This mail has nowhere to be kept as a draft.' };
+  return {
+    ok: true, moved: true,
+    open() {
+      if (o.text.trim()) saveDraft(key, draft);
+      openCompose({ kind: draft.kind, draftKey: key, draft, threadId: made.threadId ?? undefined, messageId: draft.replyTo ?? undefined, accountId: draft.accountId, inPlace: o.place });
+    },
+  };
 }
 
 export async function sendFromChat(o: ChatMail): Promise<{ ok: true } | { ok: false; error: string }> {

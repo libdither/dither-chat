@@ -111,6 +111,8 @@ Choose the owner of a request before choosing a hook. See `packages/web/src/ui/l
 
 - Use `useResource` with a stable reader and key. A null key disables the read. A changed key cancels it,
   even for a return to the same ID. Use `delayMs` for suggestions. Polls wait until the prior read settles.
+  Changing the polling interval keeps the loaded rows mounted. An initial failure waits for Retry.
+  A later failed poll retains the last successful result until a fresh one arrives.
   Use `useRead` for a manual refresh or to replace an old poll with the result of a write.
 - Use `usePagedResource` for one cursor at a time. Only search opts into `useWhileLoading` to show dimmed
   results while the new first page loads. Wait for a fresh page before offering its cursor.
@@ -119,13 +121,13 @@ Choose the owner of a request before choosing a hook. See `packages/web/src/ui/l
 - Use `useSubscription` with a stable source that returns its unsubscribe function. Use `useLifetime` for a
   cancellable job. Keep subscriptions and polling inside the smallest component that needs their updates.
 
-Network search loads `ui/networkSearch.ts` on an explicit request. Effect owns the request, polling delay
-and subsequent reads as one interruptible job. The service worker can cache the chunk in the background.
-The bundle test keeps it outside the critical shell. Leaving stops the client from following the search.
-The hub may finish work already requested. A retry after a failed status read asks for the current snapshot.
+Network search lives in the lazy search page. Only a user action starts a job or asks for more places.
+`useNetworkSearch` gives each command one abort signal for its request and subsequent status reads.
+Leaving stops the client from following the search. The hub may finish work already requested.
+Retry repeats the failed operation. A failed status read never repeats the original POST.
 
 The regression tests use injected stores, deferred responses and the DOM harness. Run
-`bun test --isolate test/account-visit.test.tsx test/ui-lifetime.test.tsx test/network-search.test.ts test/check-ui.test.ts`
+`bun test --isolate test/account-visit.test.tsx test/ui-lifetime.test.tsx test/network-search.test.tsx test/check-ui.test.ts`
 in `packages/web`.
 
 ### The mail check

@@ -689,7 +689,7 @@ function AccountVisit({ accountId, onBack }: AccountProps) {
             )}
           </section>
         )}
-        {a?.network === 'matrix' && !a.demo && <EncryptionSection a={a} />}
+        {a?.network === 'matrix' && a.status !== 'disabled' && !a.demo && <EncryptionSection a={a} />}
         {a?.network === 'telegram' && !a.demo && <TelegramSignIns a={a} />}
         {a?.capabilities.includes('stories') && <StoriesSetting a={a} />}
         {failed && <LoadFailure what="account settings" retry={retry} />}

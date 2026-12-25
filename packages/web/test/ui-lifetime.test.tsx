@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { holdTimers } from './fixtures/pollTimers.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { useMutation, useRead, useResource, useSubscription } from '../src/ui/lifetime.ts';
 import { usePagedResource, useWhileLoading } from '../src/ui/pages.ts';
@@ -148,4 +149,34 @@ test('a completed write replaces the poll in flight and disposal prevents a late
   await dom.rerender(null);
   await refresh();
   expect(calls).toBe(1);
+});
+
+test('polling waits for a manual retry on first failure and for the pending read when its interval changes', async () => {
+  using timers = holdTimers(1500, 15_000);
+  const next = Promise.withResolvers<string>();
+  let calls = 0;
+  const read = async () => {
+    if (++calls === 1) throw new Error('offline');
+    return calls === 2 ? 'first' : next.promise;
+  };
+  function Status({ ms }: { ms: number }) {
+    const result = useResource('owner', read, { pollMs: ms });
+    if (result?.tag === 'failed') return <button onClick={result.retry}>Retry</button>;
+    return <span>{result?.tag === 'ready' && result.data}</span>;
+  }
+  await dom.mount(<Status ms={1500} />);
+  expect(timers.pending()).toEqual([]);
+  dom.container.querySelector('button')!.click();
+  await dom.flush();
+  timers.fire(1500);
+  await dom.rerender(<Status ms={15_000} />);
+  expect(calls).toBe(3);
+  expect(timers.pending()).toEqual([]);
+  expect(dom.container.textContent).toBe('first');
+  next.resolve('second');
+  await dom.flush();
+  expect(dom.container.textContent).toBe('second');
+  expect(timers.pending()).toEqual([15_000]);
+  await dom.rerender(null);
+  expect(timers.pending()).toEqual([]);
 });

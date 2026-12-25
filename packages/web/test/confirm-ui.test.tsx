@@ -14,7 +14,8 @@ import { closeTopLayer, dropLayer, layerCount, pushLayer, targetInTopLayer } fro
 mock.module('../src/state.ts', stateMock);
 
 const { ConfirmLayer } = await import('../src/ui/Confirm.tsx');
-const { ConfirmLayerLazy } = await import('../src/ui/ConfirmLazy.tsx');
+const { ConfirmLayerLazy, lazyConfirmLayer } = await import('../src/ui/ConfirmLazy.tsx');
+const { useMutation } = await import('../src/ui/lifetime.ts');
 const { MailKeepSection } = await import('../src/ui/mail/MailKeep.tsx');
 const { HistorySettings, SourceTable } = await import('../src/ui/HistorySettings.tsx');
 const { retention, setSource } = await import('../src/history.ts');
@@ -181,6 +182,37 @@ describe('ConfirmLayer DOM behavior', () => {
     await dom.flush();
     expect(dom.document.body.querySelector('.confirm-dialog')).toBeNull();
     expect(layerCount()).toBe(1);
+  });
+
+  test('a failed confirmation download releases the command and queued prompt, and the next click can try again', async () => {
+    const first = Promise.withResolvers<never>();
+    let attempts = 0;
+    const Layer = lazyConfirmLayer(async () => ++attempts === 1 ? first.promise : { ConfirmLayer });
+    const decisions: boolean[] = [];
+    function Action() {
+      const { pending, run } = useMutation('owner', async (title: string, life) => {
+        decisions.push(await askConfirm({ title, confirmLabel: 'Continue' }, life));
+      }, () => { throw new Error('Unexpected command failure'); });
+      return <><button disabled={!!pending} onClick={() => void run('Continue?')}>Start</button><Layer /></>;
+    }
+    await dom.mount(<Action />);
+    const button = dom.container.querySelector('button')!;
+    button.click();
+    const queued = askPrompt({ title: 'Next' });
+    await dom.flush();
+    expect(button.disabled).toBe(true);
+    first.reject(new Error('offline'));
+    await dom.flush();
+    expect(button.disabled).toBe(false);
+    expect(activeDialog.peek()).toBeNull();
+    expect(await queued).toBeNull();
+    expect(decisions).toEqual([false]);
+    button.click();
+    await dom.flush();
+    expect(dom.document.querySelector('.confirm-dialog')).not.toBeNull();
+    settleDialog(false);
+    await dom.flush();
+    expect(decisions).toEqual([false, false]);
   });
 
   test('ConfirmLayerLazy loads Confirm.tsx on demand when a dialog opens', async () => {

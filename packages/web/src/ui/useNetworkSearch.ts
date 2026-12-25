@@ -2,7 +2,10 @@ import type { NetSearchView } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
 import { absorbIdentities, api } from '../state.ts';
 import { useLifetime } from './lifetime.ts';
-import type { NetworkCommand } from './networkSearch.ts';
+
+type NetworkCommand =
+  | { kind: 'start'; q: string }
+  | { kind: 'more' | 'follow'; id: string };
 
 export type NetworkState =
   | { tag: 'idle'; view: null }
@@ -10,8 +13,15 @@ export type NetworkState =
   | { tag: 'showing'; view: NetSearchView }
   | { tag: 'failed'; view: NetSearchView | null; error: string; retry: NetworkCommand };
 
-/** The parent is keyed by query. Asking for more supersedes a running poll,
- * so its late snapshot cannot replace the newly requested batch. */
+function request(cmd: NetworkCommand, signal: AbortSignal): Promise<NetSearchView> {
+  const base = '/api/search/network';
+  if (cmd.kind === 'start') return api(base, { signal, body: { q: cmd.q } });
+  const url = `${base}/${encodeURIComponent(cmd.id)}`;
+  return cmd.kind === 'more' ? api(`${url}/more`, { signal, body: {} }) : api(url, { signal });
+}
+
+/** The parent is keyed by query. Asking for more supersedes any earlier poll.
+ * Only a user action sends a POST. Polls and their retries read the job by ID. */
 export function useNetworkSearch(q: string) {
   const [state, setState] = useState<NetworkState>({ tag: 'idle', view: null });
   const [command, setCommand] = useState<NetworkCommand | null>(null);
@@ -22,24 +32,27 @@ export function useNetworkSearch(q: string) {
   };
   useEffect(() => {
     if (!command || life.aborted) return;
-    const follow = async () => {
-      const { followNetworkSearch } = await import('./networkSearch.ts');
+    let timer: ReturnType<typeof setTimeout>;
+    async function run(cmd: NetworkCommand) {
       if (life.aborted) return;
-      const result = await followNetworkSearch(command, api, (view) => {
+      try {
+        const view = await request(cmd, life);
         if (life.aborted) return;
         absorbIdentities(view.identities, { quietUnasked: true });
         setState({ tag: 'showing', view });
-      }, life);
-      if (life.aborted || result._tag === 'Success') return;
-      const problem = result.failure;
-      setState(({ view }) => ({
-        tag: 'failed', view, error: problem.message,
-        retry: problem.kind === 'expired' || !view ? { kind: 'start', q } : { kind: 'follow', id: view.id },
-      }));
-    };
-    void follow().catch((e) => {
-      if (!life.aborted) setState(({ view }) => ({ tag: 'failed', view, error: e.message, retry: command }));
-    });
+        if (view.running) timer = setTimeout(() => void run({ kind: 'follow', id: view.id }), 1000);
+      } catch (error) {
+        if (life.aborted) return;
+        const expired = (error as { status?: number })?.status === 404;
+        setState(({ view }) => ({
+          tag: 'failed', view,
+          error: expired ? 'That search is over. Search again.' : (error as Error)?.message || 'Search failed',
+          retry: expired ? { kind: 'start', q } : cmd,
+        }));
+      }
+    }
+    void run(command);
+    return () => clearTimeout(timer);
   }, [life]);
   return { state, send };
 }

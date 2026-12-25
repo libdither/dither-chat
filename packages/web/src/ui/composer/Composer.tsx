@@ -53,8 +53,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   draft?: string;
   /** Sends a new topic's first message instead (StreamPane): false when it did not go, and the text comes back. */
   post?: (body: string, attachments: string[]) => Promise<boolean>;
-  /** A mail chat: opens the full mail editor on what the box holds (MailBox); true when the words went into it, and the box is emptied. */
-  full?: (body: string) => Promise<boolean>;
+  /** Prepare a mail editor. Opening it replaces the box on desktop. */
+  full?: (body: string) => Promise<{ open: () => void; moved: boolean }>;
   /** A person page: the line over the box says where the message goes (ui/Pairs.tsx), so the placeholder is just "Message". */
   routed?: boolean;
   /** Switching the send route can keep focus, so blur may not flush the last keystroke. */
@@ -440,7 +440,11 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   );
   // A mail chat's way to the full editor (formatting, Cc and Bcc, files), which takes the box's words with it.
   const editor = useMutation(place, async (body: string, life) => {
-    if (await full?.(body) && !life.aborted && textNow.current.trim() === body) type('');
+    const ready = await full?.(body);
+    if (!ready || life.aborted) return;
+    // Open and clear in one turn, before unmount can flush the moved text back to storage.
+    ready.open();
+    if (ready.moved && textNow.current.trim() === body) type('');
   }, (e) => toast({ kind: 'error', title: 'Could not open editor', body: (e as Error).message }));
   const fullBtn = full && !edit && !disabledReason && (
     <button
