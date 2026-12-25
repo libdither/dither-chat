@@ -13,7 +13,7 @@ import { effect } from '@preact/signals';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { db, resetStateMock, selfIds, stateMock, toasted } from './fixtures/state.ts';
+import { connected, db, resetStateMock, selfIds, stateMock, toasted } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
@@ -464,6 +464,35 @@ describe('account still muted retry across Dock, CallPage, and CallControls', ()
 });
 
 describe('sidebar VoicePeople, VoiceLobby, and CallEffects', () => {
+  test('DM voice rows follow the peer across channels and hide stale or empty membership', async () => {
+    const { ElsewhereVoice } = await import('../src/ui/Elsewhere.tsx');
+    const { applyVoice } = await import('../src/ringing.ts');
+    const channel = (conversationId: string, ...ids: string[]) => ({
+      conversationId, status: 'Playing chess', at: Date.now(),
+      members: ids.map((identityId) => ({ identityId, muted: false, deafened: false, video: false, streaming: false })),
+    });
+    connected.value = true;
+    await dom.mount(<ElsewhereVoice person={db.persons.get('per_alice')!} />);
+    const row = () => dom.container.querySelector('.ew-voice');
+    applyVoice([channel('cnv_voice', 'idn_bob')]);
+    await dom.flush();
+    expect(row()).toBeNull();
+    applyVoice([channel('cnv_voice', 'idn_alice')]);
+    await dom.flush();
+    expect(row()?.textContent).toContain('General');
+    applyVoice([channel('cnv_voice'), channel('cnv_stage', 'idn_alice')]);
+    await dom.flush();
+    expect(row()?.textContent).toContain('Town Hall');
+    expect(dom.container.querySelectorAll('.ew-voice')).toHaveLength(1);
+    connected.value = false;
+    await dom.flush();
+    expect(row()).toBeNull();
+    connected.value = true;
+    applyVoice([channel('cnv_stage')]);
+    await dom.flush();
+    expect(row()).toBeNull();
+  });
+
   test('VoicePeople shows names, badges, LIVE tag, and falls back to activeCall when adversarial voice presence is off', async () => {
     // Adversarial voice presence off: voice.value is empty, but user is in cnv_voice.
     activeCall.value = {

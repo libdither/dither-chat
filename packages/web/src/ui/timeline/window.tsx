@@ -33,7 +33,7 @@ import {
 import { headBefore } from '../../stream.ts';
 import { Empty } from '../bits.tsx';
 import { PendingFiles } from '../ComposerFiles.tsx';
-import { ElsewhereRows, QuietRunFold } from '../Elsewhere.tsx';
+import { ElsewhereRows, ElsewhereVoice, QuietRunFold } from '../Elsewhere.tsx';
 import { Icon } from '../icons.tsx';
 import { Loading } from '../Loader.tsx';
 import { MailSends } from '../MailChat.tsx';
@@ -447,6 +447,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
           <MsgActionsSlotContext.Provider value={actionSlots.current}>
             <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
           </MsgActionsSlotContext.Provider>
+          {elsewherePerson && end === all.length && !t?.detached && <ElsewhereVoice person={elsewherePerson} />}
           {mailPlaces.length > 0 && <MailSends key="sends" places={mailPlaces} held={msgs} />}
           {/* Not yet sent: after the newest, so only while the newest is drawn. */}
           {end === all.length &&

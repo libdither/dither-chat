@@ -58,7 +58,7 @@ const SWITCHES: { key: 'deleted' | 'disappearing' | 'statuses' | 'presence' | 'm
     key: 'voice',
     label: 'Record who is in voice channels (passive)',
     help: "Who is in each server voice channel when you are not, as your accounts' clients are told anyway, and each time someone joins or leaves one. Nothing of it is kept while this is off.",
-    where: "a voice channel's row and its page",
+    where: "a voice channel's row and page, and live in each participant's DM",
   },
   {
     key: 'profiles',

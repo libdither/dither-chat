@@ -39,7 +39,7 @@
     "startup.bytes": { "budget": 706816, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
     "startup.gzip": { "budget": 230656, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7288832, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
+    "total.bytes": { "budget": 7289856, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
     "total.gzip": { "budget": 2293760, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

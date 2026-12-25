@@ -45,6 +45,16 @@
 .elsewhere .ew-veil.ew-veil-direct.ew-open {
   background: color-mix(in oklab, var(--warn) 13%, transparent);
 }
+.elsewhere .ew-voice .ew-line-meta,
+.elsewhere .ew-voice .ew-place-tag > svg {
+  color: var(--good);
+}
+.elsewhere .ew-voice .voice-here {
+  max-height: 12rem;
+  overflow-y: auto;
+  padding-left: 26px;
+}
+
 /* Nested blocks inside an already-veiled open rollup sit flush until expanded. */
 .elsewhere .ew-body .ew-veil.ew-open {
   padding: 2px 5px 4px;

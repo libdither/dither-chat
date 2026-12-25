@@ -405,6 +405,12 @@ coming back):
   - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
     quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
 
+**In voice now.** At the live end of a DM, each Discord voice or stage channel the person is in gets a separate
+row. Expand it for the channel status and participants, or use ↗ or the jump modifier to open the lobby and return
+with Back. Opening the lobby never joins the call. The row follows current membership (including your own call)
+and disappears on leave. Seeing other channels requires passive voice recording (docs/calls.md "Voice channels").
+It adds no messages, unread counts or history.
+
 Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 
 ## Not yet
