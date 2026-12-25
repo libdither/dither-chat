@@ -39,7 +39,7 @@ import { placesOf } from '../voiceplaces.ts';
 import { lazyPane } from './LazyPane.tsx';
 import { authorName, communitiesOf, convByNative, convTitle } from '../model.ts';
 import { isPicture } from '../pictures.ts';
-import { accountsRev, connected, convNamesRev, db, glanceBatch, identitiesRev, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
+import { accountsRev, connected, convNamesRev, db, glanceBatch, identitiesRev, isSelfIdentity, loadTimeline, metaRev, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { follow } from './MailChat.tsx';
@@ -347,6 +347,7 @@ export function ElsewhereVoice({ person }: { person: P.PersonView }) {
 }
 
 function VoiceRow({ person, channel }: { person: P.PersonView; channel: P.ConversationView }) {
+  metaRev.value; // The server can be renamed without a change in voice membership.
   const [open, setOpen] = useHeldState(`voice:${person.id}:${channel.id}`, false);
   const mounted = useEver(open);
   const title = convTitle(channel);
