@@ -51,5 +51,5 @@ export function MentionComplete(props: MentionProps) {
       el.removeEventListener('click', look);
     };
   }, [props.ta.current, picker]);
-  return picker ? <picker.MentionPicker {...props} find={findMentionTrigger} chip={(token, label) => chipFor(props.network, token, label)} /> : null;
+  return picker ? <picker.MentionPicker key={`${props.convId}|${props.accountId ?? ''}`} {...props} find={findMentionTrigger} chip={(token, label) => chipFor(props.network, token, label)} /> : null;
 }

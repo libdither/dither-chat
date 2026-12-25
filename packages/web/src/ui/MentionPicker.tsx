@@ -7,9 +7,10 @@
  * someone with several, as does Enter on a person from those; ← or Escape goes back.
  */
 import type * as P from '@dither-chat/protocol';
+import { cleanMentionQuery, mentionRowTier } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type { MentionTrigger } from '../mentionComplete.ts';
-import { cleanQuery, hubRows, knownRows, localRows, matchTier, mergeRows } from '../mentionRows.ts';
+import { hubRows, knownRows, localRows, mergeRows } from '../mentionRows.ts';
 import { netName } from '../model.ts';
 import { Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -33,6 +34,7 @@ function replaceRange(el: HTMLTextAreaElement, start: number, end: number, text:
 function noteOf(r: P.MentionRow, network: P.Network | undefined): string | null {
   if (r.kind === 'role') return 'role';
   if (r.kind === 'here') return network === 'zulip' ? 'everyone in this topic' : 'everyone online here';
+  if (r.kind === 'everyone' && network === 'whatsapp') return 'everyone in this group';
   if (r.kind === 'everyone') return network === 'matrix' ? 'everyone in this room' : network === 'zulip' ? 'everyone in this channel' : 'everyone who can see this channel';
   if (r.accounts && r.accounts.length > 1) return r.accounts.map((a) => netName(a.network as P.Network)).join(' · ');
   return r.isBot ? 'bot' : null;
@@ -59,7 +61,8 @@ export function MentionPicker({
 }: MentionProps & { find: (text: string, caret: number) => MentionTrigger | null; chip: (token: string, label: string) => string }) {
   const [trig, setTrig] = useState<MentionTrigger | null>(null);
   const [sel, setSel] = useState(0);
-  const [kept, setRows] = useState<P.MentionRow[]>([]);
+  // MentionComplete keys the list by conversation and sender, including any open account list.
+  const [rows, setRows] = useState<P.MentionRow[]>([]);
   /** Asking: the hub's answer is on its way; partial: it came without the network's part. */
   const [state, setState] = useState<'asking' | 'done' | 'partial'>('asking');
   const dismissed = useRef<number | null>(null);
@@ -68,9 +71,6 @@ export function MentionPicker({
   /** The person whose accounts are shown instead of the list. */
   const [person, setPerson] = useState<P.MentionRow | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  /** The conversation the rows are for: another's are never shown (a Discord member in a Matrix room). */
-  const rowsFor = useRef(convId);
-  const rows = rowsFor.current === convId ? kept : [];
   const shown = useRef<P.MentionRow[]>([]);
   shown.current = rows;
   /** The row chosen with the keys or the pointer: it stays chosen when the hub's rows come in another order. */
@@ -78,7 +78,6 @@ export function MentionPicker({
   picked.current = !person && (sel > 0 || moved.current) ? (rows[sel]?.insert ?? null) : null;
   const put = (next: P.MentionRow[]) => {
     const was = picked.current;
-    rowsFor.current = convId;
     setRows(next);
     if (was) setSel(Math.max(0, next.findIndex((r) => r.insert === was)));
   };
@@ -86,8 +85,12 @@ export function MentionPicker({
   // The rows for what is typed: the hub's if it answered this lately, else this device's and those already shown that
   // still match, then the hub's after a pause.
   useEffect(() => {
-    if (!trig) return;
-    const q = cleanQuery(trig.query);
+    if (!trig) {
+      // Reopening uses the timed cache. Never carry an old permission past its expiry via the visible rows.
+      setRows([]);
+      return;
+    }
+    const q = cleanMentionQuery(trig.query);
     const local = localRows(convId, trig.query);
     const known = knownRows(convId, accountId, trig.query);
     if (known) {
@@ -95,7 +98,7 @@ export function MentionPicker({
       setState(known.partial ? 'partial' : 'done');
       return;
     }
-    const still = shown.current.filter((r) => matchTier([r.name, r.handle], q) > 0);
+    const still = shown.current.filter((r) => mentionRowTier(r, q) > 0);
     const have = new Set(local.map((r) => r.insert));
     put([...local, ...still.filter((r) => !have.has(r.insert))]);
     setState('asking');
@@ -108,7 +111,11 @@ export function MentionPicker({
             put(mergeRows(v, local));
             setState(v.partial ? 'partial' : 'done');
           },
-          () => live && setState('partial'),
+          () => {
+            if (!live) return;
+            put(local);
+            setState('partial');
+          },
         ),
       WAIT,
     );
@@ -128,9 +135,9 @@ export function MentionPicker({
     const el = ta.current;
     // The box changed under the list (sent, or set by the app): what was typed is not there to replace.
     if (!el || !trig || el.value.slice(trig.start, trig.end) !== '@' + trig.query) return setTrig(null);
-    // A person, an account or a role goes in as a chip: its name in the box, its token in the body (ChipBox.tsx).
+    // Tokens go in as chips. Plain group mentions like @room stay text.
     const token = r.insert.trimEnd();
-    const text = r.kind === 'everyone' || r.kind === 'here' ? token : chip(token, labelOf(r));
+    const text = token.startsWith('<@') ? chip(token, labelOf(r)) : token;
     // One space after it, as the network's own client puts one, unless one is there already.
     const next = el.value[trig.end];
     replaceRange(el, trig.start, trig.end, r.insert.endsWith(' ') && !(next !== undefined && /\s/.test(next)) ? text + ' ' : text);

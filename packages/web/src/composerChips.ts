@@ -124,6 +124,7 @@ export function chipFor(network: P.Network | undefined, token: string, label: st
 export const nameOf =
   (network: P.Network | undefined) =>
   (token: string): string | null => {
+    if (network === 'whatsapp' && token === '<@all>') return '@all';
     const kept = given.get(`${network}|${token}`);
     if (kept) return kept;
     const ref = token.match(/^<@(person|identity):(\w+)>$/);

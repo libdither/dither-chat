@@ -11,7 +11,8 @@ import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { emptyTally } from '../src/attention.ts';
 import { createDemoAccounts, demoFactory } from '../src/demo.ts';
-import { cleanQuery, matchTier, mentionables, type MentionDeps } from '../src/mentions.ts';
+import { cleanMentionQuery as cleanQuery, mentionMatchTier as matchTier } from '@dither-chat/protocol';
+import { mentionables, type MentionDeps } from '../src/mentions.ts';
 import { mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 
@@ -173,6 +174,26 @@ describe('Discord', () => {
     expect((await view(id, 'ev')).rows).toEqual([expect.objectContaining({ kind: 'everyone', insert: '@everyone ', pings: true })]);
   });
 
+  test('a listed group still needs a permission answer, and a failure is not a denial', async () => {
+    const id = conv('discord', 'weekend raid');
+    instead = () => Promise.reject(new Error('offline'));
+    const fallback = await view(id);
+    expect(fallback.partial).toBe(true);
+    expect(fallback.rows.some((r) => r.kind === 'identity')).toBe(true);
+    expect(fallback.rows.every((r) => r.kind === 'identity')).toBe(true);
+    expect((await view(id, '@all')).rows.map((r) => r.insert)).toContain('@everyone ');
+    instead = async () => ({ people: [], everyone: false });
+    const denied = await view(id, 'all');
+    expect(denied.partial).toBeUndefined();
+    expect(denied.rows.some((r) => r.kind === 'everyone')).toBe(false);
+  });
+
+  test('an alias never displaces a matching member or role', async () => {
+    instead = async () => ({ people: [{ nativeId: 'member', name: 'Ally' }], roles: [{ id: 'team', name: 'Allies' }], everyone: true });
+    const v = await view(conv('discord', 'weekend raid'), 'all');
+    expect(v.rows.map((r) => r.kind)).toEqual(['identity', 'role', 'everyone']);
+  });
+
   test('a direct conversation: the person in it', async () => {
     const id = store.one<{ id: string }>(
       `SELECT c.id FROM conversation c JOIN participant p ON p.conversation_id = c.id JOIN identity i ON i.id = p.identity_id WHERE c.network = 'discord' AND c.shape = 'direct' AND i.display_name = 'Alice'`,
@@ -225,13 +246,18 @@ describe('networks without the command', () => {
     // Typing narrows it.
     expect(names(await view(conv('signal', 'Climbing crew'), 'pri'))).toEqual(['Priya']);
   });
+});
 
-  test('a WhatsApp group: its participants the same way', async () => {
-    asked.length = 0;
-    const v = await view(conv('whatsapp', 'Book club'));
-    expect(asked).toEqual([]);
-    expect(names(v).sort()).toEqual(['Alice Chen', 'Inês', 'Marco']);
-    expect(v.rows.every((r) => /^<@\d+@s\.whatsapp\.net> $/.test(r.insert))).toBe(true);
+describe('WhatsApp', () => {
+  test('a group lists its participants and a picked @all, including under @everyone', async () => {
+    const id = conv('whatsapp', 'Book club');
+    const v = await view(id);
+    const people = v.rows.filter((r) => r.kind === 'identity');
+    expect(people.map((r) => r.name).sort()).toEqual(['Alice Chen', 'Inês', 'Marco']);
+    expect(people.every((r) => /^<@\d+@s\.whatsapp\.net> $/.test(r.insert))).toBe(true);
+    for (const q of ['all', 'ev', '@EVERYONE']) expect((await view(id, q)).rows).toEqual([expect.objectContaining({ kind: 'everyone', name: 'all', insert: '<@all> ', pings: true })]);
+    expect(v.rows.some((r) => r.kind === 'here')).toBe(false);
+    expect((await view(conv('whatsapp', 'Maple Street'), 'all')).rows).toEqual([]);
   });
 });
 
@@ -258,6 +284,10 @@ describe('Zulip', () => {
       ['everyone', '@everyone '],
       ['here', '@here '],
     ]);
+    for (const [q, insert] of [['all', '@everyone '], ['chan', '@everyone '], ['stream', '@everyone '], ['topic', '@here ']]) {
+      instead = async () => ({ people: [], everyone: true });
+      expect((await view(topic, q, { account: z.id })).rows.map((r) => r.insert)).toEqual([insert]);
+    }
     // A big channel where you may not: the extractor says so, and neither row comes.
     instead = async () => ({ people: [], roles: [], everyone: false });
     expect((await view(topic, '', { account: z.id })).rows.some((r) => r.kind === 'everyone' || r.kind === 'here')).toBe(false);
@@ -269,6 +299,9 @@ describe('Matrix', () => {
     const house = await view(conv('matrix', 'Housemates'));
     expect(house.rows.filter((r) => r.kind === 'everyone')).toEqual([{ kind: 'everyone', insert: '@room ', pings: true, section: 'here', name: 'room', network: 'matrix' }]);
     expect(house.rows.some((r) => r.kind === 'here')).toBe(false);
+    for (const q of ['room', 'ev', '@everyone', 'all']) expect((await view(conv('matrix', 'Housemates'), q)).rows.map((r) => r.insert)).toEqual(['@room ']);
+    expect((await view(conv('matrix', 'NixOS Help'), 'everyone')).rows).toEqual([]);
+    expect((await view(conv('matrix', 'Housemates'), 'here')).rows).toEqual([]);
     for (const r of house.rows.filter((r) => r.kind === 'identity')) expect(r.insert).toMatch(/^<@@[\w.-]+:[\w.-]+> $/);
   });
 });

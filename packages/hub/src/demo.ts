@@ -2464,7 +2464,7 @@ class DemoAdapter implements InprocAdapter {
       ...(this.network === 'discord' ? (['forward', 'members', 'walkMembers', 'listThreads'] as const) : []),
       ...(this.network === 'signal' ? SIGNAL_PEOPLE : []),
       // Who a conversation can ping, for the @ picker (docs/mentions.md).
-      ...(this.network === 'discord' || this.network === 'matrix' ? (['mentionables'] as const) : []),
+      ...(this.network === 'discord' || this.network === 'matrix' || this.network === 'whatsapp' ? (['mentionables'] as const) : []),
       ...(ADDS_MEMBERS.has(this.network) ? (['addMembers'] as const) : []),
       ...(MAKES_GROUPS.has(this.network) ? (['createGroup'] as const) : []),
       // The networks whose servers search (netsearch.ts).
@@ -2782,6 +2782,11 @@ class DemoAdapter implements InprocAdapter {
   private mentionables(cmd: Extract<P.AdapterCommand, { t: 'mentionables' }>): P.Mentionables {
     const c = this.findConv(cmd.conversation);
     if (!c) throw new Error('this demo account is not in that conversation');
+    if (this.network === 'whatsapp') {
+      const members = c.fact.participants ?? [];
+      const small = members.includes(this.self.nativeId) && members.length <= 32 && c.fact.variant !== 'announcement';
+      return { people: [], everyone: c.fact.shape !== 'direct' && (small || ADMIN_IN[this.key].includes(c.fact.nativeId)) };
+    }
     const q = cmd.query.replace(/^@+/, '').toLowerCase();
     const known = new Map([...Object.values(D), ...WALKABLE, ...Object.values(M)].map((i) => [i.nativeId, i] as const));
     const matches = (i: P.IdentityFact) => !q || [i.displayName, i.handle].some((n) => !!n && n.toLowerCase().includes(q));

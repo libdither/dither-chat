@@ -5,7 +5,7 @@ mention in the message, so the person is notified the way that network notifies,
 
 This page covers the picker, the hub's endpoint, the adapter command behind it, and what a mention becomes on each
 network. Steps 1 to 3 of the design approved on 2026-11-13 are built. Steps 1 and 2: the people here, their roles, and
-@everyone where you may write it, on Discord, Matrix and Telegram (dither-accounts), and from the hub alone elsewhere.
+group mentions where allowed. Discord, Matrix, Telegram, WhatsApp and Zulip supply picker results through dither-accounts.
 Step 3: a place setting for whom the picker offers (friends, everyone you know, optionally only on the chat's network),
 with `<@person:…>` and `<@identity:…>` references that the hub lowers on send.
 
@@ -24,6 +24,7 @@ Canonical bodies (protocol `adapter.ts`, MessageFact) carry mentions as Discord 
 | `<#convNativeId>` | A channel or room (not a mention: nobody is notified) |
 | `@everyone`, `@here` | Discord: everyone who can see the channel, or those of them online |
 | `@room` | Matrix: everyone in the room (Step 2) |
+| `<@all>` | WhatsApp shows this as `@all` and sends it with the group mention flag. Plain `@all` stays text. |
 | `@everyone`, `@here` | Zulip: everyone in the channel, or everyone in the topic (sent as Zulip's `@**all**` and `@**topic**`) |
 | `<@person:per_…>` | A hub person, by reference (Step 3). Lowered on send, see [References](#references-and-lowering) |
 | `<@identity:idn_…>` | One of a person's accounts, by reference (Step 3). Lowered the same way |
@@ -48,7 +49,7 @@ with no space, `@`, `<`, `>` or backtick in it.
 Rows. They come at once from what this device holds: the conversation's participants, and who wrote in its loaded
 messages, best name match first, then who spoke last. 150 ms after the typing stops, the hub is asked, and its rows
 replace them. The hub's rows include what it stores and what the network says, in the hub's order; a row chosen with
-the keys or the pointer stays chosen when they come. Rows are only ever the chat's: another chat's never stay on. An answer is kept for
+the keys or the pointer stays chosen when they come. Changing chat or sending account resets the list. An answer is kept for
 a minute, so typing back over a name draws at once and asks nothing. An answer without the network's part (`partial`) is
 not kept, and the rows this device had stay below it. While the hub is asked, the head says "asking Discord…"; after a
 partial answer it says the network did not answer.
@@ -59,12 +60,17 @@ with a struck-through bell is text only: the others see a plain @Name and nobody
 networks). A role row is drawn in the role's colour. @everyone and @here appear only when the network says you may write
 them here.
 
+Search for `@everyone` or `@all` to find the whole group on any network that grants that mention. For example, typing
+`@ev` on Matrix offers `@room`. Zulip also accepts `@channel` or `@stream` for the channel and `@topic` for the topic.
+An alias needs at least two letters and comes after matching people and roles here. Selecting a row inserts the
+network's own mention. Searching never rewrites a message.
+
 Sections. Past the people here come Friends and Everyone you know, as the place's setting says (below), each under a
 header; with the people here alone there are no headers. A person's row shows the networks they are on. Its bell is
 struck through when they have no account on this chat's network: you get a plain @Name. It is struck through too when
 their account on this network is known not to be in the chat, which the network would not notify: everyone in it who
 matches is known when the network answered for letters typed with fewer than 10 people (Discord's member search stops
-there), or when a direct chat or a group the network does not answer for lists its members (Signal, WhatsApp). With
+there), or when a direct chat or a group the network does not answer for lists its members (Signal). With
 nothing typed, or in a channel the network did not answer for, the bell stays.
 
 Keys, as in the emoji list: arrows move, Enter or Tab puts the row in, Escape closes the list for that `@` until a new
@@ -78,9 +84,9 @@ A row here for someone the hub knows as one person on other networks too carries
 can name one of them: in a Discord channel, Theo's Signal account is put in by reference and goes out as plain @Theo K. The list listens on the composer in the capture phase, so the composer's own Enter (send) and Escape
 (cancel the reply) never see those keys while it is open. On a phone, Enter in the list picks a row, and does not start a
 new line. A pick replaces the `@query` with the row's `insert` (`<@nativeId> `, `<@&id> `, `@everyone `), through
-`execCommand('insertText')`, so it can be undone. It adds a space unless one follows already. A person, an account or
-a role goes in as a chip, which the box shows as its name ([In the message box](#in-the-message-box)); `@everyone` and
-`@here` go in as the text they are.
+`execCommand('insertText')`, so it can be undone. It adds a space unless one follows already. People, accounts, roles and WhatsApp
+group mentions go in as chips ([In the message box](#in-the-message-box)). The composer inserts `@everyone`, `@here`
+and `@room` as text.
 
 The account asked is the one the composer sends from (the account on the line above the box, else the connected one).
 
@@ -165,15 +171,15 @@ Sources, merged by identity:
 - the conversation's stored participants, without your own accounts' identities (or the person marked as you);
 - the authors of its last 3,000 stored messages (system lines left out), and when each last wrote;
 - the network's answer, when the account that would send has the capability `mentionables` and is connected. The hub
-  waits up to 1.5 s for it. With no answer in time, or a failed one, it answers what it knows, with `partial: true` when
-  that may be short: a channel or thread, or a group whose participants it does not hold. A Signal or WhatsApp group
-  lists its participants, so the hub alone answers for them and it is never partial.
+  waits up to 1.5 s for it. If an account with that capability is offline, fails or times out, the answer is
+  `partial` even with a list of participants. The list alone cannot tell who may ping the group. Without that
+  capability the hub can answer for a direct chat or group with known participants, as on Signal.
 
 Nothing from the network's answer is stored. A person the network names whom the hub has never seen gets a row without
 `identityId`, its picture signed for the account that answered.
 
 Every row of these is section `here` and `pings: true`. Its `insert` is `<@nativeId> ` for a person, `<@&id> ` for a
-role, and `@everyone ` / `@here ` on Discord and Zulip (`@room ` on Matrix) where the answer said `everyone`.
+role, and `@everyone ` / `@here ` on Discord and Zulip (`@room ` on Matrix, `<@all> ` on WhatsApp) where the answer said `everyone`.
 
 Order:
 
@@ -247,8 +253,8 @@ plain text; the calendar, which declares `personRefs`, is given references and n
 ```
 
 An adapter with the capability `mentionables` answers who a conversation can ping that the hub may not store: the
-`people` (best first, at most `limit`), the `roles` that may be pinged, and `everyone`, meaning you may write @everyone
-or @room there. An empty `query` asks for who spoke there lately, with no member search. A search on the network runs
+`people` (best first, at most `limit`), the `roles` that may be pinged, and `everyone`, meaning the sender can use the
+network's group mention here. An empty `query` asks for who spoke there lately, with no member search. A search on the network runs
 only for letters typed. The adapter emits nothing for it: no identity facts and no members events.
 
 ### Discord (dither-accounts `extractors/discord`)
@@ -286,10 +292,15 @@ It is not paced. Typing is not paced either, the hub keeps answers a minute, and
   asks. A broadcast channel offers nobody. Telegram has no @all. The people found are remembered so a mention of them can
   be sent, and no identity goes to the hub.
 
-Signal and WhatsApp have no command. Their groups store their participants, so the hub's own sources cover them.
-WhatsApp leaves out the participants of a group over 256 members. Such a group offers who wrote there, marked partial.
+### WhatsApp and Signal
 
-Incoming, Telegram's plain `@username` (a messageEntityMention) becomes `<@id>` when it names a user this account knows,
+WhatsApp checks the account's group roster. Any member can use `@all` in a writable group of up to 32. Larger groups
+and announcements require an admin. The extractor checks again on send. Groups over 256 members omit participants
+from the stored conversation, so the extractor also searches those rosters. Signal uses stored participants alone.
+
+### Incoming mentions
+
+Telegram's plain `@username` (a messageEntityMention) becomes `<@id>` when it names a user this account knows,
 as a mention by name (messageEntityMentionName) already did. Matrix's `@room`, as `m.mentions.room` or (no `m.mentions`,
 an older client) as `@room` in the body, sets `mentionsSelf` and `mentionsAll` when its sender may notify the room. That
 is the way Discord's @everyone does.
@@ -301,18 +312,18 @@ is the way Discord's @everyone does.
 | Discord | `<@id>` as it is, `<@&role>`, `@everyone`/`@here` | The person if they can see the channel, a role's members, or everyone (online members for @here) in a group DM or a server channel where you have Mention Everyone |
 | Signal | A one-character placeholder with a body range naming their ACI (`mentions` in signal-cli's send) | They see their name, and are notified as their Signal's mention setting for the group says |
 | Matrix | Their display name in `body`, a pill `<a href="https://matrix.to/#/@user:server">Name</a>` in `formatted_body`, and their id in `m.mentions.user_ids` | Clients notify on `m.mentions` (intentional mentions). A reply adds the replied-to sender. `@room` sets `m.mentions.room: true` where your power level allows it (Step 2) |
-| WhatsApp | `@<number>` in the text, their JID in `contextInfo.mentionedJID` | The person, by name |
+| WhatsApp | `@<number>` in the text, their JID in `contextInfo.mentionedJID`. A picked `@all` sets `contextInfo.nonJIDMentions` to 1 | The named person or the group |
 | Telegram | Their name with a `messageEntityMentionName` entity (`inputMessageEntityMentionName` on send) | The person, including one with no @username |
 | Google Messages | Plain `@Name`: SMS and RCS have no mentions | Nobody beyond the message itself |
 
-Incoming mentions of you set `mentionsSelf` (and `mentionsAll` for @everyone, @here and, from Step 2, Matrix's
-`@room`). The inbox and notifications treat them as addressed to you (docs/notifications.md).
+Incoming mentions of you set `mentionsSelf` (and `mentionsAll` for @everyone, @here, Matrix's `@room` and
+WhatsApp's `@all`). The inbox and notifications treat them as addressed to you (docs/notifications.md).
 
 ## Testing
 
 - `packages/hub/test/mentions.test.ts`: the endpoint against the demo world's adapters run in process. It covers the
-  rows and their order, the account asked, partial answers, Signal and WhatsApp groups from the hub alone, Matrix's
-  @room, and that nothing is stored. Step 3: the sections, what a person and an account put in, same network, the
+  rows and their order, the account asked, partial answers, Signal groups from the hub alone, group mentions and their search
+  aliases, and that nothing is stored. Step 3: the sections, what a person and an account put in, same network, the
   setting's inheritance (server, channel, folder, null) and a `personRefs` account.
 - `packages/hub/test/mentionrefs.test.ts`: lowering alone (escaping, unknown ids, several references, code), what the
   store resolves each to, and every path that sends: the send, a chat's send, an edit, Send later's Send now, a
@@ -330,6 +341,6 @@ Incoming mentions of you set `mentionsSelf` (and `mentionsAll` for @everyone, @h
 - dither-accounts `extractors/matrix/test/mentions.test.ts` (members, the cache, @room both ways) and Telegram's
   `adapter.test.ts` (mentionables against the fake Telegram) and `entities.test.ts` (an @username it knows).
 
-The demo adapter answers `mentionables` for Discord and Matrix (`demo.ts`). Discord's libdither server has two
+The demo adapter answers `mentionables` for Discord, Matrix and WhatsApp (`demo.ts`). Discord's libdither server has two
 mentionable roles, and the main account is its admin, so it may write @everyone there and the alt may not. A Matrix
 room offers @room from power level 50.

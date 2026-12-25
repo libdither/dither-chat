@@ -52,6 +52,8 @@ describe('what a re-sent forward says', () => {
   });
   test('mentions become names, so nobody is pinged again', () => {
     const names = (k: string, id: string) => (k === 'user' && id === '1' ? 'Alice' : k === 'room' && id === '9' ? 'general' : null);
+    expect(plainTokens('@room:server', names)).toBe('@room:server');
+    expect(plainTokens('@here @room <@all> @alloy', names)).toBe('@\u200bhere @\u200broom @\u200ball @alloy');
     expect(plainTokens('<@1> <@!2> <#9> <:blob:123> @everyone <@&5>', names)).toBe('@Alice @someone #general :blob: @​everyone @role');
   });
 });

@@ -5,25 +5,9 @@
  * it replaces the first rows, and is kept a minute so typing back over a name asks nothing again.
  */
 import type * as P from '@dither-chat/protocol';
-import { mentionsPing } from '@dither-chat/protocol';
+import { cleanMentionQuery as cleanQuery, mentionMatchTier as matchTier, mentionsPing } from '@dither-chat/protocol';
 import { accountName } from './chatroutes.ts';
 import { api, db, isSelfIdentity, timelines } from './state.ts';
-
-/** The query as matched: no leading @, lower case, trimmed (the hub's cleanQuery). */
-export const cleanQuery = (q: string) => q.replace(/^@+/, '').trim().slice(0, 64).toLocaleLowerCase();
-
-/** How well any of the names matches: 4 whole, 3 its start, 2 a word's start, 1 anywhere, 0 not (as the hub's matchTier). */
-export function matchTier(names: (string | null | undefined)[], q: string): number {
-  if (!q) return 1;
-  let best = 0;
-  for (const raw of names) {
-    if (!raw) continue;
-    const n = raw.toLocaleLowerCase().replace(/^@+/, '');
-    const t = n === q ? 4 : n.startsWith(q) ? 3 : n.split(/[\s._\-:]+/).some((w) => w.startsWith(q)) ? 2 : n.includes(q) ? 1 : 0;
-    if (t > best) best = t;
-  }
-  return best;
-}
 
 /** Rows from this device alone: the people in the conversation and who wrote in what is loaded of it, best match first, then who spoke last. */
 export function localRows(conversationId: string, query: string, max = 20): P.MentionRow[] {
