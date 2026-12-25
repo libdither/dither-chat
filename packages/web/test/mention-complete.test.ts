@@ -6,10 +6,11 @@
 import { expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { findMentionTrigger } from '../src/mentionComplete.ts';
-import { db, stateMock } from './fixtures/state.ts';
+import { cleanMentionQuery as cleanQuery, mentionMatchTier as matchTier, mentionRowTier } from '@dither-chat/protocol';
+import { answers, db, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
-const { cleanQuery, localRows, matchTier, mergeRows } = await import('../src/mentionRows.ts');
+const { hubRows, knownRows, localRows, mergeRows } = await import('../src/mentionRows.ts');
 const { timelines } = (await import('../src/state.ts')) as unknown as { timelines: Map<string, { messages: Partial<P.MessageView>[] }> };
 
 const at = (s: string) => findMentionTrigger(s, s.length);
@@ -80,8 +81,9 @@ test("this device's rows: the people in it and who wrote in what is loaded, best
   expect(localRows('nowhere', '')).toEqual([]);
 });
 
+const row = (name: string, section: P.MentionRow['section'] = 'here'): P.MentionRow => ({ kind: section === 'here' ? 'identity' : 'person', insert: `<@${name}> `, pings: true, section, name });
+
 test("the hub's answer replaces this device's rows, unless the network did not answer: then the rows it left out stay", () => {
-  const row = (name: string): P.MentionRow => ({ kind: 'identity', insert: `<@${name}> `, pings: true, section: 'here', name });
   const local = [row('Lev'), row('Quinn')];
   const hub: P.MentionablesView = { rows: [row('Quinn'), row('quin_dev')] };
   expect(mergeRows(hub, local).map((r) => r.name)).toEqual(['Quinn', 'quin_dev']);
@@ -89,7 +91,31 @@ test("the hub's answer replaces this device's rows, unless the network did not a
 });
 
 test("with friends and everyone, this device's rows the hub left out go at the end of the people here", () => {
-  const row = (name: string, section: P.MentionRow['section'] = 'here'): P.MentionRow => ({ kind: section === 'here' ? 'identity' : 'person', insert: `<@${name}> `, pings: true, section, name });
   const hub: P.MentionablesView = { rows: [row('Quinn'), row('Jordan', 'friends'), row('Priya', 'everyone')], partial: true };
   expect(mergeRows(hub, [row('Lev'), row('Quinn')]).map((r) => r.name)).toEqual(['Quinn', 'Lev', 'Jordan', 'Priya']);
+});
+
+test('refiltering keeps a group row for an alias prefix, but never treats a person as a group', () => {
+  const room = { ...row('room'), kind: 'everyone' as const, network: 'matrix' };
+  expect(mentionRowTier(room, 'ever')).toBeGreaterThan(0);
+  expect(mentionRowTier(room, 'very')).toBe(0);
+  expect(mentionRowTier(room, 'a')).toBe(0);
+  expect(mentionRowTier(row('room'), 'ever')).toBe(0);
+});
+
+test('a partial group lookup is asked again, and the successful result belongs only to its sender', async () => {
+  const group = crypto.randomUUID();
+  const path = `/api/conversations/${group}/mentionables?q=ev&account=main`;
+  const room = { ...row('room'), kind: 'everyone' as const, network: 'matrix', insert: '@room ' };
+  answers.set(path, () => ({ partial: true, rows: [] }));
+  try {
+    expect((await hubRows(group, 'main', 'ev')).partial).toBe(true);
+    expect(knownRows(group, 'main', 'ev')).toBeNull();
+    answers.set(path, () => ({ rows: [room] }));
+    expect((await hubRows(group, 'main', 'ev')).rows).toEqual([room]);
+    expect(knownRows(group, 'main', 'ev')?.rows).toEqual([room]);
+    expect(knownRows(group, 'alt', 'ev')).toBeNull();
+  } finally {
+    answers.delete(path);
+  }
 });

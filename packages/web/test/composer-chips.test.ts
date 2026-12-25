@@ -109,19 +109,30 @@ test("a chip's name and page come from the db, or from the @ list for one the hu
   db.identities.set('idn_ann_d', { id: 'idn_ann_d', network: 'discord', nativeId: '42', personId: 'per_ann', displayName: 'ann' } as P.IdentityView);
   db.identityByNative.set('discord:42', 'idn_ann_d');
   const discord = nameOf('discord');
+  // The names given by the picker survive across test runs in one process.
+  const [id] = crypto.getRandomValues(new BigUint64Array(1));
+  const member = `<@${id}>`;
+  const role = `<@&${id}>`;
   expect(discord('<@42>')).toBe('@Ann Lee');
   expect(discord('<@!42>')).toBe('@Ann Lee');
   expect(discord('<@person:per_ann>')).toBe('@Ann Lee');
   expect(discord('<@identity:idn_ann>')).toBe('@Ann Lee · Signal');
-  expect(discord('<@77>')).toBeNull();
-  expect(discord('<@&5>')).toBeNull();
+  expect(discord(member)).toBeNull();
+  expect(discord(role)).toBeNull();
   expect(chipTarget('discord', '<@42>')).toEqual({ identity: 'idn_ann_d' });
   expect(chipTarget('discord', '<@person:per_ann>')).toEqual({ person: 'per_ann' });
-  expect(chipTarget('discord', '<@&5>')).toBeNull();
+  expect(chipTarget('discord', role)).toBeNull();
   // A server member or a role the @ list named: kept for this network.
-  expect(toPlain(chipFor('discord', '<@77>', '@Mo'))).toBe('@Mo');
-  expect(chipFor('discord', '<@&5>', '@mods')).toBe(chipText('<@&5>', '@mods'));
-  expect(discord('<@77>')).toBe('@Mo');
-  expect(discord('<@&5>')).toBe('@mods');
-  expect(nameOf('telegram')('<@77>')).toBeNull();
+  expect(toPlain(chipFor('discord', member, '@Mo'))).toBe('@Mo');
+  expect(chipFor('discord', role, '@mods')).toBe(chipText(role, '@mods'));
+  expect(discord(member)).toBe('@Mo');
+  expect(discord(role)).toBe('@mods');
+  expect(nameOf('telegram')(member)).toBeNull();
+});
+
+test('a saved WhatsApp group mention reopens as @all, distinct from literal text', () => {
+  const shown = toShown('<@all> and @all', nameOf('whatsapp'));
+  expect(toPlain(shown)).toBe('@all and @all');
+  expect(toBody(shown)).toBe('<@all> and @all');
+  expect(chipTarget('whatsapp', '<@all>')).toBeNull();
 });

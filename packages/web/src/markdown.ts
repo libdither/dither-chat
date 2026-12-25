@@ -121,6 +121,7 @@ export function renderMarkdown(src: string, ctx: MdContext): string {
     return slot(`<span class="mention ref" data-${kind}="${esc(id)}" role="link" tabindex="0">@${esc(name ?? 'someone')}</span>`);
   });
   s = s.replace(/<@!?([^>\s]+)>/g, (_, id) => {
+    if (ctx.network === 'whatsapp' && id === 'all') return slot('<span class="mention">@all</span>');
     const u = ctx.user(id);
     // Discord user ids mean nothing to a reader; a Matrix id still does.
     return slot(`<span class="mention${u?.self ? ' self' : ''}" data-user="${esc(id)}" role="link" tabindex="0">@${esc(u?.name ?? (/^\d+$/.test(id) ? 'user' : id))}</span>`);

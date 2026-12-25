@@ -90,6 +90,7 @@ account's `relink` action.
 | Text formatting `*b* _i_ ~s~ ```code``` ` | canonical Markdown, both ways. Mentions become `<@id>` |
 | Image, video, voice note, audio, document, sticker | attachments, downloaded on demand through the hub's media proxy (`wa-media:`). Expired media is requested again from the phone |
 | Reply, forward marker, mention of you | `replyTo`, `forward`, `mentionsSelf` |
+| Group mention | A selected `@all` goes out with the native group flag. An incoming group ping sets `mentionsSelf` and `mentionsAll` unless you were also named directly. See [mentions](mentions.md#whatsapp-and-signal). |
 | Reaction (one per person) | `reaction`; a new one replaces yours (`REACTION_RULES.whatsapp.exclusive`) |
 | Edit, delete for everyone, delete for me | message re-sent with `editedTs`, `delete` |
 | Disappearing messages | removed when their timer runs out; what you send in such a chat carries the timer |

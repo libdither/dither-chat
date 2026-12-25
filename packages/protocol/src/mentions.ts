@@ -20,6 +20,39 @@ export const sendsMentions = (network: Network | undefined) => !!network && MENT
  */
 export const mentionsPing = (network: Network | undefined) => sendsMentions(network) && network !== 'gmessages';
 
+/** The query as matched: no leading @, lower case, trimmed. */
+export const cleanMentionQuery = (q: string | null | undefined) => (q ?? '').replace(/^@+/, '').trim().slice(0, 64).toLocaleLowerCase();
+
+/**
+ * How well any of the names matches `q` (already cleaned): 4 the whole name, 3 its start, 2 the start of one of its
+ * words, 1 anywhere in it, 0 not at all. An empty query matches everything alike (1).
+ */
+export function mentionMatchTier(names: (string | null | undefined)[], q: string): number {
+  if (!q) return 1;
+  let best = 0;
+  for (const raw of names) {
+    if (!raw) continue;
+    const n = raw.toLocaleLowerCase().replace(/^@+/, '');
+    const t = n === q ? 4 : n.startsWith(q) ? 3 : n.split(/[\s._\-:]+/).some((w) => w.startsWith(q)) ? 2 : n.includes(q) ? 1 : 0;
+    if (t > best) best = t;
+    if (best === 4) break;
+  }
+  return best;
+}
+
+/** Refilter the visible list with the same rules as the hub. An alias only finds a row already granted by the
+ * network. Require a prefix, and rank it behind real names so a shortcut cannot displace a matching person or role. */
+export function mentionRowTier(row: MentionRow, q: string): number {
+  const tier = mentionMatchTier([row.name, row.handle], q);
+  if (tier || q.length < 2) return tier;
+  if (row.kind === 'everyone' && ('everyone'.startsWith(q) || 'all'.startsWith(q))) return 1;
+  if (row.network === 'zulip') {
+    if (row.kind === 'everyone' && ('channel'.startsWith(q) || 'stream'.startsWith(q))) return 1;
+    if (row.kind === 'here' && 'topic'.startsWith(q)) return 1;
+  }
+  return 0;
+}
+
 /** One account the network would notify if named in this conversation. */
 export interface MentionablePerson {
   /** Native identity id, as `<@nativeId>` in a body. */
@@ -46,7 +79,7 @@ export interface Mentionables {
   /** Best first, at most the command's limit. */
   people: MentionablePerson[];
   roles?: MentionableRole[];
-  /** You may write @everyone and @here here (Discord: Mention Everyone; Matrix: the power level for @room). */
+  /** The sending account may use group mentions here, such as Discord’s @everyone, Matrix’s @room or WhatsApp’s @all. */
   everyone?: boolean;
 }
 

@@ -115,11 +115,13 @@ export function lowerForSend(store: Store, conversationId: string, caps: readonl
 /** Mentions as plain names, so a re-sent message pings nobody; channel and emoji tokens as text another network can show. */
 export function plainTokens(body: string, name: (kind: 'user' | 'room', nativeId: string) => string | null): string {
   return body
+    .replaceAll('<@all>', '@all')
     .replace(/<@&\d+>/g, '@role')
     .replace(/<@!?([^>\s]+)>/g, (_, id) => '@' + (name('user', id) ?? 'someone'))
     .replace(/<#([^>\s]+)>/g, (_, id) => '#' + (name('room', id) ?? 'channel'))
     .replace(/<a?:(\w+):\d+>/g, ':$1:')
-    .replace(/@(everyone|here)\b/g, '@​$1');
+    .replace(/@(everyone|here)\b/g, '@​$1')
+    .replace(/(?<![\w@])@(room|channel|all)(?![\w-]|:\w)/gi, '@​$1');
 }
 
 /** A body's mentions and channels as the names the hub knows, references (a Calendar chat's) included: what a forward or a notification shows. */

@@ -79,3 +79,8 @@ test('a person or an account by reference is a chip with their name, linked to t
   // Without the lookups (a poll, a card): still a chip, not a user named "person:…".
   expect(md('<@person:per_a>')).toContain('>@someone</span>');
 });
+
+test('a WhatsApp group mention has no link to a person', () => {
+  const html = renderMarkdown('<@all>', { network: 'whatsapp', user: () => null, room: () => null });
+  expect(html).toBe('<span class="mention">@all</span>');
+});

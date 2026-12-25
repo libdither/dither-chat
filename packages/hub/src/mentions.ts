@@ -20,7 +20,7 @@
  * decayed), then when they last spoke here.
  */
 import type * as P from '@dither-chat/protocol';
-import { identityRef, MENTION_SCOPES, mentionsPing, personRef, sendsMentions } from '@dither-chat/protocol';
+import { cleanMentionQuery as cleanQuery, identityRef, MENTION_SCOPES, mentionMatchTier as matchTier, mentionRowTier, mentionsPing, personRef, sendsMentions } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { sumTallies, type Tally } from './attention.ts';
 import { storeResolve } from './mentionrefs.ts';
@@ -38,8 +38,6 @@ const NET_FULL = 10;
 const RECENT_ANYWHERE = 2000;
 /** People read for a name typed, before they are ranked. */
 const NAME_CANDIDATES = 300;
-/** Longest query passed on. */
-const QUERY_MAX = 64;
 
 export interface MentionDeps {
   store: Store;
@@ -50,26 +48,6 @@ export interface MentionDeps {
   now?: () => number;
   /** How long to wait for the network, in ms (NETWORK_WAIT). */
   wait?: number;
-}
-
-/** The query as matched: no leading @, lower case, trimmed. */
-export const cleanQuery = (q: string | null | undefined) => (q ?? '').replace(/^@+/, '').trim().slice(0, QUERY_MAX).toLocaleLowerCase();
-
-/**
- * How well any of the names matches `q` (already cleaned): 4 the whole name, 3 its start, 2 the start of one of its
- * words, 1 anywhere in it, 0 not at all. An empty query matches everything alike (1).
- */
-export function matchTier(names: (string | null | undefined)[], q: string): number {
-  if (!q) return 1;
-  let best = 0;
-  for (const raw of names) {
-    if (!raw) continue;
-    const n = raw.toLocaleLowerCase().replace(/^@+/, '');
-    const t = n === q ? 4 : n.startsWith(q) ? 3 : n.split(/[\s._\-:]+/).some((w) => w.startsWith(q)) ? 2 : n.includes(q) ? 1 : 0;
-    if (t > best) best = t;
-    if (best === 4) break;
-  }
-  return best;
 }
 
 type Row = Record<string, any>;
@@ -145,15 +123,12 @@ interface Candidate {
   lastSpoke: number;
 }
 
-/**
- * What a body says for @everyone on this network, if it has one: Discord's two, Matrix's @room, and on Zulip @everyone
- * and @here, which its extractor sends as Zulip's @**all** and @**topic** (everyone in the channel, everyone in the topic).
- */
+/** Only after the sending account grants group mentions. A WhatsApp group ping is a chip, so literal @all stays text. */
 function everyoneRows(network: P.Network): P.MentionRow[] {
-  const row = (kind: 'everyone' | 'here', word: string): P.MentionRow => ({ kind, insert: `@${word} `, pings: true, section: 'here', name: word, network });
-  if (network === 'discord') return [row('everyone', 'everyone'), row('here', 'here')];
+  const row = (kind: 'everyone' | 'here', name: string, token = `@${name}`): P.MentionRow => ({ kind, insert: `${token} `, pings: true, section: 'here', name, network });
+  if (network === 'discord' || network === 'zulip') return [row('everyone', 'everyone'), row('here', 'here')];
   if (network === 'matrix') return [row('everyone', 'room')];
-  if (network === 'zulip') return [row('everyone', 'everyone'), row('here', 'here')];
+  if (network === 'whatsapp') return [row('everyone', 'all', '<@all>')];
   return [];
 }
 
@@ -201,13 +176,13 @@ export async function mentionables(d: MentionDeps, conversationId: string, param
   const scope = asked && MENTION_SCOPES.includes(asked) ? asked : setting.scope;
   const sameParam = params.get('same');
   const same = sameParam === '1' ? true : sameParam === '0' ? false : setting.same;
-  const ask = !!accountId && caps.includes('mentionables') && d.online(accountId);
+  const hasPicker = caps.includes('mentionables');
   let answer: P.Mentionables | null = null;
   const wait = d.wait ?? NETWORK_WAIT;
-  if (ask) answer = await within(d.command<P.Mentionables>(accountId!, { t: 'mentionables', conversation: conv.native_id, query: q, limit: PEOPLE_MAX }, wait + 500), wait);
-  // The hub's own list can be short of who is here: a channel lists nobody, and a group may not have said who is in it.
+  if (accountId && hasPicker && d.online(accountId)) answer = await within(d.command<P.Mentionables>(accountId, { t: 'mentionables', conversation: conv.native_id, query: q, limit: PEOPLE_MAX }, wait + 500), wait);
+  // Even a complete participant list cannot answer whether this account may mention the group. Don't cache a failed lookup.
   const listed = !!s.one('SELECT 1 FROM participant WHERE conversation_id = ? LIMIT 1', conversationId);
-  const partial = !answer && (conv.shape === 'channel' || conv.shape === 'thread' || !listed);
+  const partial = !answer && (hasPicker || conv.shape === 'channel' || conv.shape === 'thread' || !listed);
 
   const people = new Map<string, { identity?: P.IdentityView; net?: P.MentionablePerson; lastSpoke: number }>();
   for (const i of s.identitiesByIds([...stored].filter((id) => !self.has(id)))) people.set(i.id, { identity: i, lastSpoke: lastSpoke.get(i.id) ?? 0 });
@@ -284,7 +259,7 @@ export async function mentionables(d: MentionDeps, conversationId: string, param
   }
   if (answer?.everyone === true)
     for (const row of everyoneRows(network)) {
-      const tier = matchTier([row.name], q);
+      const tier = mentionRowTier(row, q);
       if (tier) out.push({ row, tier, order: 2, talk: 0, lastSpoke: 0 });
     }
 
