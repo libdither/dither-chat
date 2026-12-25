@@ -27,6 +27,10 @@ export const CHAT_COMMON_ENTRIES = [
   'src/ui/Marks.tsx',
   'src/ui/fileopen.tsx',
   'src/ui/lazy.ts',
+  // Timeline, Search and Mail already load chat-common. Keep these shared helpers
+  // there so opening those pages doesn't add two more preload links and requests.
+  'src/ui/lifetime.ts',
+  'src/ui/SearchError.view.tsx',
   'src/ui/CallRoomLazy.tsx',
   'src/ui/SendExtras.tsx',
 ];
