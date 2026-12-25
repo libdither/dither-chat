@@ -28,7 +28,7 @@ import {
   notificationTapSeq,
   pref,
   quoted,
-  savingIds,
+  savingEdits,
 } from '../../state.ts';
 import { headBefore } from '../../stream.ts';
 import { Empty } from '../bits.tsx';
@@ -221,7 +221,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   };
   // What came in after what you saw, for a send held by it: marked where it is.
   const cameSince = new Set(mine.flatMap((x) => x.hold?.ids ?? []));
-  const saving = savingIds.value;
+  const saving = savingEdits.value;
   const deleting = deletingIds.value;
   useLayoutEffect(() => showTimeline(convIds, tkey), [convIds, tkey]);
   // A person's chat: how each account in it is named (the routes shown; a bot in a DM is not among them).
@@ -378,6 +378,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     // All chats together: where the route changes, grouping breaks (above) and the head line says which route.
     const tag = !!chat && convIds.length > 1 && !grouped && (!prev || prev.conversationId !== m.conversationId);
     const head = heads && m.authorId ? heads.get(m.authorId) : undefined;
+    const edit = saving.get(m.id);
     const el = (
       <MessageItem
         key={m.id}
@@ -404,7 +405,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
         subject={subject}
         quoteAbove={!!m.mail?.inReplyTo && prev?.mail?.messageId === m.mail.inReplyTo}
         cameSince={cameSince.has(m.id)}
-        saving={saving.has(m.id)}
+        saving={edit && !m.deleted && !deleting.has(m.id) && edit.original.body === m.body && edit.original.editedTs === m.editedTs ? edit.body : undefined}
         deleting={deleting.has(m.id)}
         originCue={originCue}
       />

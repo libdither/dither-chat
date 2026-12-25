@@ -3,7 +3,10 @@ import type * as P from '@dither-chat/protocol';
 import { restoreRule, streamChannelOf, withRule } from '../syncmodel.ts';
 import { convRevsSize, reactionScopeRevsSize } from '../versions.ts';
 import { callEndpoint, api } from '../api.ts';
-import { defaultClient, db, patchPlacePrefsLocal, rulesGeneration, setFoldersLocal, setRulesLocal, route, editing, savingIds, deletingIds, editDrafts, readProgress, translation } from '../store.ts';
+import { personChatOnRoute } from '../routes.ts';
+import { heldRequest } from '../requestsSummary.ts';
+import { logoutHooks } from '../login.ts';
+import { defaultClient, db, eventHooks, timelines, patchPlacePrefsLocal, rulesGeneration, setFoldersLocal, setRulesLocal, route, editing, savingEdits, deletingIds, editDrafts, readProgress, translation } from '../store.ts';
 import { convById, isMailPlace, isMailThread } from '../mail/chats.ts';
 import { closeNotifications } from '../shade.ts';
 import { sized } from '../perf.ts';
@@ -31,21 +34,11 @@ export function ownAccount(m: P.MessageView) {
 }
 export const canEdit = (m: P.MessageView) => !m.deleted && m.kind !== 'system' && !!ownAccount(m)?.capabilities.includes('edit');
 export const canDelete = (m: P.MessageView) => !m.deleted && !!ownAccount(m)?.capabilities.includes('redact');
-const savingCount = new Map<string, number>();
-const deletingCount = new Map<string, number>();
-function bumpInFlight(sig: typeof savingIds, counts: Map<string, number>, id: string, delta: 1 | -1) {
-  const next = (counts.get(id) ?? 0) + delta;
-  if (next > 0) {
-    counts.set(id, next);
-    if (!sig.peek().has(id)) sig.value = new Set([...sig.peek(), id]);
-  } else {
-    counts.delete(id);
-    if (sig.peek().has(id)) {
-      const s = new Set(sig.peek());
-      s.delete(id);
-      sig.value = s;
-    }
-  }
+function markDeleting(id: string, busy: boolean) {
+  const next = new Set(deletingIds.peek());
+  if (busy) next.add(id);
+  else next.delete(id);
+  deletingIds.value = next;
 }
 
 function hasDraftFor(conversationId: string): boolean {
@@ -57,60 +50,96 @@ function hasDraftFor(conversationId: string): boolean {
   return false;
 }
 
-function viewingConv(conversationId: string): boolean {
-  const r = route.value;
-  if ('conv' in r && r.conv) {
-    if (r.conv === conversationId) return true;
-    if (db.conversations.get(conversationId)?.parentId === r.conv) return true;
-    const open = db.conversations.get(r.conv);
-    const target = db.conversations.get(conversationId);
-    if (open?.shape === 'direct' && target?.shape === 'direct' && open.peerPersonId && open.peerPersonId === target.peerPersonId) return true;
-  }
-  if ('person' in r && r.person) {
-    const target = db.conversations.get(conversationId);
-    if (target?.shape === 'direct' && target.peerPersonId === r.person) return true;
-  }
-  return false;
+// PersonPane already selects the original DM while editing, even when a different route was selected for sends.
+function canEditHere(id: string) {
+  const r = route.peek();
+  if ('conv' in r && r.conv === id && r.view !== 'profile') return true;
+  const person = personChatOnRoute(r);
+  const c = db.conversations.get(id);
+  return person && c?.shape === 'direct' && c.peerPersonId === person && !c.frozen && !heldRequest(db.requests, id) &&
+    c.vantages.some((v) => db.accounts.has(v.accountId));
 }
 
 export function startEditing(m: P.MessageView) {
-  if (savingIds.peek().has(m.id) || deletingIds.peek().has(m.id)) return;
-  const r = route.value;
-  if (!('conv' in r) || r.conv !== m.conversationId) go({ view: 'inbox', conv: m.conversationId });
+  if (m.deleted || savingEdits.peek().has(m.id) || deletingIds.peek().has(m.id)) return;
+  if (!canEditHere(m.conversationId)) go({ view: 'inbox', conv: m.conversationId });
   editing.value = m;
 }
+
+function finishEdit(id: string) {
+  const next = new Map(savingEdits.peek());
+  next.delete(id);
+  savingEdits.value = next;
+}
+
+// The hub's HTTP response acknowledges the command. Only sync supplies the actual (possibly normalized) words.
+eventHooks.add((ev) => {
+  if (ev.t !== 'message' && ev.t !== 'message.deleted') return;
+  const id = ev.t === 'message' ? ev.message.id : ev.id;
+  const original = savingEdits.peek().get(id)?.original;
+  if (ev.t === 'message.deleted' || ev.message.deleted) {
+    editDrafts.delete(id);
+    if (original) finishEdit(id);
+  } else if (original && (ev.message.body !== original.body || ev.message.editedTs !== original.editedTs)) {
+    finishEdit(id);
+  }
+});
+logoutHooks.add(() => {
+  savingEdits.value = new Map();
+  editDrafts.clear();
+});
+
 export async function editMessage(m: P.MessageView, body: string) {
-  if (savingIds.peek().has(m.id) || deletingIds.peek().has(m.id)) return;
-  bumpInFlight(savingIds, savingCount, m.id, 1);
+  if (m.deleted || savingEdits.peek().has(m.id) || deletingIds.peek().has(m.id)) return;
+  const pending = { original: m, body };
+  savingEdits.value = new Map(savingEdits.peek()).set(m.id, pending);
+  editDrafts.delete(m.id);
+  const current = () => {
+    if (savingEdits.peek().get(m.id) !== pending) return false;
+    // After reconnect a page, rather than an event, may already have replaced this copy.
+    for (const t of timelines.values()) {
+      const row = t.messages.find((x) => x.id === m.id);
+      if (row && (row.deleted || row.body !== m.body || row.editedTs !== m.editedTs)) {
+        finishEdit(m.id);
+        return false;
+      }
+    }
+    return true;
+  };
   try {
     await api(`/api/messages/${m.id}/edit`, { body: { body } });
-    editDrafts.delete(m.id);
+    // A lost echo must not leave the message locked or present our copy as confirmed.
+    if (current()) setTimeout(() => {
+      if (!current()) return;
+      finishEdit(m.id);
+      editDrafts.set(m.id, body);
+      toast({ kind: 'info', title: 'Edit not confirmed', body: 'Check the message before trying again. Your edit is kept.' });
+    }, 30_000);
   } catch (e: any) {
+    if (!current()) return;
+    finishEdit(m.id);
     editDrafts.set(m.id, body);
-    const reopen = !editing.value && !hasDraftFor(m.conversationId) && viewingConv(m.conversationId) && !deletingIds.peek().has(m.id);
+    const reopen = !editing.value && !hasDraftFor(m.conversationId) && canEditHere(m.conversationId) && !deletingIds.peek().has(m.id);
     toast({
       kind: 'error',
       title: 'Could not edit',
       body: `${e.message}. What you wrote is kept: edit the message again to retry.`,
-      ...(!reopen ? { action: () => startEditing(m), actionLabel: 'Edit again' } : {}),
+      ...(!reopen ? { action: () => editDrafts.has(m.id) && startEditing(m), actionLabel: 'Edit again' } : {}),
     });
-    // Back to the edit, with your text, unless you are editing something else, started a new draft, or left the chat.
     if (reopen) editing.value = m;
-  } finally {
-    bumpInFlight(savingIds, savingCount, m.id, -1);
   }
 }
 export async function deleteMessage(m: P.MessageView, force = false, plain?: (body: string, network: P.Network) => string) {
   if (deletingIds.peek().has(m.id)) return;
   if (!force && !(await askConfirm(deleteMessageOptions(m, plain ?? plainMessageBody.of)))) return;
   if (deletingIds.peek().has(m.id)) return;
-  bumpInFlight(deletingIds, deletingCount, m.id, 1);
+  markDeleting(m.id, true);
   try {
     await api(`/api/messages/${m.id}/delete`, { body: {} });
   } catch (e: any) {
     toast({ kind: 'error', title: 'Could not delete', body: e.message });
   } finally {
-    bumpInFlight(deletingIds, deletingCount, m.id, -1);
+    markDeleting(m.id, false);
   }
 }
 

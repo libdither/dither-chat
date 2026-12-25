@@ -1,6 +1,6 @@
 /**
  * Your message's ticks (docs/history.md "A message's history"): delivered ✓, read ✓✓ (coloured), played ▶. A click
- * or a right-click opens its history. Not in ui/MessageHistory.tsx, which loads only when a history opens.
+ * or a right-click opens its history. The list itself lives in ui/MessageHistory.tsx.
  */
 import type * as P from '@dither-chat/protocol';
 import { fullTime } from '../format.ts';

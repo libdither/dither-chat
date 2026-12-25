@@ -61,7 +61,7 @@ import { indexing } from '../indexjobs.ts';
 import { PaletteHost } from './paletteOpen.tsx';
 import { emojiNow, loadEmoji } from '../emoji.ts';
 import { pickerFor, reactorsFor } from '../reactionState.ts';
-import { MessageHistoryLayer } from './MessageHistoryLazy.tsx';
+import { historyOf } from '../messageHistory.ts';
 import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
 import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
@@ -112,25 +112,34 @@ function ShareLayer() {
 }
 
 // Panes not on the first screen, each a chunk of its own (LazyPane.tsx). A conversation's loads as soon as the data is in.
-const ConversationPane = lazyPane(() => import('./Timeline.tsx').then((m) => m.ConversationPane), 'the conversation', { soon: true });
-const PersonPane = lazyPane(() => import('./Timeline.tsx').then((m) => m.PersonPane), 'the conversation', { soon: true });
+// A chat with underlined edits has its history UI ready on the first click.
+const timelineChunk = lazyChunk(() => import('./Timeline.tsx'));
+function MessageHistoryLayer() {
+  const { mod } = timelineChunk.use(!!historyOf.value);
+  return mod ? <mod.MessageHistoryLayer /> : null;
+}
+const ConversationPane = lazyPane(() => timelineChunk.load().then((m) => m.ConversationPane), 'the conversation', { soon: true });
+const PersonPane = lazyPane(() => timelineChunk.load().then((m) => m.PersonPane), 'the conversation', { soon: true });
 const ProfilePane = lazyPane(() => import('./Profile.tsx').then((m) => m.ProfilePane), 'the profile');
 const PlaceProfile = lazyPane(() => import('./PlaceProfile.tsx').then((m) => m.PlaceProfile), 'the page');
 const SettingsPane = lazyPane(() => import('./Settings.tsx').then((m) => m.SettingsPane), 'Settings');
 const DirectoryPane = lazyPane(() => import('./Directory.tsx').then((m) => m.DirectoryPane), 'the directory');
-const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowItSorts), 'How it sorts');
-const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
+const loadHowItSorts = () => import('./HowItSorts.tsx');
+const HowItSorts = lazyPane(() => loadHowItSorts().then((m) => m.HowItSorts), 'How it sorts');
+const AttentionPaneLazy = lazyPane(() => loadHowItSorts().then((m) => m.AttentionPaneLazy), 'Your attention');
 const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
 const RequestsPaneLazy = lazyPane(() => import('./RequestsPane.tsx').then((m) => m.RequestsPane), 'Requests');
 const ForYou = lazyPane(() => import('./ForYou.tsx').then((m) => m.ForYou), 'For you');
 const SamePane = lazyPane(() => import('./SamePane.tsx').then((m) => m.SamePane), 'Same person');
 const GraphPane = lazyPane(() => import('./GraphPane.tsx').then((m) => m.GraphPane), 'the people graph');
 const CalendarPane = lazyPane(() => import('./calendar/CalendarPane.tsx').then((m) => m.CalendarPane), 'Calendar');
-const AccountPane = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountPane), 'Accounts');
-const AccountsSidebar = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountsSidebar), 'Accounts');
-const AddAccountLazy = lazyPane(() => import('./Accounts.tsx').then((m) => m.AddAccount), 'Add account', { layer: true });
-const ConversationDetails = lazyPane(() => import('./Details.tsx').then((m) => m.ConversationDetails), 'details', { layer: true });
-const PersonDetails = lazyPane(() => import('./Details.tsx').then((m) => m.PersonDetails), 'details', { layer: true });
+const loadAccounts = () => import('./Accounts.tsx');
+const AccountPane = lazyPane(() => loadAccounts().then((m) => m.AccountPane), 'Accounts');
+const AccountsSidebar = lazyPane(() => loadAccounts().then((m) => m.AccountsSidebar), 'Accounts');
+const AddAccountLazy = lazyPane(() => loadAccounts().then((m) => m.AddAccount), 'Add account', { layer: true });
+const loadDetails = () => import('./Details.tsx');
+const ConversationDetails = lazyPane(() => loadDetails().then((m) => m.ConversationDetails), 'details', { layer: true });
+const PersonDetails = lazyPane(() => loadDetails().then((m) => m.PersonDetails), 'details', { layer: true });
 const CallDockLazy = lazyPane(() => import('./Call.tsx').then((m) => m.CallDock), 'the call', { layer: true });
 const PlayingBarLazy = lazyPane(() => import('./PlayingBar.tsx').then((m) => m.PlayingBar), 'Playing', { layer: true });
 const RingCardsLazy = lazyPane(() => import('./Ringing.tsx').then((m) => m.RingCards), 'Calls', { layer: true });

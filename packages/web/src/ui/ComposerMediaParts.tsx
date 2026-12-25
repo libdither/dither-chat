@@ -8,10 +8,24 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { VOICE_MAX_SECONDS, waveformBase64 } from '@dither-chat/protocol';
 import { phone, useLayer } from '../phone.ts';
-import { api } from '../state.ts';
+import { signal } from '@preact/signals';
+import { recentReads } from '../recentReads.ts';
+import { api, db, eventHooks } from '../state.ts';
 import { bars, clock, loudness, voiceType, webmToOgg } from '../voicerec.ts';
 import { Icon } from './icons.tsx';
 import { Sheet } from './Sheet.tsx';
+
+// Metadata only. Search and Trending always go to the provider.
+const stickers = recentReads<string, P.StickerPageView>(12);
+const yours = recentReads<string, P.YourGifsView>(8);
+const gifChanges = signal(0);
+eventHooks.add((ev) => {
+  if (ev.t === 'message.deleted' || ev.t === 'retention' || ev.t === 'account.removed' || ev.t === 'conversation.removed' ||
+    (ev.t === 'message' && (ev.message.deleted || ev.message.editedTs || ev.message.attachments.some((a) => a.gif || a.mime === 'image/gif') || ev.message.embeds.some((e) => e.video?.gifv)))) {
+    yours.clear();
+    gifChanges.value++;
+  }
+});
 
 // ------------------------------------------------------------------ stickers
 
@@ -33,20 +47,30 @@ export function StickerPicker({ conversationId, accountId, anchor, onPick, onClo
   const [link, setLink] = useState('');
   const box = useRef<HTMLDivElement>(null);
   const sheet = phone.value;
+  const request = useRef(0);
   const fetchPage = async (cursor?: string) => {
+    const current = ++request.current;
     setBusy(true);
     setError(null);
     try {
       const q = new URLSearchParams({ ...(accountId ? { account: accountId } : {}), ...(cursor ? { cursor } : {}) });
-      const r = await api<P.StickerPageView>(`/api/conversations/${conversationId}/stickers?${q}`);
+      const path = `/api/conversations/${conversationId}/stickers?${q}`;
+      const r = await stickers.read(path, () => api<P.StickerPageView>(path));
+      if (current !== request.current) return;
       setPage((before) => (before && cursor ? { ...r, packs: [...before.packs, ...r.packs] } : r));
     } catch (e) {
-      setError((e as Error).message);
+      if (current === request.current) setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (current === request.current) setBusy(false);
     }
   };
-  useEffect(() => void fetchPage(), [conversationId, accountId]);
+  useLayoutEffect(() => {
+    setPage(null);
+    setTab(0);
+    setLink('');
+    void fetchPage();
+    return () => { request.current++; };
+  }, [conversationId, accountId]);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || sheet || !anchor) return;
@@ -56,17 +80,19 @@ export function StickerPicker({ conversationId, accountId, anchor, onPick, onClo
   });
   const install = async () => {
     if (!page?.accountId || !link.trim()) return;
+    const current = ++request.current;
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ pack: P.StickerPackView }>(`/api/accounts/${page.accountId}/stickers`, { body: { uri: link.trim() } });
-      setPage({ ...page, packs: [r.pack, ...page.packs.filter((p) => p.id !== r.pack.id)] });
+      const pack = await installPack(page.accountId, link.trim());
+      if (current !== request.current) return;
+      setPage({ ...page, packs: [pack, ...page.packs.filter((p) => p.id !== pack.id)] });
       setTab(0);
       setLink('');
     } catch (e) {
-      setError(`Not installed: ${(e as Error).message}`);
+      if (current === request.current) setError(`Not installed: ${(e as Error).message}`);
     } finally {
-      setBusy(false);
+      if (current === request.current) setBusy(false);
     }
   };
   const packs = page?.packs ?? [];
@@ -215,7 +241,8 @@ const foundItem = (g: P.GifView): GifItem => ({ key: `f:${g.id}`, src: g.src, vi
  * The GIF picker (docs/media-kinds.md "GIFs"): Yours first, the GIFs already in your chats, from the hub alone; then
  * Trending and search, through an account that searches GIFs (Discord's own picker), every picture through the hub.
  */
-export function GifPicker({ conversationId, anchor, onPick, onClose, inline }: {
+export function GifPicker({ conversationId, accountId, anchor, onPick, onClose, inline }: {
+  accountId?: string;
   conversationId: string;
   anchor?: DOMRect;
   /** In the phone's panel (ui/panel/): drawn where it is put, no sheet or popover of its own. */
@@ -243,7 +270,9 @@ export function GifPicker({ conversationId, anchor, onPick, onClose, inline }: {
     setError(null);
     try {
       if (!q && mode === 'yours') {
-        const r = await api<P.YourGifsView>(`/api/gifs/yours${more && next ? `?before=${next}` : ''}`);
+        const path = `/api/gifs/yours${more && next ? `?before=${next}` : ''}`;
+        const key = JSON.stringify([db.conversations.peek(conversationId)?.network, accountId, conversationId, path]);
+        const r = await yours.read(key, () => api<P.YourGifsView>(path));
         if (ask !== asked.current) return;
         // Nothing of yours yet: Trending instead, where there is a search.
         if (!more && !r.gifs.length) return setMode('trending');
@@ -264,12 +293,14 @@ export function GifPicker({ conversationId, anchor, onPick, onClose, inline }: {
       if (ask === asked.current) setBusy(false);
     }
   };
-  useEffect(() => {
+  const changes = mode === 'yours' && !q ? gifChanges.value : 0;
+  useLayoutEffect(() => {
     setItems([]);
     setNext(null);
-    const t = setTimeout(() => void load(false), q ? 300 : 0);
-    return () => clearTimeout(t);
-  }, [q, mode, conversationId]);
+    const t = q ? setTimeout(() => void load(false), 300) : undefined;
+    if (!q) void load(false);
+    return () => { asked.current++; clearTimeout(t); };
+  }, [q, mode, conversationId, accountId, changes]);
   // The next page as the end of the list comes into sight.
   useEffect(() => {
     const el = end.current;
@@ -341,7 +372,9 @@ function Layer({ box, onClose, label, children, kind = 'sticker-picker' }: { box
 
 /** Install the pack a signal.art link names, through an account that can (a link's menu, ui/menus.tsx). */
 export async function installPack(accountId: string, uri: string): Promise<P.StickerPackView> {
-  return (await api<{ pack: P.StickerPackView }>(`/api/accounts/${accountId}/stickers`, { body: { uri } })).pack;
+  const { pack } = await api<{ pack: P.StickerPackView }>(`/api/accounts/${accountId}/stickers`, { body: { uri } });
+  stickers.clear();
+  return pack;
 }
 
 // ------------------------------------------------------------------ voice messages

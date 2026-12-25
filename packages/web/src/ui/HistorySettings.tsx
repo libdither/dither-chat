@@ -7,6 +7,7 @@
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_RULES } from '@dither-chat/protocol';
 import { useEffect } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { ADVERSARIAL_KINDS, eraseKept, keeping, kept, keeps, loadKept, loadRetention, retention, saveRetention, setSource } from '../history.ts';
 import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
@@ -123,10 +124,11 @@ const FORGET: [P.KeptKind, string, string][] = [
 const list = (xs: string[]) => (xs.length < 2 ? xs.join('') : `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}`);
 
 export function HistorySettings() {
+  const { section, visible } = useSectionVisible();
   useEffect(() => void loadRetention(), []);
   const r = retention.value;
   // What is kept follows the settings, so ask again whenever they change.
-  useEffect(() => void loadKept(), [r]);
+  useEffect(() => { if (visible) void loadKept(); }, [visible, r]);
   const had = kept.value;
   // Nothing adversarial is being kept: hidden, or each of its switches off.
   const notKept = !ADVERSARIAL_KINDS.some((w) => keeping(r, w));
@@ -135,7 +137,7 @@ export function HistorySettings() {
   const forgettable = FORGET.filter(([w]) => keeping(r, w) || had?.[w] !== false);
   const empty = FORGET.filter((f) => !forgettable.includes(f));
   return (
-    <section class="set-block" id="set-history">
+    <section class="set-block" id="set-history" ref={section}>
       <h3>Message history</h3>
       {notKept && (
         <div class="hist-off" role="note">

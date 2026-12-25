@@ -8,6 +8,7 @@
 import type * as P from '@dither-chat/protocol';
 import { CUT_WAITS, HOLD_SECONDS_DEFAULT, HOLD_SECONDS_MAX } from '@dither-chat/protocol';
 import { useEffect, useState } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { cutSettings, loadCutSettings, setCutSettings } from '../cutsettings.ts';
 import { activeScheduled, scheduled, watchScheduled } from '../sending.ts';
 import { api, pref, setPrefs, toast } from '../state.ts';
@@ -25,12 +26,14 @@ const QUALITY: [P.CutQuality, string, string][] = [
 ];
 
 export function SendingSettings() {
+  const { section, visible } = useSectionVisible();
   const [s, setS] = useState<P.SendSettings | null>(null);
   useEffect(() => {
+    if (!visible) return;
     api<P.SendSettings>('/api/send-settings').then(setS, () => setS({ holdSeconds: HOLD_SECONDS_DEFAULT }));
     void loadCutSettings();
     watchScheduled();
-  }, []);
+  }, [visible]);
   const c = cutSettings.value;
   const activeCount = activeScheduled(scheduled.value).length;
   const save = (holdSeconds: number) => {
@@ -43,7 +46,7 @@ export function SendingSettings() {
   };
   const choices = !s || CHOICES.includes(s.holdSeconds) ? CHOICES : [...CHOICES, s.holdSeconds].sort((a, b) => a - b);
   return (
-    <section class="set-block" id="set-sending">
+    <section class="set-block" id="set-sending" ref={section}>
       <h3>Sending</h3>
       {s && (
         <>

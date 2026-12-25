@@ -2,6 +2,7 @@
 import './Pairs.css';
 import './ChatTimeline.css';
 
+export { MessageHistoryLayer } from './MessageHistory.tsx';
 export { Timeline } from './timeline/window.tsx';
 export { ConvHeader } from './timeline/header.tsx';
 export { LinkBannerLazy } from './timeline/requests.tsx';

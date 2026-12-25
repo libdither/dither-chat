@@ -1,9 +1,9 @@
 /**
  * Editing a message you sent (docs/chats.md, "Where a message goes"), end to end against a demo hub of its own in headless
  * Chromium: Edit fills the box, Enter changes the message on the network and sends nothing new, and the draft you had
- * comes back. From the message's own chat, from a person's page (Edit opens the chat and its box takes the edit),
+ * comes back. From the message's own chat, in place on a person's page, from Search (which opens the chat),
  * and from a person's chat on another of their routes (the box goes to the message's route). Esc ends an edit and
- * changes nothing.
+ * changes nothing. Clicking another person's underlined changes shows the edit before the history read completes.
  *
  *   bun scripts/verify-edit.ts
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
@@ -67,7 +67,7 @@ async function clickEdit(id: string) {
   );
   if (pt) await p.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: pt.x, y: pt.y });
   await p.until(`!!document.querySelector('${sel} [data-track="edit"]')`, 10_000);
-  await p.eval(`document.querySelector('${sel} [data-track="edit"]').click()`);
+  await p.eval(`window.beforeEdit = { list: document.querySelector('.timeline-scroll'), box: document.querySelector('.composer textarea'), hash: location.hash }; document.querySelector('${sel} [data-track="edit"]').click()`);
 }
 /** Wait for the box to show this. */
 const boxIs = async (want: string, what: string) => {
@@ -96,16 +96,24 @@ async function edit(name: string, o: { sendFrom: string; open: string; conv: str
   await clickEdit(m.id);
   const shown = await boxIs(m.body, `the message's words in the box (${name})`);
   check(shown === m.body, `${name}: Edit puts the message's words in the box`, shown);
-  check((await p.eval<string>('location.hash')).includes(o.conv), `${name}: the message's chat is open`, await p.eval('location.hash'));
+  if (o.open.startsWith('#/people/')) {
+    check(await p.eval(`location.hash === beforeEdit.hash && beforeEdit.list === document.querySelector('.timeline-scroll') &&
+      beforeEdit.box === document.querySelector('.composer textarea') && document.activeElement === beforeEdit.box`),
+      `${name}: same route, timeline and focused box`);
+  } else check((await p.eval<string>('location.hash')).includes(o.conv), `${name}: the message's chat is open`, await p.eval('location.hash'));
   const fixed = `${tag} see you tomorrow`;
   await typeIn(fixed, true);
+  await p.eval('window.holdEdit = true');
   await key('Enter');
+  await p.until(`!!window.releaseEdit && !!document.querySelector('#m-${m.id} .msg-inflight')`);
+  check(await p.eval(`document.querySelector('#m-${m.id} .msg-body').textContent === ${JSON.stringify(fixed)}`), `${name}: submitted words shown while saving`);
+  await p.eval('window.releaseEdit()');
   await until(`the edit, or a new message, on the hub (${name})`, async () => {
     const l = await tagged(o.conv, tag);
     return l.length > 1 || l.some((x) => x.id === m.id && x.body === fixed);
   });
   const after = await tagged(o.conv, tag);
-  check(after.length === 1 && after[0].body === fixed, `${name}: Enter changed the message and sent no new one`, after.map((x) => x.body));
+  check(after.length === 1 && after[0].body === fixed && after[0].authorId === m.authorId, `${name}: Enter changed the message and sent no new one`, after.map((x) => x.body));
   if (after.length !== 1) return;
   check((await boxIs(draft, `the draft back in the box (${name})`)) === draft, `${name}: the draft comes back after the edit`);
   const marker = `${tag} marker`;
@@ -120,19 +128,74 @@ try {
   const demo = await loadScenarios(hub);
   self = new Set(demo.boot.accounts.flatMap((a) => a.selfIdentityId ?? []));
   const { single, shared, other } = demo.editRoutes();
+  const group = demo.boot.conversations.find((c) => c.name === 'Climbing crew 🧗')!;
+  const { messages } = await hub.json<{ messages: Msg[] }>(`/api/conversations/${group.id}/messages?limit=60`);
+  const changed = messages.find((m) => !self.has(m.authorId) && m.body === 'meet at 6:30, traffic')!;
   await p.size(1280, 900);
   await p.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__posts = []; const f = window.fetch; window.fetch = function (u, init) {
+      if (String(u) === '/api/messages/${changed.id}/history') return new Promise(resolve => {
+        window.releaseHistory = () => resolve(f.call(this, u, init));
+      });
       const m = String(u).match(/\\/api\\/(?:conversations\\/([\\w-]+)\\/send|messages\\/([\\w-]+)\\/edit)$/);
       if (m && (init?.method ?? 'POST') === 'POST') window.__posts.push(m[1] ? 'send ' + m[1] : 'edit ' + m[2]);
+      if (m?.[2] && window.holdEdit) return new Promise(resolve => {
+        window.releaseEdit = () => {
+          window.releaseEdit = null;
+          window.holdEdit = false;
+          resolve(f.call(this, u, init));
+        };
+      });
       return f.apply(this, arguments);
     };`,
   });
+
+  // Hold just this message's read on the first visit. The underlined words already carry the previous text.
+  await p.goto(`${url}/#/inbox/c/${group.id}`);
+  const underline = `document.querySelector('#m-${changed.id} .msg-changed')`;
+  await p.until(`!!${underline}`);
+  await p.eval(`${underline}.scrollIntoView({ block: 'center', behavior: 'instant' }); ${underline}.click()`);
+  await p.until('!!window.releaseHistory');
+  check(await p.eval(`document.querySelector('.mh-text del')?.textContent === '6' &&
+    document.querySelector('.mh-text ins')?.textContent.includes('6:30')`), 'underlined edits show the change before the hub answers');
+  await p.eval('releaseHistory()');
+  await p.until(`document.querySelector('.mh-list')?.textContent.includes('sent it')`);
+  check(await p.eval(`document.querySelectorAll('.mh-text').length === 1 && !document.querySelector('.mh-list [role=status]')`),
+    'the full history replaces the preview without duplicating the edit');
+  await key('Escape');
+  await p.until(`!document.querySelector('.mh-list')`);
 
   await edit('own chat', { sendFrom: `#/inbox/c/${single.id}`, open: `#/inbox/c/${single.id}`, conv: single.id, draft: true });
   await edit('person page', { sendFrom: `#/people/${single.peerPersonId}`, open: `#/people/${single.peerPersonId}`, conv: single.id, draft: true });
   // Open the Discord route while editing a Signal message to the same person.
   await edit('other route', { sendFrom: `#/inbox/c/${shared.id}`, open: `#/inbox/c/${other.id}`, conv: shared.id, draft: false });
+
+  // A multi-route person's box follows the message while editing. It need not send new drafts on that route.
+  {
+    const tag = 'librarycheck';
+    await p.goto(`${url}/#/inbox/c/${shared.id}`);
+    await p.until(`!!document.querySelector('.composer textarea')`);
+    const m = await sendNow(shared.id, tag, tag);
+    await p.goto(`${url}/#/people/${shared.peerPersonId}`);
+    await p.until(`!!document.querySelector('#m-${m.id}')`);
+    await typeIn('keep this draft', true);
+    await clickEdit(m.id);
+    await boxIs(tag, 'multi-route edit');
+    check(await p.eval(`location.hash === beforeEdit.hash && beforeEdit.list.isConnected && beforeEdit.box === document.activeElement`), 'multi-route People keeps its list and box');
+    await typeIn(' corrected');
+    await key('Enter');
+    await boxIs('keep this draft', 'multi-route draft restored');
+    await until('edit received on original route', async () => (await tagged(shared.id, tag)).some((x) => x.id === m.id && x.authorId === m.authorId && x.body === tag + ' corrected'));
+
+    await p.goto(`${url}/#/search?q=${tag}`);
+    await p.until(`!!document.querySelector('.search-hit') && !document.querySelector('.composer textarea')`);
+    await p.eval(`document.querySelector('.search-hit').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))`);
+    await p.until(`!!document.querySelector('.cm-root [data-track="edit"]')`);
+    await p.eval(`document.querySelector('.cm-root [data-track="edit"]').click()`);
+    await boxIs(tag + ' corrected', 'edit from search');
+    check(await p.eval(`location.hash === '#/inbox/c/${shared.id}'`), 'Search opens the correct chat');
+    await key('Escape');
+  }
 
   // Esc ends an edit: the draft is back, and nothing went to the hub.
   {
@@ -149,6 +212,12 @@ try {
     await typeIn(' changed');
     await key('Escape');
     check((await boxIs(`${tag} kept`, 'the draft back (esc)')) === `${tag} kept`, 'esc: the draft comes back');
+    await p.until(`[...document.querySelectorAll('.toast-action')].some(b => b.textContent === 'Undo' && b.closest('.toast')?.querySelector('.toast-text b')?.textContent === 'Edit cancelled')`);
+    await p.eval(`[...document.querySelectorAll('.toast-action')].find(b => b.textContent === 'Undo' && b.closest('.toast')?.querySelector('.toast-text b')?.textContent === 'Edit cancelled').click()`);
+    await boxIs(m.body + ' changed', 'Undo restores the edited words');
+    check(await p.eval(`location.hash === beforeEdit.hash && beforeEdit.box === document.activeElement`), 'Undo stays in People');
+    await key('Escape');
+    await boxIs(`${tag} kept`, 'the draft back after Undo');
     await sendNow(single.id, `${tag} kept`, tag);
     const made = (await posts()).slice(start);
     check(made.length === 1 && made[0] === `send ${single.id}`, 'esc: nothing sent but the draft, sent after', made);

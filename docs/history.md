@@ -216,8 +216,13 @@ name, so a new picture is not seen as a change yet).
 
 ## A message's history
 
-One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `messageHistory.ts`), oldest first
+One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `historyRows.ts`), oldest first
 so the latest is at the bottom, as in a chat, and it opens scrolled there. What the message says now sits above it.
+Clicking underlined words or “edited” shows the recent changes carried by the message right away, with the latest
+edit time when known. The full history fills in older edits and times as it arrives. If that read fails the recent
+changes stay visible with a way to try again.
+For quick reopens the tab keeps up to twelve answers for 15 seconds, only for unchanged messages that do not
+disappear. Changes refresh an open history. Deletion, a retention change or signing out closes it.
 
 - **Sent**, with who and when (and, for your own messages since origin tracking began, whether they were sent from
   dither-chat or the platform's own app) but no words: the first edit shows what it first said, and the top what it
@@ -235,9 +240,10 @@ so the latest is at the bottom, as in a chat, and it opens scrolled there. What 
 It opens on one part or on all of it, never with filters: from "(edited)" or the words an edit put in on its edits,
 from a reaction on its reactions, and from the ticks or Message History in the message's menu (by its reactions) on
 all of it. On a computer a right-click opens it as a click does on all of these, a reaction too; on a phone a long
-press on a reaction does. "All history" goes from either part to all of it. On a computer it hangs below what opened it (above, when
-there is no room), and is placed again whenever it grows, as its rows load or a "Whole text" opens; on a phone it is a page of its own, which back closes. It is a chunk of its own, loaded the first
-time one opens.
+press on a reaction does. "All history" goes from either part to all of it. On a computer it hangs below what
+opened it (above when there is no room) and adjusts as rows load or "Whole text" opens. On a phone it is a page
+of its own, which Back closes. The history view loads with the timeline so opening it in a chat needs no extra
+script or stylesheet.
 
 **In the chat**, the words a message's edits put in are underlined, quietly, and a click on them opens its edits.
 The hub sends the version before the last edit (`MessageView.prevBody`) and, when a message has been edited more than

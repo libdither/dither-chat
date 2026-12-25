@@ -1278,7 +1278,9 @@ What changed:
   the view nears the end, as before.
 - **Settings draws what is below the first screen once it is up** (ui/Later.tsx), in four parts, one per idle
   moment. Going to a section (the desktop's list, the phone's Sections sheet, the links to Adversarial features and
-  Indexing) draws them all first.
+  Indexing) draws them all first. Sections can draw their headings before reading their data. Sending, translation,
+  retained counts, mail, storage and click counts wait until visible. Indexing jobs and catch-up polling pause when
+  their sections leave the screen. Jumping directly to a section avoids loading those in between.
 - **Mail's chunk loads while the app is idle**, three seconds after it starts (Rail.tsx), as the palette's does: a
   phone has no pointer to hover the rail with. Mail opening on its first chip no longer measures the chip row before
   it is painted (a ResizeObserver sets its edges once it is laid out).

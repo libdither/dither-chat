@@ -7,6 +7,10 @@ elsewhere: an invite link, a Matrix address, an @username, a phone number. New s
 that network looks it up, and you get a preview card, a page of its own, with what you can do: Join, Ask to join, Add
 friend, Follow, Add contact, Message.
 
+New message opens an existing direct chat locally when exactly one accessible chat matches the chosen sending
+account and the recipient's network identity. It keeps that choice for Send As. An unknown identity, multiple matches
+or uncertain access goes through the hub, as does creating a chat.
+
 Adding someone to a group you are already in is **Add people**: on the group's page, and as "Add people to a group"
 in New and in Ctrl+K (docs/group-settings.md, "Adding people").
 

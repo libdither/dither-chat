@@ -303,7 +303,9 @@ async function theme(name: string, hash: string) {
   await page.eval(`localStorage.setItem('dither-chat:prefs', JSON.stringify({ ...JSON.parse(localStorage.getItem('dither-chat:prefs') || '{}'), theme: ${JSON.stringify(name)}, inboxFilter: 'mail' }))`);
   // The page before the reload is marked, so the wait below is for the new one's app, not the old one's.
   await page.eval(`window.__beforeReload = true`);
-  await page.eval(`(location.hash = ${JSON.stringify(hash)}, location.reload())`).catch(() => {});
+  // Start as a direct link. A hashchange here can let the old app write the chat's Back entry before the reload,
+  // leaving the previous document under the chat. Let the new app put its own inbox under it.
+  await page.eval(`history.replaceState(null, '', ${JSON.stringify(hash)}); location.reload()`).catch(() => {});
   await page.until(`!window.__beforeReload && !!document.querySelector('.app')`, 15000);
   // The theme took: a light one draws on a light background.
   const light = await page.eval<boolean>(`(() => { const m = getComputedStyle(document.querySelector('.sidebar')).backgroundColor.match(/\\d+(\\.\\d+)?/g).map(Number); return (m[0] * 0.3 + m[1] * 0.59 + m[2] * 0.11) > 140; })()`);
@@ -1741,6 +1743,8 @@ async function filing() {
 
   await layersSettled();
   await page.goto(`${base}/#/settings`);
+  await holds(`!!document.querySelector('#set-mail')`);
+  await click(await at('.settings-side [data-section="set-mail"]'));
   await holds(`!!document.querySelector('#set-mail .mail-read-set')`);
   check('filing: Settings → Mail has the read setting', (await page.eval<string>(`document.querySelector('#set-mail .mail-read-set')?.textContent ?? ''`)).includes('Only when I mark it'));
 }

@@ -266,6 +266,9 @@ function resetStateStore() {
   state.pending.value = [];
   state.hubSends.value = { rows: [], offset: 0 };
   state.sentHere.clear();
+  state.savingEdits.value = new Map();
+  state.editDrafts.clear();
+  state.editing.value = null;
   state.typing.value = {};
   dismissToastsWhere(() => true);
   state.inbox.value = [];
@@ -3435,7 +3438,7 @@ test('setRule applies optimistically, rolls back on failure, and never rolls bac
   hub!.routeHandler = null;
 });
 
-test('savingIds and deletingIds track in-flight edits/deletes and block startEditing / editMessage while active', async () => {
+test('savingEdits and deletingIds track in-flight edits/deletes and block startEditing / editMessage while active', async () => {
   state.connect();
   await hub!.waitWs(1);
   await waitUntil(() => state.loaded.value && state.connected.value);
@@ -3485,7 +3488,7 @@ test('savingIds and deletingIds track in-flight edits/deletes and block startEdi
 
   // Now test in-flight edit blocking startEditing and duplicate editMessage.
   const editP = state.editMessage(m, 'updated');
-  expect(state.savingIds.value.has(m.id)).toBe(true);
+  expect(state.savingEdits.value.has(m.id)).toBe(true);
   await editHit;
   state.startEditing(m);
   expect(state.editing.value).toBeNull();
@@ -3494,8 +3497,49 @@ test('savingIds and deletingIds track in-flight edits/deletes and block startEdi
 
   releaseEdit();
   await editP;
-  expect(state.savingIds.value.has(m.id)).toBe(false);
+  expect(state.savingEdits.value.get(m.id)?.body).toBe('updated');
+  state.applyEvents([messageEvent({ ...m, pinned: true })]);
+  expect(state.savingEdits.value.has(m.id)).toBe(true);
+  state.applyEvents([messageEvent({ ...m, body: 'Updated', editedTs: m.ts + 1 })]);
+  expect(state.savingEdits.value.has(m.id)).toBe(false);
   hub!.routeHandler = null;
+});
+
+test('a refused edit keeps its words, but a late refusal cannot restore a deleted message or replace a newer edit', async () => {
+  const m = makeMsg('mine', 'cnv_1', 'idn_self', 'first', 100);
+  const path = `/api/messages/${m.id}/edit`;
+  const refused = () => Response.json({ error: 'refused' }, { status: 409 });
+  state.route.value = { view: 'inbox', conv: m.conversationId };
+  hub!.routeHandler = (_, url) => url === path ? refused() : null;
+  await state.editMessage(m, 'try again');
+  expect(state.editDrafts.get(m.id)).toBe('try again');
+  expect(state.editing.peek()?.id).toBe(m.id);
+  expect(state.savingEdits.peek().has(m.id)).toBe(false);
+  state.editing.value = null;
+
+  const first = Promise.withResolvers<Response>();
+  const entered = Promise.withResolvers<void>();
+  hub!.routeHandler = (_, url) => {
+    if (url !== path) return null;
+    entered.resolve();
+    return first.promise;
+  };
+  const older = state.editMessage(m, 'second');
+  await entered.promise;
+  const newer = { ...m, body: 'Second', editedTs: 200 };
+  state.applyEvents([messageEvent(newer)]);
+  const last = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, url) => url === path ? last.promise : null;
+  const saving = state.editMessage(newer, 'third');
+  first.resolve(refused());
+  await older;
+  expect(state.savingEdits.peek().get(m.id)?.body).toBe('third');
+  state.applyEvents([{ t: 'message.deleted', id: m.id, conversationId: m.conversationId }]);
+  last.resolve(refused());
+  await saving;
+  expect(state.editing.peek()).toBeNull();
+  expect(state.editDrafts.has(m.id)).toBe(false);
+  expect(state.savingEdits.peek().has(m.id)).toBe(false);
 });
 
 test('opening a timeline on an already-open reconnecting page fetches over HTTP in parallel instead of waiting for socketOpen', async () => {

@@ -7,9 +7,10 @@ import type * as P from '@dither-chat/protocol';
 import { RELATIONSHIP_LABEL } from '@dither-chat/protocol';
 import type { JSX } from 'preact';
 import { ACTION_LABEL, CHECK_LINE, expiresIn, messagePeer, partialLine, previewCounts, previewKind, type AddRow } from '../add.ts';
+import { knownDirect } from '../direct.ts';
 import { identityName, netName } from '../model.ts';
 import { confirmNext, sentence } from '../requests.ts';
-import { api, applyEvents, db, go, metaRev, openDirect, toast } from '../state.ts';
+import { api, applyEvents, db, go, metaRev, openDirect, pref, setPrefs, toast } from '../state.ts';
 import { LiveView } from './Accounts.tsx';
 import { AccountChip, Avatar } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -31,6 +32,28 @@ export interface Card {
   doneAction?: P.AddAction;
 }
 
+/** Both ways into New Message use the chosen sender, including when another account can see the DM. */
+export function existingChat(accountId: string, network: P.Network, peer: string) {
+  const account = db.accounts.get(accountId);
+  if (account?.network !== network) return;
+  const id = db.identityByNative.get(`${network}:${peer}`);
+  if (!id || db.identities.get(id)?.nativeId !== peer) return;
+  return knownDirect(account, id, db.conversations.values(), db.requests);
+}
+
+export function enterChat(c: P.ConversationView, accountId: string, leave: () => void) {
+  if (c.vantages.length > 1 || [...db.accounts.values()].some((a) => a.id !== accountId && a.selfIdentityId && c.participantIds.includes(a.selfIdentityId))) {
+    setPrefs({ sendAs: { ...pref('sendAs'), [c.id]: accountId } });
+  }
+  leave();
+  go({ view: 'inbox', conv: c.id });
+}
+
+export async function openChat(accountId: string, network: P.Network, peer: string, leave: () => void) {
+  const chat = existingChat(accountId, network, peer) ?? (await openDirect(accountId, peer)).conversation;
+  if (!chat) throw new Error('The network did not say which conversation it opened.');
+  enterChat(chat, accountId, leave);
+}
 
 /** Where something joined or found lives. */
 export function openAdded(conversationId?: string | null, spaceId?: string | null) {
@@ -51,10 +74,7 @@ export async function actOn(c: Card, action: P.AddAction, set: (c: Card) => void
     if (action === 'message') {
       const peer = messagePeer(v);
       if (!peer) throw new Error(`${netName(v.ref.network)} did not say how to reach them.`);
-      const r = await openDirect(c.accountId, peer);
-      if (!r.conversation) throw new Error('The network did not say which conversation it opened.');
-      leave();
-      go({ view: 'inbox', conv: r.conversation.id });
+      await openChat(c.accountId, v.ref.network, peer, leave);
       return null;
     }
     const r = await api<P.AddResultView>('/api/add', { body: { accountId: c.accountId, ref: v.ref, action, ...(confirm ? { confirm: true } : {}) } });

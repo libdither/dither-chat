@@ -139,7 +139,7 @@ function KeepRow({ a, reload }: { a: P.MailKeepView; reload: () => void }) {
 }
 
 /** The Mail part of Settings → Indexing: looked at every 5 s while an account is working, every 30 s otherwise. */
-export function MailKeepSection() {
+export function MailKeepSection({ visible }: { visible: boolean }) {
   mailRev.value;
   const [page, setPage] = useState<P.MailKeepPage | null>(null);
   const [tick, setTick] = useState(0);
@@ -147,7 +147,7 @@ export function MailKeepSection() {
   const on = db.mail.access.state === 'granted' && db.mail.accounts.size > 0;
   const working = !!page?.accounts.some((a) => a.state === 'running');
   useEffect(() => {
-    if (!on) return;
+    if (!on || !visible) return;
     let live = true;
     api<P.MailKeepPage>('/api/mail/keep').then(
       (r) => live && setPage(r),
@@ -156,12 +156,12 @@ export function MailKeepSection() {
     return () => {
       live = false;
     };
-  }, [tick, on]);
+  }, [visible, tick, on]);
   useEffect(() => {
-    if (!on) return;
+    if (!on || !visible) return;
     const t = setTimeout(reload, working ? 5_000 : 30_000);
     return () => clearTimeout(t);
-  }, [tick, working, on]);
+  }, [visible, tick, working, on]);
   if (!on || !page?.accounts.length) return null;
   const low = page.disk.free !== null && page.disk.free < page.disk.floor;
   return (

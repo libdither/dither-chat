@@ -99,8 +99,7 @@ export function useComposerDraft({
   const editShown = useRef<string | null>(null);
   const edit = editing.value?.conversationId === convId ? editing.value : null;
   // A half-written message waits for you in its own conversation. An edit of another one ends; an edit of this one
-  // stays: Edit on a page that is not the message's own (a person's page, a folder) opens the message's chat, and its
-  // box, new or moved there, takes the edit.
+  // stays, including when a person's box switches to the route the message went through.
   useLayoutEffect(() => {
     flushDraft();
     const { text: draft, target } = readBox(place, !!reply);
@@ -133,7 +132,7 @@ export function useComposerDraft({
       onEdit();
       const el = ta.current;
       if (el) {
-        el.focus();
+        el.focus({ preventScroll: true });
         // A selection made before the next frame already belongs to the user.
         el.setSelectionRange(el.value.length, el.value.length);
       }

@@ -9,6 +9,7 @@ import type * as P from '@dither-chat/protocol';
 import { JOB_PRIORITIES, JOB_REPEATS, NETWORK_META } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { clock, dayLabel } from '../format.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, db, go, metaRev, rev, toast } from '../state.ts';
@@ -273,6 +274,7 @@ function JobRow({ j, reload }: { j: P.JobView; reload: () => void }) {
 
 /** Settings → Indexing: every job, looked at every 2 s while one is working, every 20 s otherwise. */
 export function IndexingSettings() {
+  const { section, visible } = useSectionVisible(true);
   rev.value;
   const [jobs, setJobs] = useState<P.JobView[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -280,6 +282,7 @@ export function IndexingSettings() {
   const reload = () => setTick((t) => t + 1);
   const working = !!jobs?.some((j) => j.state === 'running' || j.state === 'queued');
   useEffect(() => {
+    if (!visible) return;
     let live = true;
     api<{ jobs: P.JobView[] }>('/api/jobs').then(
       (r) => {
@@ -292,13 +295,14 @@ export function IndexingSettings() {
     return () => {
       live = false;
     };
-  }, [tick, jobsChanged.value]);
+  }, [visible, tick, jobsChanged.value]);
   useEffect(() => {
+    if (!visible) return;
     const t = setTimeout(reload, working ? 2000 : 20_000);
     return () => clearTimeout(t);
-  }, [tick, working]);
+  }, [visible, tick, working]);
   return (
-    <section class="set-block" id="set-indexing">
+    <section class="set-block" id="set-indexing" ref={section}>
       <h3>Indexing</h3>
       <p class="set-help">
         A server, a folder or a conversation fetched whole: its history back to the start, its member list, or both, so this hub's search finds what was said before your accounts were watching. Start one from a server's About page, a folder's menu or a
@@ -318,7 +322,7 @@ export function IndexingSettings() {
           ))}
         </ul>
       )}
-      <MailKeepLazy />
+      <MailKeepLazy visible={visible} />
     </section>
   );
 }

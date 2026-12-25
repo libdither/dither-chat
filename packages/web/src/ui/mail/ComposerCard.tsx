@@ -15,7 +15,7 @@ import { mailAddressText, parseMailAddress } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bytes } from '../../format.ts';
 import { details } from '../../mail/held.ts';
-import { cannotSend, deleteDraft, draftState, findAddresses, findContacts, flushDraft, isBlank, openDraft, saveDraft, send, sendingAgain } from '../../mail/drafts.ts';
+import { type DraftPreview, checkPreview, keepPreview, acceptHubDraft, cannotSend, deleteDraft, draftState, findAddresses, findContacts, flushDraft, isBlank, openDraft, saveDraft, send, sendingAgain } from '../../mail/drafts.ts';
 import { caretAfter, chipText, EditHistory, keptName, mergeHits } from '../../mail/edits.ts';
 import { pastedFiles } from '../../mail/paste.ts';
 import { dropLayer, layerCount, phone, pushLayer } from '../../phone.ts';
@@ -517,6 +517,10 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const [key, setKey] = useState<string | null>(null);
   const [ed, setEd] = useState<Ed | null>(null);
   const [start, setStart] = useState<P.MailComposeStart | null>(null);
+  const [preview, setPreview] = useState<DraftPreview | null>(null);
+  const [conflict, setConflict] = useState<P.MailDraftView & { start: P.MailComposeStart } | null>(null);
+  const [checkError, setCheckError] = useState('');
+  const [editorVersion, setEditorVersion] = useState(0);
   const [resumed, setResumed] = useState(false);
   const [showCc, setShowCc] = useState(false);
   const [showBcc, setShowBcc] = useState(false);
@@ -572,6 +576,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
         setKey(o.key);
         setEd(c ? c.ed : { d: o.draft, files: [], addr: { to: '', cc: '', bcc: '' } });
         setStart(o.start);
+        setPreview(o.preview ?? null);
         setResumed(o.resumed);
         setShowCc(o.draft.cc.length > 0);
         setShowBcc(o.draft.bcc.length > 0);
@@ -584,6 +589,50 @@ export function Composer({ open }: { open: ComposeOpen }) {
       live = false;
     };
   }, []);
+
+  const keepMine = () => {
+    // A previous session may have closed before it could check the hub. Its unsaved typing is now the initial
+    // draft, so the ordinary change detector alone would never save it.
+    if (preview?.baseAt !== undefined && cur.current) saveDraft(preview.key, cur.current.d);
+    setConflict(null);
+    setPreview(null);
+  };
+
+  const takeRemote = (remote: P.MailDraftView & { start: P.MailComposeStart }) => {
+    if (!preview) return;
+    acceptHubDraft(remote);
+    const draft = remote.draft;
+    loadedDraft.current = openedDraft.current = draft;
+    hist.current = new EditHistory<Ed>();
+    setEd({ d: draft, files: [], addr: { to: '', cc: '', bcc: '' } });
+    setShowCc(!!draft.cc.length);
+    setShowBcc(!!draft.bcc.length);
+    setEditorVersion((n) => n + 1);
+    setStart(remote.start);
+    setConflict(null);
+    setPreview(null);
+  };
+
+  useEffect(() => {
+    if (!preview) return;
+    let live = true;
+    setCheckError('');
+    checkPreview(preview).then(({ start, remote }) => {
+      if (!live) return;
+      setStart(start);
+      if (remote && !sameDraft(preview.draft, remote.draft)) {
+        // Markdown and HTML may have keystrokes waiting to reach the draft.
+        editorApi.current?.flush();
+        const now = cur.current;
+        if (preview.baseAt !== undefined || !now || !untouched(now.d) || now.files.length || Object.values(now.addr).some(Boolean)) {
+          setConflict(remote);
+          return;
+        }
+        takeRemote(remote);
+      } else keepMine();
+    }, (e) => { if (live) setCheckError(String(e.message ?? e)); });
+    return () => { live = false; };
+  }, [preview]);
 
   // A reply starts in the text, a new message in To.
   useEffect(() => {
@@ -639,7 +688,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   };
 
   const account = d ? db.mail.accounts.get(d.accountId) : undefined;
-  const why = d ? cannotSend(account) : null;
+  const why = d ? cannotSend(account) ?? (start && d.from && !start.fromChoices.some((c) => c.accountId === d.accountId && same(c, { email: d.from! })) ? 'Choose an available sending address.' : null) : null;
   // Files that finished uploading are part of the draft; ones still going join it when done.
   const done = files.filter((f) => f.job?.status.value === 'done' && f.job.result).map(asDraftFile);
   const all: P.MailDraft | null = d ? (done.length ? { ...d, files: [...d.files, ...done] } : d) : null;
@@ -653,8 +702,9 @@ export function Composer({ open }: { open: ComposeOpen }) {
   useEffect(() => {
     if (!key || !all || load.loading || sending === 'sending' || untouched(all)) return;
     if (isBlank(all) && !resumed) return;
-    saveDraft(key, all);
-  }, [rev]);
+    if (preview) keepPreview(preview, all);
+    else saveDraft(key, all);
+  }, [rev, preview]);
 
   const total = (all?.files ?? []).reduce((n, f) => n + f.size, 0) + (d?.forwardParts ?? []).reduce((n, f) => n + f.size, 0) + files.filter((f) => f.job && f.job.status.value !== 'done').reduce((n, f) => n + f.file.size, 0);
   // A draft with no choice of its own goes as the last one made on this device (written into it only when it is sent,
@@ -679,6 +729,10 @@ export function Composer({ open }: { open: ComposeOpen }) {
     const cd = cur.current?.d;
     const all: P.MailDraft | null = cd ? (done.length ? { ...cd, files: [...cd.files, ...done] } : cd) : null;
     if (!key || !all) return false;
+    if (preview) {
+      if (!untouched(all)) keepPreview(preview, all);
+      return true;
+    }
     if (isBlank(all) && !files.length) {
       void deleteDraft(key);
       return false;
@@ -718,14 +772,14 @@ export function Composer({ open }: { open: ComposeOpen }) {
   const moveTo = (place: string | null) => {
     editorApi.current?.flush();
     const e = cur.current;
-    if (!e || !key) return;
+    if (!e || !key || preview) return;
     carried = { key, ed: e, hist: hist.current, mode };
     const home = open.inPlace ?? open.home;
     openCompose({ kind: e.d.kind, draftKey: key, draft: e.d, threadId: open.threadId, messageId: open.messageId, accountId: open.accountId, ...(place ? { inPlace: place } : { floating: true, ...(home ? { home } : {}) }) });
   };
   // Popped out of a chat that is open now (or an answer on a thread it shows): it can go back in.
   const slot = mailSlot.value;
-  const backTo = floats && slot && d && (slot.place === open.home || (key?.startsWith('t:') && d.kind !== 'forward' && slot.has(key.slice(2)))) ? slot.place : null;
+  const backTo = !preview && floats && slot && d && (slot.place === open.home || (key?.startsWith('t:') && d.kind !== 'forward' && slot.has(key.slice(2)))) ? slot.place : null;
   const minRef = useRef(min);
   minRef.current = min;
   /** Minimized to a bar at the bottom edge, or open again; the draft goes on saving either way. */
@@ -760,6 +814,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
   }, [p]);
 
   const attach = async (list: File[]) => {
+    if (preview) return setError('Wait for the draft check before attaching files.');
     const checked = await Promise.all(list.map(async (file) => ({ file, readable: file.size === 0 || (await readable(file)) })));
     let n = (cur.current?.d.files.length ?? 0) + (cur.current?.files ?? []).filter((f) => !f.refused).length;
     const added = checked.map(({ file, readable }): NewFile => {
@@ -781,7 +836,8 @@ export function Composer({ open }: { open: ComposeOpen }) {
     // What was typed a moment ago goes too (the editor writes its views' text back after a pause).
     editorApi.current?.flush();
     const d = cur.current?.d ?? null;
-    if (!d || !key || sending === 'sending') return;
+    if (!d || !key || preview || !start || why || over || sending === 'sending') return;
+    if (Object.values(cur.current!.addr).some((a) => a.trim())) return setError('Finish entering the recipient addresses first.');
     setError(null);
     if (!d.to.length && !d.cc.length && !d.bcc.length) return setError('Who is it to? Add a recipient.');
     if (files.some((f) => f.refused)) return setError('Take off the files that cannot go first.');
@@ -859,12 +915,12 @@ export function Composer({ open }: { open: ComposeOpen }) {
 
   const title = TITLES[d?.kind ?? open.kind];
   const state = key ? draftState.value[key] : undefined;
-  const choices = start?.fromChoices.length ? start.fromChoices : account?.address ? [{ accountId: account.id, email: account.address, name: account.name }] : [];
+  const choices = start?.fromChoices.length ? start.fromChoices : account?.address ? [{ accountId: account.id, email: d?.from || account.address, name: account.name }] : [];
   const fromNow = choices.find((c) => c.accountId === d?.accountId && (!d?.from || same(c, { email: d.from }))) ?? choices.find((c) => c.accountId === d?.accountId);
   const original = d?.replyTo ? details.get(open.threadId ?? key?.slice(2) ?? '')?.messages.find((m) => m.id === d.replyTo) : undefined;
   const quoted = original?.from.name || original?.from.email || 'the message';
   const sendBtn = (
-    <button class="btn primary mc-send" disabled={!d || !!why || over || sending === 'sending'} onClick={() => void doSend()}>
+    <button class="btn primary mc-send" disabled={!d || !!preview || !start || !!why || over || sending === 'sending'} onClick={() => void doSend()}>
       <Icon name="send" size={15} />
       {/* A phone shows the paper plane alone (styles.css), for room for the pictures and the size. */}
       <span class="mc-send-label">{sending === 'sending' ? 'Sending…' : sending === 'waiting' ? 'Waiting…' : 'Send'}</span>
@@ -905,10 +961,10 @@ export function Composer({ open }: { open: ComposeOpen }) {
           )}
           <h2 class="mc-title">{min && d?.subject ? d.subject : title}</h2>
           <span class="mc-saved" role="status">
-            {state === 'saving' ? 'Saving…' : state === 'saved' ? 'Draft saved' : state === 'local' ? 'Saved on this device' : resumed ? 'Draft' : ''}
+            {conflict ? 'Choose a draft' : checkError ? 'Check failed' : preview ? 'Checking draft…' : state === 'saving' ? 'Saving…' : state === 'saved' ? 'Draft saved' : state === 'local' ? 'Saved on this device' : resumed ? 'Draft' : ''}
           </span>
           {inThread && (
-            <button class="icon-btn mc-pop" data-track="mail editor: pop out" onClick={() => moveTo(null)} disabled={!d} aria-label="Pop out into a window of its own" title="Pop out: a window of its own, which stays open while you go elsewhere">
+            <button class="icon-btn mc-pop" data-track="mail editor: pop out" onClick={() => moveTo(null)} disabled={!d || !!preview} aria-label="Pop out into a window of its own" title="Pop out: a window of its own, which stays open while you go elsewhere">
               <Icon name="external" size={15} />
             </button>
           )}
@@ -940,7 +996,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
               <Icon name={max ? 'shrink' : 'expand'} size={15} />
             </button>
           )}
-          <button class="icon-btn mc-discard" onClick={discard} disabled={!d} aria-label="Discard the draft" title="Discard the draft (Undo in the strip below)">
+          <button class="icon-btn mc-discard" onClick={discard} disabled={!d || !!preview} aria-label="Discard the draft" title="Discard the draft (Undo in the strip below)">
             <Icon name="trash" size={16} />
           </button>
           {inThread && (
@@ -949,6 +1005,19 @@ export function Composer({ open }: { open: ComposeOpen }) {
             </button>
           )}
         </header>
+        {preview && conflict && (
+          <div class="mc-banner warn" role="alert">
+            <span>The draft changed on another device. Which version do you want to keep?</span>
+            <button class="link-btn" onClick={keepMine}>Keep my changes</button>
+            <button class="link-btn" onClick={() => takeRemote(conflict)}>Use the hub draft</button>
+          </div>
+        )}
+        {preview && checkError && (
+          <div class="mc-banner warn" role="alert">
+            <span>Could not check this draft. {checkError}</span>
+            <button class="link-btn" onClick={() => setPreview({ ...preview })}>Check again</button>
+          </div>
+        )}
         {account?.dryRun && <div class="mc-banner">Dry run: nothing reaches the account.</div>}
         {why && (
           <div class="mc-banner warn" role="alert">
@@ -1059,8 +1128,9 @@ export function Composer({ open }: { open: ComposeOpen }) {
               </label>
               <input id="mc-subject" class="mc-subject" type="text" value={d.subject} onInput={(e) => set({ subject: (e.target as HTMLInputElement).value }, typing('subject', e))} />
             </div>
-            {Editor ? (
+            {Editor && !(preview && !start && d.html == null && d.replyTo && (d.kind === 'forward' || d.quote)) ? (
               <Editor
+                key={editorVersion}
                 initial={{ html: d.html, markdown: d.text, island: start?.island && (d.kind === 'forward' || d.quote) ? { island: start.island, from: d.replyTo } : null }}
                 mode={d.plainOnly ? 'plain' : mode === 'plain' ? 'rich' : mode}
                 onMode={(m) => {
@@ -1121,7 +1191,7 @@ export function Composer({ open }: { open: ComposeOpen }) {
           </div>
         )}
         <footer class="mc-foot">
-          <button class="hdr-btn" onClick={() => fileInput.current?.click()} disabled={!d}>
+          <button class="hdr-btn" onClick={() => fileInput.current?.click()} disabled={!d || !!preview}>
             <Icon name="paperclip" size={15} />
             <span class="hdr-btn-label">Attach</span>
           </button>

@@ -15,6 +15,8 @@ Stickers are **Sticker** in the + menu on a computer ([sending.md](sending.md) "
 nothing is asked of the network until it opens: then `GET /api/conversations/:id/stickers` asks the sending account
 for one page of packs (the `stickers` command, `StickerPage`, up to `STICKER_PAGE_PACKS` packs), and the next page only
 when the owner presses More. Picking a sticker sends it at once, as a reply when one is open (`send`'s `sticker`).
+The tab reuses up to twelve pages of pack metadata for 15 seconds per chat and sending account. Installing a pack
+clears them.
 
 - **Discord** lists what its own client holds in its stores, nothing fetched: this server's stickers, other servers'
   stickers, then the standard packs the client has loaded. Each is kept only where the client's own sendability rule
@@ -89,6 +91,8 @@ computer's + menu **GIF**, offered on Discord and wherever files go. It has a se
   media.ts `yourGifs`). GIF files and the networks' GIF videos (attachments marked `gif`) come from the attachment
   table; Discord's GIF links from the stored embeds of Discord messages with a `gifv` embed, looked for over the last
   120 days before each page. Nothing outside the hub is asked. With none yet, the picker opens on Trending.
+  This tab reuses up to eight pages of Yours for 15 seconds, split by chat and sending account. It keeps only
+  metadata and clears it when GIFs arrive, messages change or disappear, retention changes or the user signs out.
 - **Trending**, and what a search finds, through an account with the `searchGifs` capability (`GET /api/gifs`,
   media.ts `gifs`): the chat's own account where it has it, else any connected one, since the results can be sent
   anywhere. Today that is Discord: the account asks Discord's own GIF search (`/gifs/trending-gifs`,

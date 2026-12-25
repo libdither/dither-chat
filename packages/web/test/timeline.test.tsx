@@ -10,7 +10,7 @@ import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
-import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, notificationTapSeq, pending, resetStateMock, savingIds, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
+import { connected, db, deletingIds, glances, loadedTimelines, notificationMessage, notificationTapSeq, pending, resetStateMock, savingEdits, selfIds, stateMock, timelines, toasted } from './fixtures/state.ts';
 
 const marked: string[] = [];
 const jumpedTo: [string, string][] = [];
@@ -513,12 +513,14 @@ test('Timeline displays Saving/Deleting inline indicators and disables actions a
   const mCall = makeMsg('m_call', 'idn_self', 'Call · 2m', baseTs + 20_000, { kind: 'call' });
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [mText, mSys, mCall], hasMore: false, loading: false });
 
-  savingIds.value = new Set(['m_save']);
+  savingEdits.value = new Map([[mText.id, { original: mText, body: 'Submitted words' }]]);
   deletingIds.value = new Set(['m_sys', 'm_call']);
 
   await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
 
   const elText = dom.container.querySelector('#m-m_save')!;
+  expect(elText.querySelector('.msg-body')?.textContent).toBe('Submitted words');
+  expect(mText.body).toBe('Editing this');
   expect(elText.querySelector('.msg-inflight')?.textContent).toBe('Saving…');
   elText.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
   await dom.flush();

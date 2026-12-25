@@ -12,6 +12,7 @@ import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { accountRows } from '../accountrows.ts';
 import { NetBadge, showSection } from './bits.tsx';
 import { drawLater, Later } from './Later.tsx';
+import { useSectionVisible } from './useSectionVisible.ts';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { DeviceRules } from './DeviceRules.tsx';
@@ -59,10 +60,12 @@ function CatchUpLazy() {
 
 /** Settings → Storage on this device (StorageSettings.tsx): lazy chunk so startup and Settings stay lean. */
 function StorageSettingsLazy() {
+  const { section, visible } = useSectionVisible();
   const [Section, setSection] = useState<(typeof import('./StorageSettings.tsx'))['StorageSettings'] | null>(null);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
+    if (!visible) return;
     let live = true;
     setFailed(false);
     void import('./StorageSettings.tsx').then(
@@ -70,10 +73,10 @@ function StorageSettingsLazy() {
       () => live && setFailed(true),
     );
     return () => void (live = false);
-  }, [attempt]);
+  }, [visible, attempt]);
   if (Section) return <Section />;
   return (
-    <section class="set-block" id="set-storage">
+    <section class="set-block" id="set-storage" ref={section}>
       <h3>Storage on this device</h3>
       {failed ? (
         <div class="set-rule">
@@ -156,20 +159,21 @@ function ruleLabel(r: P.RuleView): { icon: P.Network | null; text: string } {
 
 /** Mail (docs/mail.md): whether the hub may read it, and its accounts. Added and changed on the dither-accounts page. */
 function MailSettings() {
+  const { section, visible } = useSectionVisible();
   mailRev.value;
   if (db.mail.access.state === 'off')
     return (
-      <section class="set-block" id="set-mail">
+      <section class="set-block" id="set-mail" ref={section}>
         <h3>Mail</h3>
         <p class="set-help">Mail comes through dither-accounts. Set DITHER_ACCOUNTS_URL on the hub to read it here.</p>
       </section>
     );
   return (
-    <section class="set-block" id="set-mail">
+    <section class="set-block" id="set-mail" ref={section}>
       <h3>Mail</h3>
       <MailAccessNote />
       <MailAccountRows />
-      {db.mail.access.state === 'granted' && <MailReadSetting />}
+      {visible && db.mail.access.state === 'granted' && <MailReadSetting />}
     </section>
   );
 }

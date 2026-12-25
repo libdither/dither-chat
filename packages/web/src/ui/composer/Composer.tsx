@@ -14,7 +14,7 @@ import { loadEmoji } from '../../emoji.ts';
 import { attachmentLimitFor, composerSender, netName, plainBody, sendingAccounts } from '../../model.ts';
 import { coarsePointer, closePanel, layerCount, openPanel, panelOpen, panelShown, phone } from '../../phone.ts';
 import { pollMaker } from '../../polls.ts';
-import { accountsRev, canEdit, convRev, db, editing, editMessage, identitiesRev, send, spacesRev, timelineKey, timelines, toast } from '../../state.ts';
+import { accountsRev, canEdit, convRev, db, editing, editMessage, identitiesRev, savingEdits, deletingIds, send, spacesRev, timelineKey, timelines, toast } from '../../state.ts';
 import { composerDone, composerTyped } from '../../typing.ts';
 import { SlashCommandsLazy } from '../apps/lazy.tsx';
 import { CameraView, SendScreen } from '../Attach.tsx';
@@ -408,7 +408,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             const msgs = timelines.get(tl)?.messages ?? timelines.get(timelineKey('c', targets.convId))?.messages ?? [];
             const allowed = new Set([targets.convId, ...(also ?? [])]);
             const latest = latestEditableMessage(msgs, canEdit, allowed);
-            if (latest) {
+            if (latest && !savingEdits.peek().has(latest.id) && !deletingIds.peek().has(latest.id)) {
               e.preventDefault();
               countKey('composer: edit latest (ArrowUp)');
               editing.value = latest;
@@ -691,7 +691,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           onClose={() => show({ kind: 'dismiss', which: 'sticker' })}
         />
       )}
-      {gifAt && canGif && <GifPicker conversationId={targets.convId} anchor={gifAt} onSend={(g) => void sendGif(g)} onClose={() => show({ kind: 'dismiss', which: 'gif' })} />}
+      {gifAt && canGif && <GifPicker conversationId={targets.convId} accountId={sender?.id} anchor={gifAt} onSend={(g) => void sendGif(g)} onClose={() => show({ kind: 'dismiss', which: 'gif' })} />}
       {emojiAt && conv && (
         <InsertPicker
           conversationId={targets.convId}
@@ -719,7 +719,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             openLarge: () => show({ kind: 'review' }),
             ...(offer.viewOnce ? { viewOnce: { on: viewOnce, set: setViewOnce } } : {}),
             ...(canSticker ? { stickers: () => <StickerPicker inline conversationId={targets.convId} accountId={sender?.id} onSend={(st) => sendMedia({ media: { sticker: st.id } })} onClose={() => closePanel()} /> } : {}),
-            ...(canGif ? { gifs: () => <GifPicker inline conversationId={targets.convId} onSend={(g) => void sendGif(g)} onClose={() => closePanel()} /> } : {}),
+            ...(canGif ? { gifs: () => <GifPicker inline conversationId={targets.convId} accountId={sender?.id} onSend={(g) => void sendGif(g)} onClose={() => closePanel()} /> } : {}),
             emoji: () => <InsertPicker inline conversationId={targets.convId} network={conv.network} anchor={null} onInsert={insertFromPanel} onClose={() => closePanel()} />,
             ...(pollAccount
               ? { poll: () => <PollMakerLazy conversationId={targets.convId} network={conv.network} accountId={pollAccount.id} question={text.trim()} focus={false} onClose={() => closePanel()} onSent={() => type('')} /> }

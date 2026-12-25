@@ -11,27 +11,34 @@ import type * as P from '@dither-chat/protocol';
 import { ABOUT_RULES, durationLabel } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import { useEffect, useState } from 'preact/hooks';
+import { logoutHooks } from '../login.ts';
 import { fullTime } from '../format.ts';
 import { api, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 
-type Timer = { value: number; canEdit: boolean; reason?: string; accountId: string | null };
+type Timer = { value: number; canEdit: boolean; reason?: string; accountId: string | null; fetchedAt: number };
 
-/** Each chat's timer as last heard, by conversation id. */
+const timerKey = (conv: string, account?: string | null) => JSON.stringify([conv, account]);
 const timers = signal<ReadonlyMap<string, Timer>>(new Map());
-/** Chats asked of the network since the app opened. */
-const asked = new Set<string>();
+// One pair of reads per account and chat. The token also retires late answers after eviction or logout.
+const asked = new Map<string, object>();
+logoutHooks.add(() => {
+  timers.value = new Map();
+  asked.clear();
+});
 
 /** Keep a chat's timer from an About the app got anywhere (the About panel's answers too). */
-export function noteTimer(v: P.AboutView) {
+export function noteTimer(v: P.AboutView, account = v.accountId) {
   if (v.target.kind !== 'conversation') return;
   const f = v.fields.disappearing;
   if (!f || typeof f.value !== 'number') return;
-  const next = new Map(timers.value);
-  if (next.has(v.target.id)) next.delete(v.target.id);
+  const key = timerKey(v.target.id, account);
+  const next = new Map(timers.peek());
+  if ((next.get(key)?.fetchedAt ?? 0) > v.fetchedAt) return;
+  if (next.has(key)) next.delete(key);
   else if (next.size >= 500) next.delete(next.keys().next().value!);
-  next.set(v.target.id, { value: f.value, canEdit: v.canConfigure && f.canEdit, ...(f.reason ? { reason: f.reason } : {}), accountId: v.accountId });
+  next.set(key, { fetchedAt: v.fetchedAt, value: f.value, canEdit: v.canConfigure && f.canEdit, ...(f.reason ? { reason: f.reason } : {}), accountId: v.accountId });
   timers.value = next;
 }
 
@@ -39,15 +46,25 @@ export function noteTimer(v: P.AboutView) {
 const hasTimer = (network: P.Network) => ABOUT_RULES[network].conversation.includes('disappearing');
 
 function load(convId: string, accountId?: string) {
+  const key = timerKey(convId, accountId);
+  if (asked.has(key)) return;
+  if (asked.size >= 500) asked.delete(asked.keys().next().value!);
+  const token = {};
+  asked.set(key, token);
   const path = `/api/conversations/${convId}/about${accountId ? `?account=${encodeURIComponent(accountId)}` : ''}`;
-  const sep = accountId ? '&' : '?';
-  if (!timers.value.has(convId)) void api<P.AboutView | null>(`${path}${sep}kept=1`).then((v) => v && noteTimer(v)).catch(() => {});
-  if (asked.has(convId)) return;
-  if (asked.size >= 500) asked.delete(asked.values().next().value!);
-  asked.add(convId);
+  const accept = (v: P.AboutView | null) => {
+    if (asked.get(key) === token && v?.target.id === convId && (!accountId || v.accountId === accountId)) noteTimer(v, accountId ?? null);
+  };
+  const kept = timers.peek().has(key) ? undefined :
+    api<P.AboutView | null>(`${path}${accountId ? '&' : '?'}kept=1`).then((v) => {
+      if (!timers.peek().has(key)) accept(v);
+    }).catch(() => {});
   void api<P.AboutView>(path)
-    .then((v) => !v.stale && noteTimer(v))
-    .catch(() => asked.delete(convId));
+    .then((v) => { if (!v.stale) accept(v); })
+    .catch(async () => {
+      await kept;
+      if (asked.get(key) === token) asked.delete(key);
+    });
 }
 
 /** A chat's timer and a way to change it, or null where the network has none (or it is not known yet). */
@@ -57,14 +74,14 @@ export function useTimer(conv: P.ConversationView | undefined, accountId?: strin
   useEffect(() => {
     if (on) load(conv!.id, accountId);
   }, [conv?.id, on, accountId]);
-  const t = on ? timers.value.get(conv!.id) : undefined;
+  const t = on ? timers.value.get(timerKey(conv!.id, accountId)) : undefined;
   if (!conv || !t) return null;
   const set = async (seconds: number) => {
     if (seconds === t.value || busy) return;
     setBusy(true);
     try {
       const v = await api<P.AboutView>(`/api/conversations/${conv.id}/about`, { body: { change: { key: 'disappearing', value: seconds }, ...(t.accountId ? { accountId: t.accountId } : {}) } });
-      noteTimer(v);
+      noteTimer(v, accountId ?? null);
     } catch (e) {
       toast({ kind: 'error', title: 'Could not change disappearing messages', body: (e as Error).message });
     } finally {

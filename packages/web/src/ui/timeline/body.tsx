@@ -4,6 +4,7 @@ import { useMemo } from 'preact/hooks';
 import { fullTime } from '../../format.ts';
 import { inviteRef } from '../../invites.ts';
 import { isJumbo, renderMarkdown } from '../../markdown.ts';
+import { recentEditBodies } from '../../historyRows.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
 import { authorName, convByNative, convTitle, netName } from '../../model.ts';
 import { convNamesRev, db, go, identitiesRev, isSelfIdentity, openProfile, readMinute } from '../../state.ts';
@@ -87,7 +88,7 @@ export function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }
   // The words edits put in are underlined, and open the edits (docs/history.md "A message's history"). With several
   // edits kept (`prevBodies`), earlier passes cool into grey beside the accent-lit last one. A forward shows the
   // forwarded text, which the edit was not to.
-  const prevs = m.edits && !m.forward ? (m.prevBodies && m.prevBodies.length > 1 ? m.prevBodies : m.prevBody != null ? [m.prevBody] : null) : null;
+  const prevs = recentEditBodies(m);
   const prevKey = prevs ? prevs.join('\0') : '';
   const html = useMemo(() => {
     const ctx = { ...useMdContext(m.network), role: (id: string) => roles?.find((r) => r.id === id) ?? null };

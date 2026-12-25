@@ -10,7 +10,7 @@
 import type * as P from '@dither-chat/protocol';
 import { splitsFiles } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
-import type { Route } from './routes.ts';
+import { personChatOnRoute, type Route } from './routes.ts';
 import type { TransformKind } from './transforms.ts';
 import { refusalOf, type UploadJob } from './upload.ts';
 
@@ -652,8 +652,9 @@ export function routeShowsConversation(
     }
     return false;
   }
-  if ((r.view === 'people' && r.person && !r.graph && !r.same) || (r.view === 'folder' && r.person)) {
-    const directs = lookup.directsOfPerson?.(r.person) ?? [];
+  const person = personChatOnRoute(r);
+  if (person) {
+    const directs = lookup.directsOfPerson?.(person) ?? [];
     return directs.some((d) => d.id === convId);
   }
   return false;
