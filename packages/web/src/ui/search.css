@@ -503,7 +503,7 @@
     color: var(--text-faint);
     font-size: 11px;
   }
-  .search-error {
+  .search-results .search-error {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -516,7 +516,7 @@
     color: var(--danger);
     font-size: 13px;
   }
-  .search-error span {
+  .search-results .search-error span {
     flex: 1;
     min-width: 0;
   }

@@ -251,7 +251,7 @@ async function readGroup(q: string, signal: AbortSignal) {
 export function MailSearchGroup({ q }: { q: string }) {
   mailRev.value;
   const result = useResource(q, readGroup);
-  if (result?.tag === 'failed') return <SearchError message="Could not search mail." retry={result.retry} />;
+  if (result?.tag === 'failed') return <SearchError class="search-error" message="Could not search mail." retry={result.retry} />;
   if (result?.tag !== 'ready' || !result.data.hits.length) return null;
   const page = result.data;
   const list = searchList(q);

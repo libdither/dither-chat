@@ -636,7 +636,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const parsed = parseSearch(q);
   const kind = TAB_HAS[tab];
   const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
-  // The query the pause after the last key sent, and a count of Enters that ask again for what typing left empty.
+  // The query the pause after the last key sent, and a count of Enters that upgrade or retry that search.
   const typedQ = useRef<string | null>(null);
   const [entered, setEntered] = useState(0);
   // Finish syncing the route before another key or selection can change sent.current.
@@ -726,7 +726,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
             const next = full(t);
             rememberSearch(next);
             // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
-            const again = next === q && (!!curError || (typedQ.current === q && !!curPage && !curPage.hits.length));
+            const again = next === q && (!!curError || (typedQ.current === q && (curLoading || !curPage?.hits.length)));
             typedQ.current = null;
             set(next, true);
             if (again) setEntered((n) => n + 1);

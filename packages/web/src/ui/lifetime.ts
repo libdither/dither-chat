@@ -34,47 +34,58 @@ export type Reader<K, T> = (key: K, signal: AbortSignal) => Promise<T>;
 type Interval<T> = number | ((last: T | null) => number);
 
 /** Stable reader and key, null while disabled. Only the latest read may publish.
- * A retry skips the typing delay. Use the same owner for polling and manual refresh
- * so a write's result can supersede an in-flight read without waiting for it. */
+ * Timing changes reschedule the next poll without discarding rows or in-flight work.
+ * A failed first load waits for Retry. Later poll failures keep the last good snapshot. */
 export function useRead<K, T>(key: K | null, read: Reader<K, T>, pollMs: Interval<T> = 0, delayMs = 0) {
   const owner = useMemo(() => {
     const state = signal<Remote<T>>({ tag: 'loading' });
     let timer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | undefined;
     let disposed = false;
+    let reading = false;
+    let interval = pollMs;
     const stop = () => {
       clearTimeout(timer);
       controller?.abort();
     };
-    const schedule = (last: T | null) => {
-      const ms = typeof pollMs === 'function' ? pollMs(last) : pollMs;
-      if (ms && !disposed) timer = setTimeout(refresh, ms);
+    const schedule = () => {
+      const last = state.peek();
+      if (disposed || last.tag !== 'ready') return;
+      clearTimeout(timer);
+      const ms = typeof interval === 'function' ? interval(last.data) : interval;
+      if (ms) timer = setTimeout(refresh, ms);
     };
     const replace = (data: T) => {
       if (disposed) return;
       stop();
+      reading = false;
       state.value = { tag: 'ready', data };
-      schedule(data);
+      schedule();
     };
     async function refresh() {
       if (disposed || key === null) return;
       stop();
       if (state.peek().tag === 'failed') state.value = { tag: 'loading' };
+      reading = true;
       controller = new AbortController();
       const { signal } = controller;
       try {
         const data = await read(key, signal);
         if (signal.aborted) return;
         state.value = { tag: 'ready', data };
-        schedule(data);
       } catch (error) {
         if (signal.aborted) return;
-        state.value = { tag: 'failed', error, retry: refresh };
-        schedule(null);
+        if (!interval || state.peek().tag !== 'ready') state.value = { tag: 'failed', error, retry: refresh };
       }
+      reading = false;
+      schedule();
     }
     return {
       state, refresh, replace,
+      setInterval(next: Interval<T>) {
+        interval = next;
+        if (!reading) schedule();
+      },
       start() {
         if (key === null || disposed) return;
         if (delayMs) timer = setTimeout(refresh, delayMs);
@@ -85,8 +96,9 @@ export function useRead<K, T>(key: K | null, read: Reader<K, T>, pollMs: Interva
         stop();
       },
     };
-  }, [key, read, pollMs, delayMs]);
+  }, [key, read, delayMs]);
   useLayoutEffect(() => owner.dispose, [owner]);
+  useLayoutEffect(() => owner.setInterval(pollMs), [owner, pollMs]);
   useEffect(owner.start, [owner]);
   return { result: key === null ? null : owner.state.value, refresh: owner.refresh, replace: owner.replace };
 }

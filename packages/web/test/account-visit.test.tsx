@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import { holdTimers } from './fixtures/pollTimers.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { answers, asked, navigated, resetStateMock, stateMock } from './fixtures/state.ts';
 import { ClientProvider } from '../src/client/context.tsx';
@@ -145,4 +146,43 @@ test('the live deletion can arrive before the HTTP reply without stranding the a
   done.resolve();
   await dom.flush();
   expect(navigated).toEqual([{ view: 'accounts' }]);
+});
+
+test('starting and finishing an upload preserves input and polling resumes after a transient failure', async () => {
+  using timers = holdTimers(1500, 15_000);
+  const upload = Promise.withResolvers<never>();
+  let reads = 0;
+  answers.set('/api/imports', (o) => {
+    if (o?.body) return upload.promise;
+    if (++reads === 2) throw new Error('offline');
+    return { sources: [{ id: 'backup', accountId: 'alpha', label: 'Backup', status: 'needs-passphrase', size: 2, addedAt: 1, addedBy: 'upload' }] };
+  });
+  await visit('alpha');
+  const input = dom.container.querySelector<HTMLInputElement>('.import-pass input')!;
+  input.value = '123';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  const file = dom.container.querySelector<HTMLInputElement>('input[type=file][multiple]')!;
+  Object.defineProperty(file, 'files', { value: [new File(['abc'], 'test.txt')] });
+  file.dispatchEvent(new Event('change', { bubbles: true }));
+  await dom.flush();
+  expect(reads).toBe(1);
+  expect(timers.pending()).toEqual([1500]);
+  timers.fire(1500);
+  await dom.flush();
+  expect(input.isConnected).toBe(true);
+  expect(dom.container.querySelector('[role=alert]')).toBeNull();
+  upload.reject(new Error('cancelled'));
+  await dom.flush();
+  expect(reads).toBe(3);
+  expect(timers.pending()).toEqual([15_000]);
+  expect(dom.container.querySelector('.import-pass input')).toBe(input);
+  expect(input.value).toBe('123');
+});
+
+test('a disabled Matrix account does not request encryption status', async () => {
+  const a = client.db.accounts.get('alpha')!;
+  client.db.accounts.set(a.id, { ...a, network: 'matrix', status: 'disabled', demo: false });
+  await visit(a.id);
+  expect(asked).not.toContain('/api/accounts/alpha/action');
+  expect(dom.container.textContent).not.toContain('Could not load encryption status');
 });
