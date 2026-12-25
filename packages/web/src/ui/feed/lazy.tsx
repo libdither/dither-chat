@@ -4,30 +4,18 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { parsePostKey } from '../../feed.ts';
-import { Empty } from '../bits.tsx';
+import { Empty } from '../Empty.view.tsx';
+import { LoadFailure } from '../LoadFailure.view.tsx';
 import { lazyChunk } from '../lazy.ts';
 import { Loading } from '../Loader.tsx';
 
 const chunk = lazyChunk(() => import('./FeedView.tsx'));
 
-function LoadError({ title, onRetry }: { title: string; onRetry: () => void }) {
-  return (
-    <Empty icon="alert" title={title}>
-      Check the connection to the hub, then try again.
-      <div style="margin-top: 12px">
-        <button class="btn" onClick={onRetry}>
-          Try again
-        </button>
-      </div>
-    </Empty>
-  );
-}
-
 /** The feed's page below its header: cards, newest first, and the bar that stands in for the composer. */
 export function FeedViewLazy({ c }: { c: P.ConversationView }) {
   const { mod, failed, retry } = chunk.use();
   if (mod) return <mod.FeedView c={c} />;
-  return <div class="feed-scroll">{failed ? <LoadError title="Could not load the notifications" onRetry={retry} /> : <Loading fill />}</div>;
+  return <div class="feed-scroll">{failed ? <LoadFailure pane what="the notifications" retry={retry} /> : <Loading fill />}</div>;
 }
 
 /** A person's recent posts (X), from what their profile said (`PersonAboutView.posts`). Nothing while there are none. */
@@ -61,21 +49,21 @@ export function ThreadLazy({ postKey: key, onBack }: { postKey: string; onBack?:
   if (!src) return <Empty icon="alert" title="Not a post" />;
   // Keyed by the post: a late answer for one thread never lands in the next.
   if (mod) return <mod.ThreadView key={key} src={src} onBack={onBack} />;
-  return <section class="pane">{failed ? <LoadError title="Could not load the post" onRetry={retry} /> : <Loading fill />}</section>;
+  return <section class="pane">{failed ? <LoadFailure pane what="the post" retry={retry} /> : <Loading fill />}</section>;
 }
 
 /** A post you follow (variant 'follow', docs/feed.md "Following a post"): its thread, what came since it was read marked New. */
 export function FollowChatLazy({ c, onBack }: { c: P.ConversationView; onBack?: () => void }) {
   const { mod, failed, retry } = chunk.use();
   if (mod) return <mod.FollowChat c={c} onBack={onBack} />;
-  return <section class="pane">{failed ? <LoadError title="Could not load the post" onRetry={retry} /> : <Loading fill />}</section>;
+  return <section class="pane">{failed ? <LoadFailure pane what="the post" retry={retry} /> : <Loading fill />}</section>;
 }
 
 /** The posts the hub logged (variant 'posts'), newest first. */
 export function PostsListLazy({ c }: { c: P.ConversationView }) {
   const { mod, failed, retry } = chunk.use();
   if (mod) return <mod.PostsList c={c} />;
-  return <div class="feed-scroll">{failed ? <LoadError title="Could not load the posts" onRetry={retry} /> : <Loading fill />}</div>;
+  return <div class="feed-scroll">{failed ? <LoadFailure pane what="the posts" retry={retry} /> : <Loading fill />}</div>;
 }
 
 /** Loads the Feed page's chunk ahead (a pointer over its rail button). */
@@ -83,11 +71,11 @@ export const preloadFeed = (): Promise<unknown> => chunk.load();
 
 /** The Feed page's list of sources (docs/feed.md "The Feed page"). */
 export function FeedSidebarLazy({ source }: { source?: string }) {
-  const { mod } = chunk.use();
+  const { mod, failed, retry } = chunk.use();
   if (mod) return <mod.FeedSidebar source={source} />;
   return (
     <div class="sidebar-inner">
-      <Loading fill />
+      {failed ? <LoadFailure pane what="the Feed" retry={retry} /> : <Loading fill />}
     </div>
   );
 }
@@ -96,5 +84,5 @@ export function FeedSidebarLazy({ source }: { source?: string }) {
 export function FeedPaneLazy({ source, post, onBack }: { source?: string; post?: string; onBack?: () => void }) {
   const { mod, failed, retry } = chunk.use();
   if (mod) return <mod.FeedPane source={source} post={post} onBack={onBack} />;
-  return <section class="pane">{failed ? <LoadError title="Could not load the Feed" onRetry={retry} /> : <Loading fill />}</section>;
+  return <section class="pane">{failed ? <LoadFailure pane what="the Feed" retry={retry} /> : <Loading fill />}</section>;
 }

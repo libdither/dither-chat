@@ -2,7 +2,7 @@
  * UI design-system and zero-pill guard (`UI_DESIGN_PRINCIPLES.md`, `docs/testing.md`), fast enough for every CI run:
  *   bun run check:ui
  *
- * Enforces five durable invariants across `packages/web/src/`:
+ * Enforces six durable invariants across `packages/web/src/`:
  *
  * 1. **No pills anywhere**: rejects CSS `border-radius` values >= 20px (e.g. `999px`, `99px`, `20px`) used to make
  *    capsule buttons, tags, tabs, or chips. Genuine circular icons/avatars and 2–4px progress tracks may opt out with
@@ -16,8 +16,10 @@
  *    `styles/tokens.css` (or `calc(var(--z-...) + N)`).
  * 5. **No legacy `.level-picker` chip clouds**: rejects `level-picker` class usage in TSX — use `<Segmented>` or
  *    `<Picker>` from `ui/kit/`.
+ * 6. **Presentation modules**: *.view.tsx takes data and commands via props. Runtime imports are limited to
+ *    Preact, other checked views, icons and styles. No feature, client or transport access.
  */
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import ts from 'typescript';
 import { SourceIndex, standalone, type CheckResult } from './check-source.ts';
 
@@ -27,7 +29,7 @@ const SRC = join(ROOT, 'packages/web/src');
 export interface UiViolation {
   file: string;
   line: number;
-  rule: 'no-pills' | 'no-native-picker' | 'no-kit-restyle' | 'no-raw-zindex' | 'no-level-picker';
+  rule: 'no-pills' | 'no-native-picker' | 'no-kit-restyle' | 'no-raw-zindex' | 'no-level-picker' | 'view-boundary';
   message: string;
 }
 
@@ -148,13 +150,53 @@ function jsxAttrString(el: ts.JsxOpeningLikeElement, name: string): string | nul
   return null;
 }
 
+/** Only runtime edges count. Re-exports and dynamic imports must obey the same
+ * boundary, including imports through a local barrel or a non-literal path. */
+function viewDependency(node: ts.Node, file: string): boolean {
+  let specifier: ts.Expression | undefined;
+  if (ts.isImportDeclaration(node)) {
+    const c = node.importClause;
+    if (c?.isTypeOnly || (c && !c.name && c.namedBindings && ts.isNamedImports(c.namedBindings) &&
+      c.namedBindings.elements.length && c.namedBindings.elements.every((n) => n.isTypeOnly))) return true;
+    specifier = node.moduleSpecifier;
+  } else if (ts.isExportDeclaration(node) && !node.isTypeOnly) {
+    const clause = node.exportClause;
+    if (clause && ts.isNamedExports(clause) && clause.elements.length && clause.elements.every((n) => n.isTypeOnly)) return true;
+    specifier = node.moduleSpecifier;
+  } else if (ts.isCallExpression(node)) {
+    const callee = node.expression;
+    if (ts.isIdentifier(callee) && callee.text === 'fetch') return false;
+    if (ts.isPropertyAccessExpression(callee) && callee.name.text === 'fetch' &&
+      ts.isIdentifier(callee.expression) && ['window', 'globalThis', 'self'].includes(callee.expression.text)) return false;
+    if (node.expression.kind !== ts.SyntaxKind.ImportKeyword && !(ts.isIdentifier(node.expression) && node.expression.text === 'require')) return true;
+    specifier = node.arguments[0];
+    if (!specifier) return false;
+  } else if (ts.isImportEqualsDeclaration(node)) {
+    return node.isTypeOnly;
+  }
+  if (!specifier) return true;
+  if (!ts.isStringLiteralLike(specifier)) return false;
+  const name = specifier.text;
+  if (name === 'preact' || name === 'preact/hooks') return true;
+  if (!name.startsWith('.')) return false;
+  const path = join(dirname(file), name);
+  return path === 'ui/icons.tsx' || (path.startsWith('ui/') && /\.(view\.tsx|css)$/.test(path));
+}
+
 /** Check a single TSX file's source for raw `<select>` / date / time inputs and legacy `.level-picker` usage. */
 export function checkTsxText(relFile: string, code: string, source?: ts.SourceFile): UiViolation[] {
   const out: UiViolation[] = [];
   const lines = code.split('\n');
   const sf = source ?? ts.createSourceFile(relFile, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 
+  const view = relFile.endsWith('.view.tsx');
   const visit = (node: ts.Node) => {
+    if (view && !viewDependency(node, relFile)) {
+      out.push({
+        file: relFile, line: lineNumberAt(code, node.getStart(sf)), rule: 'view-boundary',
+        message: 'Pass data and actions to the view as props. Runtime imports are limited to Preact, icons, styles and other views.',
+      });
+    }
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = ts.isIdentifier(node.tagName) ? node.tagName.text : '';
       const line = lineNumberAt(code, node.getStart(sf));

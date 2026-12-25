@@ -3,15 +3,19 @@
  * its notices), its controls and removing it. A chunk of its own: Accounts.tsx loads it the first time one opens.
  */
 import { http } from '@dither-chat/protocol';
-import { signal } from '@preact/signals';
+import { useClient } from '../client/context.tsx';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useState } from 'preact/hooks';
 import { accountRow } from '../accountrows.ts';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { qrSvg } from '../qr.ts';
-import { askConfirm } from '../confirm.ts';
-import { callEndpoint, api, db, go, mailRev, rev, toast } from '../state.ts';
+import { AccountControls } from './AccountControls.tsx';
+import { AccountControlsView } from './AccountControls.view.tsx';
+import { useLifetime, useMutation, useRead } from './lifetime.ts';
+import { lazyChunk } from './lazy.ts';
+import { LoadFailure } from './LoadFailure.view.tsx';
+import { callEndpoint, go, toast } from '../state.ts';
 import { coarsePointer, dropLayer, pushLayer } from '../phone.ts';
 import { KindBadge } from './AccountFeatures.tsx';
 import { FeatureStrip } from './AccountFeatureStrip.tsx';
@@ -20,16 +24,12 @@ import { HeadOrb } from './Offline.tsx';
 import { ImportsSection } from './Imports.tsx';
 import { TelegramSignIns } from './TelegramSignIns.tsx';
 import { MailAccountSection } from './mail/MailAccounts.tsx';
-import { Loading } from './Loader.tsx';
 import { LiveView, STATUS } from './Accounts.tsx';
 import { StoriesSetting } from './StoriesSetting.tsx';
 import './AccountPane.css';
 
 /** What the network wants done, your status there, folders and sessions (AccountSelf.tsx): a chunk of its own. */
-type SelfParts = typeof import('./AccountSelf.tsx');
-const selfParts = signal<SelfParts | null>(null);
-let selfLoading: Promise<unknown> | null = null;
-const loadSelf = () => (selfLoading ??= import('./AccountSelf.tsx').then((m) => (selfParts.value = m), () => (selfLoading = null)));
+const selfParts = lazyChunk(() => import('./AccountSelf.tsx'));
 
 function LinkCode({ account, at }: { account: P.AccountView; at: P.Attention }) {
   const [full, setFull] = useState(false);
@@ -421,37 +421,50 @@ function SignInWith({ account, what, placeholder = 'Password' }: { account: P.Ac
   );
 }
 
+// The generic account action endpoint returns unknown. Only Matrix provides this shape.
+interface EncryptionStatus {
+  on: boolean;
+  active: boolean;
+  error: string | null;
+  deviceId: string | null;
+  fingerprint?: string;
+  verified?: boolean;
+  backup?: { version: string } | null;
+  roomKeys?: number;
+  undecrypted: number;
+  verification?: { phase: string } | null;
+  lastVerification?: string | null;
+  hasIdentity?: boolean;
+  recovery?: { problems: string[] } | null;
+  recoveryError: string | null;
+}
+
+const encryption = (id: string, action: string, args?: unknown, signal?: AbortSignal) =>
+  callEndpoint(http.accountAction, { params: { id }, body: { action, ...(args ? { args } : {}) }, signal }).then((r) => r.result as EncryptionStatus);
+const readEncryption = (id: string, signal: AbortSignal) => encryption(id, 'encryptionStatus', undefined, signal);
+type EncryptionCommand =
+  | { label: 'key'; action: 'addRecoveryKey'; args: { recoveryKey: string } }
+  | { label: 'setup'; action: 'setupEncryption'; args: { recoveryKey?: string } }
+  | { label: 'verify'; action: 'verifyDevice'; args: { step: 'start' } };
+
 /** Matrix only. Off until asked for: setting it up publishes a new device's keys on the real account. */
 function EncryptionSection({ a }: { a: P.AccountView }) {
-  const [st, setSt] = useState<any>(null);
+  const { result, replace } = useRead(a.id, readEncryption, 5000);
   const [key, setKey] = useState('');
-  const [busy, setBusy] = useState('');
   const [keyError, setKeyError] = useState('');
-  const call = (action: string, args?: unknown) => callEndpoint(http.accountAction, { params: { id: a.id }, body: { action, ...(args ? { args } : {}) } }).then((r) => r.result);
-  useEffect(() => {
-    let dead = false;
-    const load = () => call('encryptionStatus').then((s) => !dead && setSt(s), () => !dead && setSt(null));
-    load();
-    const t = setInterval(load, 5000);
-    return () => {
-      dead = true;
-      clearInterval(t);
-    };
-  }, [a.id]);
-  const act = async (label: string, action: string, args?: unknown) => {
-    setBusy(label);
+  const { pending, run } = useMutation<EncryptionCommand>(a.id, async ({ label, action, args }, life) => {
     setKeyError('');
     try {
-      setSt(await call(action, args));
-      setKey('');
-    } catch (e: any) {
-      // A recovery key that did not work: say why next to the field, where the user is looking.
-      if (label === 'key') setKeyError(String(e.message).replace(/^action failed: /, ''));
-      else toast({ kind: 'error', title: 'Encryption', body: e.message });
-    } finally {
-      setBusy('');
+      replace(await encryption(a.id, action, args));
+      if (!life.aborted) setKey('');
+    } catch (e) {
+      if (label !== 'key') throw e;
+      if (!life.aborted) setKeyError(String((e as Error).message).replace(/^action failed: /, ''));
     }
-  };
+  }, (e) => toast({ kind: 'error', title: 'Encryption', body: (e as Error).message }));
+  const busy = pending?.label;
+  if (result?.tag === 'failed') return <LoadFailure what="encryption status" retry={result.retry} />;
+  const st = result?.tag === 'ready' ? result.data : null;
   const keyInput = (
     <input
       class="input"
@@ -461,7 +474,7 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
       placeholder="EsT… or your security phrase"
       value={key}
       onInput={(e) => setKey((e.target as HTMLInputElement).value)}
-      onKeyDown={(e) => e.key === 'Enter' && key.trim() && st?.active && act('key', 'addRecoveryKey', { recoveryKey: key.trim() })}
+      onKeyDown={(e) => e.key === 'Enter' && key.trim() && st?.active && run({ label: 'key', action: 'addRecoveryKey', args: { recoveryKey: key.trim() } })}
     />
   );
   if (!st) return null;
@@ -477,7 +490,7 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
           {keyInput}
         </div>
         <div class="btn-row">
-          <button class="btn primary" disabled={!!busy} onClick={() => act('setup', 'setupEncryption', key.trim() ? { recoveryKey: key.trim() } : {})}>
+          <button class="btn primary" disabled={!!busy} onClick={() => run({ label: 'setup', action: 'setupEncryption', args: key.trim() ? { recoveryKey: key.trim() } : {} })}>
             <Icon name="lock" size={14} /> {busy === 'setup' ? 'Setting up…' : 'Set up encryption'}
           </button>
         </div>
@@ -521,7 +534,7 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
           {keyInput}
           {(keyError || st.recoveryError) && <p class="form-error">{keyError || st.recoveryError}</p>}
           <div class="btn-row">
-            <button class="btn primary" disabled={!!busy || !key.trim()} onClick={() => act('key', 'addRecoveryKey', { recoveryKey: key.trim() })}>
+            <button class="btn primary" disabled={!!busy || !key.trim()} onClick={() => run({ label: 'key', action: 'addRecoveryKey', args: { recoveryKey: key.trim() } })}>
               <Icon name="lock" size={14} /> {busy === 'key' ? 'Checking…' : 'Unlock'}
             </button>
           </div>
@@ -536,7 +549,7 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
       )}
       {!st.verified && !flowOn && (
         <div class="btn-row">
-          <button class="btn ghost" disabled={!!busy || st.hasIdentity === false} title={st.hasIdentity === false ? 'This account has no cross-signing identity yet; set up encryption in Element first' : undefined} onClick={() => act('verify', 'verifyDevice', { step: 'start' })}>
+          <button class="btn ghost" disabled={!!busy || st.hasIdentity === false} title={st.hasIdentity === false ? 'This account has no cross-signing identity yet; set up encryption in Element first' : undefined} onClick={() => run({ label: 'verify', action: 'verifyDevice', args: { step: 'start' } })}>
             {busy === 'verify' ? 'Asking…' : 'Or verify with another device'}
           </button>
         </div>
@@ -546,28 +559,25 @@ function EncryptionSection({ a }: { a: P.AccountView }) {
   );
 }
 
-function LogView({ accountId }: { accountId: string }) {
-  const [text, setText] = useState<string | null>(null);
-  const load = () => api<string>(`/api/accounts/${accountId}/log`).then(setText, (e) => setText(String(e.message)));
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 4000);
-    return () => clearInterval(t);
-  }, [accountId]);
-  if (text === null) return <Loading inline label="Loading…" />;
-  return <pre class="log-view">{text || '(empty)'}</pre>;
+type AccountProps = { accountId: string; onBack?: () => void };
+
+export function AccountPane(props: AccountProps) {
+  return <AccountVisit key={props.accountId} {...props} />;
 }
 
-export function AccountPane({ accountId, onBack }: { accountId: string; onBack?: () => void }) {
-  rev.value;
-  mailRev.value;
-  const row = accountRow(accountId);
-  const [showLog, setShowLog] = useState(false);
+function AccountVisit({ accountId, onBack }: AccountProps) {
+  const { db, versions } = useClient();
+  versions.accountsRev.value;
+  versions.spacesRev.value;
+  versions.convNamesRev.value;
+  versions.mailRev.value;
+  // The live deletion can drop the row (and controls) before the HTTP response arrives.
+  // Navigation belongs to this visit, including the brief interval without a row.
+  const visit = useLifetime(accountId);
+  const onRemoved = () => { if (!visit.aborted) go({ view: 'accounts' }); };
+  const row = accountRow(db, accountId);
   const [live, setLive] = useState(false);
-  const [busy, setBusy] = useState('');
-  const [purge, setPurge] = useState(false);
-  const S = selfParts.value;
-  useEffect(() => void loadSelf(), []);
+  const { mod: S, failed, retry } = selfParts.use(!!row?.chat);
   if (!row)
     return (
       <section class="pane account-pane">
@@ -584,18 +594,7 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
   // An account with no chats here is run through dither-accounts, when it lets this hub.
   const runs = !!a || !!mg?.manages;
   const liveOk = a ? a.liveView : !!mg?.liveView && !!mg.manages;
-  const disabled = a ? a.status === 'disabled' : mg ? !mg.enabled : false;
   const page = a?.managedBy?.url ?? mail?.managedUrl ?? db.accountsManager?.url ?? null;
-  const act = async (fn: () => Promise<unknown>, label: string) => {
-    setBusy(label);
-    try {
-      await fn();
-    } catch (e: any) {
-      toast({ kind: 'error', title: 'Action failed', body: e.message });
-    } finally {
-      setBusy('');
-    }
-  };
   const seen = a && {
     spaces: [...db.spaces.values()].filter((s) => s.accountIds.includes(a.id)).length,
     convs: [...db.conversations.values()].filter((c) => c.vantages.some((v) => v.accountId === a.id)).length,
@@ -623,7 +622,7 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
         <HeadOrb />
       </header>
       <div class="account-scroll">
-        <FeatureStrip row={row} />
+        <FeatureStrip row={row} page={db.accountsManager?.url ?? null} />
         {a?.attention && <AttentionBlock a={a} />}
         {/* What the network wants done, its status, folders and sessions (AccountSelf.tsx). */}
         {a && <AccountNotices a={a} openLive={() => setLive(true)} />}
@@ -693,85 +692,22 @@ export function AccountPane({ accountId, onBack }: { accountId: string; onBack?:
         {a?.network === 'matrix' && !a.demo && <EncryptionSection a={a} />}
         {a?.network === 'telegram' && !a.demo && <TelegramSignIns a={a} />}
         {a?.capabilities.includes('stories') && <StoriesSetting a={a} />}
+        {failed && <LoadFailure what="account settings" retry={retry} />}
         {a && S && <S.AccountSelfSection a={a} openLive={() => setLive(true)} />}
         {a && <ImportsSection a={a} />}
-        <section class="det-section">
-          <h3>Controls</h3>
-          {runs ? (
-            <div class="btn-row">
-              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => callEndpoint(http.accountAction, { params: { id: row.id }, body: { action: 'restart' } }), 'restart')}>
-                <Icon name="refresh" size={14} /> {busy === 'restart' ? 'Restarting…' : a ? 'Restart adapter' : 'Restart'}
-              </button>
-              <button class="btn ghost" disabled={!!busy} onClick={() => act(() => callEndpoint(http.editAccount, { params: { id: row.id }, body: { enabled: disabled } }), 'toggle')}>
-                <Icon name="power" size={14} /> {disabled ? 'Enable' : 'Disable'}
-              </button>
-              <button class="btn ghost" onClick={() => setShowLog(!showLog)}>
-                <Icon name="panel" size={14} /> {showLog ? 'Hide log' : a ? 'Adapter log' : 'Its log'}
-              </button>
-              {liveOk && (
-                <button class="btn ghost" onClick={() => setLive(true)}>
-                  <Icon name="monitor" size={14} /> Live view
-                </button>
-              )}
-            </div>
-          ) : (
-            <p class="det-note">
-              dither-accounts runs it, and has not let dither-chat start, stop or remove it.{' '}
-              {page && (
-                <a href={page} target="_blank" rel="noopener">
-                  Open it there
-                </a>
-              )}
-            </p>
-          )}
-          {live && <LiveView account={{ id: row.id, label: row.name, network: row.network, kind: row.kind }} onClose={() => setLive(false)} />}
-          {showLog && <LogView accountId={row.id} />}
-        </section>
-        {runs && (
-          <section class="det-section danger">
-            <h3>Remove</h3>
-            <p class="det-note">
-              {a
-                ? `Disconnects the adapter and drops anything only this account could see. The account on ${netName(a.network)} itself is untouched.`
-                : `Stops it and removes it from dither-accounts. Its mail here goes a day later; the account at ${row.platform} itself is untouched.`}
-            </p>
-            {canPurge && (
-              <label class="toggle-row">
-                <input type="checkbox" checked={purge} onChange={(e) => setPurge((e.target as HTMLInputElement).checked)} />
-                <span>
-                  <b>Also delete its session</b>
-                  <small>
-                    Unticked, dither-accounts keeps the session, so the account can come back without signing in again.
-                    {(a?.network === 'signal' || a?.network === 'whatsapp') && ' Deleting it does not unlink this device on your phone: do that there too.'}
-                  </small>
-                </span>
-              </label>
-            )}
-            <button
-              class="btn danger"
-              disabled={!!busy}
-              onClick={() => {
-                const doPurge = canPurge && purge;
-                void askConfirm({
-                  title: 'Remove account?',
-                  body: `Remove the ${row.platform} account “${row.name}” from dither-chat${doPurge ? ', and delete its session' : ''}?`,
-                  confirmLabel: 'Remove account',
-                  danger: true,
-                }).then((ok) => {
-                  if (!ok) return;
-                  void act(async () => {
-                    await callEndpoint(http.removeAccount, { params: { id: row.id }, query: { purge: doPurge ? '1' : undefined } });
-                    go({ view: 'accounts' });
-                  }, 'delete');
-                });
-              }}
-            >
-              <Icon name="trash" size={14} /> Remove account
-            </button>
-          </section>
+        {runs ? (
+          <AccountControls
+            key={canPurge ? 'session' : 'disconnect'}
+            row={row}
+            canPurge={canPurge}
+            openLive={liveOk ? () => setLive(true) : undefined}
+            onRemoved={onRemoved}
+          />
+        ) : (
+          <AccountControlsView controls={{ kind: 'external', page }} />
         )}
+        {live && liveOk && <LiveView account={{ id: row.id, label: row.name, network: row.network, kind: row.kind }} onClose={() => setLive(false)} />}
       </div>
     </section>
   );
 }
-

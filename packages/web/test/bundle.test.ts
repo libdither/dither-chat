@@ -160,7 +160,7 @@ test('the service worker precaches only the critical app shell, leaving heavy la
     expect(lazy.some((f) => re.test(f))).toBe(false);
   }
   // Heavy optional chunks and lazy panes/routes must NOT block SW install; they belong in the background LAZY manifest.
-  const heavyLazy = [/pdf\.worker/, /PdfView-/, /MailEditor-/, /\/code-/, /\/rfb-/, /lottie_light/, /jsQR/, /\/native-/, /FeedView-/, /GraphView-/, /Settings-/];
+  const heavyLazy = [/pdf\.worker/, /PdfView-/, /MailEditor-/, /\/code-/, /\/rfb-/, /lottie_light/, /jsQR/, /\/native-/, /FeedView-/, /GraphView-/, /Settings-/, /networkSearch-/];
   for (const re of heavyLazy) {
     expect(written.some((f) => re.test(f))).toBe(true);
     expect(precache.some((f) => re.test(f))).toBe(false);

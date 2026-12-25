@@ -5,7 +5,7 @@ import { dayLabel, type DayDividerStyle } from '../format.ts';
 import { liveRules, netName, ruleIcon, ruleName } from '../model.ts';
 import { android } from '../android.ts';
 import { askConfirm } from '../confirm.ts';
-import { accountsRev, api, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
+import { accountsRev, api, convNamesRev, db, go, mailRev, pref, rev, setPrefs, setRule, spacesRev, toast } from '../state.ts';
 import { addingAccount } from './accountState.ts';
 import { RowName } from './Accounts.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
@@ -179,7 +179,8 @@ function AccountsBlock() {
   mailRev.value;
   accountsRev.value;
   spacesRev.value;
-  const rows = accountRows();
+  convNamesRev.value;
+  const rows = accountRows(db);
   const app = android?.info.value;
   return (
     <section class="set-block phone-only" id="set-accounts">

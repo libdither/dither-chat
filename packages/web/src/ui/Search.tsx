@@ -1,10 +1,15 @@
 import type * as P from '@dither-chat/protocol';
 import { mailSearchable, NETWORKS, parseSearch, searchOp, searchOps, setSearchOp, toggleSearchOp } from '@dither-chat/protocol';
-import type { ComponentType } from 'preact';
+import { useResource } from './lifetime.ts';
+import { usePagedResource, useWhileLoading } from './pages.ts';
+import { firstPage, inboxPage, nextPage } from './searchPages.ts';
+import { NetworkSearchView } from './NetworkSearch.view.tsx';
+import { useNetworkSearch } from './useNetworkSearch.ts';
+import { SearchError } from './SearchError.view.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { absorbIdentities, accountsRev, api, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
+import { accountsRev, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -426,17 +431,13 @@ const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; 
 function MailGroup({ q }: { q: string }) {
   mailRev.value;
   const on = db.mail.access.state === 'granted' && db.mail.accounts.size > 0 && mailSearchable(q);
-  const [Group, setGroup] = useState<ComponentType<{ q: string }> | null>(null);
-  useEffect(() => {
-    if (on && !Group) preloadMail().then((m) => setGroup(() => m.MailSearchGroup), () => {});
-  }, [on]);
-  return on && Group ? <Group q={q} /> : null;
+  const group = useResource(on ? true : null, preloadMail);
+  if (group?.tag === 'failed') return <SearchError class="search-error" message="Could not load mail." retry={group.retry} />;
+  return group?.tag === 'ready' ? <group.data.MailSearchGroup q={q} /> : null;
 }
 
 /** Under this many of the hub's own hits, the networks are offered first thing, not only at the end. */
 const OFFER_UNDER = 5;
-
-const RANKED: Record<P.NetSearchView['ranked'], string> = { jev: 'Ordered by jev', keyword: 'Ordered by keywords', local: 'Ordered by your own messages' };
 
 /** "Discord", "Discord and Matrix", "Discord, Matrix and Slack". */
 const andList = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs[xs.length - 1]}` : (xs[0] ?? ''));
@@ -478,103 +479,31 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
   placesRev.value;
   identitiesRev.value;
   const nets = searchableNetworks();
-  const [view, setView] = useState<P.NetSearchView | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // The query each answer is for, so one that comes back after the query changed is dropped.
-  const current = useRef(q);
-  current.current = q;
-  const absorb = (v: P.NetSearchView) => absorbIdentities(v.identities, { quietUnasked: true });
-  useEffect(() => {
-    setView(null);
-    setError(null);
-    setBusy(false);
-  }, [q]);
-  // Follow it while any place is still being asked; a new query or leaving the page stops it.
-  useEffect(() => {
-    if (!view?.running) return;
-    let live = true;
-    const id = view.id;
-    const t = setInterval(() => {
-      api<P.NetSearchView>(`/api/search/network/${id}`).then(
-        (v) => {
-          if (!live || current.current !== q) return;
-          absorb(v);
-          setView(v);
-        },
-        (e) => {
-          if (!live) return;
-          setError(e.status === 404 ? 'That search is over. Search again.' : e.message);
-          setView((v) => v && { ...v, running: false });
-        },
-      );
-    }, 1000);
-    return () => {
-      live = false;
-      clearInterval(t);
-    };
-  }, [view?.id, view?.running, q]);
+  const { state, send } = useNetworkSearch(q);
+  const { view } = state;
   if (!nets.length || !q.trim()) return null;
-  const send = async (path: string, body: unknown) => {
-    setBusy(true);
-    setError(null);
-    const asked = q;
-    try {
-      const v = await api<P.NetSearchView>(path, { body });
-      if (current.current !== asked) return;
-      absorb(v);
-      setView(v);
-    } catch (e: any) {
-      if (current.current === asked) setError(e.status === 404 ? 'That search is over. Search again.' : e.message);
-    } finally {
-      if (current.current === asked) setBusy(false);
-    }
-  };
-  const start = () => send('/api/search/network', { q });
-  const more = () => view && send(`/api/search/network/${view.id}/more`, {});
+  const start = () => send({ kind: 'start', q });
+  const more = () => view && send({ kind: 'more', id: view.id });
   const shownHere = new Set(local.map((h) => h.message.id));
   const hits = (view?.hits ?? []).filter((h) => {
     const c = db.conversations.get(h.message.conversationId);
     return !shownHere.has(h.message.id) && c && visibleConv(c);
   });
   const names = andList(nets.map(netName));
-  const finished = view && !view.running && view.places.length > 0;
   return (
-    <section class={`net-search ${few && !view ? 'offer' : ''}`} aria-label="On the networks">
-      <h3 class="net-search-head">
-        <Icon name="globe" size={14} /> On the networks
-        {view && view.places.length > 0 && <small>{RANKED[view.ranked]}</small>}
-      </h3>
-      {!view && (
-        <>
-          {few && <p class="set-help net-search-why">Only what your accounts have fetched is stored here. {names} can search their own servers for the rest.</p>}
-          <button class={`btn small ${few ? 'primary' : 'ghost'} net-search-go`} disabled={busy} onClick={() => void start()}>
-            <Icon name="search" size={13} /> Search {names} too
-          </button>
-        </>
-      )}
-      {((busy && !view) || (view?.running && !view.places.length)) && <Loading inline label="Choosing where to look…" />}
-      {view && view.places.length > 0 && (
-        <ul class="ns-places" aria-live="polite">
-          {view.places.map((p) => (
-            <NetPlace p={p} jev={view.ranked === 'jev'} />
-          ))}
-        </ul>
-      )}
-      {view?.note && <p class="set-help net-search-note">{view.note}</p>}
-      {error && (
-        <p class="set-help net-search-note net-search-error" role="alert">
-          {error}
-        </p>
-      )}
+    <NetworkSearchView
+      names={names}
+      few={few}
+      hasHits={hits.length > 0}
+      state={state}
+      retry={() => state.tag === 'failed' && send(state.retry)}
+      start={start}
+      more={more}
+      loading={<Loading inline label="Choosing where to look…" />}
+      places={view?.places.map((p) => <NetPlace p={p} jev={view.ranked === 'jev'} />)}
+    >
       <Results groups={searchGroups([], hits, false).groups} />
-      {finished && !hits.length && <p class="set-help net-search-note">{view.hits.length ? 'Nothing new: what they found is already above.' : 'Nothing found there.'}</p>}
-      {view && view.left > 0 && view.places.length > 0 && (
-        <button class="btn ghost small search-more" disabled={busy} onClick={() => void more()}>
-          Search {view.left} more place{view.left === 1 ? '' : 's'}
-        </button>
-      )}
-    </section>
+    </NetworkSearchView>
   );
 }
 
@@ -607,7 +536,6 @@ const TAB_HAS: Partial<Record<Tab, string>> = { pictures: 'image', links: 'link'
 const TYPE_PAUSE_MS = 150;
 
 /** How many messages the inbox shows while you type; the rest are on the search page. */
-const INBOX_HITS = 3;
 
 const EMPTY_HITS: P.SearchHit[] = [];
 
@@ -628,39 +556,12 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
     : jumpMatches(targets, text, 24)
         .filter((j) => namesMatch([j.label, ...(j.also ?? [])], words) && !skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id)))
         .slice(0, 4);
-  const [page, setPage] = useState<{ q: string; p: P.SearchPage } | null>(null);
-  const [error, setError] = useState<{ q: string; msg: string } | null>(null);
-  const [retryN, setRetryN] = useState(0);
-  const retrying = useRef(false);
-  useEffect(() => {
-    if (!q.trim()) return;
-    const ctl = new AbortController();
-    const asked = searchOp(q, 'sort') ? q : setSearchOp(q, 'sort', 'newest');
-    const delay = retrying.current ? 0 : TYPE_PAUSE_MS;
-    retrying.current = false;
-    // typing=1: the hub skips its slow fallbacks (the scan inside words, the spelling fix), as the search page does as
-    // you type; Full results runs them.
-    const t = setTimeout(() => {
-      api<P.SearchPage>(`/api/search?q=${encodeURIComponent(asked)}&limit=${INBOX_HITS}&typing=1`, { signal: ctl.signal }).then(
-        (p) => {
-          if (ctl.signal.aborted) return;
-          absorbIdentities(p.identities, { quietUnasked: true });
-          setError(null);
-          setPage({ q, p });
-        },
-        (e) => {
-          if (ctl.signal.aborted) return;
-          setError({ q, msg: (e as Error)?.message || 'Search failed' });
-        },
-      );
-    }, delay);
-    // A newer key gives up this one's ask, sent or not.
-    return () => (clearTimeout(t), ctl.abort());
-  }, [q, retryN]);
-  const fresh = page?.q === q;
-  const err = error?.q === q ? error.msg : null;
-  const waiting = !fresh && !err;
-  const hits = (err ? [] : (page?.p.hits ?? [])).filter((h) => {
+  const result = useResource(q.trim() ? q : null, inboxPage, { delayMs: TYPE_PAUSE_MS });
+  const page = useWhileLoading(result);
+  const fresh = result?.tag === 'ready';
+  const err = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
+  const waiting = result?.tag === 'loading';
+  const hits = (page?.hits ?? []).filter((h) => {
     const c = db.conversations.get(h.message.conversationId);
     return !!c && visibleConv(c);
   });
@@ -678,22 +579,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
           Full results
         </button>
       </div>
-      {err && (
-        <div class="inbox-found-error" role="alert">
-          <span>Could not search: {err}</span>
-          <button
-            type="button"
-            class="link-btn"
-            onClick={() => {
-              retrying.current = true;
-              setError(null);
-              setRetryN((n) => n + 1);
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      )}
+      {result?.tag === 'failed' && <SearchError class="inbox-found-error" message={`Could not search: ${err}`} retry={result.retry} />}
       {!err && !page && <p class="inbox-found-note">Searching…</p>}
       {!err && page && !hits.length && fresh && <p class="inbox-found-note">No messages found yet. Full results looks inside words too.</p>}
       {hits.map((h) => {
@@ -716,7 +602,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
           </button>}</Menuable>
         );
       })}
-      {fresh && page!.p.next && (
+      {fresh && page?.next && (
         <button class="btn ghost small inbox-found-more" data-track="inbox search: more" onClick={onFull}>
           More messages
         </button>
@@ -729,11 +615,6 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
   placesRev.value;
   identitiesRev.value;
-  const [page, setPage] = useState<P.SearchPage | null>(null);
-  const [hits, setHits] = useState<P.SearchHit[]>(EMPTY_HITS);
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [moreError, setMoreError] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>('all');
   const scope = scopeOf(q);
   // The box shows what you typed. A conversation scope is the chip below it, not an opaque id in the text.
@@ -752,16 +633,9 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     else typedQ.current = null;
     go({ view: 'search', q: next }, true);
   };
-  const absorb = (p: P.SearchPage) => absorbIdentities(p.identities, { quietUnasked: true });
   const parsed = parseSearch(q);
   const kind = TAB_HAS[tab];
   const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
-  // typing: sent as you type, so the hub skips the slow fallbacks (inside words, corrections) that Enter asks for.
-  const ask = (query: string, cursor?: string, typing = false, signal?: AbortSignal) =>
-    api<P.SearchPage>(
-      `/api/search?q=${encodeURIComponent(query)}&context=1${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}${typing ? '&typing=1' : ''}`,
-      signal ? { signal } : undefined,
-    );
   // The query the pause after the last key sent, and a count of Enters that ask again for what typing left empty.
   const typedQ = useRef<string | null>(null);
   const [entered, setEntered] = useState(0);
@@ -798,71 +672,16 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  useEffect(() => {
-    if (!q.trim()) {
-      setPage(null);
-      setHits((h) => (h.length ? EMPTY_HITS : h));
-      setError(null);
-      setMoreError(null);
-      setLoading(false);
-      return;
-    }
-    const ctl = new AbortController();
-    let live = true;
-    setLoading(true);
-    setError(null);
-    setMoreError(null);
-    // What was found for the last query stays, dimmed, until this one's answer replaces it.
-    ask(asked, undefined, typedQ.current === q, ctl.signal)
-      .then((p) => {
-        if (!live || ctl.signal.aborted) return;
-        absorb(p);
-        setPage(p);
-        setHits(p.hits);
-      })
-      .catch((e) => {
-        if (!live || ctl.signal.aborted) return;
-        setPage(null);
-        setHits(EMPTY_HITS);
-        setError((e as Error)?.message || 'Search failed');
-      })
-      .finally(() => live && !ctl.signal.aborted && setLoading(false));
-    return () => {
-      live = false;
-      ctl.abort();
-    };
-  }, [asked, entered]);
-  const [moreBusy, setMoreBusy] = useState(false);
-  const asking = useRef<string | null>(null);
-  const current = useRef(asked);
-  current.current = asked;
-  const more = async () => {
-    const from = page;
-    const was = asked;
-    if (!from?.next || asking.current) return;
-    asking.current = was;
-    setMoreBusy(true);
-    setMoreError(null);
-    try {
-      // A corrected search pages on as corrected.
-      const p = await ask(from.corrected ?? was, from.next);
-      if (current.current !== was) return; // another search since
-      absorb(p);
-      setPage({ ...p, corrected: from.corrected, top: from.top });
-      setHits((h) => [...h, ...p.hits]);
-    } catch (e) {
-      if (current.current === was) setMoreError((e as Error)?.message || 'Could not load more results');
-    } finally {
-      asking.current = null;
-      setMoreBusy(false);
-    }
-  };
   const hasQ = !!q.trim();
-  const curPage = hasQ ? page : null;
-  const curHits = hasQ ? hits : EMPTY_HITS;
-  const curLoading = hasQ && loading;
-  const curError = hasQ ? error : null;
-  const curMoreError = hasQ ? moreError : null;
+  // Enter after typing gives even the same query a fresh cursor and the hub's full search.
+  const request = useMemo(() => hasQ ? { query: asked, typing: typedQ.current === q } : null, [asked, q, entered]);
+  const { result, more, progress } = usePagedResource(request, firstPage, nextPage);
+  const curPage = useWhileLoading(result);
+  const curHits = curPage?.hits ?? EMPTY_HITS;
+  const curLoading = result?.tag === 'loading';
+  const curError = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
+  const curMoreError = progress?.tag === 'failed' ? (progress.error as Error)?.message || 'Could not load more results' : null;
+  const moreBusy = progress?.tag === 'loading';
   const text = [...parsed.phrases, ...parsed.terms].join(' ');
   const shown = (h: P.SearchHit) => {
     const c = db.conversations.get(h.message.conversationId);
@@ -898,13 +717,6 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           onClear={() => {
             const next = full('');
             setDraft('');
-            if (!next.trim()) {
-              setPage(null);
-              setHits(EMPTY_HITS);
-              setError(null);
-              setMoreError(null);
-              setLoading(false);
-            }
             set(next);
           }}
           onDown={first}
@@ -914,7 +726,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
             const next = full(t);
             rememberSearch(next);
             // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
-            const again = next === q && (!!error || (typedQ.current === q && !!page && !page.hits.length));
+            const again = next === q && (!!curError || (typedQ.current === q && !!curPage && !curPage.hits.length));
             typedQ.current = null;
             set(next, true);
             if (again) setEntered((n) => n + 1);
@@ -974,13 +786,13 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           </div>
         )}
         {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
-        {curPage?.corrected && visible.length > 0 && (
+        {!curLoading && curPage?.corrected && visible.length > 0 && (
           <p class="set-help search-note">
             Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
           </p>
         )}
-        {curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
-        {messagesShown && curPage?.limited && (
+        {!curLoading && curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
+        {!curLoading && messagesShown && curPage?.limited && (
           <p class="set-help search-note">
             Ranked a selection of matches. <button class="link-btn" onClick={() => set(setSearchOp(q, 'sort', 'newest'))}>See all by date</button>
           </p>
@@ -1003,7 +815,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         {tab === 'pictures' && <PictureGrid hits={visible} />}
         {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} />}
         {(messagesShown || tab === 'pictures') &&
-          curPage?.next &&
+          !curLoading && curPage?.next &&
           (curMoreError ? (
             <div class="search-error" role="alert">
               <Icon name="alert" size={16} />
@@ -1015,7 +827,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           ) : (
             <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
           ))}
-        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} />}
+        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} />}
       </div>
     </section>
   );

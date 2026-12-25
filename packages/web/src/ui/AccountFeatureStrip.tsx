@@ -4,7 +4,7 @@ import { useState } from 'preact/hooks';
 import type { AccountRow } from '../accountrows.ts';
 import { android } from '../android.ts';
 import { webLinks } from '../linkSites.ts';
-import { callEndpoint, db, toast } from '../state.ts';
+import { callEndpoint, toast } from '../state.ts';
 import { FEATURE_ICON, featureLabel } from './AccountFeatures.tsx';
 import { Icon } from './icons.tsx';
 
@@ -35,10 +35,9 @@ function AskButton({ row, f, again }: { row: AccountRow; f: P.FeatureView; again
 }
 
 /** On the account's page: each feature with its state, what stopped it, and asking for the ones not used here. */
-export function FeatureStrip({ row }: { row: AccountRow }) {
+export function FeatureStrip({ row, page }: { row: AccountRow; page: string | null }) {
   const links = webLinks(row.chat);
   if (!row.features.length && !links) return null;
-  const page = db.accountsManager?.url ?? null;
   return (
     <ul class="feat-strip" aria-label="What it does here">
       {row.features.map((f) => {

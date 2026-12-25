@@ -2,7 +2,9 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { accountRows, kindName, type AccountRow } from '../accountrows.ts';
 import { netName } from '../model.ts';
-import { accountsRev, convNamesRev, db, go, mailRev, spacesRev } from '../state.ts';
+import { go } from '../state.ts';
+import { useClient } from '../client/context.tsx';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { useLayer } from '../phone.ts';
 import { AccountChip, Modal } from './bits.tsx';
 import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
@@ -68,11 +70,12 @@ const AccountListRow = memo(function AccountListRow({ row: r, active }: { row: A
 
 /** The one list (docs/accounts.md "One list"): every account this hub uses, chats, mail or notices alike. */
 export function AccountsSidebar({ active, onAdd }: { active?: string; onAdd: () => void }) {
+  const { db, versions: { accountsRev, spacesRev, convNamesRev, mailRev } } = useClient();
   accountsRev.value;
   spacesRev.value;
   convNamesRev.value;
   mailRev.value;
-  const rows = accountRows();
+  const rows = accountRows(db);
   const mgr = db.accountsManager;
   const mailWaits = db.mail.access.state !== 'off' && db.mail.access.state !== 'granted';
   return (
@@ -301,11 +304,11 @@ export function LiveView({ account, onClose }: { account: LiveTarget; onClose: (
 const paneChunk = lazyChunk(() => import('./AccountPane.tsx'));
 
 export function AccountPane(props: { accountId: string; onBack?: () => void }) {
-  const { mod: C } = paneChunk.use();
+  const { mod: C, failed, retry } = paneChunk.use();
   if (!C)
     return (
       <section class="pane account-pane">
-        <Loading label="Loading…" />
+        {failed ? <LoadFailure pane what="the account" retry={retry} /> : <Loading label="Loading…" />}
       </section>
     );
   return <C.AccountPane {...props} />;
@@ -315,11 +318,11 @@ export function AccountPane(props: { accountId: string; onBack?: () => void }) {
 const addChunk = lazyChunk(() => import('./AddAccount.tsx'));
 
 export function AddAccount({ onClose }: { onClose: () => void }) {
-  const { mod: C } = addChunk.use();
+  const { mod: C, failed, retry } = addChunk.use();
   if (!C)
     return (
       <Modal title="Add an account" onClose={onClose}>
-        <Loading inline label="Loading…" />
+        {failed ? <LoadFailure what="the account form" retry={retry} /> : <Loading inline label="Loading…" />}
       </Modal>
     );
   return <C.AddAccount onClose={onClose} />;
