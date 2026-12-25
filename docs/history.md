@@ -240,9 +240,10 @@ disappear. Changes refresh an open history. Deletion, a retention change or sign
 It opens on one part or on all of it, never with filters: from "(edited)" or the words an edit put in on its edits,
 from a reaction on its reactions, and from the ticks or Message History in the message's menu (by its reactions) on
 all of it. On a computer a right-click opens it as a click does on all of these, a reaction too; on a phone a long
-press on a reaction does. "All history" goes from either part to all of it. On a computer it hangs below what opened it (above, when
-there is no room), and is placed again whenever it grows, as its rows load or a "Whole text" opens; on a phone it is a page of its own, which back closes. It is a chunk of its own, loaded the first
-time one opens.
+press on a reaction does. "All history" goes from either part to all of it. On a computer it hangs below what
+opened it (above when there is no room) and adjusts as rows load or "Whole text" opens. On a phone it is a page
+of its own, which Back closes. The history view loads with the timeline so opening it in a chat needs no extra
+script or stylesheet.
 
 **In the chat**, the words a message's edits put in are underlined, quietly, and a click on them opens its edits.
 The hub sends the version before the last edit (`MessageView.prevBody`) and, when a message has been edited more than
