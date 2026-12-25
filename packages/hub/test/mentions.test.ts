@@ -165,6 +165,14 @@ describe('Discord', () => {
     expect(names(v)).not.toContain('zyn');
   });
 
+  test('a group DM offers @everyone and @here alongside its members, without server roles', async () => {
+    const id = conv('discord', 'weekend raid');
+    const v = await view(id);
+    expect(v.rows.some((r) => r.kind === 'identity')).toBe(true);
+    expect(v.rows.filter((r) => r.kind !== 'identity').map((r) => r.insert)).toEqual(['@everyone ', '@here ']);
+    expect((await view(id, 'ev')).rows).toEqual([expect.objectContaining({ kind: 'everyone', insert: '@everyone ', pings: true })]);
+  });
+
   test('a direct conversation: the person in it', async () => {
     const id = store.one<{ id: string }>(
       `SELECT c.id FROM conversation c JOIN participant p ON p.conversation_id = c.id JOIN identity i ON i.id = p.identity_id WHERE c.network = 'discord' AND c.shape = 'direct' AND i.display_name = 'Alice'`,
