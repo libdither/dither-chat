@@ -67,3 +67,34 @@ describe('checkTsxText', () => {
     expect(optedOut).toEqual([]);
   });
 });
+
+describe('presentation boundaries', () => {
+  const check = (code: string) => checkTsxText('ui/search/Results.view.tsx', code);
+  test('views can compose checked views and icons, and use controller types', () => {
+    expect(check(`
+      import type { Remote } from '../lifetime.ts';
+      import { type Model } from './controller.ts';
+      export { type RowData } from './controller.ts';
+      import { Icon } from '../icons.tsx';
+      import { Failure } from '../Failure.view.tsx';
+      import './search.css';
+      export const Row = () => <Icon name="chat" />;
+    `)).toEqual([]);
+  });
+  test('runtime imports, re-exports, dynamic imports and direct fetches stay with controllers', () => {
+    for (const code of [
+      "import { db } from '../../state.ts';",
+      "import { type Model, useClient } from '../../client/context.tsx';",
+      "import '../../store.ts';",
+      "export * from './controller.ts';",
+      "const api = import('../../api.ts');",
+      "const x = require('./index.ts');",
+      "void import(path);",
+      "void fetch('/api/search');",
+      "void window.fetch('/api/search');",
+    ]) {
+      expect(check(code).map((v) => v.rule)).toEqual(['view-boundary']);
+      expect(checkTsxText('ui/search/Results.tsx', code)).toEqual([]);
+    }
+  });
+});

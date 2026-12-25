@@ -4,6 +4,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { threadDialog } from '../threads.ts';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { lazyChunk } from './lazy.ts';
 
 type Parts = typeof import('./Threads.tsx');
@@ -20,6 +21,7 @@ export function ThreadsLayerLazy() {
 
 /** A forum's or media channel's posts. */
 export function ForumLazy({ c }: { c: P.ConversationView }) {
-  const m = useThreadParts(true);
-  return m ? <m.ForumView c={c} /> : null;
+  const { mod: m, failed, retry } = chunk.use();
+  if (failed) return <LoadFailure pane what="the forum" retry={retry} />;
+  return m ? <m.ForumView key={c.id} c={c} /> : null;
 }

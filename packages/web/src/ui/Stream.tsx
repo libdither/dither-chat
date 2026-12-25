@@ -126,7 +126,7 @@ export function StreamPane({ c, onBack, focus }: { c: P.ConversationView; onBack
       <Timeline tkey={tkey} convIds={ids} onReply={onReply} focus={focus} stream={opts} />
       <TypingBar convIds={ids} tkey={tkey} lead={<TopicChip c={c} value={target} newName={newName} own={own} canNew={canNew} onPick={pick} onNew={setNewName} />} />
       <Composer
-        targets={{ convId: replyPlace }}
+        targets={{ convId: replyPlace, newTopic: newName ?? undefined }}
         timeline={tkey}
         draft={`stream:${c.id}`}
         also={ids}

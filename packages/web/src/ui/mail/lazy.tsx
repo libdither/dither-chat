@@ -7,6 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import { db, mailRev } from '../../state.ts';
 import type { MenuEntry } from '../menuState.tsx';
 import { lazyChunk } from '../lazy.ts';
+import { LoadFailure } from '../LoadFailure.view.tsx';
 import { Loading } from '../Loader.tsx';
 import { composePlace, type MailSlot } from '../../mail/place.ts';
 
@@ -17,7 +18,8 @@ const screensChunk = lazyChunk(() => import('./screens.ts'));
 export const preloadMail = (): Promise<Screens> => screensChunk.load();
 
 export function MailSidebarLazy(p: { list: string; active?: string }) {
-  const { mod: m } = screensChunk.use();
+  const { mod: m, failed, retry } = screensChunk.use();
+  if (failed) return <LoadFailure pane what="mail" retry={retry} />;
   return m ? (
     <m.MailSidebar {...p} />
   ) : (
@@ -110,9 +112,9 @@ export function openCompose({ floating, ...o }: Omit<ComposeOpen, 'seq'> & { flo
 
 /** The composer in a chat, in its box's place (Composer.tsx InPlaceComposer), once Mail's chunk is here. */
 export function InPlaceComposerLazy({ open }: { open: ComposeOpen }) {
-  const { mod: m, failed } = screensChunk.use();
+  const { mod: m, failed, retry } = screensChunk.use();
   if (m) return <m.InPlaceComposer key={open.seq} open={open} />;
-  return failed ? null : <Loading inline label="Opening the editor…" />;
+  return failed ? <LoadFailure what="the editor" retry={retry} /> : <Loading inline label="Opening the editor…" />;
 }
 
 /** "Draft" over a mail chat's box (Composer.tsx DraftPill): nothing until Mail's chunk is here. */

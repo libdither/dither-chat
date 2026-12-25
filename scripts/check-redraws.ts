@@ -109,6 +109,11 @@ const isFn = (n: ts.Node): n is Fn =>
 const LATER = new Set([
   'useEffect',
   'useLayoutEffect',
+  'useSubscription',
+  'useMutation',
+  'useResource',
+  'useRead',
+  'usePagedResource',
   'useCallback',
   'useSignalEffect',
   'useState',

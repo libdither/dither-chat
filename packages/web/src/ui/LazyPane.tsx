@@ -11,7 +11,7 @@ import { useEffect } from 'preact/hooks';
 import { connectionAllows, schedulePreload } from '../link.ts';
 import { updateReady } from '../pwa.ts';
 import { inTurn } from '../slices.ts';
-import { Empty } from './bits.tsx';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
 
@@ -100,16 +100,7 @@ export function lazyPane<P extends object>(load: () => Promise<FunctionComponent
     if (o.layer) return null;
     return (
       <section class="pane">
-        {failed ? (
-          <Empty icon="alert" title={`Could not load ${what}`}>
-            Check the connection to the hub, then try again.{' '}
-            <button class="link-btn" onClick={retry}>
-              Try again
-            </button>
-          </Empty>
-        ) : (
-          <Loading fill label="Loading…" />
-        )}
+        {failed ? <LoadFailure pane what={what} retry={retry} /> : <Loading fill label="Loading…" />}
       </section>
     );
   }
