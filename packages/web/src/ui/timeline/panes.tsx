@@ -1,6 +1,6 @@
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import { activeCall } from '../../callState.ts';
 import { setDraftReply } from '../../composerDrafts.ts';
 import { startableIdentities } from '../../direct.ts';
@@ -40,6 +40,7 @@ import { FeedViewLazy, FollowChatLazy, PostsListLazy, ThreadLazy } from '../feed
 import { useFrozenParts } from '../FrozenPartsLazy.tsx';
 import { Icon } from '../icons.tsx';
 import { lazyChunk } from '../lazy.ts';
+import { LoadFailure } from '../LoadFailure.view.tsx';
 import { Loading } from '../Loader.tsx';
 import { MailDraftPillLazy } from '../mail/lazy.tsx';
 import { BackBar, DraftPillButton, MailThreadHeader, MailThreadLead, ReplySubject, SubjectChip, threadPlaceholder } from '../MailChat.tsx';
@@ -273,16 +274,13 @@ const streamParts = lazyChunk(() => import('../Stream.tsx'));
 
 function StreamLazy({ c, onBack, focus }: { c: P.ConversationView; onBack?: () => void; focus?: string }) {
   convRev(c.id).value; // whether the channel has threads yet, for its switch
-  const [m, setM] = useState(streamParts.current());
-  useEffect(() => {
-    if (!m) streamParts.load().then(setM, () => {});
-  }, []);
+  const { mod: m, failed, retry } = streamParts.use();
   if (m) return <m.StreamPane c={c} onBack={onBack} focus={focus} />;
   return (
     <section class="pane stream-pane">
       <ConvHeader c={c} onBack={onBack} />
       <ViewSwitch c={c} shows="stream" />
-      <Loading label="Loading messages…" />
+      {failed ? <LoadFailure pane what="the stream" retry={retry} /> : <Loading label="Loading messages…" />}
     </section>
   );
 }

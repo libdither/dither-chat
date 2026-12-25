@@ -1,10 +1,16 @@
 /**
  * A message's history as rows (docs/history.md "A message's history"), for ui/MessageHistory.tsx: what happened to
- * it, oldest first, and each edit as only what changed. Loaded with the list, not at start.
+ * it, oldest first, and each edit as only what changed. Loaded with the chat.
  */
 import type * as P from '@dither-chat/protocol';
 import type { HistoryFocus } from './messageHistory.ts';
 import { space, tokens, wordDiff, type Part } from './wordDiff.ts';
+
+/** Recent versions carried by the message, oldest first, for both the underlines and the first click on them. */
+export function recentEditBodies(m: P.MessageView) {
+  if (!m.edits || m.forward || m.deleted || m.gone) return null;
+  return m.prevBodies?.length ? m.prevBodies : m.prevBody != null ? [m.prevBody] : null;
+}
 
 /**
  * Only the changes, with up to `around` words either side and `…` where text is left out: what the history list shows

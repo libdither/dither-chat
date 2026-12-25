@@ -1,6 +1,9 @@
 import { durationLabel, formatLimitMb } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useInteraction, queuedAction, type Destination } from './interaction.ts';
+import type { AccountId, ConversationId, MessageId } from '../ids.ts';
+import { useMutation, useSubscription } from '../lifetime.ts';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { android, onNativeCamera } from '../../android.ts';
 import { claimSend } from '../../apps.ts';
 import { CAPTURE_ACCEPT, MEDIA_ACCEPT, opensSendScreen } from '../../camera.ts';
@@ -40,7 +43,7 @@ const panels = lazyChunk(() => import('../panel/Panel.tsx'));
 const nativeCam = lazyChunk(() => import('../NativeCamera.tsx'));
 
 export function Composer({ targets, placeholder, reply, clearReply, disabledReason, routed, draft, post, also, full, timeline, draftFlush }: {
-  targets: { convId: string; accountId?: string };
+  targets: { convId: string; accountId?: string; newTopic?: string };
   /** The other chats shown above the box (a person's routes, a stream's threads): Edit on a held send of one of them puts its text here. */
   also?: string[];
   /** Timeline key holding the messages shown above the box, for ArrowUp quick-edit and live reply snippets. */
@@ -50,8 +53,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   draft?: string;
   /** Sends a new topic's first message instead (StreamPane): false when it did not go, and the text comes back. */
   post?: (body: string, attachments: string[]) => Promise<boolean>;
-  /** A mail chat: opens the full mail editor on what the box holds (MailBox); true when the words went into it, and the box is emptied. */
-  full?: (body: string) => Promise<boolean>;
+  /** Prepare a mail editor. Opening it replaces the box on desktop. */
+  full?: (body: string) => Promise<{ open: () => void; moved: boolean }>;
   /** A person page: the line over the box says where the message goes (ui/Pairs.tsx), so the placeholder is just "Message". */
   routed?: boolean;
   /** Switching the send route can keep focus, so blur may not flush the last keystroke. */
@@ -89,18 +92,22 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const [panelMod, setPanelMod] = useState(panels.current());
   const [camMod, setCamMod] = useState(nativeCam.current());
   const panelUp = onPhone && !!panelMod && (panelOpen.value || panelShown.value > 0);
-  const [camera, setCamera] = useState(false);
   const useNativeCam = !!android?.hasCamera();
-  const [review, setReview] = useState(false);
-  // The tile tapped in the row, for the send screen to open at.
-  const [reviewAt, setReviewAt] = useState<number | undefined>();
-  // The emoji button's picker, beside what opened it (Reactions.tsx).
-  const [emojiAt, setEmojiAt] = useState<DOMRect | null>(null);
+  const { life, surface, show } = useInteraction(place);
+  const stickerAt = surface.kind === 'sticker' && surface.anchor;
+  const gifAt = surface.kind === 'gif' && surface.anchor;
+  const emojiAt = surface.kind === 'emoji' && surface.anchor;
+  const target: Destination = {
+    convId: targets.convId as ConversationId,
+    accountId: sender?.id as AccountId | undefined,
+    replyTo: reply?.id as MessageId | undefined,
+    newTopic: targets.newTopic,
+  };
   // Stickers, recording and view-once, where the sending account has them (ComposerMedia.tsx).
   const offer = mediaOffer(sender, canAttach);
   const [viewOnce, setViewOnce] = useState(false);
   // If the route changes while a file is fitting, keep the draft and require another press of Send.
-  const [queuedFor, setQueuedFor] = useState<{ convId: string; accountId?: string } | null>(null);
+  const [queuedFor, setQueuedFor] = useState<Destination | null>(null);
   const queuedSend = queuedFor !== null;
   const addFiles = async (list: File[]) => {
     if (!list.length || !conv) return [];
@@ -110,13 +117,10 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   /** Photos and videos, picked or taken on a phone, go to the send screen; other files to the row. */
   const addMedia = async (list: File[]) => {
     await addFiles(list);
-    if (onPhone && canAttach && opensSendScreen(list)) setReview(true);
+    if (onPhone && canAttach && opensSendScreen(list)) show({ kind: 'review' });
   };
-  useEffect(() => {
+  useLayoutEffect(() => {
     closePanel(true);
-    setCamera(false);
-    setReview(false);
-    setEmojiAt(null);
     setViewOnce(false);
     setQueuedFor(null);
   }, [place]);
@@ -127,11 +131,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   } = useComposerDraft({
     convId: targets.convId, draft, draftFlush, also, disabledReason, reply, queuedSend, canAttach, addFiles,
     onEdit: () => {
-      setReview(false);
-      setCamera(false);
-      setStickerAt(null);
-      setGifAt(null);
-      setPolling(false);
+      show({ kind: 'closed' });
       setQueuedFor(null);
       closePanel(true);
     },
@@ -149,8 +149,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       return;
     }
     if (att.preparing && !att.blocker) {
-      setQueuedFor({ convId: targets.convId, accountId: sender?.id });
-      setReview(false);
+      setQueuedFor(target);
+      show({ kind: 'dismiss', which: 'review' });
       return;
     }
     setQueuedFor(null);
@@ -161,9 +161,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       });
       return;
     }
-    send(targets.convId, body, {
-      accountId: sender?.id,
-      replyTo: reply?.id,
+    send(target.convId, body, {
+      accountId: target.accountId,
+      replyTo: target.replyTo,
       files: files.map(sendFileOf),
       uploads: files.map((f) => f.job!),
       filesPerMessage: att.filesPerMessage,
@@ -175,23 +175,21 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     type('');
     att.clear(true);
     clearReply();
-    setReview(false);
+    show({ kind: 'dismiss', which: 'review' });
     setViewOnce(false);
     // What the panel picked went: it goes too, as Telegram's does.
     if (files.length) closePanel();
   };
   useEffect(() => {
     if (!queuedFor) return;
-    if (queuedFor.convId !== targets.convId || queuedFor.accountId !== sender?.id || edit || att.blocker || disabledReason || !att.files.length) {
-      setQueuedFor(null);
-      return;
-    }
-    if (!att.preparing) submit();
-  }, [queuedFor, targets.convId, sender?.id, edit, att.preparing, att.blocker, att.files.length, disabledReason]);
+    const action = queuedAction(queuedFor, target, !!edit || !!att.blocker || !!disabledReason || !att.files.length, att.preparing);
+    if (action === 'cancel') setQueuedFor(null);
+    if (action === 'send' && !life.aborted) submit();
+  }, [queuedFor, target.convId, target.accountId, target.replyTo, target.newTopic, edit, att.preparing, att.blocker, att.files.length, disabledReason]);
   /** A sticker or a recording goes at once, on its own, as a reply when one is open. */
   const sendMedia = (opts: { files?: File[]; media?: { sticker?: string; voice?: P.VoiceOut; gif?: boolean } }) => {
-    send(targets.convId, '', { accountId: sender?.id, replyTo: reply?.id, ...opts });
-    clearReply();
+    send(target.convId, '', { accountId: target.accountId, replyTo: target.replyTo, ...opts });
+    if (!life.aborted) clearReply();
   };
   /** A GIF goes at once too: its link on Discord, its file elsewhere (ComposerMedia.tsx gifSend). */
   const sendGif = async (g: GifPick) => {
@@ -199,8 +197,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     try {
       const r = await gifSend(g, conv.network);
       if ('body' in r) {
-        send(targets.convId, r.body, { accountId: sender?.id, replyTo: reply?.id });
-        clearReply();
+        send(target.convId, r.body, { accountId: target.accountId, replyTo: target.replyTo });
+        if (!life.aborted) clearReply();
       } else sendMedia({ files: [r.file], media: { gif: r.gif } });
     } catch (e) {
       toast({ kind: 'error', title: 'The GIF did not go', body: (e as Error).message });
@@ -217,6 +215,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: textNow.current.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {
+      if (life.aborted) return;
       composerDone();
       type('');
       att.clear(true);
@@ -234,15 +233,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const attaching = canAttach && !edit && !disabledReason;
   usePaneDrop(attaching, addFiles);
   // Making a poll (docs/polls.md): where an account here makes them, not in an open message request.
-  const [polling, setPolling] = useState(false);
-  useEffect(() => setPolling(false), [place]);
   const pollAccount = conv && !edit && !disabledReason ? pollMaker(targets.convId, sender?.id) : null;
   // A computer's + (docs/sending.md "The + menu"): what this chat's network takes besides words, and only that. Where
   // files are all it takes, the + is a paperclip that opens the file picker at once.
-  const [stickerAt, setStickerAt] = useState<DOMRect | null>(null);
-  useEffect(() => setStickerAt(null), [place]);
-  const [gifAt, setGifAt] = useState<DOMRect | null>(null);
-  useEffect(() => setGifAt(null), [place]);
   const plusRef = useRef<HTMLButtonElement>(null);
   const canSticker = !!conv && !disabledReason && !edit && offer.stickers;
   // GIFs (docs/media-kinds.md "GIFs"): a link on Discord, a file anywhere files go.
@@ -252,9 +245,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     ? []
     : ([
         attaching && { track: 'attach', icon: 'paperclip', label: 'Upload a file', note: limit.replace('up to ', ''), run: () => picker.current?.click() },
-        pollAccount && { track: 'poll', icon: 'list', label: 'Poll', run: () => setPolling(true) },
-        canSticker && { track: 'stickers', icon: 'sticker', label: 'Sticker', run: () => plusRef.current && setStickerAt(plusRef.current.getBoundingClientRect()), hover: preloadStickers },
-        canGif && { track: 'gifs', icon: 'gif', label: 'GIF', run: () => plusRef.current && setGifAt(plusRef.current.getBoundingClientRect()), hover: preloadStickers },
+        pollAccount && { track: 'poll', icon: 'list', label: 'Poll', run: () => show({ kind: 'poll' }) },
+        canSticker && { track: 'stickers', icon: 'sticker', label: 'Sticker', run: () => plusRef.current && show({ kind: 'sticker', anchor: plusRef.current.getBoundingClientRect() }), hover: preloadStickers },
+        canGif && { track: 'gifs', icon: 'gif', label: 'GIF', run: () => plusRef.current && show({ kind: 'gif', anchor: plusRef.current.getBoundingClientRect() }), hover: preloadStickers },
       ] as (PlusItem | false | null | undefined)[]).filter((x): x is PlusItem => !!x);
   const plus =
     plusItems.length === 1 && plusItems[0].track === 'attach' ? (
@@ -313,38 +306,45 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     if (panelOpen.value) return;
     void panels.load().then(
       (m) => {
+        if (life.aborted) return;
         setPanelMod(m);
         openPanel();
       },
       () => {
+        if (life.aborted) return;
         // Fall back to the emoji sheet directly if the panel chunk could not load.
-        if (at === 'emoji') setEmojiAt(new DOMRect(0, 0, 0, 0));
+        if (at === 'emoji') show({ kind: 'emoji', anchor: new DOMRect(0, 0, 0, 0) });
         else toast({ kind: 'error', title: 'Could not open panel', body: 'Check your connection and try again.' });
       },
     );
   };
-  useEffect(() => {
-    if (!useNativeCam) return;
-    return onNativeCamera((ev) => {
-      if (ev.t !== 'camera.systemResult' || !Array.isArray(ev.items) || !ev.items.length) return;
-      void Promise.all(ev.items.map((it: any) => captureFile(it).catch(() => null))).then((got) => {
-        const list = got.filter((f): f is File => !!f);
-        if (list.length) void addMedia(list);
-      });
+  // The native event is broadcast to all mounted composers. Only the draft that
+  // launched the system camera may accept its result, including across A → B → A.
+  const systemCamera = useRef<AbortSignal | null>(null);
+  useSubscription(useNativeCam ? onNativeCamera : null, (ev) => {
+    if (ev.t !== 'camera.systemResult' || systemCamera.current !== life) return;
+    systemCamera.current = null;
+    if (!Array.isArray(ev.items) || !ev.items.length) return;
+    void Promise.all(ev.items.map((it: any) => captureFile(it).catch(() => null))).then((got) => {
+      const list = got.filter((f): f is File => !!f);
+      if (!life.aborted && list.length) void addMedia(list);
     });
-  }, [useNativeCam, place]);
+  });
   const openCamera = () => {
     if (useNativeCam) {
       closePanel(true);
       void nativeCam.load().then((m) => {
+        if (life.aborted) return;
         setCamMod(m);
-        setCamera(true);
+        show({ kind: 'camera' });
+      }, () => {
+        if (!life.aborted) capture.current?.click();
       });
       return;
     }
     // No camera API at all: the system's camera, from this tap.
     if (!navigator.mediaDevices?.getUserMedia) return capture.current?.click();
-    setCamera(true);
+    show({ kind: 'camera' });
   };
   const field = (
     <textarea
@@ -439,21 +439,21 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     </>
   );
   // A mail chat's way to the full editor (formatting, Cc and Bcc, files), which takes the box's words with it.
-  const [opening, setOpening] = useState(false);
+  const editor = useMutation(place, async (body: string, life) => {
+    const ready = await full?.(body);
+    if (!ready || life.aborted) return;
+    // Open and clear in one turn, before unmount can flush the moved text back to storage.
+    ready.open();
+    if (ready.moved && textNow.current.trim() === body) type('');
+  }, (e) => toast({ kind: 'error', title: 'Could not open editor', body: (e as Error).message }));
   const fullBtn = full && !edit && !disabledReason && (
     <button
       class="icon-btn composer-full"
       data-track="full editor"
-      disabled={opening}
+      disabled={editor.pending !== null}
       title="Full editor: formatting, Cc and Bcc, files. What you wrote here goes with you."
       aria-label="Open the full editor"
-      onClick={() => {
-        const body = textNow.current.trim();
-        setOpening(true);
-        void full(body)
-          .then((moved) => moved && textNow.current.trim() === body && type(''))
-          .finally(() => setOpening(false));
-      }}
+      onClick={() => void editor.run(textNow.current.trim())}
     >
       <Icon name="expand" size={onPhone ? 18 : 16} />
     </button>
@@ -469,7 +469,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       onPointerEnter={() => void loadEmoji().catch(() => {})}
       // On a phone the panel's Emoji tab, in the keyboard's place; it keeps the box focused until then.
       onPointerDown={(e) => onPhone && e.preventDefault()}
-      onClick={(e) => (onPhone ? togglePanel('emoji') : setEmojiAt(emojiAt ? null : (e.currentTarget as HTMLElement).getBoundingClientRect()))}
+      onClick={(e) => (onPhone ? togglePanel('emoji') : show(emojiAt ? { kind: 'closed' } : { kind: 'emoji', anchor: e.currentTarget.getBoundingClientRect() }))}
     >
       <Icon name={onEmojiTab ? 'keyboard' : 'smile'} size={onPhone ? 20 : 18} />
     </button>
@@ -573,8 +573,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           open={
             onPhone
               ? (f) => {
-                  setReviewAt(f.key);
-                  setReview(true);
+                  show({ kind: 'review', start: f.key });
                 }
               : undefined
           }
@@ -629,7 +628,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           )}
         </>
       )}
-      {polling && conv && pollAccount ? (
+      {surface.kind === 'poll' && conv && pollAccount ? (
         // A poll is drafted where the message box was; what the box held is its question (docs/polls.md).
         <PollMakerLazy
           conversationId={targets.convId}
@@ -637,8 +636,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           accountId={pollAccount.id}
           question={text.trim()}
           onClose={() => {
-            setPolling(false);
-            requestAnimationFrame(() => ta.current?.focus());
+            show({ kind: 'dismiss', which: 'poll' });
+            requestAnimationFrame(() => !life.aborted && ta.current?.focus());
           }}
           onSent={() => type('')}
         />
@@ -689,17 +688,17 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           accountId={sender?.id}
           anchor={stickerAt}
           onSend={(st) => sendMedia({ media: { sticker: st.id } })}
-          onClose={() => setStickerAt(null)}
+          onClose={() => show({ kind: 'dismiss', which: 'sticker' })}
         />
       )}
-      {gifAt && canGif && <GifPicker conversationId={targets.convId} accountId={sender?.id} anchor={gifAt} onSend={(g) => void sendGif(g)} onClose={() => setGifAt(null)} />}
+      {gifAt && canGif && <GifPicker conversationId={targets.convId} accountId={sender?.id} anchor={gifAt} onSend={(g) => void sendGif(g)} onClose={() => show({ kind: 'dismiss', which: 'gif' })} />}
       {emojiAt && conv && (
         <InsertPicker
           conversationId={targets.convId}
           network={conv.network}
           anchor={emojiAt}
           onInsert={(t) => ta.current && insertAtCaret(ta.current, t, !onPhone)}
-          onClose={() => setEmojiAt(null)}
+          onClose={() => show({ kind: 'dismiss', which: 'emoji' })}
         />
       )}
       {panelUp && conv && (
@@ -717,7 +716,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
             openCamera,
             pickPhotos: () => photos.current?.click(),
             pickFiles: () => picker.current?.click(),
-            openLarge: () => setReview(true),
+            openLarge: () => show({ kind: 'review' }),
             ...(offer.viewOnce ? { viewOnce: { on: viewOnce, set: setViewOnce } } : {}),
             ...(canSticker ? { stickers: () => <StickerPicker inline conversationId={targets.convId} accountId={sender?.id} onSend={(st) => sendMedia({ media: { sticker: st.id } })} onClose={() => closePanel()} /> } : {}),
             ...(canGif ? { gifs: () => <GifPicker inline conversationId={targets.convId} accountId={sender?.id} onSend={(g) => void sendGif(g)} onClose={() => closePanel()} /> } : {}),
@@ -728,34 +727,37 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           }}
         />
       )}
-      {camera &&
+      {surface.kind === 'camera' &&
         (useNativeCam && camMod ? (
           <camMod.NativeCamera
+            onSystem={() => {
+              systemCamera.current = life;
+              android?.send({ t: 'camera.system' });
+            }}
             files={att.files}
             onAdd={(fs) => void addFiles(fs)}
             onRemove={att.remove}
             onReview={(k) => {
-              setReviewAt(k);
-              setReview(true);
+              show({ kind: 'review', start: k });
             }}
             onSend={submit}
             canSend={canSend}
             onGallery={() => photos.current?.click()}
-            onClose={() => setCamera(false)}
+            onClose={() => show({ kind: 'dismiss', which: 'camera' })}
             viewOnce={viewOnce}
           />
         ) : (
           <CameraView
-            onClose={() => setCamera(false)}
+            onClose={() => show({ kind: 'dismiss', which: 'camera' })}
             onFallback={() => capture.current?.click()}
             onGallery={() => photos.current?.click()}
             onShot={(f) => {
-              setCamera(false);
+              show({ kind: 'dismiss', which: 'camera' });
               void addMedia([f]);
             }}
           />
         ))}
-      {review && onPhone && !edit && (
+      {surface.kind === 'review' && onPhone && !edit && (
         <SendScreen
           files={att.files}
           remove={att.remove}
@@ -766,20 +768,18 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
           onSend={submit}
           onAddMore={() => photos.current?.click()}
           onClose={() => {
-            setReview(false);
-            setReviewAt(undefined);
+            show({ kind: 'dismiss', which: 'review' });
           }}
           enterSends={() => !coarsePointer.value}
           extra={viewOnceChip}
           network={conv?.network}
-          start={reviewAt}
+          start={surface.start}
           actions={att.actions}
           onStripExif={att.setStripExif}
           onAddCamera={
             useNativeCam
               ? () => {
-                  setReview(false);
-                  setReviewAt(undefined);
+                  show({ kind: 'dismiss', which: 'review' });
                   openCamera();
                 }
               : undefined

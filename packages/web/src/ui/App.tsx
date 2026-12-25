@@ -61,7 +61,7 @@ import { indexing } from '../indexjobs.ts';
 import { PaletteHost } from './paletteOpen.tsx';
 import { emojiNow, loadEmoji } from '../emoji.ts';
 import { pickerFor, reactorsFor } from '../reactionState.ts';
-import { MessageHistoryLayer } from './MessageHistoryLazy.tsx';
+import { historyOf } from '../messageHistory.ts';
 import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
 import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
@@ -112,25 +112,34 @@ function ShareLayer() {
 }
 
 // Panes not on the first screen, each a chunk of its own (LazyPane.tsx). A conversation's loads as soon as the data is in.
-const ConversationPane = lazyPane(() => import('./Timeline.tsx').then((m) => m.ConversationPane), 'the conversation', { soon: true });
-const PersonPane = lazyPane(() => import('./Timeline.tsx').then((m) => m.PersonPane), 'the conversation', { soon: true });
+// A chat with underlined edits has its history UI ready on the first click.
+const timelineChunk = lazyChunk(() => import('./Timeline.tsx'));
+function MessageHistoryLayer() {
+  const { mod } = timelineChunk.use(!!historyOf.value);
+  return mod ? <mod.MessageHistoryLayer /> : null;
+}
+const ConversationPane = lazyPane(() => timelineChunk.load().then((m) => m.ConversationPane), 'the conversation', { soon: true });
+const PersonPane = lazyPane(() => timelineChunk.load().then((m) => m.PersonPane), 'the conversation', { soon: true });
 const ProfilePane = lazyPane(() => import('./Profile.tsx').then((m) => m.ProfilePane), 'the profile');
 const PlaceProfile = lazyPane(() => import('./PlaceProfile.tsx').then((m) => m.PlaceProfile), 'the page');
 const SettingsPane = lazyPane(() => import('./Settings.tsx').then((m) => m.SettingsPane), 'Settings');
 const DirectoryPane = lazyPane(() => import('./Directory.tsx').then((m) => m.DirectoryPane), 'the directory');
-const HowItSorts = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.HowItSorts), 'How it sorts');
-const AttentionPaneLazy = lazyPane(() => import('./HowItSorts.tsx').then((m) => m.AttentionPaneLazy), 'Your attention');
+const loadHowItSorts = () => import('./HowItSorts.tsx');
+const HowItSorts = lazyPane(() => loadHowItSorts().then((m) => m.HowItSorts), 'How it sorts');
+const AttentionPaneLazy = lazyPane(() => loadHowItSorts().then((m) => m.AttentionPaneLazy), 'Your attention');
 const ApprovalChatPaneLazy = lazyPane(() => import('./ApprovalChatPane.tsx').then((m) => m.ApprovalChatPane), 'approvals');
 const RequestsPaneLazy = lazyPane(() => import('./RequestsPane.tsx').then((m) => m.RequestsPane), 'Requests');
 const ForYou = lazyPane(() => import('./ForYou.tsx').then((m) => m.ForYou), 'For you');
 const SamePane = lazyPane(() => import('./SamePane.tsx').then((m) => m.SamePane), 'Same person');
 const GraphPane = lazyPane(() => import('./GraphPane.tsx').then((m) => m.GraphPane), 'the people graph');
 const CalendarPane = lazyPane(() => import('./calendar/CalendarPane.tsx').then((m) => m.CalendarPane), 'Calendar');
-const AccountPane = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountPane), 'Accounts');
-const AccountsSidebar = lazyPane(() => import('./Accounts.tsx').then((m) => m.AccountsSidebar), 'Accounts');
-const AddAccountLazy = lazyPane(() => import('./Accounts.tsx').then((m) => m.AddAccount), 'Add account', { layer: true });
-const ConversationDetails = lazyPane(() => import('./Details.tsx').then((m) => m.ConversationDetails), 'details', { layer: true });
-const PersonDetails = lazyPane(() => import('./Details.tsx').then((m) => m.PersonDetails), 'details', { layer: true });
+const loadAccounts = () => import('./Accounts.tsx');
+const AccountPane = lazyPane(() => loadAccounts().then((m) => m.AccountPane), 'Accounts');
+const AccountsSidebar = lazyPane(() => loadAccounts().then((m) => m.AccountsSidebar), 'Accounts');
+const AddAccountLazy = lazyPane(() => loadAccounts().then((m) => m.AddAccount), 'Add account', { layer: true });
+const loadDetails = () => import('./Details.tsx');
+const ConversationDetails = lazyPane(() => loadDetails().then((m) => m.ConversationDetails), 'details', { layer: true });
+const PersonDetails = lazyPane(() => loadDetails().then((m) => m.PersonDetails), 'details', { layer: true });
 const CallDockLazy = lazyPane(() => import('./Call.tsx').then((m) => m.CallDock), 'the call', { layer: true });
 const PlayingBarLazy = lazyPane(() => import('./PlayingBar.tsx').then((m) => m.PlayingBar), 'Playing', { layer: true });
 const RingCardsLazy = lazyPane(() => import('./Ringing.tsx').then((m) => m.RingCards), 'Calls', { layer: true });
@@ -218,7 +227,7 @@ function convDetail(id: string): { kind: 'conv' | 'person'; id: string } | undef
 }
 
 /** What the center pane shows, and whether a details pane is available. */
-function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
+function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
   switch (r.view) {
     case 'foryou':
       return { pane: <ForYou /> };
@@ -239,8 +248,8 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
       if (r.same) return { pane: <SamePane onBack={back} /> };
       return r.person ? { pane: <PersonPane personId={r.person} onBack={back} />, detail: { kind: 'person', id: r.person } } : { pane: <WelcomePane view="people" /> };
     case 'profile':
-      if (r.conv || r.space) return { pane: <PlaceProfile kind={r.conv ? 'conversation' : 'space'} id={(r.conv ?? r.space)!} onBack={back} /> };
-      return { pane: <ProfilePane personId={r.person} identityId={r.identity} onBack={back} /> };
+      if (r.conv || r.space) return { pane: <PlaceProfile key={r.conv ? `conv:${r.conv}` : `space:${r.space}`} kind={r.conv ? 'conversation' : 'space'} id={(r.conv ?? r.space)!} onBack={back} /> };
+      return { pane: <ProfilePane key={r.person ? `person:${r.person}` : `identity:${r.identity}`} personId={r.person} identityId={r.identity} onBack={back} /> };
     case 'space':
       return r.conv ? { pane: <ConversationPane convId={r.conv} onBack={back} />, detail: convDetail(r.conv) } : { pane: <WelcomePane view="space" id={r.space} /> };
     case 'folder':
@@ -252,7 +261,7 @@ function centerFor(r: Route, back: () => void): { pane: any; detail?: { kind: 'c
     case 'spaces':
       return { pane: <WelcomePane view="space" /> };
     case 'accounts':
-      return r.account ? { pane: <AccountPane accountId={r.account} onBack={back} /> } : { pane: <WelcomePane view="accounts" /> };
+      return r.account ? { pane: <AccountPane key={Number(preview)} accountId={r.account} onBack={back} /> } : { pane: <WelcomePane view="accounts" /> };
     case 'settings':
       return { pane: <SettingsPane /> };
     case 'directory':
@@ -587,7 +596,8 @@ function AppInner() {
   useLayoutEffect(() => {
     if (!single) flip(null);
   }, [single]);
-  const { pane, detail } = centerFor(shown, () => leave(shown));
+  // The phone can retain a preview of the previous page. Never keep destructive controls armed behind the list.
+  const { pane, detail } = centerFor(shown, () => leave(shown), shown !== r);
   const details = p ? panel.value === 'details' && !!detail : !listOnly && pref('details') && !!detail;
   const rest: Rest = !p ? 'open' : detailRoute || tabRoot ? (details ? 'details' : 'open') : lastDetail && listKey(lastDetail, places) === listKey(r, places) ? 'peek' : 'away';
   // Exactly where leave(r) will land, so the card goes the way the page does.
@@ -682,7 +692,7 @@ function AppInner() {
       </main>
       {(p ? !!detail && (panel.value === 'details' || detailsPeeking.value) : details) && (
         <PaneErrorBoundary resetKey={`${detail!.kind}:${detail!.id}`} scope="details">
-          {detail!.kind === 'conv' ? <ConversationDetails convId={detail!.id} /> : <PersonDetails personId={detail!.id} />}
+          {detail!.kind === 'conv' ? <ConversationDetails key={detail!.id} convId={detail!.id} /> : <PersonDetails key={detail!.id} personId={detail!.id} />}
         </PaneErrorBoundary>
       )}
       {!p && details && <PaneEdge pane="details" width={widths.details} other={widths.sidebar} />}

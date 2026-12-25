@@ -8,7 +8,9 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { bareSubject, searchList } from '@dither-chat/protocol';
-import { useEffect, useState } from 'preact/hooks';
+import { useResource } from '../lifetime.ts';
+import { SearchError } from '../SearchError.view.tsx';
+import { useEffect } from 'preact/hooks';
 import { isGroupThread, senderLine, threadName } from '../../mail/model.ts';
 import { MailTile } from '../MailLists.tsx';
 import { absorbMailThreads, api, db, go, mailRev } from '../../state.ts';
@@ -50,8 +52,8 @@ const update = (q: string, patch: Partial<Found>) => {
 };
 
 /** `server`: true asks every account's server; 'auto' leaves out those searched locally (the hub holds all their mail). */
-const ask = (q: string, o: { cursor?: string | null; limit?: number; server?: boolean | 'auto' } = {}) =>
-  api<P.MailSearchPage>(`/api/mail/search?q=${encodeURIComponent(q)}&limit=${o.limit ?? 50}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ''}${o.server ? `&server=${o.server === 'auto' ? 'auto' : '1'}` : ''}`);
+const ask = (q: string, o: { cursor?: string | null; limit?: number; server?: boolean | 'auto'; signal?: AbortSignal } = {}) =>
+  api<P.MailSearchPage>(`/api/mail/search?q=${encodeURIComponent(q)}&limit=${o.limit ?? 50}${o.cursor ? `&cursor=${encodeURIComponent(o.cursor)}` : ''}${o.server ? `&server=${o.server === 'auto' ? 'auto' : '1'}` : ''}`, { signal: o.signal });
 
 /** Threads from a page go where the reader and the lists find them. */
 const absorb = (hits: P.MailSearchHit[]) => absorbMailThreads(hits.map((h) => h.thread), { notify: false });
@@ -239,24 +241,19 @@ export function MailSearch({ q, active }: { q: string; active?: string }) {
   );
 }
 
-/** The app search page's Mail group: the hub's own top five, and the way to the rest in Mail. */
+async function readGroup(q: string, signal: AbortSignal) {
+  const page = await ask(q, { limit: 2, signal });
+  if (!signal.aborted) absorb(page.hits);
+  return page;
+}
+
+/** The app search page's Mail group: the hub's top two and the way to the rest in Mail. */
 export function MailSearchGroup({ q }: { q: string }) {
   mailRev.value;
-  const [page, setPage] = useState<{ q: string; hits: P.MailSearchHit[]; more: boolean } | null>(null);
-  useEffect(() => {
-    let live = true;
-    ask(q, { limit: 2 })
-      .then((p) => {
-        if (!live) return;
-        absorb(p.hits);
-        setPage({ q, hits: p.hits, more: !!p.next });
-      })
-      .catch(() => live && setPage({ q, hits: [], more: false }));
-    return () => {
-      live = false;
-    };
-  }, [q]);
-  if (!page || page.q !== q || !page.hits.length) return null;
+  const result = useResource(q, readGroup);
+  if (result?.tag === 'failed') return <SearchError class="search-error" message="Could not search mail." retry={result.retry} />;
+  if (result?.tag !== 'ready' || !result.data.hits.length) return null;
+  const page = result.data;
   const list = searchList(q);
   return (
     <section class="search-group mail-search-group" aria-label="Mail">
@@ -267,7 +264,7 @@ export function MailSearchGroup({ q }: { q: string }) {
         <HitRow key={h.thread.id} hit={h} list={list} showAccount={db.mail.accounts.size > 1} />
       ))}
       <button class="link-btn mail-search-all" onClick={() => go({ view: 'inbox', mail: list })}>
-        {page.more ? 'More in Mail' : 'Open in Mail'}
+        {page.next ? 'More in Mail' : 'Open in Mail'}
       </button>
     </section>
   );

@@ -11,6 +11,8 @@ mock.module('../src/ui/mail/editor/MailEditor.tsx', () => ({
 }));
 const { Composer } = await import('../src/ui/mail/ComposerCard.tsx');
 const { draftState, drafts, flushDraft } = await import('../src/mail/drafts.ts');
+const { editFromChat } = await import('../src/mail/chatsend.ts');
+const { mailCompose } = await import('../src/ui/mail/lazy.tsx');
 
 let dom: DomEnv;
 const key = 't:thread';
@@ -51,6 +53,16 @@ async function open(subjectText = 'Local subject') {
   expect(asked.filter((p) => p.startsWith('/api/mail/drafts?'))).toHaveLength(1);
   return { check, read };
 }
+
+test('a local draft waits for the chat to commit the handoff and leaves the chat box alone', async () => {
+  const result = await editFromChat({ place: 'room', threadId: 'thread', text: 'Still in the box' });
+  expect(result.ok).toBe(true);
+  if (!result.ok) throw new Error(result.error);
+  expect(result.moved).toBe(false);
+  expect(typeof result.open).toBe('function');
+  expect(mailCompose.peek()).toBeNull();
+  expect(asked).toEqual([]);
+});
 
 test('a local mail draft opens before either read, then untouched content follows the newer hub draft without autosave', async () => {
   const { check, read } = await open();

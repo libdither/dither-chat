@@ -3,7 +3,7 @@
  * Chromium: Edit fills the box, Enter changes the message on the network and sends nothing new, and the draft you had
  * comes back. From the message's own chat, in place on a person's page, from Search (which opens the chat),
  * and from a person's chat on another of their routes (the box goes to the message's route). Esc ends an edit and
- * changes nothing.
+ * changes nothing. Clicking another person's underlined changes shows the edit before the history read completes.
  *
  *   bun scripts/verify-edit.ts
  * Starts its own hub on a free port with a throwaway data dir. DITHER_WEB_DIST serves another web build.
@@ -128,9 +128,15 @@ try {
   const demo = await loadScenarios(hub);
   self = new Set(demo.boot.accounts.flatMap((a) => a.selfIdentityId ?? []));
   const { single, shared, other } = demo.editRoutes();
+  const group = demo.boot.conversations.find((c) => c.name === 'Climbing crew 🧗')!;
+  const { messages } = await hub.json<{ messages: Msg[] }>(`/api/conversations/${group.id}/messages?limit=60`);
+  const changed = messages.find((m) => !self.has(m.authorId) && m.body === 'meet at 6:30, traffic')!;
   await p.size(1280, 900);
   await p.send('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__posts = []; const f = window.fetch; window.fetch = function (u, init) {
+      if (String(u) === '/api/messages/${changed.id}/history') return new Promise(resolve => {
+        window.releaseHistory = () => resolve(f.call(this, u, init));
+      });
       const m = String(u).match(/\\/api\\/(?:conversations\\/([\\w-]+)\\/send|messages\\/([\\w-]+)\\/edit)$/);
       if (m && (init?.method ?? 'POST') === 'POST') window.__posts.push(m[1] ? 'send ' + m[1] : 'edit ' + m[2]);
       if (m?.[2] && window.holdEdit) return new Promise(resolve => {
@@ -143,6 +149,21 @@ try {
       return f.apply(this, arguments);
     };`,
   });
+
+  // Hold just this message's read on the first visit. The underlined words already carry the previous text.
+  await p.goto(`${url}/#/inbox/c/${group.id}`);
+  const underline = `document.querySelector('#m-${changed.id} .msg-changed')`;
+  await p.until(`!!${underline}`);
+  await p.eval(`${underline}.scrollIntoView({ block: 'center', behavior: 'instant' }); ${underline}.click()`);
+  await p.until('!!window.releaseHistory');
+  check(await p.eval(`document.querySelector('.mh-text del')?.textContent === '6' &&
+    document.querySelector('.mh-text ins')?.textContent.includes('6:30')`), 'underlined edits show the change before the hub answers');
+  await p.eval('releaseHistory()');
+  await p.until(`document.querySelector('.mh-list')?.textContent.includes('sent it')`);
+  check(await p.eval(`document.querySelectorAll('.mh-text').length === 1 && !document.querySelector('.mh-list [role=status]')`),
+    'the full history replaces the preview without duplicating the edit');
+  await key('Escape');
+  await p.until(`!document.querySelector('.mh-list')`);
 
   await edit('own chat', { sendFrom: `#/inbox/c/${single.id}`, open: `#/inbox/c/${single.id}`, conv: single.id, draft: true });
   await edit('person page', { sendFrom: `#/people/${single.peerPersonId}`, open: `#/people/${single.peerPersonId}`, conv: single.id, draft: true });

@@ -13,6 +13,8 @@ import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
+import { useRead, useMutation, useSubscription } from './lifetime.ts';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { Loading } from './Loader.tsx';
 
 const HELP: Partial<Record<P.Network, { accept: string; what: string; folder?: string; zip?: string }>> = {
@@ -138,13 +140,16 @@ function RunLine({ r }: { r: P.ImportRunView }) {
   );
 }
 
+const readConflicts = (id: string, signal: AbortSignal) =>
+  api<{ counts: Record<string, number>; items: P.ImportConflictView[] }>(`/api/imports/${id}/conflicts?limit=50`, { signal });
+
 function Conflicts({ s, onChange }: { s: P.ImportSourceView; onChange: () => void }) {
-  const [data, setData] = useState<{ counts: Record<string, number>; items: P.ImportConflictView[] } | null>(null);
-  const load = () => api<{ counts: Record<string, number>; items: P.ImportConflictView[] }>(`/api/imports/${s.id}/conflicts?limit=50`).then(setData);
-  useEffect(() => void load(), [s.id]);
+  const { result, refresh } = useRead(s.id, readConflicts);
   const decide = (c: P.ImportConflictView, decision: 'take-source' | 'ignore' | null) =>
-    api(`/api/imports/${s.id}/conflicts`, { body: { messageId: c.messageId, kind: c.kind, decision } }).then(load, (e) => toast({ kind: 'error', title: 'Could not do that', body: e.message })).then(onChange);
-  if (!data) return <Loading inline label="Loading…" />;
+    api(`/api/imports/${s.id}/conflicts`, { body: { messageId: c.messageId, kind: c.kind, decision } }).then(refresh, (e) => toast({ kind: 'error', title: 'Could not do that', body: e.message })).then(onChange);
+  if (result?.tag === 'failed') return <LoadFailure what="differences" retry={result.retry} />;
+  if (result?.tag !== 'ready') return <Loading inline label="Loading…" />;
+  const data = result.data;
   if (!data.items.length) return <p class="det-note">Nothing differs.</p>;
   return (
     <div class="import-conflicts">
@@ -348,18 +353,19 @@ function SourceRow({ s, account, onChange, importing }: { s: P.ImportSourceView;
   );
 }
 
+const readGaps = (id: string, signal: AbortSignal) => api<P.GapFillView>(`/api/history-gaps/${id}`, { signal });
+const gapInterval = (last: P.GapFillView | null) => last?.running ? 3000 : 20_000;
+
 /** Discord: page back through each conversation for what neither an export nor live sync has. */
 function GapFillRow({ a }: { a: P.AccountView }) {
-  const [st, setSt] = useState<P.GapFillView | null>(null);
   const [all, setAll] = useState(false);
-  const load = () => api<P.GapFillView>(`/api/history-gaps/${a.id}`).then(setSt, () => setSt(null));
-  useEffect(() => {
-    load();
-    const t = setInterval(load, st?.running ? 3000 : 20_000);
-    return () => clearInterval(t);
-  }, [a.id, st?.running]);
-  if (!st) return null;
-  const act = (path: string, body: unknown) => api<P.GapFillView>(path, { body }).then(setSt, (e) => toast({ kind: 'error', title: 'Could not do that', body: e.message }));
+  const { result, replace } = useRead(a.id, readGaps, gapInterval);
+  const { pending, run } = useMutation(a.id, async ({ path, body }: { path: string; body: unknown }) => {
+    replace(await api<P.GapFillView>(path, { body }));
+  }, (e) => toast({ kind: 'error', title: 'Could not do that', body: (e as Error).message }));
+  if (result?.tag === 'failed') return <LoadFailure what="history gaps" retry={result.retry} />;
+  if (result?.tag !== 'ready') return null;
+  const st = result.data;
   return (
     <div class="import-gaps">
       <p class="det-note">
@@ -372,12 +378,12 @@ function GapFillRow({ a }: { a: P.AccountView }) {
       {st.running && <progress class="import-progress" value={st.done / Math.max(1, st.conversations)} max={1} />}
       <div class="btn-row">
         {st.running ? (
-          <button class="btn ghost" onClick={() => act(`/api/history-gaps/${a.id}/stop`, {})}>
+          <button class="btn ghost" disabled={!!pending} onClick={() => void run({ path: `/api/history-gaps/${a.id}/stop`, body: {} })}>
             Stop
           </button>
         ) : (
           <>
-            <button class="btn ghost" onClick={() => act(`/api/history-gaps/${a.id}`, { allChannels: all })}>
+            <button class="btn ghost" disabled={!!pending} onClick={() => void run({ path: `/api/history-gaps/${a.id}`, body: { allChannels: all } })}>
               <Icon name="download" size={14} /> {st.conversations && st.done < st.conversations ? 'Carry on fetching' : 'Fetch missing messages'}
             </button>
             <label class="det-note import-check">
@@ -390,34 +396,32 @@ function GapFillRow({ a }: { a: P.AccountView }) {
   );
 }
 
+const readSources = async (_accountId: string, signal: AbortSignal) =>
+  (await api<{ sources: P.ImportSourceView[] }>('/api/imports', { signal })).sources;
+const isImporting = (s: P.ImportSourceView) => !!s.run && !s.run.finishedAt;
+const sourceInterval = (list: P.ImportSourceView[] | null) =>
+  list?.some((s) => isImporting(s) || s.status === 'checking' || s.status === 'counting') ? 1500 : 15_000;
+
 export function ImportsSection({ a }: { a: P.AccountView }) {
-  const [sources, setSources] = useState<P.ImportSourceView[] | null>(null);
   const [upload, setUpload] = useState<{ name: string; received: number; size: number } | null>(null);
   const cancel = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const folderInput = useRef<HTMLInputElement>(null);
   const zipInput = useRef<HTMLInputElement>(null);
-  const load = () => api<{ sources: P.ImportSourceView[] }>('/api/imports').then((r) => setSources(r.sources), () => setSources([]));
-  const importing = !!sources?.some((s) => s.run && !s.run.finishedAt);
   // On the Android app, the app itself uploads, so it goes on with the app closed (android.ts, Uploads.kt).
   const native = !!android?.uploads();
   const job = native && android!.upload.value?.accountId === a.id ? android!.upload.value : null;
-  const busy = !!upload || job?.state === 'running' || job?.state === 'listing' || importing || !!sources?.some((s) => s.status === 'checking' || s.status === 'counting');
-  useEffect(() => {
-    load();
-    const t = setInterval(load, busy ? 1500 : 15_000);
-    return () => clearInterval(t);
-  }, [a.id, busy]);
+  const uploading = !!upload || job?.state === 'running' || job?.state === 'listing';
+  const { result, refresh: load } = useRead(a.id, readSources, uploading ? 1500 : sourceInterval);
+  const sources = result?.tag === 'ready' ? result.data : null;
+  const importing = !!sources?.some(isImporting);
   useEffect(() => () => void (cancel.current = true), []);
-  useEffect(
-    () =>
-      onNativeUpload((u) => {
-        if (u?.state === 'done' && u.accountId === a.id) toast({ kind: 'info', title: 'Uploaded', body: `${u.name} is on the hub.` });
-        if (u?.state === 'failed' && u.error !== 'cancelled') toast({ kind: 'error', title: 'Upload did not start', body: u.error ?? '' });
-        if (u?.state !== 'listing') load();
-      }),
-    [a.id],
-  );
+  useSubscription(onNativeUpload, (u) => {
+    if (u && u.accountId !== a.id) return;
+    if (u?.state === 'done') toast({ kind: 'info', title: 'Uploaded', body: `${u.name} is on the hub.` });
+    if (u?.state === 'failed' && u.error !== 'cancelled') toast({ kind: 'error', title: 'Upload did not start', body: u.error ?? '' });
+    if (u?.state !== 'listing') void load();
+  });
   useEffect(() => folderInput.current?.setAttribute('webkitdirectory', ''), [folderInput.current]);
 
   const mine = (sources ?? []).filter((s) => s.accountId === a.id || (!s.accountId && (s.network === a.network || !s.network)));
@@ -543,6 +547,7 @@ export function ImportsSection({ a }: { a: P.AccountView }) {
           <input ref={folderInput} type="file" multiple hidden onChange={onPick} />
         </div>
       )}
+      {result?.tag === 'failed' && <LoadFailure what="import history" retry={result.retry} />}
       {mine.length > 0 && (
         <ul class="import-list">
           {mine.map((s) => (

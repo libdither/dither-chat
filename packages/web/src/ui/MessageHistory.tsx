@@ -2,14 +2,13 @@
  * One message's history as one list (docs/history.md "A message's history"), latest at the bottom: what it says now
  * on top, then from when it was sent, each edit as the words it took out and put in, reactions made and taken back
  * (docs/reactions.md "When"), pins, and for your own who got and read it. On a computer it hangs from what opened it;
- * on a phone it is a page of its own. Rows and focus: messageHistory.ts. A chunk of its own, loaded the first time one
- * opens (MessageHistoryLazy.tsx).
+ * on a phone it is a page of its own. Rows in historyRows.ts, focus in messageHistory.ts. Loaded with the timeline.
  */
 import type * as P from '@dither-chat/protocol';
 import { createPortal } from 'preact/compat';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel, fullTime, sameDay } from '../format.ts';
-import { changesInContext, historyItems, type HistoryItem } from '../historyRows.ts';
+import { changesInContext, historyItems, recentEditBodies, type HistoryItem } from '../historyRows.ts';
 import { historyOf, type HistoryFocus } from '../messageHistory.ts';
 import { identityLabel, identityName, netName, plainBody } from '../model.ts';
 import { phone, useLayer } from '../phone.ts';
@@ -22,6 +21,8 @@ import { wordDiff, type Part } from '../wordDiff.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { DitherMark, Icon } from './icons.tsx';
 import { Loading } from './Loader.tsx';
+import { useResource } from './lifetime.ts';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { Glyph } from './Reactions.tsx';
 import './MessageHistory.css';
 
@@ -59,7 +60,7 @@ function HistoryLayer({ m, focus: first, anchor }: { m: P.MessageView; focus: Hi
   // jumping.
   const side = useRef<'below' | 'above' | null>(null);
   // Below what opened it when there is room for most of it, else above; inside the window either way, placed again
-  // whenever its size changes (it first draws as "Loading…", far shorter than its rows).
+  // whenever its size changes as the full history arrives.
   useLayoutEffect(() => {
     const el = box.current;
     if (!el || page) return;
@@ -106,26 +107,21 @@ function HistoryLayer({ m, focus: first, anchor }: { m: P.MessageView; focus: Hi
 
 const nameOf = (id?: string | null) => (!id ? 'Someone' : isSelfIdentity(id) ? 'You' : (db.persons.get(db.identities.get(id)?.personId ?? '')?.name ?? identityName(id)));
 
+async function readHistory(m: P.MessageView, signal: AbortSignal) {
+  const load = () => api<P.MessageHistoryView>(`/api/messages/${m.id}/history`);
+  const history = await (m.deleted || m.gone || m.disappears ? load() : histories.read(m, load));
+  if (!signal.aborted) absorbIdentities(history.identities, { overwrite: false, quietUnasked: true });
+  return history;
+}
+
 /** The list itself: what it says now, then its history from the start, scrolled to the latest. */
 function MessageHistory({ m, focus, onAll, page }: { m: P.MessageView; focus: HistoryFocus; onAll?: () => void; page?: boolean }) {
   rev.value;
-  const [h, setH] = useState<P.MessageHistoryView | null>(null);
-  useEffect(() => {
-    let live = true;
-    setH(null);
-    const load = () => api<P.MessageHistoryView>(`/api/messages/${m.id}/history`);
-    const answer = m.deleted || m.gone || m.disappears ? load() : histories.read(m, load);
-    answer.then(
-      (x) => {
-        if (!live) return;
-        absorbIdentities(x.identities, { overwrite: false, quietUnasked: true });
-        setH(x);
-      },
-      () => live && setH({ versions: [{ body: m.body, at: m.editedTs ?? m.ts }], events: [], reactions: [], receipts: [], identities: [] }),
-    );
-    return () => { live = false; };
-  }, [m]);
+  const result = useResource(m, readHistory);
+  const h = result?.tag === 'ready' ? result.data : null;
   const items = useMemo(() => (h ? historyItems(m, h, focus) : []), [h, focus, m]);
+  // The same recent versions used to underline changes, oldest first. Only the latest edit has a known time.
+  const preview = !h && focus === 'edits' ? recentEditBodies(m) : null;
   const list = useRef<HTMLDivElement>(null);
   // The latest is at the bottom: start there, and again when the list changes under you.
   useLayoutEffect(() => {
@@ -164,7 +160,16 @@ function MessageHistory({ m, focus, onAll, page }: { m: P.MessageView; focus: Hi
         </div>
       )}
       <div class="mh-list" ref={list}>
-        {!h ? <Loading label="Loading…" /> : items.length ? <Rows m={m} items={items} sentFrom={h.sentFrom ?? m.sentFrom} page={page} /> : <p class="mh-empty">Nothing kept about this message yet.</p>}
+        {preview?.map((before, i) => (
+          <EditRow network={m.network} actorId={m.authorId} before={before} after={preview[i + 1] ?? m.body} at={i === preview.length - 1 ? m.editedTs : null} />
+        ))}
+        {h ? (
+          items.length ? <Rows m={m} items={items} sentFrom={h.sentFrom ?? m.sentFrom} page={page} /> : <p class="mh-empty">Nothing kept about this message yet.</p>
+        ) : result?.tag === 'failed' ? (
+          <LoadFailure what="the full history" retry={result.retry} />
+        ) : preview ? (
+          <div class="mh-meta" role="status">Loading full history…</div>
+        ) : <Loading label="Loading…" />}
       </div>
     </div>
   );
@@ -198,6 +203,33 @@ function Time({ at, seen, from }: { at: number; seen?: boolean; from?: number })
   );
 }
 
+function EditRow({ network, actorId, before: from, after: to, at }: { network: P.Network; actorId: string | null; before: string; after: string; at: number | null }) {
+  metaRev.value;
+  const [open, setOpen] = useState(false);
+  const before = plainBody(from, network), after = plainBody(to, network);
+  const short = changesInContext(before, after);
+  // "Whole text" only where words were left out.
+  const cut = short.some((p) => p.k === 'gap');
+  return (
+    <div class="mh-row">
+      <Icon name="pencil" size={14} />
+      <span class="mh-what">
+        <b>{nameOf(actorId)}</b> edited it
+        <span class="mh-text">
+          <Diff parts={open ? wordDiff(before, after) : short} />
+          {/* At the end of the words, not a line of its own. */}
+          {cut && (
+            <button class="link mh-more" onClick={() => setOpen(!open)}>
+              {open ? 'Less' : 'Whole text'}
+            </button>
+          )}
+        </span>
+      </span>
+      {at != null && <Time at={at} />}
+    </div>
+  );
+}
+
 function Row({ it, glyph, m, sentFrom, face }: { it: HistoryItem; glyph: (key: string) => preact.JSX.Element; m: P.MessageView; sentFrom?: 'dither' | 'platform'; face: number }) {
   metaRev.value; // who did each thing, by name
   const [open, setOpen] = useState(false);
@@ -212,30 +244,8 @@ function Row({ it, glyph, m, sentFrom, face }: { it: HistoryItem; glyph: (key: s
           <Time at={it.at} />
         </div>
       );
-    case 'edit': {
-      const before = plainBody(it.before, m.network), after = plainBody(it.after, m.network);
-      const short = changesInContext(before, after);
-      // "Whole text" only where words were left out.
-      const cut = short.some((p) => p.k === 'gap');
-      return (
-        <div class="mh-row">
-          <Icon name="pencil" size={14} />
-          <span class="mh-what">
-            <b>{nameOf(it.actorId)}</b> edited it
-            <span class="mh-text">
-              <Diff parts={open ? wordDiff(before, after) : short} />
-              {/* At the end of the words, not a line of its own. */}
-              {cut && (
-                <button class="link mh-more" onClick={() => setOpen(!open)}>
-                  {open ? 'Less' : 'Whole text'}
-                </button>
-              )}
-            </span>
-          </span>
-          <Time at={it.at} />
-        </div>
-      );
-    }
+    case 'edit':
+      return <EditRow network={m.network} {...it} />;
     case 'react':
     case 'unreact':
       return (

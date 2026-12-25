@@ -4,6 +4,7 @@
  * in `attachmentMenu`, `imageMenu`, and `linkMenu`.
  */
 import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test';
+import { signal } from '@preact/signals';
 import { db as store } from '../src/store.ts';
 import { ATTACHMENT_LIMITS } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
@@ -135,6 +136,34 @@ afterEach(async () => {
 });
 
 describe('Composer sender', () => {
+  test('a full editor that replaces the composer takes only the draft it prepared', async () => {
+    const key = 'dither-chat:draft:cnv_1';
+    const field = () => dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+    const open = () => dom.container.querySelector<HTMLButtonElement>('.composer-full')!.click();
+    for (const outcome of ['move', 'new text', 'existing editor', 'left']) {
+      localStorage.setItem(key, 'Original');
+      const ready = Promise.withResolvers<{ moved: boolean; open: () => void }>();
+      const opened = signal(false);
+      function Box() {
+        return opened.value ? null : <Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} full={() => ready.promise} />;
+      }
+      await dom.mount(<Box />);
+      open();
+      if (outcome === 'new text') {
+        field().value = 'Updated';
+        field().dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (outcome === 'left') await dom.rerender(null);
+      ready.resolve({ moved: outcome !== 'existing editor', open: () => { opened.value = true; } });
+      await dom.flush();
+      expect(opened.value).toBe(outcome !== 'left');
+      opened.value = false;
+      await dom.rerender(<Box />);
+      expect(field().value).toBe(outcome === 'move' ? '' : outcome === 'new text' ? 'Updated' : 'Original');
+      await dom.rerender(null);
+    }
+  });
+
   test('a saved account that left the conversation does not block a new send', async () => {
     const c = db.conversations.get('cnv_1')!;
     c.shape = 'group';

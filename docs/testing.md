@@ -94,6 +94,42 @@ or `TableRow<'message', 'id' | 'ts'>` for a projection with the store's `query` 
 Each reports its own result and duration. Run a check individually for its options, such as
 `bun run check:redraws --why` or `bun run check:tests --update`.
 
+### UI ownership
+
+A mounted visit owns its controls. Use a semantic key for a different account, person, place or thread.
+Opening an account log mounts a separate reader. Closing it stops the work, and losing permission to delete
+a session withdraws any open or queued confirmation. Keep the composer text area mounted through layout
+changes. Its picker belongs to the draft place, while a pending send must still match its conversation,
+sending account and reply. Drafts, shared timelines and accepted sends have longer-lived owners in the client.
+
+A controller reads the relevant signals, selects data and issues commands. Pass those values, callbacks and
+child content into a `*.view.tsx` component. `check:ui` restricts runtime imports in these views to Preact,
+icons, styles and other views, including re-exports and dynamic imports. Type-only imports are fine. The rule
+applies to the marked modules so existing connected components can migrate incrementally.
+
+Choose the owner of a request before choosing a hook. See `packages/web/src/ui/lifetime.ts` and `pages.ts`.
+
+- Use `useResource` with a stable reader and key. A null key disables the read. A changed key cancels it,
+  even for a return to the same ID. Use `delayMs` for suggestions. Polls wait until the prior read settles.
+  Changing the polling interval keeps the loaded rows mounted. An initial failure waits for Retry.
+  A later failed poll retains the last successful result until a fresh one arrives.
+  Use `useRead` for a manual refresh or to replace an old poll with the result of a write.
+- Use `usePagedResource` for one cursor at a time. Only search opts into `useWhileLoading` to show dimmed
+  results while the new first page loads. Wait for a fresh page before offering its cursor.
+- Use `useMutation` to guard a command synchronously, including two clicks before the next render. Check its
+  signal before follow-up work such as navigation. A cancelled visit cannot undo a write the hub accepted.
+- Use `useSubscription` with a stable source that returns its unsubscribe function. Use `useLifetime` for a
+  cancellable job. Keep subscriptions and polling inside the smallest component that needs their updates.
+
+Network search lives in the lazy search page. Only a user action starts a job or asks for more places.
+`useNetworkSearch` gives each command one abort signal for its request and subsequent status reads.
+Leaving stops the client from following the search. The hub may finish work already requested.
+Retry repeats the failed operation. A failed status read never repeats the original POST.
+
+The regression tests use injected stores, deferred responses and the DOM harness. Run
+`bun test --isolate test/account-visit.test.tsx test/ui-lifetime.test.tsx test/network-search.test.tsx test/check-ui.test.ts`
+in `packages/web`.
+
 ### The mail check
 
 `scripts/verify-mail.ts --html` is 414 checks in a browser and takes about two and a half minutes on a desktop. While

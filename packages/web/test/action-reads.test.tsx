@@ -98,6 +98,64 @@ test('reopening pickers reuses metadata until installation, deletion or a change
   expect(asked.filter((p) => p === gif)).toHaveLength(3);
 });
 
+const edited = {
+  id: 'edited', authorId: 'peer', conversationId: 'room', network: 'signal', ts: 1, editedTs: 4, edits: 3,
+  prevBody: 'Meet at three', body: 'Meet at four', reactions: [],
+} as unknown as P.MessageView;
+const historyPath = '/api/messages/edited/history';
+const fullHistory: P.MessageHistoryView = {
+  versions: ['one', 'two', 'three', 'four'].map((word, i) => ({ body: 'Meet at ' + word, at: i + 1 })),
+  events: [], reactions: [], receipts: [], identities: [],
+};
+const changes = (tag: 'ins' | 'del') => [...dom.document.querySelectorAll('.mh-text ' + tag)].map((node) => node.textContent);
+
+test('opening edits shows known changes immediately, then replaces them with the complete history', async () => {
+  const read = Promise.withResolvers<P.MessageHistoryView>();
+  answers.set(historyPath, () => read.promise);
+  await dom.mount(<MessageHistoryLayer />);
+  openHistory({ ...edited, prevBodies: ['Meet at two', 'Meet at three'] }, 'edits');
+  await dom.flush();
+  expect(changes('del')).toEqual(['two', 'three']);
+  expect(changes('ins')).toEqual(['three', 'four']);
+  expect(dom.document.querySelectorAll('.mh-row time')).toHaveLength(1);
+  expect(dom.document.querySelector('.mh-list [role=status]')).toBeTruthy();
+  read.resolve(fullHistory);
+  await dom.flush();
+  expect(changes('ins')).toEqual(['two', 'three', 'four']);
+  expect(dom.document.querySelectorAll('.mh-row time')).toHaveLength(4);
+  expect(dom.document.querySelector('.mh-list [role=status]')).toBeNull();
+  expect(asked).toEqual([historyPath]);
+});
+
+test('a failed history read keeps the last change and a late retry cannot replace a newer edit', async () => {
+  const read = Promise.withResolvers<P.MessageHistoryView>();
+  const retry = Promise.withResolvers<P.MessageHistoryView>();
+  const latest = Promise.withResolvers<P.MessageHistoryView>();
+  answers.set(historyPath, () => read.promise);
+  await dom.mount(<MessageHistoryLayer />);
+  openHistory(edited, 'edits');
+  await dom.flush();
+  read.reject(new Error('offline'));
+  await dom.flush();
+  expect(changes('ins')).toEqual(['four']);
+  answers.set(historyPath, () => retry.promise);
+  dom.document.querySelector<HTMLButtonElement>('.mh-list [role=alert] button')!.click();
+  await dom.flush();
+  expect(asked).toEqual([historyPath, historyPath]);
+  answers.set(historyPath, () => latest.promise);
+  emit({ t: 'message', message: { ...edited, prevBody: edited.body, body: 'Meet at five', editedTs: 5, edits: 4 }, identities: [], live: true });
+  await dom.flush();
+  retry.resolve(fullHistory);
+  await dom.flush();
+  expect(changes('ins')).toEqual(['five']);
+  emit({ t: 'message.deleted', id: edited.id, conversationId: 'room' });
+  await dom.flush();
+  latest.resolve(fullHistory);
+  await dom.flush();
+  expect(dom.document.querySelector('.mh-list')).toBeNull();
+  expect(asked).toEqual([historyPath, historyPath, historyPath]);
+});
+
 test('message history follows edits, closes on deletion and never reuses disappearing history', async () => {
   const m = { id: 'm', conversationId: 'room', network: 'signal', ts: 1, body: 'first', reactions: [] } as unknown as P.MessageView;
   const path = '/api/messages/m/history';

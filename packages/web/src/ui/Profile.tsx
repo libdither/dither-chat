@@ -7,7 +7,9 @@ import './Pairs.css';
 import type * as P from '@dither-chat/protocol';
 import { http, MATCH_STRONG, RELATIONSHIP_LABEL, withList } from '@dither-chat/protocol';
 import { connections, connectionTags, withChanges } from '../connections.ts';
-import { useEffect, useRef, useState } from 'preact/hooks';
+import { useResource } from './lifetime.ts';
+import { LoadFailure } from './LoadFailure.view.tsx';
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { memoOn } from './memo.ts';
 import type { ComponentChildren } from 'preact';
 import { ago, callDisplay, fullTime, localTime } from '../format.ts';
@@ -50,13 +52,10 @@ import { usePictureEditor } from './PictureEditorLazy.tsx';
 import type { PictureStart, PictureTarget } from './PictureEditor.tsx';
 import './Profile.css';
 
-import { signal } from '@preact/signals';
+import { lazyChunk } from './lazy.ts';
 
 /** Your note on their network, Block and Ignore, badges, your own fields (ProfileSelf.tsx): a chunk of its own, loaded with the first profile. */
-type Self = typeof import('./ProfileSelf.tsx');
-const selfParts = signal<Self | null>(null);
-let selfLoading: Promise<unknown> | null = null;
-const loadSelf = () => (selfLoading ??= import('./ProfileSelf.tsx').then((m) => (selfParts.value = m), () => (selfLoading = null)));
+const selfParts = lazyChunk(() => import('./ProfileSelf.tsx'));
 import { RecentPostsLazy } from './feed/lazy.tsx';
 import { clip, feedVerb, postKey } from '../feed.ts';
 
@@ -712,12 +711,15 @@ function EventsCard({ events }: { events: P.PersonEventView[] }) {
   );
 }
 
+function readCandidates(query: { q: string; except?: string }, signal: AbortSignal) {
+  return callEndpoint(http.candidates, { query, signal });
+}
+
 export function ProfilePane({ personId, identityId, onBack }: { personId?: string; identityId?: string; onBack: () => void }) {
   rev.value;
   metaRev.value;
   const { profile, bundle, fullBundle, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
-  const S = selfParts.value;
-  useEffect(() => void loadSelf(), []);
+  const { mod: S, failed: selfFailed, retry: retrySelf } = selfParts.use();
   const mergeInput = useRef<HTMLInputElement>(null);
   const [moreSugs, setMoreSugs] = useState(false);
   // The hero's name field (HeroName.tsx), open from its pencil or More's Set Nickname…
@@ -743,21 +745,10 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const sideIsSelf = !!person?.isSelf || (identityId ? isSelfIdentity(identityId) : false);
   const sideMatches = useSideMatches(!sideIsSelf && fullBundle ? sameSide : null, fullBundle?.matches);
   // The hub's merge search: people by any name or handle (an email address too), and loose identities no person holds.
-  const [found, setFound] = useState<{ q: string; persons: P.PersonView[]; identities: P.IdentityView[] } | null>(null);
   const q = filter.trim();
-  const exceptId = person?.id ?? identityId ?? null;
-  useEffect(() => {
-    if (!q || sideIsSelf) return;
-    const t = setTimeout(
-      () =>
-        callEndpoint(http.candidates, { query: { q, except: exceptId || undefined } })
-          .then((r) => setFound({ q, ...r }))
-          .catch(() => {}),
-      150,
-    );
-    return () => clearTimeout(t);
-  }, [q, exceptId, sideIsSelf]);
-
+  const except = person?.id ?? identityId;
+  const query = useMemo(() => q && !sideIsSelf ? { q, except } : null, [q, except, sideIsSelf]);
+  const remoteMatches = useResource(query, readCandidates, { delayMs: 150 });
   // Your own picture (PictureEditor.tsx): only your own profile's Abouts list what you may change.
   // The people graph's ties of theirs, for People in common and the glance (served from bundle when loaded).
   const closeTo = useCloseTo(personId ? `/api/persons/${personId}` : `/api/identities/${identityId}`, fullBundle ? (fullBundle.close?.close ?? EMPTY_CLOSE) : EMPTY_CLOSE);
@@ -902,7 +893,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const needle = filter.trim().toLowerCase();
   const named = (x: P.PersonView) => x.name.toLowerCase().includes(needle) || x.identityIds.some((id) => [db.identities.get(id)?.handle, db.identities.get(id)?.displayName, db.identities.get(id)?.nativeId].some((v) => v?.toLowerCase().includes(needle)));
   const local = needle ? candidates.filter(named).slice(0, 12) : [];
-  const fromHub = found && found.q === filter.trim() ? found : null;
+  const fromHub = remoteMatches?.tag === 'ready' ? remoteMatches.data : null;
   const matches = needle ? [...local, ...(fromHub?.persons ?? []).filter((x) => !x.isSelf && x.id !== person?.id && !local.some((l) => l.id === x.id))] : [];
   const localLoose = needle
     ? [...db.identities.values()]
@@ -1202,6 +1193,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
           </button>
         )}
       </div>
+      {remoteMatches?.tag === 'failed' && <LoadFailure what="more matches" retry={remoteMatches.retry} />}
       {needle &&
         matches.map((o) => (
           <button class="link-row" key={o.id} onClick={() => merge(o.id)}>
@@ -1749,6 +1741,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   return (
     <ProfilePage title={name} label={`${name}'s profile`} onBack={onBack}>
       {hero}
+      {selfFailed && <LoadFailure what="profile actions" retry={retrySelf} />}
       {!isSelf && !directs.length && !startable.length && chatNets.length > 0 && (
         <p class="pf-hint pf-banner-note">
           No direct chat yet, and no connected account can start one on {chatNets.map(netName).join(' or ')}. Start it in the network's own app; it appears here once it exists.

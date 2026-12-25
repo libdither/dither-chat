@@ -8,6 +8,7 @@ import { useState } from 'preact/hooks';
 import './self.css';
 import { api, toast } from '../state.ts';
 import { CLEAR_AFTER, clearsAt } from '../selfparts.ts';
+import { useMutation, useResource } from './lifetime.ts';
 import { Loading } from './Loader.tsx';
 import { Picker } from './kit/index.ts';
 
@@ -52,21 +53,14 @@ function PresenceSection({ a }: { a: P.AccountView }) {
   const [text, setText] = useState(p?.status?.text ?? '');
   const [emoji, setEmoji] = useState(p?.status?.emoji ?? '');
   const [clear, setClear] = useState(0);
-  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const limit = SELF_LIMITS[a.network]?.statusText;
   const over = limit !== undefined && bioLength(text.trim()) > limit;
-  const send = async (body: Record<string, unknown>) => {
-    setBusy(true);
+  const { run: send, pending } = useMutation(a.id, (body: Record<string, unknown>) => {
     setError(null);
-    try {
-      await api(`/api/self/${a.id}/presence`, { body });
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
+    return api(`/api/self/${a.id}/presence`, { body });
+  }, (e) => setError((e as Error).message));
+  const busy = !!pending;
   const saveStatus = () => {
     const expiresAt = clearsAt(clear, Date.now());
     void send({ status: text.trim() || emoji.trim() ? { text: text.trim(), emoji: emoji.trim(), ...(expiresAt ? { expiresAt } : {}) } : null });
@@ -114,27 +108,24 @@ function PresenceSection({ a }: { a: P.AccountView }) {
   );
 }
 
+const readSessions = (id: string, signal: AbortSignal) => api<P.SessionsResult>(`/api/self/${id}/sessions`, { signal });
+
 function SessionsSection({ a, openLive }: { a: P.AccountView; openLive: () => void }) {
-  const [list, setList] = useState<P.AccountSession[] | null | 'loading'>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false);
+  const result = useResource(open ? a.id : null, readSessions);
+  const list = result?.tag === 'ready' ? result.data.sessions : null;
+  const error = result?.tag === 'failed' ? (result.error as Error).message : null;
   const net = netName(a.network);
-  const load = () => {
-    setList('loading');
-    setError(null);
-    api<P.SessionsResult>(`/api/self/${a.id}/sessions`).then(
-      (r) => setList(r.sessions),
-      (e) => (setList(null), setError((e as Error).message)),
-    );
-  };
+  const load = result?.tag === 'failed' ? result.retry : () => setOpen(true);
   return (
     <section class="det-section">
       <h3>Signed in</h3>
-      {list === null && (
+      {(!result || result.tag === 'failed') && (
         <button class="btn ghost small" onClick={load}>
           Where is {net} signed in?
         </button>
       )}
-      {list === 'loading' && <Loading inline label={`Asking ${net}…`} />}
+      {result?.tag === 'loading' && <Loading inline label={`Asking ${net}…`} />}
       {Array.isArray(list) && (
         <>
           <p class="det-note">

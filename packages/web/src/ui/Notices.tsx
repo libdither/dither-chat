@@ -7,7 +7,7 @@ import { useEffect } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { loadNotices, noticesPage, unreadNotices } from '../notices.ts';
 import { go, noticesBoot } from '../state.ts';
-import { Empty } from './bits.tsx';
+import { LoadFailure } from './LoadFailure.view.tsx';
 import { Icon } from './icons.tsx';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
@@ -63,11 +63,11 @@ export function accessLine(a: P.NoticeAccessState): string {
 const noticesChunk = lazyChunk(() => import('./NoticesPane.tsx'));
 
 export function NoticesPaneLazy(p: { focus?: string; onBack?: () => void }) {
-  const { mod, failed } = noticesChunk.use();
+  const { mod, failed, retry } = noticesChunk.use();
   if (mod) return <mod.NoticesPane {...p} />;
   return (
     <section class="pane requests-pane notices-pane">
-      {failed ? <Empty icon="alert" title="Could not load Notices">Check the connection to the hub, then try again.</Empty> : <Loading fill label="Loading…" />}
+      {failed ? <LoadFailure pane what="Notices" retry={retry} /> : <Loading fill label="Loading…" />}
     </section>
   );
 }

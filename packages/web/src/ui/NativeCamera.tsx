@@ -29,6 +29,7 @@ interface NativeCameraProps {
   canSend: boolean;
   onGallery: () => void;
   onClose: () => void;
+  onSystem: () => void;
   viewOnce?: boolean;
 }
 
@@ -436,7 +437,7 @@ export function NativeCamera(props: NativeCameraProps) {
           onClick={() => {
             closed.current = true;
             clearCountdown();
-            android?.send({ t: 'camera.system' });
+            props.onSystem();
             onClose();
           }}
         >
@@ -634,7 +635,7 @@ export function NativeCamera(props: NativeCameraProps) {
                   class="btn ghost small"
                   onClick={() => {
                     closed.current = true;
-                    android?.send({ t: 'camera.system' });
+                    props.onSystem();
                     onClose();
                   }}
                 >

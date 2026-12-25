@@ -65,8 +65,26 @@ export function settleDialog(result: boolean | string | null) {
 }
 
 /** Opens a themed confirmation modal and resolves to `true` if confirmed, `false` if cancelled. */
-export function askConfirm(opts: ConfirmOptions): Promise<boolean> {
-  return new Promise((resolve) => enqueue({ kind: 'confirm', ...opts, resolve }));
+export function askConfirm(opts: ConfirmOptions, life?: AbortSignal): Promise<boolean> {
+  if (life?.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const request: DialogRequest = {
+      kind: 'confirm', ...opts,
+      resolve(ok) {
+        life?.removeEventListener('abort', cancel);
+        resolve(ok);
+      },
+    };
+    function cancel() {
+      if (activeDialog.peek() === request) return settleDialog(false);
+      const index = queue.indexOf(request);
+      if (index < 0) return;
+      queue.splice(index, 1);
+      resolve(false);
+    }
+    life?.addEventListener('abort', cancel, { once: true });
+    enqueue(request);
+  });
 }
 
 /** Opens a themed text-prompt modal and resolves to the entered string, or `null` if cancelled. */

@@ -216,8 +216,11 @@ name, so a new picture is not seen as a change yet).
 
 ## A message's history
 
-One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `messageHistory.ts`), oldest first
+One list for everything that happened to a message (ui/MessageHistory.tsx, rows in `historyRows.ts`), oldest first
 so the latest is at the bottom, as in a chat, and it opens scrolled there. What the message says now sits above it.
+Clicking underlined words or “edited” shows the recent changes carried by the message right away, with the latest
+edit time when known. The full history fills in older edits and times as it arrives. If that read fails the recent
+changes stay visible with a way to try again.
 For quick reopens the tab keeps up to twelve answers for 15 seconds, only for unchanged messages that do not
 disappear. Changes refresh an open history. Deletion, a retention change or signing out closes it.
 

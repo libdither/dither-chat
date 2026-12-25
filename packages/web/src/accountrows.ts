@@ -5,7 +5,9 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { accountFeatures, NETWORK_META, NETWORKS, rowStatus } from '@dither-chat/protocol';
-import { db } from './state.ts';
+import type { ClientStore } from './client/store.ts';
+
+type Accounts = Pick<ClientStore['db'], 'accounts' | 'mail' | 'accountsManager' | 'spaces' | 'conversations'>;
 
 /** Kinds that are not chat networks: what they are called and how their badge is drawn (an icon on their colour). */
 export const KIND_META: Record<string, { name: string; color: string; icon: string }> = {
@@ -46,7 +48,7 @@ export interface AccountRow {
 }
 
 /** Which accounts see a community, and which have a feed: what their icons are made of. */
-function seen() {
+function seen(db: Accounts) {
   const spaces = new Set<string>();
   for (const s of db.spaces.values()) if (s.kind === 'community') for (const a of s.accountIds) spaces.add(a);
   const feeds = new Set<string>();
@@ -54,7 +56,7 @@ function seen() {
   return { spaces, feeds };
 }
 
-function rowOf(id: string, s: ReturnType<typeof seen>): AccountRow | null {
+function rowOf(db: Accounts, id: string, s: ReturnType<typeof seen>): AccountRow | null {
   const chat = db.accounts.get(id) ?? null;
   const mail = db.mail.accounts.get(id) ?? null;
   const managed = db.accountsManager?.accounts?.find((a) => a.id === id) ?? null;
@@ -88,14 +90,14 @@ function rowOf(id: string, s: ReturnType<typeof seen>): AccountRow | null {
  * Every row, accounts of one kind together (kinds in the order their first account came), chat accounts in the order
  * they were added, then mail, then the rest.
  */
-export function accountRows(): AccountRow[] {
-  const s = seen();
+export function accountRows(db: Accounts): AccountRow[] {
+  const s = seen(db);
   const ids = [...new Set([...db.accounts.keys(), ...db.mail.accounts.keys(), ...(db.accountsManager?.accounts ?? []).map((a) => a.id)])];
-  const rows = ids.map((id) => rowOf(id, s)).filter((r): r is AccountRow => !!r);
+  const rows = ids.map((id) => rowOf(db, id, s)).filter((r): r is AccountRow => !!r);
   const order = [...new Set(rows.map((r) => r.kind))];
   return rows.map((r, i) => ({ r, i })).sort((a, b) => order.indexOf(a.r.kind) - order.indexOf(b.r.kind) || a.i - b.i).map((x) => x.r);
 }
 
-export function accountRow(id: string): AccountRow | null {
-  return rowOf(id, seen());
+export function accountRow(db: Accounts, id: string): AccountRow | null {
+  return rowOf(db, id, seen(db));
 }
