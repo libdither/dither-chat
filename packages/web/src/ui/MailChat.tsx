@@ -801,10 +801,10 @@ export function clearJumpHighlights(places?: readonly string[]) {
   if (!places || places.includes(cur.place)) shaded.value = null;
 }
 
-/** Go to a place at a message, with "Back to <label>" over it (BackBar) and steady shading; ui/Elsewhere.tsx goes so. */
-export function follow(place: string, label: string, msg: string, alsoHighlight?: string[]) {
+/** Go to a place with "Back to <label>" over it (BackBar), shading a message when given; ui/Elsewhere.tsx goes so. */
+export function follow(place: string, label: string, msg?: string, alsoHighlight?: string[]) {
   backTo.value = { place, label, from: location.hash };
-  shaded.value = { place, ids: new Set([msg, ...(alsoHighlight ?? [])]) };
+  shaded.value = msg ? { place, ids: new Set([msg, ...(alsoHighlight ?? [])]) } : null;
   openThread(place, msg);
 }
 
