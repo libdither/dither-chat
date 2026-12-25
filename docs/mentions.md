@@ -256,7 +256,7 @@ only for letters typed. The adapter emits nothing for it: no identity facts and 
 `hook.js` `mentionables` answers from the client's stores, and `src/mentionables.ts` ranks and maps the answer. The
 capability comes in the hello once ChannelStore, UserStore, GuildMemberStore and PermissionStore are found.
 
-- A DM or a group DM: its recipients. No roles, and no @everyone.
+- A one-to-one DM offers its recipient. A group DM offers its recipients plus `@everyone` and `@here`. Neither has roles.
 - A server channel with nothing typed: the authors of the messages the client holds for it (MessageStore), newest
   first, each with when they wrote.
 - A server channel with letters typed: the members the client has loaded whose nickname, display name or username holds
@@ -269,7 +269,7 @@ capability comes in the hello once ChannelStore, UserStore, GuildMemberStore and
   the client holds no member for (an author who left) is kept.
 - Roles from GuildRoleStore, @everyone itself left out: the mentionable ones, or all of them while you have Mention
   Everyone in the channel. They come highest first, with their colour.
-- `everyone`: PermissionStore says you have Mention Everyone in the channel.
+- In a server channel, `everyone` is true when PermissionStore says you have Mention Everyone there.
 
 It is not paced. Typing is not paced either, the hub keeps answers a minute, and the web app waits for a pause.
 
@@ -298,7 +298,7 @@ is the way Discord's @everyone does.
 
 | Network | Sent as | Notifies |
 |---|---|---|
-| Discord | `<@id>` as it is; `<@&role>`; `@everyone`/`@here` | The person, if they can see the channel; a role's members; everyone (online ones for @here) only if you have Mention Everyone, otherwise it is plain text |
+| Discord | `<@id>` as it is, `<@&role>`, `@everyone`/`@here` | The person if they can see the channel, a role's members, or everyone (online members for @here) in a group DM or a server channel where you have Mention Everyone |
 | Signal | A one-character placeholder with a body range naming their ACI (`mentions` in signal-cli's send) | They see their name, and are notified as their Signal's mention setting for the group says |
 | Matrix | Their display name in `body`, a pill `<a href="https://matrix.to/#/@user:server">Name</a>` in `formatted_body`, and their id in `m.mentions.user_ids` | Clients notify on `m.mentions` (intentional mentions). A reply adds the replied-to sender. `@room` sets `m.mentions.room: true` where your power level allows it (Step 2) |
 | WhatsApp | `@<number>` in the text, their JID in `contextInfo.mentionedJID` | The person, by name |

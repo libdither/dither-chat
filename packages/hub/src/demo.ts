@@ -2775,9 +2775,9 @@ class DemoAdapter implements InprocAdapter {
   }
 
   /**
-   * Who a conversation can ping (docs/mentions.md), as the real adapters answer it, emitting nothing: a DM's or a
-   * group's people; in a server channel, who wrote there lately (no query) or the members whose names match, then its
-   * roles, and @everyone where this account is an admin; a Matrix room's people, and @room from power level 50.
+   * Who a conversation can ping (docs/mentions.md). Discord DMs list their recipients, plus @everyone in group DMs.
+   * Server channels list recent authors or matching members, roles and, for admins, @everyone. Matrix rooms list
+   * their members and offer @room from power level 50.
    */
   private mentionables(cmd: Extract<P.AdapterCommand, { t: 'mentionables' }>): P.Mentionables {
     const c = this.findConv(cmd.conversation);
@@ -2802,7 +2802,8 @@ class DemoAdapter implements InprocAdapter {
       return { people, everyone: level >= 50 };
     }
     const roles = (guild ? (DEMO_ROLES[guild] ?? []) : []).filter((r) => !q || r.name.toLowerCase().includes(q));
-    return { people, ...(roles.length ? { roles } : {}), everyone: !!guild && ADMIN_IN[this.key].includes(guild) };
+    const everyone = guild ? ADMIN_IN[this.key].includes(guild) : this.network === 'discord' && c.fact.shape === 'group';
+    return { people, ...(roles.length ? { roles } : {}), everyone };
   }
 
   /**
