@@ -39,7 +39,7 @@
     "startup.bytes": { "budget": 706816, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
     "startup.gzip": { "budget": 230656, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7278592, "reason": "Visit-scoped UI reads and commands, polling and retry views for failed pane loads and searches" },
+    "total.bytes": { "budget": 7279616, "reason": "Live Discord voice and stage rows in DMs with expandable channel participants and lobby navigation" },
     "total.gzip": { "budget": 2289664, "reason": "Visit-scoped UI reads and commands, polling and retry views for failed pane loads and searches" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

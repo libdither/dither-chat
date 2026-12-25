@@ -34,7 +34,10 @@ import {
   type TimeBucket,
 } from '../elsewhere.ts';
 import { renderMarkdown } from '../markdown.ts';
-import { authorName, convByNative } from '../model.ts';
+import { voiceNow } from '../voicenow.ts';
+import { placesOf } from '../voiceplaces.ts';
+import { lazyPane } from './LazyPane.tsx';
+import { authorName, communitiesOf, convByNative, convTitle } from '../model.ts';
 import { isPicture } from '../pictures.ts';
 import { accountsRev, connected, convNamesRev, db, glanceBatch, identitiesRev, isSelfIdentity, loadTimeline, pref, timelineKey, timelineRev, timelines } from '../state.ts';
 import { NetGlyph } from './bits.tsx';
@@ -328,6 +331,63 @@ function useEver(flag: boolean): boolean {
   const [seen, setSeen] = useState(flag);
   if (flag && !seen) setSeen(true);
   return seen || flag;
+}
+
+const VoicePeople = lazyPane(() => import('./Ringing.tsx').then((m) => m.VoicePeople), 'voice participants');
+
+/** Current membership belongs at the live edge, outside the dated message gaps. */
+export function ElsewhereVoice({ person }: { person: P.PersonView }) {
+  if (!connected.value || person.isSelf) return null;
+  const rows = placesOf(voiceNow.value, { person: person.id }).flatMap(({ conversationId }) => {
+    const c = db.conversations.get(conversationId);
+    if (c?.network !== 'discord' || (c.variant !== 'voice' && c.variant !== 'stage')) return [];
+    return [<VoiceRow key={c.id} person={person} channel={c} />];
+  });
+  return rows.length ? <div class="elsewhere" role="group" aria-label={`${person.name} in voice now`}>{rows}</div> : null;
+}
+
+function VoiceRow({ person, channel }: { person: P.PersonView; channel: P.ConversationView }) {
+  const [open, setOpen] = useHeldState(`voice:${person.id}:${channel.id}`, false);
+  const mounted = useEver(open);
+  const title = convTitle(channel);
+  const server = communitiesOf(channel)[0]?.name;
+  const place = server ? `${title} · ${server}` : title;
+  const jump = () => follow(channel.id, person.name);
+  return (
+    <div class={`ew-block ew-veil ew-voice ${open ? 'ew-open' : ''}`}>
+      <div class="ew-place-row">
+        <button class="ew-go-btn" data-track="elsewhere voice jump" aria-label={`Open ${place}`} title={`Open ${place}`} onClick={jump}>
+          <Icon name="external" size={11} />
+        </button>
+        <button
+          class="ew-place-toggle"
+          data-track="elsewhere voice"
+          aria-expanded={open}
+          title={`${person.name} in ${place} (${jumpKeyLabel()}+click to open)`}
+          onMouseDown={preventModSelect}
+          onClick={(e) => {
+            if (jumpModPressed(e)) return jump();
+            setOpen(!open);
+          }}
+        >
+          <span class="ew-place-tag">
+            <Icon name={channel.variant === 'stage' ? 'stage' : 'voice'} size={13} />
+            <span class="ew-place">{title}</span>
+          </span>
+          {server && <span class="ew-line-count">· {server}</span>}
+          <span class="ew-line-meta">
+            In voice now
+            <span class="ew-fold-ic" aria-hidden="true"><Icon name={open ? 'fold' : 'unfold'} size={11} /></span>
+          </span>
+        </button>
+      </div>
+      <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
+        <div class="ew-acc-in">
+          {mounted && <VoicePeople conversationId={channel.id} names class="voice-here" />}
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /**
