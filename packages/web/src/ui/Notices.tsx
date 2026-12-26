@@ -6,16 +6,18 @@ import type * as P from '@dither-chat/protocol';
 import { useEffect } from 'preact/hooks';
 import { ago } from '../format.ts';
 import { loadNotices, noticesPage, unreadNotices } from '../notices.ts';
-import { go, noticesBoot } from '../state.ts';
+import { noticesBoot } from '../state.ts';
 import { LoadFailure } from './LoadFailure.view.tsx';
 import { Icon } from './icons.tsx';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
+import { useNavigation } from './navigation.tsx';
 
 let fetched = false;
 
 /** The inbox's row: shown while the hub has notices. */
 export function NoticesRow() {
+  const nav = useNavigation();
   const boot = noticesBoot.value;
   const page = noticesPage.value;
   useEffect(() => {
@@ -30,7 +32,7 @@ export function NoticesRow() {
   // The list's word is newer than the bootstrap's (a grant given since).
   const access = page?.access ?? boot.access;
   return (
-    <button class="row requests-row notices-row" data-track="notices row" onClick={() => go({ view: 'notices' })} title="What your accounts and services told you">
+    <button class="row requests-row notices-row" data-track="notices row" onClick={() => nav.go({ view: 'notices' })} title="What your accounts and services told you">
       <span class="row-avatar">
         <span class="requests-icon">
           <Icon name="bell" size={18} />

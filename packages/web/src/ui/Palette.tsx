@@ -5,6 +5,7 @@
  * The rules that need no browser are in palette.ts. This is the way in and the box; a page's frame is PaletteFrame.tsx,
  * and the pages (Switcher.tsx, NewPages.tsx, AddMembers.tsx) are a chunk of their own, loaded once the app is idle.
  */
+import { signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useRef } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { addRows, isLink } from '../add.ts';
@@ -15,6 +16,10 @@ import { dropLayer, isTopLayer, phone, pushLayer, slideAway, useSheetDrag } from
 import { db } from '../state.ts';
 import { lazyChunk } from './lazy.ts';
 import { Loading } from './Loader.tsx';
+import { browserNavigation, NavigationProvider, resolveNavigation, type Navigation } from './navigation.tsx';
+
+/** The navigation capability captured when the palette opened. */
+const paletteNav = signal<Navigation>(browserNavigation);
 
 /** The pages' chunk: once the app is idle after it starts, or at once when the palette opens first. */
 const pagesChunk = lazyChunk(() => import('./PalettePages.tsx'));
@@ -75,7 +80,8 @@ function withText(base: Entry[], ref: PageRef, text: string): Entry[] {
  * The way in: the palette opened at `at`, which is then its bottom page (backing out of it closes). `q`: text to
  * start with; New with a link in it goes on to the link's card.
  */
-export function openPalette(at: PageRef = { kind: 'root' }, q = '') {
+export function openPalette(at: PageRef = { kind: 'root' }, q = '', nav?: Navigation) {
+  paletteNav.value = nav ?? resolveNavigation();
   paletteStack.value = at.kind === 'new' && q ? withText([], at, q) : [make(at, q)];
 }
 
@@ -90,9 +96,9 @@ export const accountsTo = (network: P.Network, peer: string) =>
   openersTo(db.accounts.values(), network, peer, (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
 
 /** "Message X" for someone known, from a profile or a menu: send as, and open. */
-export function messageSomeone(identityId: string) {
+export function messageSomeone(identityId: string, nav?: Navigation) {
   const i = db.identities.get(identityId);
-  if (i) openPalette({ kind: 'message', network: i.network, peer: identityPeer(i) ?? i.nativeId, name: identityName(i.id) });
+  if (i) openPalette({ kind: 'message', network: i.network, peer: identityPeer(i) ?? i.nativeId, name: identityName(i.id) }, '', nav);
 }
 
 /** Closed, unless a page holds it (a group being made). */
@@ -165,11 +171,14 @@ export function scanned(text: string) {
 // ------------------------------------------------------------------ the box
 
 /** Toggle the palette's root Jump-to page (called by PaletteHost on Ctrl+K). */
-export function toggleRootPalette() {
+export function toggleRootPalette(nav?: Navigation) {
   const s = paletteStack.value;
-  if (!s) openPalette();
+  if (!s) openPalette({ kind: 'root' }, '', nav);
   else if (s.length === 1 && s[0].kind === 'root') closePalette();
-  else rootPage();
+  else {
+    if (nav) paletteNav.value = nav;
+    rootPage();
+  }
 }
 
 export function Palette() {
@@ -238,7 +247,9 @@ function PaletteBox({ stack }: { stack: Entry[] }) {
     <div class="modal-backdrop switcher-back palette-back" data-overlay="" onClick={(e) => e.target === e.currentTarget && dismiss()}>
       <div ref={box} class={`switcher palette ${paletteHeld.value ? 'held' : ''}`} role="dialog" aria-modal="true" aria-label={top.title} data-page={top.kind} data-depth={stack.length} data-track-area="palette" tabIndex={-1}>
         <div class="sheet-grip" aria-hidden="true" />
-        {m ? <m.PageOf key={top.id} e={top} /> : <Loading inline label="Loading…" />}
+        <NavigationProvider value={paletteNav.value}>
+          {m ? <m.PageOf key={top.id} e={top} /> : <Loading inline label="Loading…" />}
+        </NavigationProvider>
       </div>
     </div>
   );

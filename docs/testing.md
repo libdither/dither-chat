@@ -169,7 +169,9 @@ It creates a store with its own redraw signals, in-memory settings and fake API.
 Pass the client to the feature under test, as in `stream.test.ts`, `apps.test.ts` and `retention-load.test.ts`.
 Components reading `useClient()` can take it through `<ClientProvider client={client}>`. Without a provider they
 use the browser store. Existing imports from `state.ts` still refer to that store, so the old module mock remains
-for tests of components that import it directly.
+for tests of components that import it directly. Components using `useNavigation()` take their navigation capability
+from `<NavigationProvider>` or `<NavigationScope>` (which also binds focusable DOM scopes for root-mounted overlays
+and global shortcuts), falling back to `browserNavigation`.
 
 ## Startup
 

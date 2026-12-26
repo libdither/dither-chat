@@ -539,8 +539,8 @@ What changed:
   conversation, the message its reply quotes, where it came from in a merged timeline) the timeline passes in. A
   deleted message's "ago" is a small component that still reads `rev`. An inbox row's "5m" and its ↩ and how long
   read `minute` (versions.ts), which moves once a minute while the page is shown and again when it is shown: a message
-  or a visit draws its own row's time, not every row's. Rows get the same `onClick` each time (`opener` in
-  Sidebar.tsx), and people rows their `directs` as a prop. The click check (below, "Every click") found more lists
+  or a visit draws its own row's time, not every row's. Rows get the same `onClick` each time (`scopedOpener` in
+  navigation.tsx, scoped per navigation provider), and people rows their `directs` as a prop. The click check (below, "Every click") found more lists
   drawn whole, and these are memoised too: each inbox row with its ↩ button (`InboxRowView`; the inbox makes its rows
   again for each change, so a chat row is compared by its person and routes), the rail's places (Rail.tsx: the rail
   works out which is open and its counts and passes them in, so going somewhere draws the place left and the place
@@ -1541,7 +1541,7 @@ setting (`pref('collapsed')`): a topic read on another device stayed bold until 
 
 `bun run check:redraws` (scripts/check-redraws.ts) finds these. What a component reads while it renders counts,
 through every call into packages/web/src (including a `memoOn` look callback), and so does what a child it draws reads
-when that child is never skipped; event handlers, lazy menu/click builders (`useMenu`, `onMenu`, `opener`), effects,
+when that child is never skipped; event handlers, lazy menu/click builders (`useMenu`, `onMenu`, `scopedOpener`, `scopedTreeOpener`), effects,
 timers and `useState`'s first value do not. A component that is right without a change signal, because its props change
 whenever what it reads does, says why in a comment starting `redraws:` just before it. Beyond checking that some change
 signal is read, `check-redraws.ts` also checks untracked `db.*` reads against their required signals (`db.spaces` →

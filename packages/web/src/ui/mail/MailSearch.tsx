@@ -13,13 +13,14 @@ import { SearchError } from '../SearchError.view.tsx';
 import { useEffect } from 'preact/hooks';
 import { isGroupThread, senderLine, threadName } from '../../mail/model.ts';
 import { MailTile } from '../MailLists.tsx';
-import { absorbMailThreads, api, db, go, mailRev } from '../../state.ts';
+import { absorbMailThreads, api, db, mailRev } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
 import { Avatar, Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { listTime } from './listTime.ts';
 import { Loading } from '../Loader.tsx';
 import { MoreResults } from '../more.tsx';
+import { useNavigation } from '../navigation.tsx';
 
 /** Under this many of the hub's own hits, the servers are asked without asking you. */
 const ASK_SERVER_UNDER = 20;
@@ -116,6 +117,7 @@ function Marked({ text }: { text: string }) {
 
 /** One thread found: who wrote, when the matching message came, the subject, and what matched. */
 function HitRow({ hit, list, active, showAccount }: { hit: P.MailSearchHit; list: string; active?: boolean; showAccount: boolean }) {
+  const nav = useNavigation();
   // The hub's newer copy of the thread, once it has sent one (read, starred).
   const t = db.mail.threads.get(hit.thread.id) ?? hit.thread;
   const other = [...t.from].reverse().find((f) => !f.self) ?? t.from[t.from.length - 1];
@@ -123,7 +125,7 @@ function HitRow({ hit, list, active, showAccount }: { hit: P.MailSearchHit; list
   const account = db.mail.accounts.get(t.accountId);
   const group = isGroupThread(t);
   return (
-    <button class={`row mail-row mail-hit ${active ? 'active' : ''} ${t.unread ? 'unread' : ''}`} data-thread={t.id} onClick={() => go({ view: 'inbox', mail: list, conv: t.id })}>
+    <button class={`row mail-row mail-hit ${active ? 'active' : ''} ${t.unread ? 'unread' : ''}`} data-thread={t.id} onClick={() => nav.go({ view: 'inbox', mail: list, conv: t.id })}>
       <span class="row-avatar">
         {/* One colour per sender name: a sender writing from news@ and events@ is one face. A thread with more people is a chat named by its subject, with the envelope tile. */}
         {group ? <MailTile /> : <Avatar id={other?.name || other?.email || t.id} name={name} size={36} />}
@@ -249,6 +251,7 @@ async function readGroup(q: string, signal: AbortSignal) {
 
 /** The app search page's Mail group: the hub's top two and the way to the rest in Mail. */
 export function MailSearchGroup({ q }: { q: string }) {
+  const nav = useNavigation();
   mailRev.value;
   const result = useResource(q, readGroup);
   if (result?.tag === 'failed') return <SearchError class="search-error" message="Could not search mail." retry={result.retry} />;
@@ -257,13 +260,13 @@ export function MailSearchGroup({ q }: { q: string }) {
   const list = searchList(q);
   return (
     <section class="search-group mail-search-group" aria-label="Mail">
-      <button class="search-group-head" tabIndex={-1} onClick={() => go({ view: 'inbox', mail: list })}>
+      <button class="search-group-head" tabIndex={-1} onClick={() => nav.go({ view: 'inbox', mail: list })}>
         <Icon name="mail" size={12} /> Mail
       </button>
       {page.hits.map((h) => (
         <HitRow key={h.thread.id} hit={h} list={list} showAccount={db.mail.accounts.size > 1} />
       ))}
-      <button class="link-btn mail-search-all" onClick={() => go({ view: 'inbox', mail: list })}>
+      <button class="link-btn mail-search-all" onClick={() => nav.go({ view: 'inbox', mail: list })}>
         {page.next ? 'More in Mail' : 'Open in Mail'}
       </button>
     </section>

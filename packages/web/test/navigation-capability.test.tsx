@@ -1,0 +1,512 @@
+import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
+import type * as P from '@dither-chat/protocol';
+import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { answers, asked, db, navigated, resetStateMock, stateMock } from './fixtures/state.ts';
+import type { Route } from '../src/routes.ts';
+
+mock.module('../src/state.ts', stateMock);
+
+const {
+  browserNavigation,
+  createNavigation,
+  NavigationProvider,
+  NavigationScope,
+  scopedOpener,
+  scopedTreeOpener,
+  useNavigation,
+} = await import('../src/ui/navigation.tsx');
+const { InboxSidebar } = await import('../src/ui/Sidebar.tsx');
+const { SpaceSidebar } = await import('../src/ui/Sidebars.tsx');
+const { ContextMenuLayer } = await import('../src/ui/ContextMenu.tsx');
+const { closeMenu, contextMenu, openMenu } = await import('../src/ui/menuState.tsx');
+const { PaletteHost } = await import('../src/ui/paletteOpen.tsx');
+const { closePalette } = await import('../src/ui/Palette.tsx');
+await import('../src/ui/PalettePages.tsx');
+await import('../src/ui/menus.tsx');
+await import('../src/ui/NextUnread.tsx');
+const { PlaceKeys } = await import('../src/ui/PlaceKeys.tsx');
+const { FindShortcut } = await import('../src/ui/SearchLazy.tsx');
+const { NextUnreadKey } = await import('../src/ui/NextUnreadLazy.tsx');
+const { default: SearchPane } = await import('../src/ui/Search.tsx');
+const { inboxSnap } = await import('../src/inbox.ts');
+const { rev, placesRev, metaRev } = await import('../src/versions.ts');
+
+let dom: DomEnv;
+let savedInnerW: PropertyDescriptor | undefined;
+let savedInnerH: PropertyDescriptor | undefined;
+
+function seedWorld() {
+  db.accounts.set('acc1', {
+    id: 'acc1',
+    label: 'Work',
+    network: 'discord',
+    color: '#5865F2',
+    status: 'online',
+    attention: null,
+    selfIdentityId: 'id_self',
+    capabilities: ['openDirect', 'search'],
+    liveView: false,
+    demo: true,
+    createdAt: 1,
+    managedBy: { url: null, origin: 'self' },
+  });
+  db.identities.set('id_self', {
+    id: 'id_self',
+    network: 'discord',
+    nativeId: 'self',
+    handle: 'me',
+    displayName: 'Me',
+    avatar: null,
+    personId: null,
+    isBot: false,
+  });
+  db.identities.set('id_alex', {
+    id: 'id_alex',
+    network: 'discord',
+    nativeId: 'alex',
+    handle: 'alex',
+    displayName: 'Alex',
+    avatar: null,
+    personId: 'per_alex',
+    isBot: false,
+  });
+  db.persons.set('per_alex', {
+    id: 'per_alex',
+    name: 'Alex',
+    avatar: null,
+    identityIds: ['id_alex'],
+    starred: false,
+    nameSource: 'network',
+    isSelf: false,
+  });
+  db.spaces.set('sp1', {
+    id: 'sp1',
+    network: 'discord',
+    nativeId: 'sp1',
+    kind: 'community',
+    name: 'Design Guild',
+    icon: null,
+    accountIds: ['acc1'],
+    topic: null,
+    nativeMute: null,
+  });
+  const dm: P.ConversationView = {
+    id: 'conv_dm',
+    network: 'discord',
+    nativeId: 'dm1',
+    shape: 'direct',
+    variant: 'text',
+    name: 'Alex',
+    topic: null,
+    avatar: null,
+    spaceIds: [],
+    parentId: null,
+    peerPersonId: 'per_alex',
+    participantIds: ['id_self', 'id_alex'],
+    encrypted: false,
+    archived: false,
+    nativeMute: null,
+    lastMessageAt: 1000,
+    lastMessage: {
+      id: 'm1',
+      authorId: 'id_alex',
+      text: 'Can you review the layout?',
+      kind: 'text',
+      ts: 1000,
+    },
+    vantages: [{ accountId: 'acc1', unread: 2, mentions: 0, lastReadTs: null }],
+  };
+  const ch: P.ConversationView = {
+    id: 'conv_chan',
+    network: 'discord',
+    nativeId: 'ch1',
+    shape: 'channel',
+    variant: 'text',
+    name: 'general',
+    topic: null,
+    avatar: null,
+    spaceIds: ['sp1'],
+    parentId: null,
+    peerPersonId: null,
+    participantIds: ['id_self', 'id_alex'],
+    encrypted: false,
+    archived: false,
+    nativeMute: null,
+    lastMessageAt: 900,
+    lastMessage: { id: 'm2', authorId: 'id_alex', text: 'Channel update', kind: 'text', ts: 900 },
+    vantages: [{ accountId: 'acc1', unread: 0, mentions: 0, lastReadTs: null }],
+  };
+  const th1: P.ConversationView = {
+    id: 'conv_th1',
+    network: 'discord',
+    nativeId: 'th1',
+    shape: 'thread',
+    variant: 'text',
+    name: 'First topic',
+    topic: null,
+    avatar: null,
+    spaceIds: ['sp1'],
+    parentId: 'conv_chan',
+    peerPersonId: null,
+    participantIds: ['id_self', 'id_alex'],
+    encrypted: false,
+    archived: false,
+    nativeMute: null,
+    lastMessageAt: 950,
+    lastMessage: { id: 'm3', authorId: 'id_alex', text: 'Thread one', kind: 'text', ts: 950 },
+    vantages: [{ accountId: 'acc1', unread: 1, mentions: 0, lastReadTs: null }],
+  };
+  const th2: P.ConversationView = {
+    id: 'conv_th2',
+    network: 'discord',
+    nativeId: 'th2',
+    shape: 'thread',
+    variant: 'text',
+    name: 'Second topic',
+    topic: null,
+    avatar: null,
+    spaceIds: ['sp1'],
+    parentId: 'conv_chan',
+    peerPersonId: null,
+    participantIds: ['id_self', 'id_alex'],
+    encrypted: false,
+    archived: false,
+    nativeMute: null,
+    lastMessageAt: 960,
+    lastMessage: { id: 'm4', authorId: 'id_alex', text: 'Thread two', kind: 'text', ts: 960 },
+    vantages: [{ accountId: 'acc1', unread: 3, mentions: 0, lastReadTs: null }],
+  };
+  db.conversations.set(dm.id, dm);
+  db.conversations.set(ch.id, ch);
+  db.conversations.set(th1.id, th1);
+  db.conversations.set(th2.id, th2);
+  db.children.set('sp1', [{ parentId: 'sp1', childKind: 'conversation', childId: 'conv_chan', position: '0' }]);
+  db.threads.set('conv_chan', ['conv_th1', 'conv_th2']);
+  inboxSnap.value = { v: inboxSnap.value.v + 1, at: null, snap: null };
+  rev.value++;
+  placesRev.value++;
+  metaRev.value++;
+}
+
+function makeRecorder(initial: Route = { view: 'inbox' }) {
+  let current: Route = initial;
+  const calls: { route: Route; replace?: boolean }[] = [];
+  const waiters: ((r: Route) => void)[] = [];
+  const nav = createNavigation({
+    go: (r, replace) => {
+      current = r;
+      calls.push({ route: r, replace });
+      while (waiters.length) waiters.shift()!(r);
+    },
+    currentRoute: () => current,
+  });
+  const nextCall = () => new Promise<Route>((resolve) => waiters.push(resolve));
+  return { nav, calls, nextCall, setCurrent: (r: Route) => { current = r; } };
+}
+
+beforeEach(() => {
+  dom = createDom();
+  savedInnerW = Object.getOwnPropertyDescriptor(globalThis, 'innerWidth');
+  savedInnerH = Object.getOwnPropertyDescriptor(globalThis, 'innerHeight');
+  Object.defineProperty(globalThis, 'innerWidth', { value: 1200, configurable: true, writable: true });
+  Object.defineProperty(globalThis, 'innerHeight', { value: 800, configurable: true, writable: true });
+  resetStateMock();
+  closeMenu();
+  closePalette();
+  seedWorld();
+});
+
+afterEach(async () => {
+  closeMenu();
+  closePalette();
+  await dom.cleanup();
+  if (savedInnerW) Object.defineProperty(globalThis, 'innerWidth', savedInnerW);
+  else delete (globalThis as Record<string, unknown>).innerWidth;
+  if (savedInnerH) Object.defineProperty(globalThis, 'innerHeight', savedInnerH);
+  else delete (globalThis as Record<string, unknown>).innerHeight;
+});
+
+test('createNavigation routes derived helpers through an overridden go() and composes partial overrides', () => {
+  const { nav, calls } = makeRecorder({ view: 'inbox' });
+  const dm = db.conversations.get('conv_dm')!;
+
+  nav.openConv(dm);
+  nav.openMessage('conv_dm', 'm1');
+  nav.openProfile('id_alex');
+  nav.openAbout('space', 'sp1');
+  nav.back({ view: 'inbox' });
+
+  expect(calls.map((c) => c.route)).toEqual([
+    { view: 'inbox', conv: 'conv_dm' },
+    { view: 'inbox', conv: 'conv_dm', msg: 'm1' },
+    { view: 'profile', person: 'per_alex' },
+    { view: 'profile', space: 'sp1' },
+    { view: 'inbox' },
+  ]);
+  expect(navigated).toEqual([]);
+
+  // Overriding only openConv delegates everything else to parent.
+  const openedConvs: string[] = [];
+  const child = createNavigation({ openConv: (c) => openedConvs.push(c.id) }, nav);
+  child.openConv(dm);
+  child.openAbout('conversation', 'conv_dm');
+  expect(openedConvs).toEqual(['conv_dm']);
+  expect(calls[calls.length - 1]?.route).toEqual({ view: 'profile', conv: 'conv_dm' });
+});
+
+test('scopedOpener and scopedTreeOpener keep references stable per scope without colliding across panes', () => {
+  const left = makeRecorder();
+  const right = makeRecorder();
+  const l1 = scopedOpener(left.nav, 'inbox:conv_dm', () => left.nav.go({ view: 'inbox', conv: 'conv_dm' }));
+  const l2 = scopedOpener(left.nav, 'inbox:conv_dm', () => left.nav.go({ view: 'inbox', conv: 'conv_dm' }));
+  const r1 = scopedOpener(right.nav, 'inbox:conv_dm', () => right.nav.go({ view: 'inbox', conv: 'conv_dm' }));
+  expect(l1).toBe(l2);
+  expect(l1).not.toBe(r1);
+
+  l1();
+  r1();
+  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm' }]);
+  expect(right.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm' }]);
+
+  const tl1 = scopedTreeOpener(left.nav, 'space:sp1', (c) => left.nav.go({ view: 'space', space: 'sp1', conv: c.id }));
+  const tl2 = scopedTreeOpener(left.nav, 'space:sp1', (c) => left.nav.go({ view: 'space', space: 'sp1', conv: c.id }));
+  const tr1 = scopedTreeOpener(right.nav, 'space:sp1', (c) => right.nav.go({ view: 'space', space: 'sp1', conv: c.id }));
+  expect(tl1).toBe(tl2);
+  expect(tl1).not.toBe(tr1);
+});
+
+test('two side-by-side InboxSidebars route clicks, context menus, and preview reads independently', async () => {
+  const left = makeRecorder({ view: 'inbox' });
+  const right = makeRecorder({ view: 'inbox' });
+
+  await dom.mount(
+    <>
+      <NavigationScope value={left.nav} class="pane-left">
+        <InboxSidebar />
+      </NavigationScope>
+      <NavigationScope value={right.nav} class="pane-right">
+        <InboxSidebar />
+      </NavigationScope>
+      <ContextMenuLayer />
+    </>,
+  );
+
+  const leftRow = dom.container.querySelector<HTMLButtonElement>('.pane-left [data-row="conv_dm"]')!;
+  const rightRow = dom.container.querySelector<HTMLButtonElement>('.pane-right [data-row="conv_dm"]')!;
+  expect(leftRow).toBeTruthy();
+  expect(rightRow).toBeTruthy();
+
+  // Clicking the left row navigates the left pane; clicking the right row previews in the right pane.
+  leftRow.click();
+  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm' }]);
+  expect(right.calls).toEqual([]);
+  expect(navigated).toEqual([]);
+
+  rightRow.click();
+  expect(right.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm' }]);
+  expect(left.calls).toHaveLength(1);
+  // Previewing does not trigger mark-read API calls or touch the global browser route.
+  expect(asked).toEqual([]);
+  expect(navigated).toEqual([]);
+
+  // Context menu opened from the right pane routes its actions through right.nav.
+  rightRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }));
+  await dom.flush();
+  // Lazy menus.tsx load resolves on microtask/promise; wait deterministically via flush.
+  await dom.flush();
+  expect(contextMenu.value).toBeTruthy();
+  expect(contextMenu.value?.nav).toBe(right.nav);
+  const profileItem = [...dom.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.includes('Profile'));
+  expect(profileItem).toBeTruthy();
+  profileItem!.click();
+  await dom.flush();
+  expect(right.calls.map((c) => c.route)).toEqual([
+    { view: 'inbox', conv: 'conv_dm' },
+    { view: 'profile', person: 'per_alex' },
+  ]);
+  expect(left.calls).toHaveLength(1);
+
+  // Context menu opened from the left pane routes its actions through left.nav.
+  leftRow.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10 }));
+  await dom.flush();
+  const searchItem = [...dom.container.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find((b) => b.textContent?.includes('Search in'));
+  expect(searchItem).toBeTruthy();
+  searchItem!.click();
+  await dom.flush();
+  expect(left.calls.map((c) => c.route)).toEqual([
+    { view: 'inbox', conv: 'conv_dm' },
+    { view: 'search', q: 'in:conv_dm' },
+  ]);
+  expect(right.calls).toHaveLength(2);
+});
+
+test('root-mounted ContextMenuLayer provides the originating pane Navigation to custom row renderers', async () => {
+  const preview = makeRecorder();
+  function CustomMenuRow() {
+    const nav = useNavigation();
+    return (
+      <button class="custom-menu-nav" onClick={() => nav.go({ view: 'settings' })}>
+        Go settings
+      </button>
+    );
+  }
+  await dom.mount(
+    <>
+      <NavigationScope value={preview.nav} class="pane-preview">
+        <button
+          class="trigger"
+          onClick={(e) => openMenu({ x: 5, y: 5 }, { items: [{ kind: 'row', render: () => <CustomMenuRow /> }] }, e.currentTarget)}
+        >
+          Open
+        </button>
+      </NavigationScope>
+      <ContextMenuLayer />
+    </>,
+  );
+
+  dom.container.querySelector<HTMLButtonElement>('.trigger')!.click();
+  await dom.flush();
+  dom.container.querySelector<HTMLButtonElement>('.custom-menu-nav')!.click();
+  expect(preview.calls.map((c) => c.route)).toEqual([{ view: 'settings' }]);
+  expect(navigated).toEqual([]);
+});
+
+test('global keyboard shortcuts (Ctrl+F, Ctrl+Shift+2, N, Ctrl+K) follow the focused navigation scope', async () => {
+  const left = makeRecorder({ view: 'inbox', conv: 'conv_dm' });
+  const right = makeRecorder({ view: 'space', space: 'sp1', conv: 'conv_th1' });
+
+  await dom.mount(
+    <>
+      <NavigationScope value={left.nav} class="pane-left">
+        <button class="focus-left">Left</button>
+      </NavigationScope>
+      <NavigationScope value={right.nav} class="pane-right">
+        <button class="focus-right">Right</button>
+      </NavigationScope>
+      <FindShortcut />
+      <PlaceKeys />
+      <NextUnreadKey />
+      <PaletteHost />
+    </>,
+  );
+
+  const leftBtn = dom.container.querySelector<HTMLButtonElement>('.focus-left')!;
+  const rightBtn = dom.container.querySelector<HTMLButtonElement>('.focus-right')!;
+
+  // Ctrl+F in left pane searches in left's active conversation.
+  leftBtn.focus();
+  leftBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'search', q: 'in:conv_dm' }]);
+  expect(right.calls).toEqual([]);
+
+  // Ctrl+Shift+2 in right pane navigates right pane to People.
+  rightBtn.focus();
+  rightBtn.dispatchEvent(new KeyboardEvent('keydown', { key: '2', code: 'Digit2', ctrlKey: true, shiftKey: true, bubbles: true, cancelable: true }));
+  expect(right.calls.map((c) => c.route)).toEqual([{ view: 'people' }]);
+
+  // Restore right pane to thread 1 and press N: jumps to thread 2 in right pane.
+  right.setCurrent({ view: 'space', space: 'sp1', conv: 'conv_th1' });
+  const nextRoute = right.nextCall();
+  rightBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'n', bubbles: true, cancelable: true }));
+  expect(await nextRoute).toEqual({ view: 'space', space: 'sp1', conv: 'conv_th2' });
+
+  // Ctrl+K while focused in left pane captures left.nav for the root-mounted Palette.
+  leftBtn.focus();
+  leftBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true, cancelable: true }));
+  await dom.flush();
+  await dom.flush();
+  const settingsOpt = [...dom.container.querySelectorAll<HTMLButtonElement>('.palette button')].find((b) => b.textContent?.includes('Settings'));
+  expect(settingsOpt).toBeTruthy();
+  settingsOpt!.click();
+  await dom.flush();
+  expect(left.calls[left.calls.length - 1]?.route).toEqual({ view: 'settings' });
+  expect(navigated).toEqual([]);
+});
+
+test('two side-by-side SpaceSidebars and SearchPane route clicks through their own Navigation scopes', async () => {
+  const left = makeRecorder({ view: 'space', space: 'sp1' });
+  const right = makeRecorder({ view: 'space', space: 'sp1' });
+  answers.set('/api/search?q=layout&context=1', () => ({
+    hits: [
+      {
+        message: {
+          id: 'm1',
+          conversationId: 'conv_dm',
+          network: 'discord',
+          nativeId: 'm1',
+          authorId: 'id_alex',
+          body: 'Can you review the layout?',
+          kind: 'text',
+          ts: 1000,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: 'Can you review the \u0001layout\u0002?',
+      },
+    ],
+    top: [],
+    people: [{ id: 'id_alex', match: 'Alex' }],
+    identities: [],
+    next: null,
+  }));
+
+  await dom.mount(
+    <>
+      <NavigationScope value={left.nav} class="space-left">
+        <SpaceSidebar spaceId="sp1" />
+      </NavigationScope>
+      <NavigationScope value={right.nav} class="space-right">
+        <SpaceSidebar spaceId="sp1" />
+      </NavigationScope>
+      <NavigationProvider value={right.nav}>
+        <SearchPane q="layout" />
+      </NavigationProvider>
+    </>,
+  );
+
+  // SpaceSidebar channel clicks stay isolated per pane.
+  dom.container.querySelector<HTMLButtonElement>('.space-left button.chan')!.click();
+  dom.container.querySelector<HTMLButtonElement>('.space-right button.chan')!.click();
+  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'space', space: 'sp1', conv: 'conv_chan' }]);
+  expect(right.calls.map((c) => c.route)).toEqual([{ view: 'space', space: 'sp1', conv: 'conv_chan' }]);
+
+  // SearchPane hit, person hit, and back button route through right.nav.
+  await dom.flush();
+  const hit = dom.container.querySelector<HTMLButtonElement>('.search-hit');
+  expect(hit).toBeTruthy();
+  hit!.click();
+  dom.container.querySelector<HTMLButtonElement>('.search-place')?.click();
+  dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
+  expect(right.calls.slice(1).map((c) => c.route)).toEqual([
+    { view: 'inbox', conv: 'conv_dm', msg: 'm1' },
+    { view: 'profile', person: 'per_alex' },
+    { view: 'inbox' },
+  ]);
+  expect(navigated).toEqual([]);
+});
+
+test('switching NavigationProvider value above memoized rows routes subsequent clicks to the new scope', async () => {
+  const first = makeRecorder();
+  const second = makeRecorder();
+
+  await dom.mount(
+    <NavigationProvider value={first.nav}>
+      <InboxSidebar />
+    </NavigationProvider>,
+  );
+  dom.container.querySelector<HTMLButtonElement>('[data-row="conv_dm"]')!.click();
+  expect(first.calls).toHaveLength(1);
+  expect(second.calls).toHaveLength(0);
+
+  await dom.rerender(
+    <NavigationProvider value={second.nav}>
+      <InboxSidebar />
+    </NavigationProvider>,
+  );
+  dom.container.querySelector<HTMLButtonElement>('[data-row="conv_dm"]')!.click();
+  expect(first.calls).toHaveLength(1);
+  expect(second.calls).toHaveLength(1);
+  expect(browserNavigation).not.toBe(second.nav);
+});

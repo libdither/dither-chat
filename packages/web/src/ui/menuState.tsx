@@ -8,6 +8,7 @@ import type { ComponentChildren } from 'preact';
 import { phone } from '../phone.ts';
 import { toast } from '../state.ts';
 import { useLongPress } from './longpress.ts';
+import { resolveNavigation, useNavigation, type Navigation } from './navigation.tsx';
 
 export type MenuEntry =
   | {
@@ -114,7 +115,7 @@ export function WhyHere({ reasons }: { reasons: string[] }) {
   );
 }
 
-export const contextMenu = signal<(MenuSpec & { x: number; y: number; from?: Element }) | null>(null);
+export const contextMenu = signal<(MenuSpec & { x: number; y: number; from?: Element; nav?: Navigation }) | null>(null);
 
 let lastAt = { x: 0, y: 0 };
 /** Where the last menu opened, for what an item opens in its place (who reacted). */
@@ -129,7 +130,8 @@ let openSeq = 0;
  * `from` is the button that opens it, when a button does: a press on that button doesn't count as outside the menu,
  * and opening it again from there closes it, so the button opens and closes its menu like a dropdown.
  */
-export function openMenu(at: { x: number; y: number }, spec: MenuResult, from?: EventTarget | null) {
+export function openMenu(at: { x: number; y: number }, spec: MenuResult, from?: EventTarget | null, nav?: Navigation) {
+  const scope = nav ?? resolveNavigation(from);
   if (spec && typeof (spec as Promise<MenuSpec | null>).then === 'function') {
     const p = spec as Promise<MenuSpec | null>;
     if (peeking) {
@@ -144,7 +146,7 @@ export function openMenu(at: { x: number; y: number }, spec: MenuResult, from?: 
       (resolved) => {
         if (seq !== openSeq || !resolved || !resolved.items.length) return;
         lastAt = { x: at.x, y: at.y };
-        contextMenu.value = { ...resolved, x: at.x, y: at.y, from: el };
+        contextMenu.value = { ...resolved, x: at.x, y: at.y, from: el, nav: scope };
       },
       () => {},
     );
@@ -163,7 +165,7 @@ export function openMenu(at: { x: number; y: number }, spec: MenuResult, from?: 
   if (!syncSpec || !syncSpec.items.length) return;
   openSeq++;
   lastAt = { x: at.x, y: at.y };
-  contextMenu.value = { ...syncSpec, x: at.x, y: at.y, from: el };
+  contextMenu.value = { ...syncSpec, x: at.x, y: at.y, from: el, nav: scope };
 }
 export const closeMenu = () => {
   openSeq++;
@@ -204,28 +206,30 @@ export function peekMenuOrAsync(el: Element | null, x: number, y: number): MenuS
 }
 
 /** onContextMenu for anything with a menu. The innermost one wins; Shift+right-click gets the browser's own. */
-export function onMenu(build: () => MenuResult) {
+export function onMenu(build: (nav: Navigation) => MenuResult, nav?: Navigation) {
   return (e: MouseEvent & { menuTaken?: boolean }) => {
     // Something inside answered it already (a reaction pill shows who reacted).
     if (e.shiftKey || e.menuTaken || e.defaultPrevented) return;
     // Android fires contextmenu for a long press as well; the long press opens it there.
     if ((e as PointerEvent).pointerType === 'touch' || phone.value) return void e.preventDefault();
-    const spec = build();
+    const scope = nav ?? resolveNavigation(e.currentTarget ?? e.target);
+    const spec = build(scope);
     if (!spec) return;
     e.menuTaken = true;
     e.preventDefault();
-    openMenu({ x: e.clientX, y: e.clientY }, spec);
+    openMenu({ x: e.clientX, y: e.clientY }, spec, undefined, scope);
   };
 }
 
 /** Right-click and long-press on one element. A hook: call it from the component that renders the element. */
-export function useMenu(build: () => MenuResult) {
-  const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, build()));
-  return { ...press, onContextMenu: onMenu(build) };
+export function useMenu(build: (nav: Navigation) => MenuResult) {
+  const nav = useNavigation();
+  const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, build(nav), undefined, nav));
+  return { ...press, onContextMenu: onMenu(build, nav) };
 }
 
 /** useMenu for things drawn in a loop: `<Menuable build={…}>{(p) => <button {...p}>…</button>}</Menuable>`. */
-export function Menuable({ build, children }: { build: () => MenuResult; children: (props: ReturnType<typeof useMenu>) => ComponentChildren }) {
+export function Menuable({ build, children }: { build: (nav: Navigation) => MenuResult; children: (props: ReturnType<typeof useMenu>) => ComponentChildren }) {
   return <>{children(useMenu(build))}</>;
 }
 

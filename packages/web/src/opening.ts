@@ -6,13 +6,18 @@ import type * as P from '@dither-chat/protocol';
 import { convsUnder, placeConv, rootCommunity } from './model/places.ts';
 import { go, route, type Route } from './state.ts';
 
+/** Route for opening a conversation, keeping the current sidebar context when it contains it. */
+export function convRouteIn(c: P.ConversationView, ctx: Route = route.value): Route {
+  if (ctx.view === 'folder') return { view: 'folder', folder: ctx.folder, conv: c.id };
+  if (ctx.view === 'inbox') return { view: 'inbox', conv: c.id };
+  if (ctx.view === 'search') return { view: 'search', q: ctx.q, conv: c.id };
+  if (ctx.view === 'space' && convsUnder(ctx.space).some((x) => x.id === c.id)) return { view: 'space', space: ctx.space, conv: c.id };
+  return homeRoute(c);
+}
+
 /** Open a conversation, keeping the current sidebar context when it contains it. */
 export function openConv(c: P.ConversationView, ctx: Route = route.value) {
-  if (ctx.view === 'folder') return go({ view: 'folder', folder: ctx.folder, conv: c.id });
-  if (ctx.view === 'inbox') return go({ view: 'inbox', conv: c.id });
-  if (ctx.view === 'search') return go({ view: 'search', q: ctx.q, conv: c.id });
-  if (ctx.view === 'space' && convsUnder(ctx.space).some((x) => x.id === c.id)) return go({ view: 'space', space: ctx.space, conv: c.id });
-  return go(homeRoute(c));
+  return go(convRouteIn(c, ctx));
 }
 
 export function homeRoute(c: P.ConversationView): Route {
