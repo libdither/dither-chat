@@ -20,20 +20,24 @@ import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import { signal } from '@preact/signals';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useState } from 'preact/hooks';
-import { ago, fullTime, since, stamp } from '../format.ts';
+import { ago, clock, fullTime, sameDay, since, stamp } from '../format.ts';
 import {
   elsewhereNoun,
   elsewhereTitle,
   focusItem,
+  placeRunKey,
   placeRuns,
   rollupSummary,
   splitWhisper,
   timeBuckets,
   transcriptWithContext,
+  voiceDuration,
+  voiceTotalMs,
   type PlaceRun,
   type TimeBucket,
 } from '../elsewhere.ts';
 import { renderMarkdown } from '../markdown.ts';
+import { voice } from '../ringing.ts';
 import { voiceNow } from '../voicenow.ts';
 import { placesOf } from '../voiceplaces.ts';
 import { lazyPane } from './LazyPane.tsx';
@@ -224,14 +228,15 @@ function mdContextOf(network: P.Network) {
   };
 }
 
-function PlaceKindIcon({ e, size = 12 }: { e: Pick<P.ElsewhereView, 'placeKind' | 'title' | 'network'>; size?: number }) {
+function PlaceKindIcon({ e, size = 12 }: { e: Pick<P.ElsewhereView, 'place' | 'placeKind' | 'title' | 'network'>; size?: number }) {
   if (e.placeKind === 'mail-thread') return <Icon name="mail" size={size} />;
+  if (e.placeKind === 'voice') return <Icon name={db.conversations.get(e.place)?.variant === 'stage' ? 'stage' : 'voice'} size={size} />;
   if (e.placeKind === 'feed' && e.network) return <NetGlyph network={e.network} size={size} />;
   return <Icon name={e.title.startsWith('#') ? 'hash' : 'groups'} size={size} />;
 }
 
 const dotKind = (e: Pick<P.ElsewhereView, 'placeKind'>) =>
-  e.placeKind === 'mail-thread' ? 'mail' : e.placeKind === 'feed' ? 'feed' : 'group';
+  e.placeKind === 'mail-thread' ? 'mail' : e.placeKind === 'feed' ? 'feed' : e.placeKind === 'voice' ? 'voice' : 'group';
 
 /** One-line preview text stripped of newlines for scannable quiet lines. */
 const oneLine = (s: string | undefined) => (s ? s.replace(/\s+/g, ' ').trim() : '');
@@ -256,7 +261,7 @@ function preloadRooms() {
 }
 
 function preloadPlace({ place, placeKind }: PlaceRun) {
-  if (placeKind === 'feed' || !connected.value) return;
+  if (placeKind === 'feed' || placeKind === 'voice' || !connected.value) return;
   if (typeof location !== 'undefined' && new URLSearchParams(location.search).get('ahead') === '0') return;
   const key = timelineKey('c', place);
   if (timelines.has(key)) return;
@@ -350,6 +355,17 @@ function VoiceRow({ person, channel }: { person: P.PersonView; channel: P.Conver
   metaRev.value; // The server can be renamed without a change in voice membership.
   const [open, setOpen] = useHeldState(`voice:${person.id}:${channel.id}`, false);
   const mounted = useEver(open);
+  const member = voice.value.get(channel.id)?.members.find((m) => db.identities.get(m.identityId)?.personId === person.id);
+  const joinedAt = member?.since;
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!joinedAt) return;
+    setNow(Date.now());
+    const id = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(id);
+  }, [joinedAt]);
+  const elapsed = joinedAt ? Math.max(0, now - joinedAt) : 0;
+  const liveLabel = elapsed >= 60_000 ? `In voice · ${voiceDuration(elapsed)}` : 'In voice now';
   const title = convTitle(channel);
   const server = communitiesOf(channel)[0]?.name;
   const place = server ? `${title} · ${server}` : title;
@@ -364,7 +380,7 @@ function VoiceRow({ person, channel }: { person: P.PersonView; channel: P.Conver
           class="ew-place-toggle"
           data-track="elsewhere voice"
           aria-expanded={open}
-          title={`${person.name} in ${place} (${jumpKeyLabel()}+click to open)`}
+          title={`${person.name} in ${place}${joinedAt ? ` since ${fullTime(joinedAt)}` : ''} (${jumpKeyLabel()}+click to open)`}
           onMouseDown={preventModSelect}
           onClick={(e) => {
             if (jumpModPressed(e)) return jump();
@@ -377,7 +393,7 @@ function VoiceRow({ person, channel }: { person: P.PersonView; channel: P.Conver
           </span>
           {server && <span class="ew-line-count">· {server}</span>}
           <span class="ew-line-meta">
-            In voice now
+            {liveLabel}
             <span class="ew-fold-ic" aria-hidden="true"><Icon name={open ? 'fold' : 'unfold'} size={11} /></span>
           </span>
         </button>
@@ -442,7 +458,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
             >
               <span class="ew-dots" aria-hidden="true">
                 {rollupRuns.slice(0, 4).map((r) => (
-                  <i key={r.place} class={`ew-dot ew-dot-${dotKind(r.row.e)} ${r.row.waits ? 'waits' : ''}`} />
+                  <i key={placeRunKey(r.row.e)} class={`ew-dot ew-dot-${dotKind(r.row.e)} ${r.row.waits ? 'waits' : ''}`} />
                 ))}
               </span>
               <span class="ew-line-main">{rollupSummary(rollupItems, rollupRuns)}</span>
@@ -502,7 +518,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                   {mode === 'group' ? (
                     <>
                       {primaryRuns.map((r) => (
-                        <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
+                        <PlaceRow key={placeRunKey(r.row.e)} gapKey={gapKey} person={person} r={r} variant="rollup" />
                       ))}
                       {quieterRuns.length > 0 && (
                         <div class="ew-morph">
@@ -519,7 +535,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                               >
                                 <span class="ew-dots" aria-hidden="true">
                                   {quieterRuns.slice(0, 4).map((r) => (
-                                    <i key={r.place} class={`ew-dot ew-dot-${dotKind(r.row.e)}`} />
+                                    <i key={placeRunKey(r.row.e)} class={`ew-dot ew-dot-${dotKind(r.row.e)}`} />
                                   ))}
                                 </span>
                                 <span class="ew-line-main">+{rollupSummary(quieterItems, quieterRuns, Date.now(), false)}</span>
@@ -536,7 +552,7 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
                               {quieterMounted && (
                                 <>
                                   {quieterRuns.map((r) => (
-                                    <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="rollup" />
+                                    <PlaceRow key={placeRunKey(r.row.e)} gapKey={gapKey} person={person} r={r} variant="rollup" />
                                   ))}
                                   <button
                                     class="ew-link ew-fold-quiet"
@@ -571,13 +587,13 @@ export function ElsewhereRows({ person, items }: { view?: string; person: P.Pers
         ))}
 
       {whispers.map((r) => (
-        <PlaceRow key={r.place} gapKey={gapKey} person={person} r={r} variant="whisper" />
+        <PlaceRow key={placeRunKey(r.row.e)} gapKey={gapKey} person={person} r={r} variant="whisper" />
       ))}
     </div>
   );
 }
 
-const clusterKey = (r: PlaceRun) => `${r.place}:${r.items[0]?.messageId ?? ''}`;
+const clusterKey = (r: PlaceRun) => `${placeRunKey(r.row.e)}:${r.items[0]?.messageId ?? ''}`;
 
 /**
  * Uniform place row used for whispers, standalone quiet places, nested `By group` rows, and chronological `By time`
@@ -598,21 +614,29 @@ function PlaceRow({
   r: PlaceRun;
   variant: 'whisper' | 'rollup' | 'quiet';
 }) {
-  const rk = runKey ?? r.place;
+  const target = focusItem(r);
+  const rk = runKey ?? placeRunKey(target);
   const [open, setOpen] = useHeldState(`${gapKey}:p:${rk}`, false);
   const mounted = useEver(open);
   const first = person.name.split(' ')[0];
-  const target = focusItem(r);
+  const isVoice = r.placeKind === 'voice';
   const title = elsewhereTitle(target);
-  const shownTitle = target.placeKind === 'conversation' ? title.replace(/^#/, '') : title;
+  const shownTitle = target.placeKind === 'conversation' || isVoice ? title.replace(/^#/, '') : title;
   const sub = target.placeKind === 'mail-thread' ? (target.others.length ? `with ${target.others.join(', ')}` : '') : (target.space ?? '');
-  const preview = oneLine(target.excerpt);
+  const voiceOthers = isVoice ? [...new Set(r.items.flatMap((x) => x.others))] : [];
+  const voiceSummary = isVoice
+    ? `${voiceDuration(voiceTotalMs(r.items))}${r.items.length > 1 ? ` · ${r.items.length} sessions` : ''}`
+    : '';
+  const voiceExcerpt = voiceOthers.length
+    ? `with ${voiceOthers.slice(0, 3).join(', ')}${voiceOthers.length > 3 ? ` +${voiceOthers.length - 3}` : ''}`
+    : '';
+  const preview = isVoice ? voiceExcerpt : oneLine(target.excerpt);
   const noun = elsewhereNoun(r.items, r.items.length);
   const cueKind = replyKindOf(target);
   const veiled = variant !== 'rollup' || open;
   const allIds = r.items.map((x) => x.messageId);
 
-  const jumpPlace = () => follow(r.place, person.name, target.messageId, allIds);
+  const jumpPlace = () => (isVoice ? follow(r.place, person.name) : follow(r.place, person.name, target.messageId, allIds));
 
   const onToggleClick = (e: MouseEvent) => {
     if (jumpModPressed(e)) {
@@ -664,14 +688,14 @@ function PlaceRow({
           ) : (
             <>
               <span class="ew-line-count">
-                · {r.items.length} {noun}
+                · {isVoice ? voiceSummary : `${r.items.length} ${noun}`}
               </span>
-              {variant === 'rollup' && !open && preview && <span class="ew-line-excerpt">{preview}</span>}
+              {(variant === 'rollup' || isVoice) && !open && preview && <span class="ew-line-excerpt">{preview}</span>}
               {open && sub && <span class="ew-whisper-sub">· {sub}</span>}
             </>
           )}
           <span class="ew-line-meta">
-            {variant === 'quiet' ? <ReplyCue e={target} compact /> : <ReplyCue e={target} />}
+            {isVoice ? <span>{ago(target.ts)}</span> : variant === 'quiet' ? <ReplyCue e={target} compact /> : <ReplyCue e={target} />}
             <span class="ew-fold-ic" aria-hidden="true">
               <Icon name={open ? 'fold' : 'unfold'} size={11} />
             </span>
@@ -680,7 +704,12 @@ function PlaceRow({
       </div>
       <div class={`ew-acc ${open ? 'open' : ''}`} aria-hidden={!open}>
         <div class="ew-acc-in">
-          {mounted && <PlaceTranscript gapKey={gapKey} runKey={rk} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />}
+          {mounted &&
+            (isVoice ? (
+              <VoiceHistory gapKey={gapKey} runKey={rk} person={person} r={r} onCollapse={() => setOpen(false)} />
+            ) : (
+              <PlaceTranscript gapKey={gapKey} runKey={rk} person={person} r={r} cueKind={cueKind} hideSub onCollapse={() => setOpen(false)} />
+            ))}
         </div>
       </div>
     </div>
@@ -927,6 +956,141 @@ function ElsewhereMedia({
           </div>
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Expanded list of completed voice stretches inside a DM gap, mirroring `PlaceTranscript`'s layout and interactions. */
+function VoiceHistory({
+  gapKey,
+  runKey,
+  person,
+  r,
+  onCollapse,
+}: {
+  gapKey: string;
+  runKey: string;
+  person: P.PersonView;
+  r: PlaceRun;
+  onCollapse: () => void;
+}) {
+  const [showEarlier, setShowEarlier] = useHeldState(`${gapKey}:e:${runKey}`, false);
+  const earlierMounted = useEver(showEarlier);
+  const target = focusItem(r);
+  const title = elsewhereTitle(target);
+  const hasEarlier = r.items.length > SHOWN;
+  const earlierItems = hasEarlier ? r.items.slice(0, r.items.length - SHOWN) : [];
+  const latestItems = hasEarlier ? r.items.slice(-SHOWN) : r.items;
+  const dayStyle = pref('dayDivider') ?? 'date';
+  const jump = () => follow(r.place, person.name);
+
+  const collapsePlace = (e: MouseEvent) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-block'));
+    onCollapse();
+  };
+  const toggleEarlier = (e: MouseEvent, next: boolean) => {
+    pinAnchor((e.currentTarget as HTMLElement).closest<HTMLElement>('.ew-morph-earlier'));
+    setShowEarlier(next);
+  };
+
+  const renderSession = (s: P.ElsewhereView, onRowCollapse: (e: MouseEvent) => void) => {
+    const from = s.voiceFrom ?? s.ts;
+    const to = s.voiceTo ?? s.ts;
+    const dur = voiceDuration(to - from);
+    const range = sameDay(from, to) ? `${stamp(from, undefined, dayStyle)} – ${clock(to)}` : `${stamp(from, undefined, dayStyle)} – ${stamp(to, undefined, dayStyle)}`;
+    return (
+      <div class="ew-entry" key={s.messageId}>
+        <div
+          class="ew-msg ew-msg-fold"
+          title={`${fullTime(from)} to ${fullTime(to)} (${jumpKeyLabel()}+click to open ${title})`}
+          onMouseDown={preventModSelect}
+          onClick={(e) => {
+            if (!clickOnBody(e)) return;
+            if (jumpModPressed(e)) {
+              e.preventDefault();
+              jump();
+            } else {
+              onRowCollapse(e);
+            }
+          }}
+        >
+          <button
+            class="ew-go-btn"
+            data-track="elsewhere voice jump"
+            aria-label={`Open ${title}`}
+            title={`Open ${title}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              jump();
+            }}
+          >
+            <Icon name="external" size={11} />
+          </button>
+          <span class="ew-msg-who">{dur}</span>
+          <span class="ew-msg-body">{s.others.length ? `with ${s.others.join(', ')}` : <i>solo</i>}</span>
+          <span class="ew-msg-t">{range}</span>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div class="ew-body">
+      <button class="ew-rail-hit" aria-label={`Collapse ${title}`} title={`Collapse ${title}`} onClick={collapsePlace} />
+      {hasEarlier && (
+        <div class="ew-morph ew-morph-earlier">
+          <div class={`ew-acc ${!showEarlier ? 'open' : ''}`} aria-hidden={showEarlier}>
+            <div class="ew-acc-in">
+              <div class="ew-earlier-row">
+                <button
+                  class="ew-left-ic-btn"
+                  aria-expanded={false}
+                  aria-label={`Expand ${earlierItems.length} earlier ${earlierItems.length === 1 ? 'session' : 'sessions'}`}
+                  title={`Expand ${earlierItems.length} earlier ${earlierItems.length === 1 ? 'session' : 'sessions'}`}
+                  data-track="elsewhere earlier"
+                  onClick={(e) => toggleEarlier(e, true)}
+                >
+                  <Icon name="unfold" size={11} />
+                </button>
+                <button class="ew-go-btn" data-track="elsewhere voice jump" aria-label={`Open ${title}`} title={`Open ${title}`} onClick={jump}>
+                  <Icon name="external" size={11} />
+                </button>
+                <button
+                  class="ew-earlier-toggle"
+                  aria-expanded={false}
+                  data-track="elsewhere earlier"
+                  title={`Expand (${jumpKeyLabel()}+click to open ${title})`}
+                  onMouseDown={preventModSelect}
+                  onClick={(e) => {
+                    if (jumpModPressed(e)) {
+                      e.preventDefault();
+                      jump();
+                    } else {
+                      toggleEarlier(e, true);
+                    }
+                  }}
+                >
+                  {earlierItems.length} earlier {earlierItems.length === 1 ? 'session' : 'sessions'} · {voiceDuration(voiceTotalMs(earlierItems))}
+                </button>
+              </div>
+            </div>
+          </div>
+          <div class={`ew-acc ${showEarlier ? 'open' : ''}`} aria-hidden={!showEarlier}>
+            <div class="ew-acc-in">
+              {earlierMounted && (
+                <div class="ew-msgs ew-older-list">
+                  <button class="ew-older-fold" aria-label="Collapse earlier sessions" title="Collapse earlier sessions" onClick={(e) => toggleEarlier(e, false)}>
+                    <Icon name="fold" size={11} />
+                    <span class="ew-older-stitch" aria-hidden="true" />
+                  </button>
+                  {earlierItems.map((s) => renderSession(s, (e) => toggleEarlier(e, false)))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+      <div class="ew-msgs">{latestItems.map((s) => renderSession(s, collapsePlace))}</div>
     </div>
   );
 }

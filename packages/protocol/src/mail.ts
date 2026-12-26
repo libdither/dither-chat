@@ -1007,21 +1007,22 @@ export interface MailChatView {
 }
 
 /** Why an elsewhere item scored as it did (docs/chats.md "Elsewhere"). */
-export type ElsewhereWhy = 'reply' | 'mention' | 'continuation' | 'intimate' | 'engaged' | 'post' | 'other';
+export type ElsewhereWhy = 'reply' | 'mention' | 'continuation' | 'intimate' | 'engaged' | 'post' | 'voice' | 'other';
 
 /** Progressive disclosure tier for an elsewhere item (`relevant` promoted; `active` then `all` peel open inline). */
 export type ElsewhereTier = 'relevant' | 'active' | 'all';
 
 /**
- * Something a person wrote somewhere else, shown in their DM (docs/chats.md "Elsewhere", docs/mail.md "What they
- * wrote elsewhere"): a message in a multi-person email thread, a group/channel/thread, or a public post/comment on a
- * feed network. Scored on one unified relevance scale (`relevance`, `tier`) so the DM promotes what matters and
- * compacts the rest into a progressive inline accordion.
+ * Something a person did somewhere else, shown in their DM (docs/chats.md "Elsewhere", docs/mail.md "What they
+ * wrote elsewhere"): a message in a multi-person email thread, a group/channel/thread, a public post/comment on a
+ * feed network, or a completed stretch in a voice channel (when passive voice logging is on). Scored on one unified
+ * relevance scale (`relevance`, `tier`) so the DM promotes what matters and compacts the rest into a progressive
+ * inline accordion.
  */
 export interface ElsewhereView {
-  /** Where it is: a mail thread `mth_…`, a conversation, or a feed/posts conversation. */
+  /** Where it is: a mail thread `mth_…`, a conversation, a feed/posts conversation, or a voice channel conversation. */
   place: string;
-  placeKind: 'mail-thread' | 'conversation' | 'feed';
+  placeKind: 'mail-thread' | 'conversation' | 'feed' | 'voice';
   /** The place's name: the thread's subject, conversation name, or feed label. */
   title: string;
   /** A conversation's server or community, by name, when it has one. */
@@ -1030,7 +1031,7 @@ export interface ElsewhereView {
   network?: Network;
   /** Why it scored as it did. */
   why?: ElsewhereWhy;
-  /** The others there besides you and them, by name. */
+  /** The others there besides you and them, by name (or who was in voice with them, `'You'` first). */
   others: string[];
   messageId: string;
   ts: number;
@@ -1046,6 +1047,10 @@ export interface ElsewhereView {
   tier?: ElsewhereTier;
   /** Short excerpt of the message, shown on hover/preview and when expanded. */
   excerpt?: string;
+  /** Voice stretch start (ms epoch), set when `placeKind === 'voice'`. */
+  voiceFrom?: number;
+  /** Voice stretch end (ms epoch, capped at `MAX_MS`), set when `placeKind === 'voice'`. */
+  voiceTo?: number;
 }
 
 /** A page of a chat that has mail in it: the messages, mail among them, and what they wrote elsewhere in its range. */

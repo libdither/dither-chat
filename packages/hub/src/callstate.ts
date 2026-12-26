@@ -276,7 +276,7 @@ function flagsOf(m: P.VoiceMember): Record<string, boolean> {
 function voiceView(store: Store, conversationId: string): P.VoiceChannelView {
   const db = store.db;
   const members = logsVoice(store)
-    ? (db.query('SELECT identity_id, flags FROM voice_member WHERE conversation_id = ? ORDER BY since').all(conversationId) as Row[]).map((r) => ({ identityId: r.identity_id, ...JSON.parse(r.flags) }))
+    ? (db.query('SELECT identity_id, flags, since FROM voice_member WHERE conversation_id = ? ORDER BY since').all(conversationId) as Row[]).map((r) => ({ identityId: r.identity_id, ...JSON.parse(r.flags), since: r.since as number }))
     : [];
   const ch = db.query('SELECT status, at FROM voice_channel WHERE conversation_id = ?').get(conversationId) as Row | null;
   return { conversationId, members, at: ch?.at ?? 0, status: ch?.status ?? null };

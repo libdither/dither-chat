@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DEFAULT_RETENTION } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { chatElsewhere, scoreElsewhere } from '../src/elsewhere.ts';
 import { Store, type AccountRow } from '../src/store.ts';
@@ -108,4 +109,71 @@ test('chatElsewhere scores groups, channels, continuations and public feed posts
   const after = chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW });
   const c1After = after.find((e) => e.messageId === byNative.get('c1')!.messageId)!;
   expect(c1After.awaits).toBe(false);
+});
+
+test('chatElsewhere includes completed voice stretches when adversarial voice logging is on', () => {
+  const MIN = 60_000;
+  store.ingest(d, { t: 'space', space: { nativeId: 'g1', kind: 'community', name: 'Guild' } });
+  store.ingest(d, {
+    t: 'conversation',
+    conversation: { nativeId: 'hangout', shape: 'channel', variant: 'voice', name: 'hangout', spaces: [{ nativeId: 'g1' }] },
+  });
+  const vcId = hubId('cnv', 'discord', 'hangout');
+  const voice = (who: string[], at: number) =>
+    store.ingest(d, { t: 'voice', conversation: 'hangout', space: 'g1', members: who.map((w) => ({ who: w })), ts: at });
+
+  // Off by default: nothing logged or returned.
+  store.setRetention(DEFAULT_RETENTION);
+  voice(['al', 'bob'], NOW - 7 * H);
+  voice([], NOW - 6 * H);
+  expect(chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW }).filter((e) => e.placeKind === 'voice')).toEqual([]);
+
+  // Turn passive voice logging on.
+  store.setRetention({ ...DEFAULT_RETENTION, adversarial: true, voice: true });
+  // 1) 45 min with You and Bob (between NOW - 7.5h and NOW - 6.75h) -> relevant, 'You' first in others.
+  voice(['al', 'me', 'bob'], NOW - 450 * MIN);
+  voice(['me', 'bob'], NOW - 405 * MIN);
+  voice([], NOW - 400 * MIN);
+  // 2) 30-second accidental join -> filtered out (< 1 min).
+  voice(['al'], NOW - 350 * MIN);
+  voice([], NOW - 350 * MIN + 30_000);
+  // 3) 20 min with Carol only (in a window with zero group/feed messages) -> active, others ['Carol'].
+  voice(['al', 'carol'], NOW - 160 * MIN);
+  voice([], NOW - 140 * MIN);
+  // 4) Live ongoing stretch (still in channel) -> excluded from history (handled by ElsewhereVoice).
+  voice(['al', 'bob'], NOW - 15 * MIN);
+
+  const items = chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW }).filter((e) => e.placeKind === 'voice');
+  expect(items).toHaveLength(2);
+  expect(items[0]).toMatchObject({
+    place: vcId,
+    placeKind: 'voice',
+    title: '#hangout',
+    space: 'Guild',
+    network: 'discord',
+    why: 'voice',
+    others: ['You', 'Bob'],
+    voiceFrom: NOW - 450 * MIN,
+    voiceTo: NOW - 405 * MIN,
+    ts: NOW - 405 * MIN,
+    awaits: false,
+    tier: 'relevant',
+  });
+  expect(items[1]).toMatchObject({
+    place: vcId,
+    placeKind: 'voice',
+    others: ['Carol'],
+    voiceFrom: NOW - 160 * MIN,
+    voiceTo: NOW - 140 * MIN,
+    ts: NOW - 140 * MIN,
+    tier: 'active',
+  });
+
+  // Works even in a window with zero group messages (voice-only gap).
+  const voiceOnly = chatElsewhere(store, alice, NOW - 170 * MIN, NOW - 130 * MIN, { now: NOW });
+  expect(voiceOnly.map((e) => [e.placeKind, e.voiceFrom, e.voiceTo])).toEqual([['voice', NOW - 160 * MIN, NOW - 140 * MIN]]);
+
+  // Turning adversarial voice off hides them immediately.
+  store.setRetention(DEFAULT_RETENTION);
+  expect(chatElsewhere(store, alice, 0, Number.MAX_SAFE_INTEGER, { now: NOW }).filter((e) => e.placeKind === 'voice')).toEqual([]);
 });

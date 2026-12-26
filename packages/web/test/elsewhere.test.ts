@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { elsewhereNoun, placeRuns, rollupSummary, spanLabel, splitWhisper, TIME_CLUSTER_GAP_MS, timeBuckets, timePlaceRuns } from '../src/elsewhere.ts';
+import { elsewhereNoun, placeRunKey, placeRuns, rollupSummary, spanLabel, splitWhisper, TIME_CLUSTER_GAP_MS, timeBuckets, timePlaceRuns, voiceDuration, voiceTotalMs } from '../src/elsewhere.ts';
 
 // Whisper + switchable elsewhere helpers (docs/chats.md "Elsewhere").
 const DAY = 86_400_000;
@@ -124,4 +124,54 @@ test('timePlaceRuns groups messages in the same place around the same time while
     ['g2', 2],
     ['g1', 2],
   ]);
+});
+
+test('voice stretches keep separate runs from text in the same channel and format durations cleanly', () => {
+  const MIN = 60_000;
+  const H = 60 * MIN;
+  expect(voiceDuration(45 * MIN)).toBe('45 min');
+  expect(voiceDuration(90 * MIN)).toBe('1 h 30 min');
+  expect(voiceDuration(120 * MIN)).toBe('2 h');
+  expect(voiceDuration(11 * H + 25 * MIN)).toBe('11 h');
+
+  const v1 = item('cnv_hangout', NOW - 3 * H, {
+    placeKind: 'voice',
+    title: '#hangout',
+    messageId: 'vc:cnv_hangout:1',
+    voiceFrom: NOW - 4 * H,
+    voiceTo: NOW - 3 * H,
+    others: ['You', 'Mara'],
+    tier: 'relevant',
+  });
+  const v2 = item('cnv_hangout', NOW - 1 * H, {
+    placeKind: 'voice',
+    title: '#hangout',
+    messageId: 'vc:cnv_hangout:2',
+    voiceFrom: NOW - 2 * H - 30 * MIN,
+    voiceTo: NOW - 1 * H,
+    others: ['Mara'],
+    tier: 'active',
+  });
+  const txt = item('cnv_hangout', NOW - 2 * H, {
+    placeKind: 'conversation',
+    title: '#hangout',
+    messageId: 'msg_1',
+    tier: 'active',
+  });
+
+  // Same conversationId produces two distinct runs (voice vs text).
+  const runs = placeRuns([v1, txt, v2]);
+  expect(runs.map((r) => [placeRunKey(r.row.e), r.placeKind, r.items.length])).toEqual([
+    ['cnv_hangout', 'conversation', 1],
+    ['voice:cnv_hangout', 'voice', 2],
+  ]);
+  expect(voiceTotalMs([v1, v2])).toBe(150 * MIN);
+  expect(elsewhereNoun([v1, v2])).toBe('sessions');
+  expect(rollupSummary([v1, v2], placeRuns([v1, v2]), NOW)).toBe('2 h 30 min in voice (hangout)');
+  expect(rollupSummary([v1, txt, v2], runs, NOW)).toBe('1 message & 2 h 30 min in voice in #hangout, hangout');
+
+  // timePlaceRuns measures gap from voiceFrom to previous session's end (30 min <= 2h -> clustered together even though v2 lasted 1.5h).
+  const clusters = timePlaceRuns([v1, v2]);
+  expect(clusters).toHaveLength(1);
+  expect(clusters[0].items).toHaveLength(2);
 });

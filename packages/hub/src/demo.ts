@@ -2847,6 +2847,7 @@ class DemoAdapter implements InprocAdapter {
       if (d % 2) stretches.push([D.owl, at - 30, at - 70]);
       if (d === 10 || d === 6) stretches.push([D.pixelfox, at - 20, at - 75]);
       if (d === 13 || d === 3) stretches.push([this.self, at - 40, at - 100]);
+      if (d === 3 || d === 1) stretches.push([D.alice, at - 15, at - 85]);
     }
     stretches.push([D.lev, 25, 0], [D.mara, 22, 0], [D.alice, 12, 0]);
     const times = [...new Set(stretches.flatMap(([, a, b]) => [a, b]).filter((t) => t > 0))].sort((x, y) => y - x);

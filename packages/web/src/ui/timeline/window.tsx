@@ -31,6 +31,7 @@ import {
   savingEdits,
 } from '../../state.ts';
 import { headBefore } from '../../stream.ts';
+import { retention } from '../../store.ts';
 import { Empty } from '../bits.tsx';
 import { PendingFiles } from '../ComposerFiles.tsx';
 import { ElsewhereRows, ElsewhereVoice, QuietRunFold } from '../Elsewhere.tsx';
@@ -247,7 +248,10 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
           return dc?.shape === 'direct' && dc.peerPersonId ? db.persons.get(dc.peerPersonId) : undefined;
         })()
       : undefined;
-  const elsewhere = elsewherePerson && !elsewherePerson.isSelf ? (t?.elsewhere ?? []) : [];
+  const rawElsewhere = elsewherePerson && !elsewherePerson.isSelf ? (t?.elsewhere ?? []) : [];
+  const elsewhere = rawElsewhere.some((e) => e.placeKind === 'voice') && !(retention.value.adversarial && retention.value.voice)
+    ? rawElsewhere.filter((e) => e.placeKind !== 'voice')
+    : rawElsewhere;
   let ew = 0;
   const elsewhereUpTo = (ts: number) => {
     if (ew >= elsewhere.length || elsewhere[ew].ts > ts) return;

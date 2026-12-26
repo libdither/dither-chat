@@ -419,7 +419,7 @@ export interface CallView {
 export interface VoiceChannelView {
   conversationId: HubId;
   /** Empty while the adversarial `voice` setting is off: only the status line is kept then. */
-  members: (Omit<VoiceMember, 'who'> & { identityId: HubId })[];
+  members: (Omit<VoiceMember, 'who'> & { identityId: HubId; /** ms epoch they joined this channel, when logged. */ since?: number })[];
   /** ms epoch the list was last heard. */
   at: number;
   /** The channel's status line ("playing chess"). */

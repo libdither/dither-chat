@@ -59,9 +59,34 @@ type TranscriptEntry =
   | { kind: 'theirs'; item: P.ElsewhereView }
   | { kind: 'context'; message: P.MessageView };
 
+/** Unique grouping key per place+kind so voice time and text messages in the same voice channel stay distinct. */
+export function placeRunKey(e: Pick<P.ElsewhereView, 'place' | 'placeKind'>): string {
+  return e.placeKind === 'voice' ? `voice:${e.place}` : e.place;
+}
+
+/** Voice duration as "12 min", "1 h 20 min", "12 h" (matching Profile's Voice card). */
+export function voiceDuration(ms: number): string {
+  const m = Math.max(1, Math.round(ms / 60_000));
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  const r = m - h * 60;
+  return r && h < 10 ? `${h} h ${r} min` : `${h} h`;
+}
+
+/** Total duration (ms) across voice items in a list. */
+export function voiceTotalMs(items: Pick<P.ElsewhereView, 'placeKind' | 'voiceFrom' | 'voiceTo' | 'ts'>[]): number {
+  let sum = 0;
+  for (const e of items) {
+    if (e.placeKind !== 'voice') continue;
+    sum += Math.max(0, (e.voiceTo ?? e.ts) - (e.voiceFrom ?? e.ts));
+  }
+  return sum;
+}
+
 /** Display title for an elsewhere item: strips Re:/Fwd: from email subjects. */
 export function elsewhereTitle(e: Pick<P.ElsewhereView, 'placeKind' | 'title'>): string {
   if (e.placeKind === 'mail-thread') return bareSubject(e.title) || '(no subject)';
+  if (e.placeKind === 'voice') return (e.title || 'Voice channel').replace(/^#/, '');
   return e.title || 'Group';
 }
 
@@ -87,23 +112,24 @@ function toPlaceRun(place: string, xs: P.ElsewhereView[]): PlaceRun {
   };
 }
 
-/** Gather one gap's items by place, oldest first by each place's newest message. */
+/** Gather one gap's items by place (keeping voice stretches separate from text in the same channel), oldest first. */
 export function placeRuns(items: P.ElsewhereView[]): PlaceRun[] {
   const by = new Map<string, P.ElsewhereView[]>();
   for (const e of items) {
-    const list = by.get(e.place);
+    const k = placeRunKey(e);
+    const list = by.get(k);
     if (list) list.push(e);
-    else by.set(e.place, [e]);
+    else by.set(k, [e]);
   }
-  return [...by.entries()]
-    .map(([place, xs]) => toPlaceRun(place, xs))
+  return [...by.values()]
+    .map((xs) => toPlaceRun(xs[0].place, xs))
     .sort((a, b) => a.row.ts - b.row.ts || (a.row.e.messageId < b.row.e.messageId ? -1 : 1));
 }
 
 /**
- * Group chronological items into per-place bursts: messages from the same place within `gapMs` of that place's
- * previous message fold into one `PlaceRun` (even if another place interleaves nearby), ordered oldest first by each
- * cluster's newest message.
+ * Group chronological items into per-place bursts: items from the same place (and kind) within `gapMs` of that place's
+ * previous item fold into one `PlaceRun` (even if another place interleaves nearby), ordered oldest first by each
+ * cluster's newest item.
  */
 export function timePlaceRuns(items: P.ElsewhereView[], gapMs = TIME_CLUSTER_GAP_MS): PlaceRun[] {
   if (!items.length) return [];
@@ -111,13 +137,15 @@ export function timePlaceRuns(items: P.ElsewhereView[], gapMs = TIME_CLUSTER_GAP
   const active = new Map<string, P.ElsewhereView[]>();
   const groups: P.ElsewhereView[][] = [];
   for (const e of sorted) {
-    const cur = active.get(e.place);
-    if (cur && e.ts - cur[cur.length - 1].ts <= gapMs) {
+    const k = placeRunKey(e);
+    const cur = active.get(k);
+    const start = e.placeKind === 'voice' ? (e.voiceFrom ?? e.ts) : e.ts;
+    if (cur && start - cur[cur.length - 1].ts <= gapMs) {
       cur.push(e);
     } else {
       const next = [e];
       groups.push(next);
-      active.set(e.place, next);
+      active.set(k, next);
     }
   }
   return groups
@@ -165,10 +193,11 @@ export function splitWhisper(
   return { whispers, rollupItems, rollupRuns, primaryRuns, quieterRuns };
 }
 
-/** Natural noun for a set of elsewhere items: "email(s)", "post(s)" or "message(s)". */
+/** Natural noun for a set of elsewhere items: "email(s)", "post(s)", "session(s)" or "message(s)". */
 export function elsewhereNoun(items: Pick<P.ElsewhereView, 'placeKind'>[], count = items.length): string {
   if (items.length > 0 && items.every((e) => e.placeKind === 'mail-thread')) return count === 1 ? 'email' : 'emails';
   if (items.length > 0 && items.every((e) => e.placeKind === 'feed')) return count === 1 ? 'post' : 'posts';
+  if (items.length > 0 && items.every((e) => e.placeKind === 'voice')) return count === 1 ? 'session' : 'sessions';
   return count === 1 ? 'message' : 'messages';
 }
 
@@ -187,12 +216,27 @@ export function spanLabel(items: Pick<P.ElsewhereView, 'ts'>[], now = Date.now()
   return `${dayEdge(first)} – ${dayEdge(last)}`;
 }
 
-/** Compact summary for a rollup or bucket line (e.g. "2 messages in my flake.lock…, NixOS" or "Nov 12 – Today · 46 messages across 6 places"). */
+/** Compact summary for a rollup or bucket line (e.g. "2 messages in my flake.lock…, NixOS", "2 h in voice (hangout)" or "3 messages & 1 h in voice in Crew, hangout"). */
 export function rollupSummary(items: P.ElsewhereView[], runs: PlaceRun[], now = Date.now(), withSpan = true): string {
-  const count = items.length;
-  const noun = elsewhereNoun(items, count);
   const span = withSpan ? spanLabel(items, now) : '';
   const prefix = span ? `${span} · ` : '';
+  const voiceItems = items.filter((e) => e.placeKind === 'voice');
+  const nonVoice = voiceItems.length ? items.filter((e) => e.placeKind !== 'voice') : items;
+  const placeNames = [...new Set(runs.map((r) => elsewhereTitle(r.row.e)))];
+
+  if (voiceItems.length && !nonVoice.length) {
+    const dur = voiceDuration(voiceTotalMs(voiceItems));
+    if (placeNames.length <= 3) return `${prefix}${dur} in voice (${placeNames.join(', ')})`;
+    return `${prefix}${dur} in voice across ${placeNames.length} channels`;
+  }
+  if (voiceItems.length) {
+    const noun = elsewhereNoun(nonVoice, nonVoice.length);
+    const dur = voiceDuration(voiceTotalMs(voiceItems));
+    if (placeNames.length <= 3) return `${prefix}${nonVoice.length} ${noun} & ${dur} in voice in ${placeNames.join(', ')}`;
+    return `${prefix}${nonVoice.length} ${noun} & ${dur} in voice across ${placeNames.length} places`;
+  }
+  const count = items.length;
+  const noun = elsewhereNoun(items, count);
   if (runs.length <= 3) {
     const names = runs.map((r) => elsewhereTitle(r.row.e));
     return `${prefix}${count} ${noun} in ${names.join(', ')}`;

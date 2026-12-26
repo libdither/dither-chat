@@ -42,14 +42,8 @@ export function voiceLogged(db: Database): boolean {
 
 const hasTable = (db: Database, name: string) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 
-/**
- * Every stretch in voice that ends after `since`, oldest first. `who`: only these identities' stretches (a profile);
- * otherwise everyone's.
- */
-export function voiceStretches(db: Database, now = Date.now(), since = 0, who?: string[]): VoiceStretch[] {
-  if (who && !who.length) return [];
-  const only = who ? ` AND target_id IN (${who.map(() => '?').join(', ')})` : '';
-  const rows = db.query(`SELECT target_id AS i, new, at FROM change_log WHERE target_kind = 'identity' AND field = 'voice'${only} ORDER BY target_id, at, id`).all(...(who ?? [])) as Row[];
+/** Build stretches from `(i, new, at)` voice change_log rows sorted by `(target_id, at, id)`. */
+function stretchesFromRows(db: Database, rows: Row[], now: number, since: number): VoiceStretch[] {
   const still = new Set<string>();
   if (hasTable(db, 'voice_member')) for (const r of db.query('SELECT identity_id AS i, conversation_id AS c FROM voice_member').all() as Row[]) still.add(`${r.i} ${r.c}`);
   const out: VoiceStretch[] = [];
@@ -78,6 +72,30 @@ export function voiceStretches(db: Database, now = Date.now(), since = 0, who?: 
     });
   }
   return out.sort((a, b) => a.from - b.from);
+}
+
+/**
+ * Every stretch in voice that ends after `since`, oldest first. `who`: only these identities' stretches (a profile);
+ * otherwise everyone's.
+ */
+export function voiceStretches(db: Database, now = Date.now(), since = 0, who?: string[]): VoiceStretch[] {
+  if (who && !who.length) return [];
+  const only = who ? ` AND target_id IN (${who.map(() => '?').join(', ')})` : '';
+  const rows = db.query(`SELECT target_id AS i, new, at FROM change_log WHERE target_kind = 'identity' AND field = 'voice'${only} ORDER BY target_id, at, id`).all(...(who ?? [])) as Row[];
+  return stretchesFromRows(db, rows, now, since);
+}
+
+/**
+ * Every stretch that overlaps `[fromTs, toTs]` (in `convIds` when given), oldest first. Uses `change_log_field_at`
+ * starting at `fromTs - MAX_MS` so any overlapping stretch and its end move are covered without scanning older history.
+ */
+export function voiceStretchesInWindow(db: Database, now: number, fromTs: number, toTs: number, convIds?: ReadonlySet<string>): VoiceStretch[] {
+  if (convIds && !convIds.size) return [];
+  const rows = db
+    .query(`SELECT target_id AS i, new, at FROM change_log WHERE field = 'voice' AND target_kind = 'identity' AND at >= ? ORDER BY target_id, at, id`)
+    .all(Math.max(0, fromTs - MAX_MS)) as Row[];
+  const stretches = stretchesFromRows(db, rows, now, fromTs);
+  return stretches.filter((s) => s.from < toTs && (!convIds || convIds.has(s.conversationId)));
 }
 
 /**

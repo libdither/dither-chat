@@ -39,7 +39,7 @@
     "startup.bytes": { "budget": 710656, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7301120, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
+    "total.bytes": { "budget": 7304192, "reason": "DM elsewhere: inline completed voice channel stretches (VoiceHistory) and live elapsed duration in ElsewhereVoice" },
     "total.gzip": { "budget": 2296832, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

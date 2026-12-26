@@ -125,11 +125,60 @@ test('elsewhere rows across DM gaps share a single preview request for distinct 
     place, placeKind, title: place, others: [], messageId: place + ts, ts, unread: false, awaits: false,
   });
   await dom.mount(<>
-    <ElsewhereRows person={person} items={[row('one', 1), row('held', 2), row('posts', 3, 'feed')]} />
+    <ElsewhereRows person={person} items={[row('one', 1), row('held', 2), row('posts', 3, 'feed'), row('vc_room', 3.5, 'voice')]} />
     <ElsewhereRows person={person} items={[row('two', 4), row('one', 5), row('mth_a', 6, 'mail-thread')]} />
   </>);
   expect(glances).toEqual([['c:one', 'c:two']]);
   expect(loadedTimelines).toEqual(['c:mth_a']);
+});
+
+test('Timeline hides cached voice elsewhere stretches when passive voice logging is off', async () => {
+  const { retention } = await import('../src/store.ts');
+  const prev = retention.value;
+  db.persons.set('per_alice', { id: 'per_alice', name: 'Alice Rivera', isSelf: false } as P.PersonView);
+  try {
+    const now = Date.now();
+    const MIN = 60_000;
+    timelines.set('p:per_alice', {
+      key: 'p:per_alice',
+      messages: [makeMsg('m1', 'idn_alice', 'hi', now - 120 * MIN), makeMsg('m2', 'idn_self', 'yo', now - 10 * MIN)],
+      elsewhere: [
+        {
+          place: 'cnv_hangout',
+          placeKind: 'voice',
+          title: '#hangout',
+          space: 'Guild',
+          network: 'discord',
+          why: 'voice',
+          others: ['You'],
+          messageId: 'vc:cnv_hangout:1',
+          ts: now - 30 * MIN,
+          voiceFrom: now - 90 * MIN,
+          voiceTo: now - 30 * MIN,
+          unread: false,
+          awaits: false,
+          relevance: 0.65,
+          tier: 'relevant',
+        },
+      ],
+      hasMore: false,
+      loading: false,
+    });
+    retention.value = { ...prev, adversarial: false, voice: false };
+    await dom.mount(<Timeline tkey="p:per_alice" convIds={['cnv_1']} onReply={() => {}} />);
+    expect(dom.container.textContent).not.toContain('hangout');
+
+    retention.value = { ...prev, adversarial: true, voice: true };
+    await dom.flush();
+    expect(dom.container.textContent).toContain('hangout');
+    expect(dom.container.textContent).toContain('1 h');
+
+    retention.value = { ...prev, adversarial: true, voice: false };
+    await dom.flush();
+    expect(dom.container.textContent).not.toContain('hangout');
+  } finally {
+    retention.value = prev;
+  }
 });
 
 test('a long DM splits room previews at the sync limit without dropping the last room', async () => {
