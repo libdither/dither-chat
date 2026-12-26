@@ -111,7 +111,7 @@ export async function launch(opts: { caCert?: string; host?: string; args?: stri
   const log = join(home, 'chromium.log');
   const err = openSync(log, 'w');
   const t0 = performance.now();
-  const proc = Bun.spawn([findBrowser(), '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-sandbox', '--disable-gpu', ...(opts.args ?? []), 'about:blank'], {
+  const proc = Bun.spawn([findBrowser(), '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-sandbox', '--disable-gpu', '--password-store=basic', ...(opts.args ?? []), 'about:blank'], {
     env: { ...process.env, HOME: home },
     stdout: 'ignore',
     stderr: err,

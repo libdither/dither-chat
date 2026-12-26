@@ -35,6 +35,9 @@ The owner's accounts are real, and a ban or a stray message can't be taken back.
 - Every change goes through a pull request that merges itself when the required `check` passes
   (`gh pr create`, then `gh pr merge --auto --squash`). The PR title becomes the commit's title:
   "Area: what changed, in a plain sentence".
+- Pull request demos (`CONTRIBUTING.md`, `docs/testing.md`): every feature or interactive change requires a short demo
+  video in the PR description (or before/after screenshots for a simple static UI change; "No visual change" for
+  non-visual PRs), recorded against a demo hub via `scripts/pr-shots.ts`.
 - CI (docs/testing.md): no retries, no new sleeps or timing gates in tests; fix or quarantine a flaky test. Byte
   budgets live in `budgets.json`; a raise needs a reason that names the change.
 - Deploys are automatic: a deployer ships each merge to main once CI is green (docs/deploy.md, "Deploying itself").
