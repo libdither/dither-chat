@@ -8,7 +8,6 @@ import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_S
 import { shownSends } from '../../sendrows.ts';
 import { Slices, whenIdle } from '../../slices.ts';
 import {
-  go,
   hubSends,
   isSelfIdentity,
   jumpInChat,
@@ -16,16 +15,15 @@ import {
   loadNewer,
   loadTimeline,
   markRead,
-  openMessage,
   pending,
   quoted,
-  route,
   sentHere,
   timelineRev,
   timelines,
   toLatest,
 } from '../../state.ts';
 import { clearJumpHighlights, jumpHighlightsFor, unshadeMessage } from '../MailChat.tsx';
+import { useNavigation } from '../navigation.tsx';
 import { offline } from '../Offline.tsx';
 import { heldByPictures } from '../PictureSwitch.tsx';
 import { useMessageActions } from './actions.tsx';
@@ -84,6 +82,7 @@ export function useTimelineScroll(
   stream?: StreamOpts,
   focusOpts?: { fromNotification?: boolean; seq?: number },
 ) {
+  const nav = useNavigation();
   const focusSeq = focusOpts?.seq ?? 0;
   const fromNotification = !!focusOpts?.fromNotification;
   const focusKey = focus ? `${tkey}\0${focus}\0${focusSeq}` : null;
@@ -640,7 +639,7 @@ export function useTimelineScroll(
     const targetConv = q?.conversationId ?? convId;
     const away = () => {
       if (revealing.current === id) revealing.current = null;
-      if (targetConv) openMessage(targetConv, id);
+      if (targetConv) nav.openMessage(targetConv, id);
     };
     if (tkey.startsWith('p:') || tkey.startsWith('k:')) void jumpInChat(tkey, id).then((found) => !found && away());
     else if ((targetConv ?? convIds[0]) === convIds[0]) void jumpTo(convIds[0], id);
@@ -759,8 +758,8 @@ export function useTimelineScroll(
       draw(null, null);
       void toLatest(tkey);
       // Off the old message in the address too, so a reload (a new build) does not jump back to it.
-      const r = route.value;
-      if ('msg' in r && r.msg) go({ ...r, msg: undefined }, true);
+      const r = nav.currentRoute();
+      if ('msg' in r && r.msg) nav.go({ ...r, msg: undefined }, true);
       return;
     }
     const el = scroller.current;

@@ -9,7 +9,8 @@ import { useContext } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
 import { postHref as defaultPostHref, postKey } from '../../feed.ts';
 import { faceOf } from '../../model.ts';
-import { db, go, isSelfIdentity, metaRev, previousRoute } from '../../state.ts';
+import { db, isSelfIdentity, metaRev } from '../../state.ts';
+import { browserNavigation } from '../navigation.tsx';
 
 export interface FeedNav {
   /** Acting account for replies, likes, reposts, and events when the page scopes one; else the hub picks. */
@@ -23,12 +24,12 @@ export interface FeedNav {
 }
 
 const defaultFeedNav: FeedNav = {
-  openPost: (network, post) => go({ view: 'inbox', conv: postKey(network, post) }),
+  openPost: (network, post) => browserNavigation.go({ view: 'inbox', conv: postKey(network, post) }),
   backToPost: (network, post) => {
     const conv = postKey(network, post);
-    const prev = previousRoute();
+    const prev = browserNavigation.previousRoute();
     if (prev?.view === 'inbox' && prev.conv === conv) history.back();
-    else go({ view: 'inbox', conv });
+    else browserNavigation.go({ view: 'inbox', conv });
   },
   postHref: defaultPostHref,
 };

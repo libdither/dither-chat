@@ -2,16 +2,15 @@ import type * as P from '@dither-chat/protocol';
 import { http, NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { AUTOMATIC, AUTOMATIC_HELP, RULE_HELP, authorName, communitiesOf, convLabel, convTitle, deepLink, directsOf, effectiveLevel, faceOf, identityName, kindLabel, linkOpensIn, netName, placeConv, ruleHelp, ruleIcon, ruleName, ruleOn, threadsOf, threadWords } from '../model.ts';
-import { callEndpoint, accountsRev, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, isSelfIdentity, mailRev, openProfile, rulesRev, setRule, spacesRev } from '../state.ts';
+import { callEndpoint, accountsRev, convNamesRev, convRev, db, globalRulesRev, identitiesRev, isSelfIdentity, mailRev, rulesRev, setRule, spacesRev } from '../state.ts';
 import { AccountChip, Avatar, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { LazyPicker } from './kit/lazy.tsx';
 import { HeadOrb } from './Offline.tsx';
 import { detailsShown, showDetails } from './Pager.ts';
-import { openConv } from '../opening.ts';
 import { Menuable } from './menuState.tsx';
 import { identityMenu } from './menus.tsx';
-import { openAbout } from '../opening.ts';
+import { useNavigation } from './navigation.tsx';
 import { ableAccount, threadDialog } from '../threads.ts';
 
 function Section({ title, children }: { title: string; children: any }) {
@@ -55,6 +54,7 @@ function Copyable({ text }: { text: string }) {
 const ORDER = ['this conversation', 'thread parent', 'section', 'server / space', 'account'];
 
 export function ConversationDetails({ convId }: { convId: string }) {
+  const nav = useNavigation();
   const c = db.conversations.get(convId);
   if (c) convRev(c.id).value;
   else convNamesRev.value;
@@ -88,12 +88,12 @@ export function ConversationDetails({ convId }: { convId: string }) {
         </button>
       </header>
       <div class="det-scroll">
-        <button class="btn ghost small det-about" onClick={() => openAbout('conversation', c.id)}>
+        <button class="btn ghost small det-about" onClick={() => nav.openAbout('conversation', c.id)}>
           <Icon name="info" size={13} /> About and settings
         </button>
         {c.shape === 'direct' && c.peerPersonId && (
           <div class="btn-row phone-only">
-            <button class="btn ghost small" onClick={() => go({ view: 'profile', person: c.peerPersonId! })}>
+            <button class="btn ghost small" onClick={() => nav.go({ view: 'profile', person: c.peerPersonId! })}>
               <Icon name="info" size={13} /> Profile
             </button>
           </div>
@@ -127,7 +127,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
                 <dt>{coms.length > 1 ? 'In spaces' : NETWORK_META[c.network].spaceNoun === 'server' ? 'Server' : 'Space'}</dt>
                 <dd>
                   {coms.map((s) => (
-                    <button class="link-btn" onClick={() => go({ view: 'space', space: s.id })}>
+                    <button class="link-btn" onClick={() => nav.go({ view: 'space', space: s.id })}>
                       {s.name}
                     </button>
                   ))}
@@ -139,7 +139,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
               <>
                 <dt>Thread of</dt>
                 <dd>
-                  <button class="link-btn" onClick={() => openConv(base)}>
+                  <button class="link-btn" onClick={() => nav.openConv(base)}>
                     {convLabel(base)}
                   </button>
                 </dd>
@@ -198,7 +198,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
                 const face = faceOf(i.id);
                 const name = authorName(i.id);
                 return (
-                  <Menuable build={() => identityMenu(i.id)}>{(ctx) => <button class="member" onClick={() => openProfile(i.id)} {...ctx}>
+                  <Menuable build={(scope) => identityMenu(i.id, scope)}>{(ctx) => <button class="member" onClick={() => nav.openProfile(i.id)} {...ctx}>
                     <Avatar id={face.id || i.id} name={name} url={face.url} size={28} />
                     <span>
                       <b>{self ? `${name} (you)` : name}</b>
@@ -221,7 +221,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
         {(threads.length > 0 || (c.shape === 'channel' && !!ableAccount(c, 'listThreads'))) && (
           <Section title={`${words.many.replace(/^./, (x) => x.toUpperCase())} (${threads.length})`}>
             {threads.map((t) => (
-              <button class="link-row" onClick={() => openConv(t)}>
+              <button class="link-row" onClick={() => nav.openConv(t)}>
                 <Icon name="thread" size={13} /> {convTitle(t)}
               </button>
             ))}
@@ -238,6 +238,7 @@ export function ConversationDetails({ convId }: { convId: string }) {
 }
 
 export function PersonDetails({ personId }: { personId: string }) {
+  const nav = useNavigation();
   identitiesRev.value;
   accountsRev.value;
   rulesRev.value;
@@ -267,7 +268,7 @@ export function PersonDetails({ personId }: { personId: string }) {
         </button>
       </header>
       <div class="det-scroll">
-        <button class="btn ghost small" onClick={() => go({ view: 'profile', person: p.id })}>
+        <button class="btn ghost small" onClick={() => nav.go({ view: 'profile', person: p.id })}>
           <Icon name="user" size={13} /> Full profile
         </button>
         <Section title="Identities">
@@ -324,7 +325,7 @@ export function PersonDetails({ personId }: { personId: string }) {
         </Section>
         <Section title={`Chats (${directs.length})`}>
           {directs.map((d) => (
-            <button class="link-row" onClick={() => go({ view: 'inbox', conv: d.id })}>
+            <button class="link-row" onClick={() => nav.go({ view: 'inbox', conv: d.id })}>
               <NetGlyph network={d.network} size={12} /> {kindLabel(d)}
               {d.vantages.map((v) => {
                 const a = db.accounts.get(v.accountId);
