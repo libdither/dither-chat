@@ -788,18 +788,34 @@ test('InboxSidebar renders unified Search results inline, upgrades in place on E
     </NavigationProvider>,
   );
 
-  // Typing mounts unified search tabs, filter chips, and hits right inside Inbox (no empty-name spacer).
+  // Typing mounts the compact search control bar (Kind, Sort, Filter) and hits right inside Inbox (no pills or empty-name spacer).
   const input = dom.container.querySelector<HTMLInputElement>('.inbox-search input')!;
   input.value = 'layout';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await dom.flush();
   await dom.flush();
   expect(dom.container.querySelector('.search-inline')).toBeTruthy();
-  expect(dom.container.querySelectorAll('.search-inline .search-tabs button').length).toBeGreaterThan(0);
+  expect(dom.container.querySelector('.search-inline [data-ctl="kind"]')?.textContent?.trim()).toBe('All');
+  expect(dom.container.querySelector('.search-inline [data-ctl="filters"]')).toBeTruthy();
+  expect(dom.container.querySelector('.search-inline .search-active')).toBeNull();
   expect(dom.container.querySelector('.inbox-found-none')).toBeNull();
   const hit = dom.container.querySelector<HTMLButtonElement>('.search-inline [data-hit="m1"]');
   expect(hit?.classList.contains('active')).toBe(true);
   expect(hit?.getAttribute('aria-current')).toBe('true');
+
+  // Clicking Filter opens the filter popover and toggling Mentions me reveals only that active filter tag.
+  dom.container.querySelector<HTMLButtonElement>('.search-inline [data-ctl="filters"]')!.click();
+  await dom.flush();
+  expect(dom.container.querySelector('.search-chip-pop')).toBeTruthy();
+  const mentionsBtn = [...dom.container.querySelectorAll<HTMLButtonElement>('.search-chip-pop .search-pick-row')].find((b) =>
+    b.textContent?.includes('Mentions me'),
+  );
+  mentionsBtn!.click();
+  await dom.flush();
+  expect(dom.container.querySelector('.search-inline .search-tag')?.textContent).toContain('Mentions me');
+  dom.container.querySelector<HTMLButtonElement>('.search-inline .search-tag-x')!.click();
+  await dom.flush();
+  expect(dom.container.querySelector('.search-inline .search-active')).toBeNull();
 
   // Pressing Enter upgrades to a full search (no typing=1) IN PLACE without navigating away from Inbox.
   input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -810,7 +826,7 @@ test('InboxSidebar renders unified Search results inline, upgrades in place on E
   expect(navigated).toEqual([]);
 
   // Clicking a hit opens it via the scoped Navigation without leaving the inline search.
-  hit!.click();
+  dom.container.querySelector<HTMLButtonElement>('.search-inline [data-hit="m1"]')!.click();
   expect(scoped.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm', msg: 'm1' }]);
   expect(navigated).toEqual([]);
 

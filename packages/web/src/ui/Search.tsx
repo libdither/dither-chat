@@ -27,7 +27,6 @@ import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone, useOverlay } from '../phone.ts';
 import { hasOperators } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
-import { useScrollFade } from './scrollFade.ts';
 import { memo } from './memo.ts';
 import { createNavigation, NavigationScope, useNavigation } from './navigation.tsx';
 import './search.css';
@@ -59,11 +58,11 @@ function scopeOf(q: string): { id: string; label: string; network?: P.Network } 
 }
 
 
-const SORTS: [string | null, string][] = [
-  [null, 'Top, then newest'],
-  ['relevance', 'Best match'],
-  ['newest', 'Newest'],
-  ['oldest', 'Oldest'],
+const SORTS: [string | null, string, string][] = [
+  [null, 'Top, then newest', 'Top'],
+  ['relevance', 'Best match', 'Best'],
+  ['newest', 'Newest', 'Newest'],
+  ['oldest', 'Oldest', 'Oldest'],
 ];
 
 const MORE: [op: string, val: string, label: string][] = [
@@ -150,18 +149,17 @@ function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; p
   );
 }
 
-type Chip = 'from' | 'in' | 'date' | 'network' | 'more' | 'sort';
+type Pop = 'kind' | 'sort' | 'filters' | 'from' | 'in' | 'date' | 'network' | 'more';
 
 /**
- * One row of chips (docs/search.md, "In the app"): From, In, Date, Network, Mentions me, More, and the sort. Each opens
- * a picker; a set chip shows its value and an × that clears it. They edit operators in the text, as typing them would.
+ * Compact single-line search toolbar (docs/search.md, "In the app"): Kind dropdown (`All ▾`), Sort dropdown (`Top ▾`),
+ * and a `Filter` menu button (`.search-chip-main`) that opens `.search-chip-pop` for From, In, Date, Network,
+ * Mentions me, and More. Active filters (including a scoped `in:` conversation/person) appear only when set.
  */
-function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
-  metaRev.value; // the names on its chips, and your accounts' networks
-  const [open, setOpen] = useState<Chip | null>(null);
+function SearchControls({ q, set, tab, setTab }: { q: string; set: (q: string) => void; tab: Tab; setTab: (t: Tab) => void }) {
+  metaRev.value; // the names on its filters, and your accounts' networks
+  const [open, setOpen] = useState<Pop | null>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const row = useRef<HTMLDivElement>(null);
-  const rowFade = useScrollFade<HTMLDivElement>('x', row);
   const pop = useRef<HTMLDivElement>(null);
   useOverlay(() => setOpen(null), bar, !!open);
   useLayoutEffect(() => {
@@ -170,85 +168,191 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
     document.addEventListener('pointerdown', away, true);
     return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
+  const anchorOf = (p: Pop) => (p === 'kind' || p === 'sort' ? p : 'filters');
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
       const barEl = bar.current;
       const popEl = pop.current;
-      const chipEl = barEl?.querySelector<HTMLElement>(`[data-chip="${open}"]`);
-      if (!barEl || !popEl || !chipEl) return;
+      const anchor = anchorOf(open);
+      const ctlEl = barEl?.querySelector<HTMLElement>(`[data-ctl="${anchor}"]`);
+      if (!barEl || !popEl || !ctlEl) return;
       const br = barEl.getBoundingClientRect();
-      const cr = chipEl.getBoundingClientRect();
+      const cr = ctlEl.getBoundingClientRect();
       const parsedPad = parseFloat(getComputedStyle(barEl).paddingLeft);
-      const pad = Number.isFinite(parsedPad) ? parsedPad : 16;
+      const pad = Number.isFinite(parsedPad) ? parsedPad : 10;
       const left = chipPopLeft({
         chipLeft: cr.left - br.left,
         chipRight: cr.right - br.left,
         barWidth: br.width,
         popWidth: popEl.offsetWidth,
         pad,
-        alignRight: open === 'sort',
+        alignRight: anchor !== 'kind',
       });
       popEl.style.left = `${left}px`;
     };
     place();
-    const rowEl = row.current;
     window.addEventListener('resize', place);
-    rowEl?.addEventListener('scroll', place, { passive: true });
-    return () => {
-      window.removeEventListener('resize', place);
-      rowEl?.removeEventListener('scroll', place);
-    };
+    return () => window.removeEventListener('resize', place);
   }, [open, q]);
+
   const apply = (next: string) => (set(next), setOpen(null));
-  const scoped = !!scopeOf(q);
+  const scope = scopeOf(q);
+  const scoped = !!scope;
   const from = searchOp(q, 'from');
+  const fromLabel = from ? (from.startsWith('per_') ? db.persons.get(from)?.name ?? 'Unknown person' : from) : null;
   const place = scoped ? null : searchOp(q, 'in');
+  const placeLabel = place ? (db.conversations.get(place) ? convTitle(db.conversations.get(place)!) : place) : null;
   const date = dateLabel(q);
   const nets = searchOps(q, 'network');
+  const netLabel = nets.length ? nets.map((n) => netName(n as P.Network)).join(', ') : null;
   const mine = [...new Set([...db.accounts.values()].map((a) => a.network))].filter((n) => (NETWORKS as readonly string[]).includes(n)) as P.Network[];
+  const mentionsMe = searchOp(q, 'mentions')?.toLowerCase() === 'me';
   const more = MORE.filter(([op, v]) => (op === 'is' ? searchOps(q, 'is').includes(v) : searchOps(q, 'has').includes(v)));
+  const moreLabel = more.length ? more.map(([, , l]) => l).join(', ') : null;
   const moreShown = MORE.filter(([op, v]) => op !== 'is' || v !== 'deleted' || (retention.value.adversarial && retention.value.show !== 'hidden'));
   const sortNow = searchOp(q, 'sort')?.toLowerCase() ?? null;
-  const sortEntry = SORTS.find(([v]) => v === sortNow);
-  const sortActive = sortEntry && sortEntry[0] !== null ? sortEntry[1] : null;
-  const chip = (key: Chip, label: string, value: string | null, clear: () => string, extra = '', clearLabel = `Clear ${label}`) => (
-    <span class={`search-chip ${value ? 'on' : ''} ${extra}`} data-chip={key}>
-      <button class="search-chip-main" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
-        {value ? value : label} <Icon name="chevronDown" size={11} />
+  const sortEntry = SORTS.find(([v]) => v === sortNow) ?? SORTS[0];
+  const sortOn = sortEntry[0] !== null;
+  const tabEntry = TABS.find(([t]) => t === tab) ?? TABS[0];
+  const visibleTabs = TABS.filter(([t]) => !scoped || (t !== 'people' && t !== 'chats'));
+
+  const clearMore = (src: string) => more.reduce((t, [op, v]) => (op === 'is' ? toggleSearchOp(t, 'is', v) : setSearchOp(t, 'has', null)), src);
+  const clearAllFilters = () => {
+    let next = setOps(q, { from: null, during: null, after: null, before: null, network: null, mentions: null });
+    if (!scoped) next = setSearchOp(next, 'in', null);
+    next = clearMore(next);
+    apply(next);
+  };
+
+  const activeTags: { key: string; label: string; openTo?: Pop; icon?: 'user'; network?: P.Network; clear: () => string }[] = [];
+  if (scope) activeTags.push({ key: 'scope', label: `In ${scope.label}`, icon: scope.network ? undefined : 'user', network: scope.network, clear: () => setSearchOp(q, 'in', null) });
+  if (fromLabel) activeTags.push({ key: 'from', label: `From: ${fromLabel}`, openTo: 'from', clear: () => setSearchOp(q, 'from', null) });
+  if (placeLabel) activeTags.push({ key: 'in', label: `In: ${placeLabel}`, openTo: 'in', clear: () => setSearchOp(q, 'in', null) });
+  if (date) activeTags.push({ key: 'date', label: date, openTo: 'date', clear: () => setOps(q, { during: null, after: null, before: null }) });
+  if (netLabel) activeTags.push({ key: 'network', label: netLabel, openTo: 'network', clear: () => setSearchOp(q, 'network', null) });
+  if (mentionsMe) activeTags.push({ key: 'mentions', label: '@ Mentions me', clear: () => setSearchOp(q, 'mentions', null) });
+  if (moreLabel) activeTags.push({ key: 'more', label: moreLabel, openTo: 'more', clear: () => clearMore(q) });
+
+  const filterCount = activeTags.length - (scope ? 1 : 0);
+  const toggle = (p: Pop) => setOpen(open === p ? null : p);
+  const subHead = (title: string) => (
+    <div class="search-pop-head">
+      <button type="button" class="search-pop-back" onClick={() => setOpen('filters')}>
+        <Icon name="back" size={13} /> {title}
       </button>
-      {value && (
-        <button class="search-chip-x" aria-label={clearLabel} onClick={() => apply(clear())}>
-          <Icon name="x" size={11} />
-        </button>
-      )}
-    </span>
+    </div>
   );
-  const name = (v: string | null) => (v && db.conversations.get(v) ? convTitle(db.conversations.get(v)!) : v);
+  const chk = (on: boolean) => (on ? <Icon name="check" size={13} class="search-pick-check" /> : null);
+  const filterMenuRows: [Pop, 'user' | 'hash' | 'calendar' | 'globe' | 'file', string, string | null][] = [
+    ['from', 'user', 'From', fromLabel],
+    ...(!scoped ? ([['in', 'hash', 'In', placeLabel]] as [Pop, 'hash', string, string | null][]) : []),
+    ['date', 'calendar', 'Date', date],
+    ...(mine.length > 1 ? ([['network', 'globe', 'Network', netLabel]] as [Pop, 'globe', string, string | null][]) : []),
+    ['more', 'file', 'Has / Is', moreLabel],
+  ];
+
   return (
-    <div class="search-chips" ref={bar}>
-      <div class="search-chip-row" ref={rowFade}>
-        {chip('from', 'From', from && `From: ${from.startsWith('per_') ? db.persons.get(from)?.name ?? 'Unknown person' : from}`, () => setSearchOp(q, 'from', null))}
-        {!scoped && chip('in', 'In', place && `In: ${name(place)}`, () => setSearchOp(q, 'in', null))}
-        {chip('date', 'Date', date, () => setOps(q, { during: null, after: null, before: null }))}
-        {mine.length > 1 && chip('network', 'Network', nets.length ? nets.map((n) => netName(n as P.Network)).join(', ') : null, () => setSearchOp(q, 'network', null))}
-        <span class={`search-chip ${searchOp(q, 'mentions')?.toLowerCase() === 'me' ? 'on' : ''}`}>
-          <button class="search-chip-main" onClick={() => set(setSearchOp(q, 'mentions', searchOp(q, 'mentions')?.toLowerCase() === 'me' ? null : 'me'))}>
-            <Icon name="at" size={12} /> Mentions me
+    <div class="search-controls" ref={bar}>
+      <div class="search-bar">
+        <button type="button" class={`search-ctl ${tab !== 'all' ? 'on' : ''}`} data-ctl="kind" aria-expanded={open === 'kind'} onClick={() => toggle('kind')}>
+          {tabEntry[1]} <Icon name="chevronDown" size={11} />
+        </button>
+        <div class="search-bar-end">
+          <button type="button" class={`search-ctl ${sortOn ? 'on' : ''}`} data-ctl="sort" aria-expanded={open === 'sort'} title={`Sort: ${sortEntry[1]}`} onClick={() => toggle('sort')}>
+            {sortEntry[2]} <Icon name="chevronDown" size={11} />
           </button>
-        </span>
-        {chip('more', 'More', more.length ? more.map(([, , l]) => l).join(', ') : null, () => more.reduce((t, [op, v]) => (op === 'is' ? toggleSearchOp(t, 'is', v) : setSearchOp(t, 'has', null)), q))}
-        {chip('sort', SORTS[0][1], sortActive, () => setSearchOp(q, 'sort', null), 'search-chip-sort', 'Reset sort')}
+          <button
+            type="button"
+            class={`search-ctl search-chip-main ${filterCount > 0 ? 'on' : ''}`}
+            data-ctl="filters"
+            aria-expanded={open !== null && open !== 'kind' && open !== 'sort'}
+            onClick={() => setOpen(open && open !== 'kind' && open !== 'sort' ? null : 'filters')}
+          >
+            <Icon name="filter" size={12} /> Filter{filterCount > 0 ? ` (${filterCount})` : ''}
+          </button>
+        </div>
       </div>
+      {activeTags.length > 0 && (
+        <div class="search-active">
+          {activeTags.map((t) => (
+            <span key={t.key} class="search-tag">
+              {t.openTo ? (
+                <button type="button" class="search-tag-main" onClick={() => setOpen(t.openTo!)}>
+                  {t.label}
+                </button>
+              ) : (
+                <span class="search-tag-main">
+                  {t.network ? <NetGlyph network={t.network} size={11} /> : t.icon ? <Icon name={t.icon} size={11} /> : null}
+                  {t.label}
+                </span>
+              )}
+              <button type="button" class="search-tag-x" aria-label={`Remove ${t.label}`} onClick={() => apply(t.clear())}>
+                <Icon name="x" size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {open && (
         <div class="search-chip-pop" ref={pop} data-overlay="" role="dialog">
-          {open === 'from' && <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />}
-          {open === 'in' && <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />}
+          {open === 'kind' && (
+            <div class="search-pick" role="menu">
+              {visibleTabs.map(([t, label]) => (
+                <button key={t} type="button" role="menuitemradio" aria-checked={tab === t} class={`search-pick-row ${tab === t ? 'on' : ''}`} data-track={`search: tab (${t})`} onClick={() => (setTab(t), setOpen(null))}>
+                  <span>{label}</span>
+                  {chk(tab === t)}
+                </button>
+              ))}
+            </div>
+          )}
+          {open === 'sort' && (
+            <div class="search-pick" role="menu">
+              {SORTS.map(([v, label]) => (
+                <button key={label} type="button" role="menuitemradio" aria-checked={v === sortNow} class={`search-pick-row ${v === sortNow ? 'on' : ''}`} onClick={() => apply(setSearchOp(q, 'sort', v))}>
+                  <span>{label}</span>
+                  {chk(v === sortNow)}
+                </button>
+              ))}
+            </div>
+          )}
+          {open === 'filters' && (
+            <div class="search-pick" role="menu">
+              {filterMenuRows.map(([k, ic, label, val]) => (
+                <button key={k} type="button" class={`search-pick-row ${val ? 'on' : ''}`} onClick={() => setOpen(k)}>
+                  <Icon name={ic} size={13} /> <span>{label}</span> <small>{val ?? 'Any'}</small>
+                </button>
+              ))}
+              <button type="button" class={`search-pick-row ${mentionsMe ? 'on' : ''}`} onClick={() => set(setSearchOp(q, 'mentions', mentionsMe ? null : 'me'))}>
+                <Icon name="at" size={13} /> <span>Mentions me</span>
+                {chk(mentionsMe)}
+              </button>
+              {filterCount > 0 && (
+                <button type="button" class="search-pick-row search-pick-clear" onClick={clearAllFilters}>
+                  <Icon name="x" size={13} /> <span>Clear filters</span>
+                </button>
+              )}
+            </div>
+          )}
+          {open === 'from' && (
+            <>
+              {subHead('From')}
+              <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />
+            </>
+          )}
+          {open === 'in' && (
+            <>
+              {subHead('In')}
+              <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />
+            </>
+          )}
           {open === 'date' && (
             <div class="search-pick">
+              {subHead('Date')}
               {DATES.map(([label, ops]) => (
-                <button class={`search-pick-row ${date === label ? 'on' : ''}`} onClick={() => apply(setOps(q, ops()))}>
-                  {label}
+                <button key={label} type="button" class={`search-pick-row ${date === label ? 'on' : ''}`} onClick={() => apply(setOps(q, ops()))}>
+                  <span>{label}</span>
+                  {chk(date === label)}
                 </button>
               ))}
               <div class="search-pick-dates">
@@ -265,32 +369,27 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
           )}
           {open === 'network' && (
             <div class="search-pick">
+              {subHead('Network')}
               {mine.map((n) => (
-                <button class={`search-pick-row ${nets.includes(n) ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, 'network', n))}>
-                  <NetBadge network={n} size={14} /> {netName(n)} {nets.includes(n) && <Icon name="check" size={13} />}
+                <button key={n} type="button" class={`search-pick-row ${nets.includes(n) ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, 'network', n))}>
+                  <NetBadge network={n} size={14} /> <span>{netName(n)}</span>
+                  {chk(nets.includes(n))}
                 </button>
               ))}
             </div>
           )}
           {open === 'more' && (
             <div class="search-pick">
+              {subHead('Has / Is')}
               {moreShown.map(([op, v, label]) => {
                 const on = more.some(([o, x]) => o === op && x === v);
                 return (
-                  <button class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, op, v))}>
-                    {label} {on && <Icon name="check" size={13} />}
+                  <button key={`${op}:${v}`} type="button" class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, op, v))}>
+                    <span>{label}</span>
+                    {chk(on)}
                   </button>
                 );
               })}
-            </div>
-          )}
-          {open === 'sort' && (
-            <div class="search-pick">
-              {SORTS.map(([v, label]) => (
-                <button class={`search-pick-row ${v === sortNow ? 'on' : ''}`} onClick={() => apply(setSearchOp(q, 'sort', v))}>
-                  {label} {v === sortNow && <Icon name="check" size={13} />}
-                </button>
-              ))}
             </div>
           )}
         </div>
@@ -383,7 +482,7 @@ const Line = memo(function Line({ m, hit, active, snippet, why }: { m: P.Message
     );
   return (
     <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class={`search-hit${active ? ' active' : ''}`} aria-current={active ? 'true' : undefined} data-hit={m.id} onClick={open} {...ctx}>
-      <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={30} network={m.network} />
+      <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={26} network={m.network} />
       <span class="search-hit-main">
         <span class="search-hit-top">
           <b>{authorName(m.authorId)}</b>
@@ -569,7 +668,6 @@ function SearchBody({ q, set, typing, retrySeq, onRetry, activeMsg, skip, inline
   placesRev.value;
   identitiesRev.value;
   const [tab, setTab] = useState<Tab>('all');
-  const tabsFade = useScrollFade<HTMLElement>('x');
   const scope = scopeOf(q);
   const typed = scope ? setSearchOp(q, 'in', null) : q;
   const parsed = parseSearch(q);
@@ -611,23 +709,7 @@ function SearchBody({ q, set, typing, retrySeq, onRetry, activeMsg, skip, inline
   const matchedAbove = !!skip?.size;
   return (
     <>
-      {scope && (
-        <div class="search-scope">
-          <button class="chip-btn on" title="Search everywhere instead" onClick={() => set(setSearchOp(q, 'in', null))}>
-            {scope.network ? <NetGlyph network={scope.network} size={11} /> : <Icon name="user" size={12} />} In {scope.label} <Icon name="x" size={12} />
-          </button>
-        </div>
-      )}
-      {hasQ && (
-        <nav class="search-tabs" role="tablist" ref={tabsFade}>
-          {TABS.filter(([t]) => !scope || (t !== 'people' && t !== 'chats')).map(([t, label]) => (
-            <button role="tab" aria-selected={tab === t} class={tab === t ? 'on' : ''} data-track={`search: tab (${t})`} onClick={() => setTab(t)}>
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
-      {hasQ && <FilterBar q={q} set={set} />}
+      {(hasQ || scope) && <SearchControls q={q} set={set} tab={tab} setTab={setTab} />}
       <div
         class={`search-results${inline ? ' search-inline-results' : ''}`}
         ref={listRef}

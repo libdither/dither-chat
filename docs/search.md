@@ -182,7 +182,7 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   `ui/Sidebar.tsx`). At every key, matching inbox rows stay above (each typed word starting a word of a name; in
   Japanese or Chinese, anywhere in it) and vanish with no empty spacer when none match. Operators (`from:`, `in:`,
   `has:` and the rest) skip inbox rows and go straight to search results. Underneath any matching rows, `InboxSearch`
-  draws the same tabs, filter chips, Jump to (skipping rows already shown above), Top matches, People, Mail, grouped
+  draws the same compact search bar (kind selector, sort selector and filter menu), Jump to (skipping rows already shown above), Top matches, People, Mail, grouped
   message hits, pagination and network search (`typing=1` while typing; pressing Enter upgrades to a full search in
   place and records it in Recent). Clicking a hit opens that conversation directly (beside the live search results on a
   computer, with the active hit highlighted; as a chat card on a phone, where Back returns to your search results). Up
@@ -207,13 +207,12 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   a non-empty box, and Escape on an empty box leaves search for where you were (docs/desktop.md "Escape and back"). A chat picked after `in:` goes in as its id
   (names repeat, and a direct chat has none), shown as the In chip under the box rather than in the text; the box keeps
   the words. An `in:` typed with a name replaces the chip.
-- **Tabs** under the box: All, Messages, People, Chats, Pictures (`has:image`, as a grid), Links (`has:link`), Files
-  (`has:file`). A tab adds its `has:` to what is sent, not to the box.
-- **Filter chips**, one row: From, In (both pick from what Ctrl+K would jump to, or take a name as typed), Date (today,
-  the last 7 or 30 days, this year, or two dates), Network (only with accounts on more than one), Mentions me, More
-  (pinned, edited, deleted when kept messages are shown, has a file, link, embed or reactions), and the sort. Each
-  chip's popover anchors to that chip (clamped inside the bar, right-aligned for Sort), and a set chip — including a
-  non-default sort — shows its value and an × that clears it.
+- **Compact controls** under the box (`SearchControls`): one slim borderless row with a kind menu (`All ▾`: All,
+  Messages, People, Chats, Pictures (`has:image`, as a grid), Links (`has:link`), Files (`has:file`) — adding its
+  `has:` to what is sent, not to the box), a sort menu (`Top ▾`: Top then newest, Best match, Newest, Oldest), and a
+  `Filter` menu button (opening one popover for From, In, Date, Network, Mentions me and Has/Is). Active filters —
+  including a scoped `in:<chat>` from Ctrl+F — appear as compact removable tags only while set, leaving room for more
+  results by default.
 - **Jump to** uses Ctrl+K's local destinations that contain the words as written. All shows up to two on phones and
   three on larger screens for a plain query. Filters and scoped searches go straight to matches.
 - **All** shows Top matches or the first conversation with matching messages, followed by People and Mail, then
