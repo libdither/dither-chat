@@ -10,11 +10,11 @@ import { arrangedFolderItems, arrangedRail } from '../arrange.ts';
 import { countKey } from '../clicklog.ts';
 import { convLabel, placeConv, spaceChildren, threadWords, topicForum, unreadOf, visibleConv } from '../model.ts';
 import { nextUnread, type Here, type Lane, type Next, type Slot } from '../nextunread.ts';
-import { openConv } from '../opening.ts';
-import { db, rev, route, toast } from '../state.ts';
+import { db, rev, toast } from '../state.ts';
 import { dataVersion, metaDataVersion } from '../versions.ts';
 import { Icon } from './icons.tsx';
 import { quietOpen, streamShown } from './NextUnreadLazy.tsx';
+import { browserNavigation, useNavigation, type Navigation } from './navigation.tsx';
 
 /** Variants whose channel holds no messages of its own: its threads are all there is to read. */
 const NO_OWN: ReadonlySet<P.Variant> = new Set(['forum', 'media']);
@@ -85,19 +85,19 @@ function slotsOf(id: string): Slot[] {
 }
 
 /** Where `convId` is: a thread in its channel, or a channel itself; in the server shown, if one is. */
-function hereOf(convId: string): Here | null {
+function hereOf(convId: string, nav: Navigation = browserNavigation): Here | null {
   const c = db.conversations.get(convId);
   if (!c) return null;
   const base = placeConv(c);
-  const r = route.value;
+  const r = nav.currentRoute();
   const space = r.view === 'space' ? r.space : undefined;
   return base.id === c.id ? { channel: c.id, thread: null, space } : { channel: base.id, thread: c.id, space };
 }
 
 /** The next unread after the conversation `convId`; `stream`: it is shown as a channel's stream, and next is the next channel. */
 let lastNext: { key: string; next: Next | null } | null = null;
-function nextAfter(convId: string, stream = false): Next | null {
-  const here = hereOf(convId);
+function nextAfter(convId: string, stream = false, nav: Navigation = browserNavigation): Next | null {
+  const here = hereOf(convId, nav);
   if (!here) return null;
   const all = lanes();
   // Once per data version: a timeline drawn again for a scroll asks the same.
@@ -108,25 +108,25 @@ function nextAfter(convId: string, stream = false): Next | null {
   return next;
 }
 
-function goTo(n: Next, from: string) {
+function goTo(n: Next, from: string, nav: Navigation = browserNavigation) {
   const c = db.conversations.get(n.id);
   if (!c) return;
   const left = db.conversations.get(from);
   if (left) passed.set(left.id, left.lastMessageAt ?? 0);
   quietOpen(n.id);
   (document.activeElement as HTMLElement | null)?.blur?.();
-  openConv(c);
+  nav.openConv(c);
 }
 
 /** "topic", "thread": what the place calls a thread, for a toast. */
 const noun = (convId: string) => threadWords(db.conversations.get(convId)).one;
 
 /** The `n` key, from the conversation `at` (NextUnreadLazy.tsx took the key). */
-export function goNext(at: string) {
+export function goNext(at: string, nav: Navigation = browserNavigation) {
   countKey('keys: N (next unread)');
   const stream = streamShown();
-  const n = nextAfter(at, !!stream && hereOf(at)?.thread === null && hereOf(stream)?.channel === at);
-  if (n) goTo(n, at);
+  const n = nextAfter(at, !!stream && hereOf(at, nav)?.thread === null && hereOf(stream, nav)?.channel === at, nav);
+  if (n) goTo(n, at, nav);
   else toast({ kind: 'info', title: `No unread ${noun(at)}s left`, body: 'Everything after this one is read.' });
 }
 
@@ -136,11 +136,12 @@ export function goNext(at: string) {
  * its own: a new message anywhere redraws this, not the timeline above it.
  */
 export function NextUnreadBar({ at, stream = false, bottom }: { at: string; stream?: boolean; bottom: boolean }) {
-  const here = hereOf(at);
+  const nav = useNavigation();
+  const here = hereOf(at, nav);
   const channelId = here?.channel ?? at;
   rev.value;
   // A thread's page, or a stream: a channel's own page has its threads in the sidebar, and `n` still works there.
-  const n = bottom && (stream || here?.thread) ? nextAfter(at, stream) : null;
+  const n = bottom && (stream || here?.thread) ? nextAfter(at, stream, nav) : null;
   const target = n && db.conversations.get(n.id);
   const channel = n && db.conversations.get(n.channel);
   if (!n || !target || !channel) return null;
@@ -154,7 +155,7 @@ export function NextUnreadBar({ at, stream = false, bottom }: { at: string; stre
       style={{ '--chan': NETWORK_META[channel.network].color } as any}
       data-track="next unread"
       title={`Next unread ${noun(n.id)} (N)`}
-      onClick={() => goTo(n, at)}
+      onClick={() => goTo(n, at, nav)}
     >
       <span class="next-unread-lead">Next:</span>
       {away && <span class="next-unread-chan">{away} ›</span>}

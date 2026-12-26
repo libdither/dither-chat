@@ -23,6 +23,7 @@ import {
   type MenuSpec,
   type PaletteHeadCtx,
 } from './menuState.tsx';
+import { browserNavigation, NavigationProvider } from './navigation.tsx';
 
 /** An item's label, with its second line when it has one. */
 const Label = ({ e }: { e: Item }) =>
@@ -685,5 +686,9 @@ export function ContextMenuLayer() {
   if (!m) return null;
   // A new menu replaces the old one outright, so its position and focus start over.
   const key = `${m.x},${m.y},${m.items.length}`;
-  return phone.value ? <SheetMenu key={key} spec={m} onClose={closeMenu} /> : <DesktopMenu key={key} spec={m} onClose={closeMenu} />;
+  return (
+    <NavigationProvider value={m.nav ?? browserNavigation}>
+      {phone.value ? <SheetMenu key={key} spec={m} onClose={closeMenu} /> : <DesktopMenu key={key} spec={m} onClose={closeMenu} />}
+    </NavigationProvider>
+  );
 }

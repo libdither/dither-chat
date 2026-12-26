@@ -5,11 +5,11 @@
  * its box beyond its own rows (InboxFound) is in the same chunk, which the box starts loading on focus.
  */
 import { useEffect } from 'preact/hooks';
-import { go, route } from '../state.ts';
 import { countKey } from '../clicklog.ts';
 import { lazyChunk } from './lazy.ts';
 import { LoadFailure } from './LoadFailure.view.tsx';
 import { Loading } from './Loader.tsx';
+import { resolveNavigation, resolveScopeRoot } from './navigation.tsx';
 
 const chunk = lazyChunk(() =>
   // Named, so the check for unused exports sees both used.
@@ -44,11 +44,13 @@ export function FindShortcut() {
       if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'f') return;
       e.preventDefault();
       countKey('keys: Ctrl+F (search)');
-      const r = route.value;
-      const input = document.querySelector<HTMLInputElement>('.search-pane .search-main input');
+      const nav = resolveNavigation(e.target);
+      const r = nav.currentRoute();
+      const root = resolveScopeRoot(e.target) ?? document;
+      const input = root.querySelector<HTMLInputElement>('.search-pane .search-main input');
       if (r.view === 'search' && !r.conv && input) return (input.focus(), input.select());
       const conv = r.view !== 'profile' && 'conv' in r ? r.conv : undefined;
-      go({ view: 'search', q: conv ? `in:${conv}` : '' });
+      nav.go({ view: 'search', q: conv ? `in:${conv}` : '' });
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);

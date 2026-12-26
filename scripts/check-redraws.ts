@@ -136,8 +136,8 @@ const LATER = new Set([
   'useMenu',
   'onMenu',
   'useLongPress',
-  'opener',
-  'treeOpener',
+  'scopedOpener',
+  'scopedTreeOpener',
 ]);
 /** Calls whose first argument is a value only read on the first render: `useState(db.x.get(id))`. */
 const FIRST_ONLY = new Set(['useState', 'useRef']);

@@ -10,17 +10,19 @@ import { useVirtualList } from '../virtual.ts';
 import { loadList } from '../../mail/api.ts';
 import { inboxSnap } from '../../inbox.ts';
 import { hasMore, listThreads, listTitle, rankable, rankedThreads, sortSections, syncLine, updatesFold, type UpdatesFold } from '../../mail/model.ts';
-import { db, go, mailRev, pref, setMailListLocal } from '../../state.ts';
+import { db, mailRev, pref, setMailListLocal } from '../../state.ts';
 import { Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { listTime } from './listTime.ts';
 import { ThreadRow } from './ThreadRow.tsx';
 import { DitherOrb, Loading } from '../Loader.tsx';
+import { useNavigation } from '../navigation.tsx';
 
 /** Inbox's mail not from a person, as one row where its newest sorts (slice 8): opening it is the Updates view. */
 function UpdatesRow({ fold }: { fold: UpdatesFold }) {
+  const nav = useNavigation();
   return (
-    <button class={`row mail-row mail-updates-row ${fold.unread ? 'unread' : ''}`} data-row={fold.key} onClick={() => go({ view: 'inbox', mail: fold.key })}>
+    <button class={`row mail-row mail-updates-row ${fold.unread ? 'unread' : ''}`} data-row={fold.key} onClick={() => nav.go({ view: 'inbox', mail: fold.key })}>
       <span class="row-avatar">
         <span class="mail-updates-icon">
           <Icon name="inbox" size={18} />

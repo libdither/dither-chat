@@ -3,7 +3,6 @@
  * Before the first menu interaction or idle warmup, nothing from `menus.tsx` (or its 40+ action modules) loads at boot;
  * once warmed after `dither:content`, every helper returns synchronously so hover shortcuts work with zero latency.
  */
-import type * as P from '@dither-chat/protocol';
 import type { MenuResult } from './menuState.tsx';
 
 type MenusMod = typeof import('./menus.tsx');
@@ -32,19 +31,19 @@ export function openPlaceMenuLazy(...args: Parameters<MenusMod['openPlaceMenu']>
   });
 }
 
-export function accountsMenuLazy(): MenuResult {
-  if (menusMod) return menusMod.accountsMenu();
+export function accountsMenuLazy(...args: Parameters<MenusMod['accountsMenu']>): MenuResult {
+  if (menusMod) return menusMod.accountsMenu(...args);
   return import('./menus.tsx').then((m) => {
     menusMod = m;
-    return m.accountsMenu();
+    return m.accountsMenu(...args);
   });
 }
 
-export function accountMenuLazy(a: P.AccountView): MenuResult {
-  if (accountMenuMod) return accountMenuMod.accountMenu(a);
+export function accountMenuLazy(...args: Parameters<AccountMenuMod['accountMenu']>): MenuResult {
+  if (accountMenuMod) return accountMenuMod.accountMenu(...args);
   return import('./accountMenu.tsx').then((m) => {
     accountMenuMod = m;
-    return m.accountMenu(a);
+    return m.accountMenu(...args);
   });
 }
 

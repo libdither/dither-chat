@@ -9,7 +9,7 @@ import { SearchError } from './SearchError.view.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { accountsRev, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openMessage, openProfile, placesRev } from '../state.ts';
+import { accountsRev, convNamesRev, db, identitiesRev, mailRev, metaRev, placesRev } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -29,6 +29,7 @@ import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
 import { useScrollFade } from './scrollFade.ts';
 import { memo } from './memo.ts';
+import { useNavigation } from './navigation.tsx';
 import './search.css';
 
 /** Split a snippet into text and matches. It is plain text, so it stays out of innerHTML. */
@@ -307,11 +308,12 @@ function JumpIcon({ j, size }: { j: JumpTarget; size: number }) {
 
 /** Ctrl+K's matches for the words, at once (jump.ts): people, chats, communities and folders to go straight to. */
 function JumpTo({ found, text, onGo }: { found: JumpTarget[]; text: string; onGo: () => void }) {
+  const nav = useNavigation();
   if (!found.length) return null;
   return (
     <div class="search-jump">
       {found.map((j) => (
-        <button class="search-jump-row" data-track={`search: jump (${j.kind})`} onClick={() => (onGo(), go(j.to))}>
+        <button class="search-jump-row" data-track={`search: jump (${j.kind})`} onClick={() => (onGo(), nav.go(j.to))}>
           <span class="search-jump-icon"><JumpIcon j={j} size={26} /></span>
           <span class="search-jump-label">{markWords(j.label, text).split(/(\u0001[^\u0002]*\u0002)/).map((part) => (part.startsWith('\u0001') ? <mark>{part.slice(1, -1)}</mark> : part))}</span>
           <small>{j.sub}</small>
@@ -330,6 +332,7 @@ function markWords(label: string, text: string): string {
 
 /** People as the hub ranked them (by any name, handle, old name, note, status or bio), less those Jump to shows. */
 function Places({ found, max }: { found: P.PersonHit[]; max: number }) {
+  const nav = useNavigation();
   metaRev.value;
   const persons = found.slice(0, max);
   if (!persons.length) return null;
@@ -339,7 +342,7 @@ function Places({ found, max }: { found: P.PersonHit[]; max: number }) {
         const i = db.identities.get(id);
         const p = i?.personId ? db.persons.get(i.personId) : undefined;
         return (
-          <Menuable build={() => (p ? personMenu(p) : identityMenu(id))}>{(ctx) => <button class="search-place" onClick={() => openProfile(id)} {...ctx}>
+          <Menuable build={(scope) => (p ? personMenu(p, undefined, scope) : identityMenu(id, scope))}>{(ctx) => <button class="search-place" onClick={() => nav.openProfile(id)} {...ctx}>
             <Avatar id={faceOf(id).id || id} name={authorName(id)} url={faceOf(id).url} size={24} network={p ? undefined : i?.network} /> {authorName(id)}{' '}
             <small>{match ? <Snippet text={match} network={i?.network ?? 'discord'} /> : p ? 'Person' : 'Seen in chats'}</small>
           </button>}</Menuable>
@@ -351,12 +354,13 @@ function Places({ found, max }: { found: P.PersonHit[]; max: number }) {
 
 /** The pictures among the hits, as a grid; a tap opens the message. */
 function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
+  const nav = useNavigation();
   const pics = hits.flatMap((h) => h.message.attachments.filter((a) => a.kind === 'image').map((a) => ({ a, m: h.message })));
   if (!pics.length) return null;
   return (
     <div class="search-pictures">
       {pics.map(({ a, m }) => (
-        <button class="search-picture" title={`${authorName(m.authorId)} · ${dayLabel(m.ts)}`} onClick={() => openMessage(m.conversationId, m.id)}>
+        <button class="search-picture" title={`${authorName(m.authorId)} · ${dayLabel(m.ts)}`} onClick={() => nav.openMessage(m.conversationId, m.id)}>
           <img src={a.url} alt={a.alt ?? a.name ?? ''} loading="lazy" decoding="async" />
         </button>
       ))}
@@ -366,10 +370,11 @@ function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
 
 /** A hit, or a line of what was said around it. */
 const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+  const nav = useNavigation();
   convNamesRev.value;
   identitiesRev.value;
   accountsRev.value;
-  const open = () => openMessage(m.conversationId, m.id);
+  const open = () => nav.openMessage(m.conversationId, m.id);
   if (!hit)
     return (
       <button class="search-ctx" tabIndex={-1} onClick={open}>
@@ -377,7 +382,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
       </button>
     );
   return (
-    <Menuable build={() => messageMenu(m)}>{(ctx) => <button class="search-hit" onClick={open} {...ctx}>
+    <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="search-hit" onClick={open} {...ctx}>
       <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={30} network={m.network} />
       <span class="search-hit-main">
         <span class="search-hit-top">
@@ -397,6 +402,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
 });
 
 const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; why?: boolean }) {
+  const nav = useNavigation();
   metaRev.value;
   const ctx = (ms: P.MessageView[] | undefined) => ms?.map((m) => <Line key={m.id} m={m} />);
   return (
@@ -406,7 +412,7 @@ const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; 
         const com = communitiesOf(c)[0];
         return (
           <section key={`${c.id}:${gi}`} class="search-group">
-            <button class="search-group-head" tabIndex={-1} onClick={() => go(homeRoute(c))}>
+            <button class="search-group-head" tabIndex={-1} onClick={() => nav.go(homeRoute(c))}>
               <NetGlyph network={c.network} size={12} /> {c.shape === 'direct' ? convTitle(c) : convLabel(c)}
               {com && <small>{com.name}</small>}
             </button>
@@ -545,6 +551,7 @@ const EMPTY_HITS: P.SearchHit[] = [];
  * asked of the hub a moment after the last key. `skip`: what the inbox's rows already stand for.
  */
 export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
+  const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
   const targets = useMemo(jumpTargets, []);
@@ -587,7 +594,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
         const c = db.conversations.get(m.conversationId)!;
         const com = c.shape === 'direct' ? undefined : communitiesOf(c)[0];
         return (
-          <Menuable build={() => messageMenu(m)}>{(ctx) => <button class="inbox-hit" data-track="inbox search: message" onClick={() => (rememberSearch(q), openMessage(c.id, m.id))} {...ctx}>
+          <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="inbox-hit" data-track="inbox search: message" onClick={() => (rememberSearch(q), nav.openMessage(c.id, m.id))} {...ctx}>
             <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={28} network={m.network} />
             <span class="inbox-hit-main">
               <span class="inbox-hit-top">
@@ -613,6 +620,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
 export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
+  const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
   const [tab, setTab] = useState<Tab>('all');
@@ -631,7 +639,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     clearTimeout(pending.current);
     if (keepDraft) sent.current = next;
     else typedQ.current = null;
-    go({ view: 'search', q: next }, true);
+    nav.go({ view: 'search', q: next }, true);
   };
   const parsed = parseSearch(q);
   const kind = TAB_HAS[tab];
@@ -706,7 +714,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   return (
     <section class={`pane search-pane ${curLoading ? 'searching' : ''}`}>
       <header class="conv-head search-head">
-        <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => back({ view: 'inbox' }))} aria-label="Back" title="Back">
+        <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
           <Icon name="back" />
         </button>
         <SearchBox

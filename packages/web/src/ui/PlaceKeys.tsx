@@ -10,7 +10,8 @@ import { countKey } from '../clicklog.ts';
 import { calendarOn } from '../plans.ts';
 import { G_WAIT_MS, PLACES, readKey, type Place } from '../placekeys.ts';
 import { layerCount } from '../phone.ts';
-import { accountsRev, convNamesRev, db, go, type Route } from '../state.ts';
+import { accountsRev, convNamesRev, db, type Route } from '../state.ts';
+import { resolveNavigation } from './navigation.tsx';
 
 /** Whether the Feed is offered: an account with posts (X, Mastodon, Reddit, Lemmy, Substack, Bluesky, LessWrong), or its notifications already held. */
 export const feedOn = () => [...db.accounts.values()].some((a) => POST_NETWORKS.includes(a.network)) || [...db.conversations.values()].some((c) => c.variant === 'feed');
@@ -69,7 +70,7 @@ function onKey(e: KeyboardEvent) {
   stopWaiting();
   const x = PLACES.find((p) => p.place === out.place)!;
   countKey(out.how === 'chord' ? `keys: Ctrl+Shift+${x.digit} (${out.place})` : `keys: G ${x.letter.toUpperCase()} (${out.place})`);
-  go(ROUTES[out.place]);
+  resolveNavigation(e.target).go(ROUTES[out.place]);
 }
 
 /** Listens on `win` (the app's window, or the calendar's frame) before anything in it; returns the way to stop. */

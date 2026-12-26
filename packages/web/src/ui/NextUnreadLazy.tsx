@@ -5,8 +5,9 @@
  */
 import { useEffect } from 'preact/hooks';
 import { layerCount } from '../phone.ts';
-import { db, metaRev, route } from '../state.ts';
+import { db, metaRev, type Route } from '../state.ts';
 import { lazyChunk } from './lazy.ts';
+import { resolveNavigation } from './navigation.tsx';
 
 const chunk = lazyChunk(() => import('./NextUnread.tsx'));
 
@@ -27,8 +28,7 @@ export const streamShown = () => streamOf;
 const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
 /** The open conversation, on a page that shows one beside its list. */
-function openConvId(): string | null {
-  const r = route.value;
+function openConvId(r: Route): string | null {
   if ((r.view === 'inbox' || r.view === 'space' || r.view === 'folder' || r.view === 'search') && r.conv) return r.conv;
   return null;
 }
@@ -41,10 +41,11 @@ function onKey(e: KeyboardEvent) {
   if (e.defaultPrevented || (e.key !== 'n' && e.key !== 'N') || e.repeat || e.isComposing || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
   const el = e.target instanceof Element ? e.target : null;
   if (el?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"])') || layerCount() > 0 || document.querySelector(COVERS)) return;
-  const at = openConvId();
+  const nav = resolveNavigation(e.target);
+  const at = openConvId(nav.currentRoute());
   if (!at) return;
   e.preventDefault();
-  chunk.load().then((m) => m.goNext(at), () => {});
+  chunk.load().then((m) => m.goNext(at, nav), () => {});
 }
 
 /** The `n` key, on the app's window. */

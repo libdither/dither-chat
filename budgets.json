@@ -36,8 +36,8 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 706816, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
-    "startup.gzip": { "budget": 230656, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
+    "startup.bytes": { "budget": 708608, "reason": "Scoped Navigation capability context, DOM focus-scope resolution for shortcuts and overlays, and WeakMap-backed row opener caches" },
+    "startup.gzip": { "budget": 231424, "reason": "Scoped Navigation capability context, DOM focus-scope resolution for shortcuts and overlays, and WeakMap-backed row opener caches" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7289856, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
     "total.gzip": { "budget": 2293760, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
