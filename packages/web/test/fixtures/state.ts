@@ -220,7 +220,11 @@ export const stateMock = () => ({
     for (const h of openRouteHooks) h(r);
   },
   adoptOpened: () => {},
-  back: () => {},
+  back: (fallback?: Route) => {
+    if (!fallback) return;
+    navigated.push(fallback);
+    route.value = fallback;
+  },
   previousRoute: () => null,
   startUpload: () => null,
   uploadsOf: () => [],

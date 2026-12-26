@@ -49,18 +49,33 @@ export function dayCardProps(card: Omit<DayCard, 'el'>) {
 }
 
 /**
- * A message head's times: yours, then theirs where it differs. `hover`: a pointer, so each has its full date and time
- * as a tooltip and yours opens the card too; on a touch screen only theirs does, on a tap.
+ * A message head's times: yours, then theirs where it differs (showing a credible interval for guesses, and turning
+ * orange when there is shift or zone-mismatch feedback to review). `hover`: a pointer, so each has its full date and
+ * time as a tooltip and yours opens the card too; on a touch screen theirs does (and yours too when orange).
  */
 export function TimeStamps({ m, name, hover }: { m: P.MessageView; name: string; hover: boolean }) {
   const id = m.authorId!;
   clockRev(id).value;
   const c = clockOf(id);
   const t = c ? theirTimeAt(c, m.ts) : null;
+  const fb = c?.feedback;
+  const fbNote = fb ? (fb.kind === 'shift' ? ' · recent schedule shift' : ' · activity clashes with set zone') : '';
+  const ownFb = !t && !!fb;
+  const theirTitle = t
+    ? t.low != null && t.high != null && t.low < t.high
+      ? `${fullWallClock(m.ts, t.low)} – ${fullWallClock(m.ts, t.high)} for ${name}, a guess${fbNote}`
+      : `${fullWallClock(m.ts, t.offset)} for ${name}${t.guessed ? ', a guess' : ''}${fbNote}`
+    : undefined;
   return (
     <>
-      {hover ? (
-        <button type="button" class="msg-time msg-time-btn" title={fullTime(m.ts)} aria-label={`${fullTime(m.ts)}: when ${name} is usually around`} {...dayClick(m, name, 'yours')}>
+      {hover || ownFb ? (
+        <button
+          type="button"
+          class={`msg-time msg-time-btn${ownFb ? ' feedback' : ''}`}
+          title={hover ? `${fullTime(m.ts)}${ownFb ? fbNote : ''}` : undefined}
+          aria-label={`${fullTime(m.ts)}: when ${name} is usually around${ownFb ? fbNote : ''}`}
+          {...dayClick(m, name, 'yours')}
+        >
           {clock(m.ts)}
         </button>
       ) : (
@@ -69,9 +84,9 @@ export function TimeStamps({ m, name, hover }: { m: P.MessageView; name: string;
       {t && (
         <button
           type="button"
-          class={`msg-their-time${t.guessed ? ' guessed' : ''}`}
-          title={hover ? `${fullWallClock(m.ts, t.offset)} for ${name}${t.guessed ? ', a guess' : ''}` : undefined}
-          aria-label={`${t.text} for ${name}${t.guessed ? ', a guess' : ''}: when they are usually around`}
+          class={`msg-their-time${t.guessed ? ' guessed' : ''}${fb ? ' feedback' : ''}`}
+          title={hover ? theirTitle : undefined}
+          aria-label={`${t.text} for ${name}${t.guessed ? ', a guess' : ''}${fbNote}: when they are usually around`}
           {...dayClick(m, name, 'theirs')}
         >
           {t.night && <Icon name="moon" size={10} />}
@@ -110,5 +125,5 @@ export function TheirDayHost() {
     document.addEventListener('scroll', gone, { capture: true, passive: true });
     return () => document.removeEventListener('scroll', gone, { capture: true });
   }, [c]);
-  return c && m ? <m.TheirDay card={c} onClose={() => (dayCard.value = null)} /> : null;
+  return c && m ? <m.TheirDay key={c.identityId} card={c} onClose={() => (dayCard.value = null)} /> : null;
 }

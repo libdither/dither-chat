@@ -36,11 +36,11 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 707840, "reason": "Android bridge: catch-up native notification tidying via notifications.list" },
-    "startup.gzip": { "budget": 230656, "reason": "Web layout: input-aware phone styles, single-pane desktop navigation and controls that fit their pane" },
+    "startup.bytes": { "budget": 712192, "reason": "Android bridge: catch-up native notification tidying via notifications.list" },
+    "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7289856, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
-    "total.gzip": { "budget": 2293760, "reason": "Chat actions: pending edits, instant edit previews, recent history and picker metadata, mail draft reconciliation and section visibility checks" },
+    "total.bytes": { "budget": 7303168, "reason": "Search: replace wrapped tabs and filter-pill rows with compact single-line SearchControls dropdowns, drill-in filter popover, and active-only filter tags (ui/Search.tsx, ui/search.css)" },
+    "total.gzip": { "budget": 2296832, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

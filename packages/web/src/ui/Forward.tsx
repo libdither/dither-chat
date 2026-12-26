@@ -12,12 +12,12 @@ import { phone } from '../phone.ts';
 import { fullTime } from '../format.ts';
 import { renderMarkdown } from '../markdown.ts';
 import { authorName, communitiesOf, composerSender, convLabel, convTitle, identityName, kindLabel, netName, plainBody, sendingAccounts, visibleConv } from '../model.ts';
-import { api, db, go, isSelfIdentity, openProfile, pref, rev, toast } from '../state.ts';
+import { api, db, isSelfIdentity, pref, rev, toast } from '../state.ts';
 import { Avatar, Modal, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
-import { openConv } from '../opening.ts';
 import { isQuietConv } from '../feed.ts';
 import { forwardSummary, nextForwardIndex, resolveForwardIndex } from '../forward.ts';
+import { useNavigation } from './navigation.tsx';
 
 import { forwarding } from './forwardState.ts';
 export { forwarding };
@@ -241,6 +241,7 @@ export function ForwardLayer() {
  * says (a note the hub sent with it as one message) shows above the card, as Discord shows its own note below.
  */
 export function ForwardCard({ m, children }: { m: P.MessageView; children: any }) {
+  const nav = useNavigation();
   const f = m.forward!;
   const author = f.authorId ? (isSelfIdentity(f.authorId) ? 'You' : authorName(f.authorId)) : f.authorName;
   const origin = f.conversationId ? db.conversations.peek(f.conversationId) : null;
@@ -253,14 +254,14 @@ export function ForwardCard({ m, children }: { m: P.MessageView; children: any }
         <div class="fwd-card-head">
           <Icon name="forward" size={13} /> <i>Forwarded</i>
           {author && (
-            <button class="fwd-card-author" onClick={() => f.authorId && openProfile(f.authorId)} disabled={!f.authorId}>
+            <button class="fwd-card-author" onClick={() => f.authorId && nav.openProfile(f.authorId)} disabled={!f.authorId}>
               {author}
             </button>
           )}
         </div>
         {children}
         {(f.source || fromNet || f.ts) && (
-          <button class="fwd-card-src" disabled={!origin} onClick={() => (origin && f.messageId ? go({ view: 'inbox', conv: origin.id, msg: f.messageId }) : origin && openConv(origin))} title={f.ts ? fullTime(f.ts) : undefined}>
+          <button class="fwd-card-src" disabled={!origin} onClick={() => (origin && f.messageId ? nav.go({ view: 'inbox', conv: origin.id, msg: f.messageId }) : origin && nav.openConv(origin))} title={f.ts ? fullTime(f.ts) : undefined}>
             {fromNet && <NetGlyph network={fromNet} size={11} />}
             {[f.source, fromNet ? NETWORK_META[fromNet].name : null].filter(Boolean).join(' · ')}
             {f.ts ? ` · ${new Date(f.ts).toLocaleDateString()}` : ''}

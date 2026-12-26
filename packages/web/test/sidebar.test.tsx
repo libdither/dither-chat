@@ -181,13 +181,14 @@ test('InboxSidebar shows empty state, accounts needing attention, and inline sea
   await dom.flush();
   expect(navigated).toEqual([{ view: 'accounts', account: 'acc_att' }]);
 
-  // Typing a non-matching query into the search box shows the narrowed empty message.
+  // Typing a non-matching query into the search box hides the empty inbox rows and mounts inline search.
   const input = dom.container.querySelector('.inbox-search input') as HTMLInputElement;
   expect(input).not.toBeNull();
   input.value = 'NonexistentPerson';
   input.dispatchEvent(new Event('input', { bubbles: true }));
   await dom.flush();
-  expect(dom.container.querySelector('.inbox-found-none')?.textContent).toContain('NonexistentPerson');
+  expect(dom.container.querySelector('.attention-row')).toBeNull();
+  expect(dom.container.querySelector('.search-inline, .inbox-found-note')).not.toBeNull();
 });
 
 test('PeopleSidebar renders people rows, unread badges, active person, and navigates on click', async () => {

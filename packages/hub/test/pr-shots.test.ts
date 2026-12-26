@@ -43,6 +43,23 @@ test('no pair, no table', () => {
   expect(tableOf(['editor-after.png'], url)).toBe('**editor-after**\n\n![editor-after](https://example.test/pr-7/editor-after.png)\n');
 });
 
+test('videos pair with an inline gif preview when present and link the mp4', () => {
+  expect(tableOf(['demo-after.gif', 'demo-after.mp4', 'clip.webm'], url)).toBe(
+    [
+      '**clip**',
+      '',
+      '[Watch full video (clip.webm)](https://example.test/pr-7/clip.webm)',
+      '',
+      '**demo-after**',
+      '',
+      '![demo-after](https://example.test/pr-7/demo-after.gif)',
+      '',
+      '[Watch full video (demo-after.mp4)](https://example.test/pr-7/demo-after.mp4)',
+      '',
+    ].join('\n'),
+  );
+});
+
 test('the repository of a GitHub remote, however it is written', () => {
   expect(repoOf('https://github.com/acme/chat.git')).toBe('acme/chat');
   expect(repoOf('https://github.com/acme/chat')).toBe('acme/chat');

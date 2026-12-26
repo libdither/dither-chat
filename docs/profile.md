@@ -463,11 +463,15 @@ those are turned on, with a link to Settings → Adversarial features. The rest 
 
 ### Their time
 
-Where someone's clock differs from yours, their messages show their time beside yours: "3:06 PM · ~10:06 PM", "~"
-before a guess and a moon while it is night for them (10 at night to 7 in the morning), with the weekday when their
-date is not yours (ui/TheirTime.tsx, web theirclock.ts). A grouped message shows only yours, in the gutter on hover.
-Pointing at a time shows its full date and time, in that clock.
-Your own messages, and someone in your own zone, show none.
+Where someone's clock differs from yours, their messages show their time beside yours: exact for a set or profile zone
+("3:06 PM · 10:06 PM"), or a 75% credible interval with "~" for a guess ("3:06 PM · ~9:06–11:06 PM", collapsing to a
+single time when the interval is one hour wide), with a moon while it is night for them (10 at night to 7 in the
+morning) and the weekday when their date is not yours (ui/TheirTime.tsx, web theirclock.ts). When the hub detects a
+recent schedule shift or a strong clash with a set zone, the time button turns orange (`--warn`) — including on your
+own time when they would otherwise share your zone — so you can review it on their card without a separate alert. A
+grouped message shows only yours, in the gutter on hover. Pointing at a time shows its full date and time, in that
+clock. Your own messages, and someone whose known zone or credible interval includes yours (without feedback), show
+none.
 
 **Their clock** (hub theirclock.ts), best first:
 
@@ -477,28 +481,34 @@ Your own messages, and someone in your own zone, show none.
    asks for their profile in the background, two at a time and each identity once per hub run (not when one was kept
    in the last 7 days); the answer says `asking` and the app asks again shortly. An ask that kept no profile (its
    account not connected yet, just after a start, or the network erring) is tried again 5 s later, up to 5 times.
-3. A whole-hour offset estimated from the last 90 days of activity. A quiet stretch alone has several
-   explanations. Someone quiet from 10 at night to 6 in the morning looks just like someone keeping ordinary
-   hours two zones farther east. The hub scores all 24 offsets from UTC−11 through UTC+12 and adds up the
-   evidence for each across possible schedules.
+3. A joint Bayesian estimate over `(timezone offset, sleep schedule)` from the last 90 days of activity. A quiet
+   stretch alone has several explanations: someone quiet from 9 p.m. to 5 a.m. looks like someone keeping ordinary
+   hours three zones farther east. The hub scores all 24 whole-hour offsets from UTC−11 through UTC+12 paired with
+   early, typical, and late sleep schedules (centred near 1, 4, and 7 a.m. local time; 10% / 80% / 10% prior weights).
 
-   Each UTC hour with any activity counts once, up to six hours' weight per day, halving every four weeks
-   back. For every half-hour position of the quietest part of the day, the hub fits quiet intervals of 4, 6,
-   8 and 10 hours with gradual edges. It also fits round-the-clock activity and longer gaps of 12 to 21 hours.
-   These last alternatives leave the zone unknown, as can happen for someone who writes only at work.
-   Short histories also leave more weight spread across all offsets.
+   Each UTC hour with any activity counts once, up to six hours' weight per day, halving every four weeks back. For
+   every half-hour position of the quietest part of the day, the hub fits quiet intervals of 4, 6, 8 and 10 hours with
+   gradual edges alongside round-the-clock activity and longer gaps of 12 to 21 hours (which leave the zone unknown,
+   as for someone who writes only at work).
 
-   The schedule model gives 80% of its initial weight to nights centred near 4 a.m. local time and 10% each
-   to early and late schedules centred near 1 and 7 a.m. A second clue is whether the share of activity between
-   9 a.m. and 5 p.m. changes between weekdays and weekends in each candidate zone. Either a weekday peak or
-   a lull can help. The hub limits that clue's influence and favours your offset and, less strongly, its neighbours.
-   These are assumptions about chat activity. Shift work, travel and a consistently early or late schedule
-   can still fool the model, especially without a separate clue to local time.
+   Background rates combine geographic prior weights (suppressing sparsely populated ocean bands like UTC−2 on
+   identifiability ties while keeping inhabited continents gentle), viewer proximity, and an empirical prior over the
+   zones of your other known contacts (pinned or profile). Two schedule-independent local-time clues refine the fit:
+   whether 9–5 activity changes between weekdays and weekends in each candidate zone, and — when up to 240 days of
+   message timestamps span both May–Sep and Dec–Feb — whether their UTC quiet midpoint shifts by ±1 hour with seasonal
+   DST.
 
-   The hub returns the most likely offset only after 10 active days, with at least 25% of the model's weight
-   on that offset and 65% within one hour of it. The card reports the latter as model confidence. Its accuracy
-   on a particular group of people may differ. With less evidence, the card shows their activity in your time.
-   Messages show a guessed time only when it differs from yours by at least two hours.
+   The hub returns a guessed clock after 10 active days when the night model is identifiable and the shortest
+   contiguous 75% credible interval around the mode spans at most four hours (`low` to `high`). Messages show a guessed
+   interval when it excludes your offset and the mode differs by at least two hours.
+
+   **Tracking changes and checking set zones**: an online Bayesian changepoint scan over daily activity compares a
+   stationary quiet phase against a split in the last 4–35 days (requiring strong evidence, ≥ 85% posterior with 1:50
+   prior odds, and a shift of at least 2.5–3 hours). For a set or profile zone, it also flags an extreme mismatch when
+   their quiet stretch falls squarely during local daytime (≥ 6.5 hours from 4 a.m.) and another offset beats the set
+   zone by ≥ 50:1 — leaving early and late sleepers alone once pinned. Either flag turns the time button orange and
+   offers one-click actions on the card (`POST /api/people/:id/zone-feedback`, kept in meta `zone_ack`): **Change
+   zone**, **Traveling (2 wk)** to snooze for 14 days, or **Still in \<City\>** / **Dismiss** to confirm the baseline.
 
    Around is anything they did that the hub logs with a time, each a moment: a message (the first and last of each
    hour, read from the author index alone; system lines they made count too), a reaction (the network's time, or when
@@ -510,30 +520,38 @@ Your own messages, and someone in your own zone, show none.
    not people coming and going (about 6 a minute is usual). Edits were tried and left out:
    they added little beyond the messages they edit.
 
-   The hub's `theirclock.test.ts` checks ordinary, early, late and restricted schedules, a weekday gap that
-   weekends fill, and ambiguous activity seen from two viewer zones. The fixtures use invented times.
+   The hub's `theirclock.test.ts` checks ordinary, early, late and restricted schedules, geographic/contact background
+   rates, seasonal DST shifts, weekday work gaps, online changepoint detection, pinned-zone mismatch and confirmation,
+   and credible-interval rendering. The fixtures use invented times.
 
 `GET /api/people/clocks?ids=<identity ids>&tz=<your zone>` answers a `TheirClocksView` for up to 100 authors at once;
 the app asks for a chat's authors as their messages are drawn and keeps the answers three hours. An answer
 redraws only the times of the authors whose clock it changed (a change signal each, web theirclock.ts `clockRev`).
 
-**Their usual day**: a click on either time (on a phone, a tap on theirs) shows a card (ui/TheirDay.tsx, its own
-chunk) until a click elsewhere, a second click on the time, back or Escape: the message's time in their time or yours,
-where their clock comes from, and a bar of the day, hour by hour, of the share of the days they were around in that
-hour (its solid part the days they wrote), each with its 80% (Wilson) range as a line, their usual night shaded (its likely middle solid, its give-or-take paler),
-and the message and now marked, under it what it is from ("412 messages, 80 reactions and 31 read receipts"); "Usually quiet 11:05 PM to 7:25 AM, give or take 45 min (21 nights)". Their time and
-Your time slide the same day by the difference. Week shows a row a weekday. The night is the median start and end of
-the gaps of 3 to 20 hours that cover the middle of their quietest six hours (skipping gaps substantially overlapped
-by recorded hub downtime, and excluding hub-down hours from per-hour denominators so Wilson intervals stay honest),
-each with its spread (1.4826 × the median absolute deviation), said from 7 nights. `GET /api/people/:id/day?tz=<your zone>` answers a `TheirDayView`, in their
-zone where it is known, else in yours. `PUT /api/people/:id/zone {zone}` sets or clears (`null`) a zone by hand.
+**Their usual day**: a click on either time (on a phone, a tap on theirs, or on yours when orange) shows a card
+(ui/TheirDay.tsx, its own chunk) until a click elsewhere, a second click on the time, back or Escape: the message's
+time in their time or yours, where their clock comes from, any shift/mismatch feedback banner with actions, the top
+joint `(time zone, sleep schedule)` hypotheses (click any row to preview the day chart in that candidate offset), and
+a bar of the day, hour by hour, of the share of the days they were around in that hour (its solid part the days they
+wrote), each with its 80% (Wilson) range as a line, their usual night shaded (its likely middle solid, its give-or-take
+paler), and the message and now marked, under it what it is from ("412 messages, 80 reactions and 31 read receipts");
+"Usually quiet 11:05 PM to 7:25 AM, give or take 45 min (21 nights)". Their time and Your time slide the same day by
+the difference. Week shows a row a weekday; Trend shows their weekly quiet midpoint over up to 12 weeks (shown
+automatically on a detected shift). The night is the median start and end of the gaps of 3 to 20 hours that cover the
+middle of their quietest six hours (skipping gaps substantially overlapped by recorded hub downtime, and excluding
+hub-down hours from per-hour denominators so Wilson intervals stay honest), each with its spread (1.4826 × the median
+absolute deviation), said from 7 nights. `GET /api/people/:id/day?tz=<your zone>` answers a `TheirDayView`, in their
+zone where it is known, else in yours, plus `model` (`post`, `interval`, `hypotheses`, `trend`, `feedback`).
+`PUT /api/people/:id/zone {zone}` sets or clears (`null`) a zone by hand; `POST /api/people/:id/zone-feedback` confirms
+or snoozes feedback.
 
 **Setting their zone**: the card's globe button (Set time zone, or the zone's city once one is named) opens a world map
 (ui/ZoneMap.tsx, a chunk of its own, loaded when it opens) with each zone's main city as a dot and night shaded where
-it is night now. The cities on the same clock as the one pointed at or picked are lit, and before that those on the
-guessed clock, so a guess of UTC+9 shows where they might be. Pointing shows the nearest city with its time and UTC
-offset; a click or a tap picks it, a search finds any zone this browser knows, and Set keeps it. The map is Natural
-Earth's 1:110m land and tzdata's zone1970.tab, made into ui/zonemap-data.ts by scripts/gen-zone-map.ts.
+it is night now. Before you point at a city, dots are shaded by the Bayesian offset posterior (or highlighted in amber
+for a suggested offset when feedback is active). Pointing shows the nearest city with its time, UTC offset, implied
+sleep schedule, and posterior share; a click or a tap picks it, a search finds any zone this browser knows, and Set
+keeps it. The map is Natural Earth's 1:110m land and tzdata's zone1970.tab, made into ui/zonemap-data.ts by
+scripts/gen-zone-map.ts.
 
 DITHER_DEMO_SCENARIO=clocks adds a Discord group of friends abroad with six weeks of messages and reactions on their own hours
 (Tokyo, Berlin, and one in Chicago), and a direct chat with each whose last message, yours, waits on them; with `zulip`

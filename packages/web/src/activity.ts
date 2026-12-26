@@ -123,7 +123,7 @@ export function arrivalOf(el: Element | null): Arrival {
   if (!el) return { source: 'other' };
   if (el.closest('.toast')) return { source: 'toast' };
   if (el.closest('.rail, .tabbar')) return { source: 'rail' };
-  if (el.closest('.switcher, .search-pane, .search-place, .inbox-found')) return { source: 'search' };
+  if (el.closest('.switcher, .search-pane, .search-place, .search-inline')) return { source: 'search' };
   if (el.closest('.board')) return { source: 'triage' };
   // An item of For you: its position in the snapshot rides as the rank.
   const item = el.closest('.foryou [data-pos]');

@@ -6,15 +6,16 @@
 import { http } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { netName } from '../model.ts';
-import { callEndpoint, go, toast } from '../state.ts';
+import { callEndpoint, toast } from '../state.ts';
 import { copy, groups, type MenuEntry, type MenuSpec } from './menuState.tsx';
+import { browserNavigation, type Navigation } from './navigation.tsx';
 
-export function accountEntries(a: P.AccountView): MenuEntry[] {
+export function accountEntries(a: P.AccountView, nav: Navigation = browserNavigation): MenuEntry[] {
   const disabled = a.status === 'disabled';
   const fail = (e: Error) => toast({ kind: 'error', title: 'That did not work', body: e.message });
   return groups(
     [
-      { label: 'Open Account Page', icon: 'settings', run: () => go({ view: 'accounts', account: a.id }) },
+      { label: 'Open Account Page', icon: 'settings', run: () => nav.go({ view: 'accounts', account: a.id }) },
       !disabled && { label: 'Reconnect', icon: 'refresh', run: () => callEndpoint(http.accountAction, { params: { id: a.id }, body: { action: 'restart' } }).catch(fail) },
       { label: disabled ? 'Enable' : 'Disable', icon: 'power', run: () => callEndpoint(http.editAccount, { params: { id: a.id }, body: { enabled: disabled } }).catch(fail) },
     ],
@@ -22,6 +23,6 @@ export function accountEntries(a: P.AccountView): MenuEntry[] {
   );
 }
 
-export function accountMenu(a: P.AccountView): MenuSpec {
-  return { label: `${a.label} actions`, head: <div class="cm-sheet-title">{netName(a.network)} · {a.label}</div>, items: accountEntries(a) };
+export function accountMenu(a: P.AccountView, nav: Navigation = browserNavigation): MenuSpec {
+  return { label: `${a.label} actions`, head: <div class="cm-sheet-title">{netName(a.network)} · {a.label}</div>, items: accountEntries(a, nav) };
 }

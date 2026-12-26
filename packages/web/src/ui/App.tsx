@@ -66,7 +66,7 @@ import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
 import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
 import { TitleBar } from './TitleBar.tsx';
-import { FindShortcut, SearchPane } from './SearchLazy.tsx';
+import { FindShortcut, SearchPane, SearchSidebarPane } from './SearchLazy.tsx';
 import { activeSettingsSection, visibleDeviceRules, visibleSections } from './settingsSections.ts';
 import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
@@ -227,7 +227,7 @@ function convDetail(id: string): { kind: 'conv' | 'person'; id: string } | undef
 }
 
 /** What the center pane shows, and whether a details pane is available. */
-function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
+function centerFor(r: Route, back: () => void, preview: boolean, splitSearch = false): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
   switch (r.view) {
     case 'foryou':
       return { pane: <ForYou /> };
@@ -267,7 +267,9 @@ function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; d
     case 'directory':
       return { pane: <DirectoryPane onBack={back} /> };
     case 'search':
-      return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
+      if (r.conv) return { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) };
+      if (splitSearch) return { pane: <ForYou /> };
+      return { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
     case 'requests':
       return { pane: <RequestsPaneLazy focus={r.request} onBack={back} /> };
     case 'notices':
@@ -281,14 +283,14 @@ function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; d
   }
 }
 
-function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => void): ComponentChildren {
+function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => void, splitSearch = false): ComponentChildren {
   switch (r.view) {
     case 'foryou':
     case 'model':
       return <InboxSidebar />;
     case 'inbox':
       // A mail list (Updates, Everything, Starred, Sent, a mailbox, a search) under the Inbox's header (docs/inbox.md "Mail lists").
-      return <InboxSidebar activeConv={r.conv} mail={r.mail} />;
+      return <InboxSidebar activeConv={r.conv} activeMsg={r.msg} mail={r.mail} />;
     case 'people':
       return <PeopleSidebar activePerson={r.person} />;
     case 'profile': {
@@ -312,6 +314,8 @@ function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => voi
     case 'directory':
       return <SpacesSidebar />;
     case 'search':
+      // On desktop with a split layout, Search always lives in the left sidebar beside the opened conversation.
+      if (splitSearch) return <SearchSidebarPane q={r.q} activeMsg={r.msg} />;
       // On a phone a conversation opened from search sits on the list it lives in, which a swipe shows (pages.ts).
       return phone.value && isPage(r) ? sidebarFor(ownList(r, places), onAdd) : <InboxSidebar activeConv={r.conv} />;
     case 'requests':
@@ -596,8 +600,9 @@ function AppInner() {
   useLayoutEffect(() => {
     if (!single) flip(null);
   }, [single]);
+  const splitSearch = !p && !single;
   // The phone can retain a preview of the previous page. Never keep destructive controls armed behind the list.
-  const { pane, detail } = centerFor(shown, () => leave(shown), shown !== r);
+  const { pane, detail } = centerFor(shown, () => leave(shown), shown !== r, splitSearch);
   const details = p ? panel.value === 'details' && !!detail : !listOnly && pref('details') && !!detail;
   const rest: Rest = !p ? 'open' : detailRoute || tabRoot ? (details ? 'details' : 'open') : lastDetail && listKey(lastDetail, places) === listKey(r, places) ? 'peek' : 'away';
   // Exactly where leave(r) will land, so the card goes the way the page does.
@@ -673,10 +678,17 @@ function AppInner() {
       {!p && <TitleBar listShown={listOnly} toggleList={canFlip ? () => flip(flipped === r ? null : r) : undefined} />}
       <Rail />
       <aside class="sidebar">
-        {sidebarFor(r, openAddAccount, listOnly ? (id) => {
-          flip(null);
-          showSection(id, 'instant');
-        } : undefined)}
+        {sidebarFor(
+          r,
+          openAddAccount,
+          listOnly
+            ? (id) => {
+                flip(null);
+                showSection(id, 'instant');
+              }
+            : undefined,
+          splitSearch,
+        )}
       </aside>
       {!p && !full && <PaneEdge pane="sidebar" width={widths.sidebar} other={details ? widths.details : 0} />}
       <main class="center" ref={card} inert={listOnly || rest === 'away'}>

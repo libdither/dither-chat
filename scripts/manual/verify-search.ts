@@ -138,39 +138,33 @@ try {
   await key('ArrowUp');
   check((await p.eval(`document.activeElement === document.querySelector('${box}')`)) === true, 'Up from the first goes back to the box');
 
-  await p.eval(`document.querySelector('.search-chip-sort .search-chip-main').click()`);
+  await p.eval(`document.querySelector('[data-ctl="sort"]').click()`);
   await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
   const sortPos = await p.eval<{ chipRight: number; popRight: number; popLeft: number; barLeft: number; barRight: number }>(
-    `(() => { const bar = document.querySelector('.search-chips').getBoundingClientRect(); const chip = document.querySelector('.search-chip-sort').getBoundingClientRect(); const pop = document.querySelector('.search-chip-pop').getBoundingClientRect(); return { chipRight: Math.round(chip.right), popRight: Math.round(pop.right), popLeft: Math.round(pop.left), barLeft: Math.round(bar.left), barRight: Math.round(bar.right) }; })()`,
+    `(() => { const bar = document.querySelector('.search-controls').getBoundingClientRect(); const chip = document.querySelector('[data-ctl="sort"]').getBoundingClientRect(); const pop = document.querySelector('.search-chip-pop').getBoundingClientRect(); return { chipRight: Math.round(chip.right), popRight: Math.round(pop.right), popLeft: Math.round(pop.left), barLeft: Math.round(bar.left), barRight: Math.round(bar.right) }; })()`,
   );
-  check(Math.abs(sortPos.popRight - sortPos.chipRight) <= 2 && sortPos.popLeft >= sortPos.barLeft && sortPos.popRight <= sortPos.barRight, 'the Sort popover anchors right-aligned under the Sort chip', sortPos);
+  check(sortPos.popLeft >= sortPos.barLeft && sortPos.popRight <= sortPos.barRight, 'the Sort popover stays inside the search bar', sortPos);
   await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim() === 'Oldest').click()`);
   await p.until(`decodeURIComponent(location.hash).includes('sort:oldest')`, 3000).catch(() => {});
-  const sortOn = await p.eval<{ on: boolean; hasX: boolean }>(`({ on: document.querySelector('.search-chip-sort').classList.contains('on'), hasX: !!document.querySelector('.search-chip-sort .search-chip-x') })`);
-  check((await hash()).includes('sort:oldest') && sortOn.on && sortOn.hasX, 'the sort chip sets sort:oldest, highlights with .on, and shows a reset ×', { hash: await hash(), ...sortOn });
-  await p.eval(`document.querySelector('.search-chip-sort .search-chip-x').click()`);
-  await p.until(`!decodeURIComponent(location.hash).includes('sort:')`, 3000).catch(() => {});
-  check(!(await hash()).includes('sort:') && !(await p.eval<boolean>(`document.querySelector('.search-chip-sort').classList.contains('on')`)), 'the sort chip × resets to the default sort', await hash());
-
-  // The Date popover anchors horizontally to the Date chip (not stuck at left: 16px).
-  await p.eval(`document.querySelector('[data-chip="date"] .search-chip-main').click()`);
+  check((await hash()).includes('sort:oldest') && (await p.eval<boolean>(`document.querySelector('[data-ctl="sort"]').classList.contains('on')`)), 'the Sort menu sets sort:oldest and highlights with .on', await hash());
+  await p.eval(`document.querySelector('[data-ctl="sort"]').click()`);
   await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
-  const datePos = await p.eval<{ chipLeft: number; popLeft: number; barRight: number; popRight: number }>(
-    `(() => { const bar = document.querySelector('.search-chips').getBoundingClientRect(); const chip = document.querySelector('[data-chip="date"]').getBoundingClientRect(); const pop = document.querySelector('.search-chip-pop').getBoundingClientRect(); return { chipLeft: Math.round(chip.left), popLeft: Math.round(pop.left), barRight: Math.round(bar.right), popRight: Math.round(pop.right) }; })()`,
-  );
-  check(Math.abs(datePos.popLeft - datePos.chipLeft) <= 2 && datePos.popRight <= datePos.barRight, 'the Date popover anchors under the Date chip', datePos);
-  await key('Escape');
+  await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim() === 'Top, then newest').click()`);
+  await p.until(`!decodeURIComponent(location.hash).includes('sort:')`, 3000).catch(() => {});
+  check(!(await hash()).includes('sort:') && !(await p.eval<boolean>(`document.querySelector('[data-ctl="sort"]').classList.contains('on')`)), 'picking Top, then newest resets to the default sort', await hash());
 
-  // The filter chips: From picks a person as Ctrl+K would find them, focuses its input on desktop, and shows them on the chip.
-  await p.eval(`[...document.querySelectorAll('.search-chip-main')].find((b) => b.textContent.trim().startsWith('From')).click()`);
-  await p.until(`!!document.querySelector('.search-chip-pop .search-pick-row')`, 3000);
+  // The Filter popover: Date and From drill into pickers inside the popover, and active filters show as removable tags.
+  await p.eval(`document.querySelector('[data-ctl="filters"]').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim().startsWith('From')).click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop input')`, 3000);
   check(await p.eval<boolean>(`document.activeElement === document.querySelector('.search-chip-pop input')`), 'the From picker focuses its input on desktop');
   await p.shot(join(shots, 'chip-from.png'));
   await p.eval(`document.querySelector('.search-chip-pop .search-pick-row small').closest('button').click()`);
   await p.until(`decodeURIComponent(location.hash).includes('from:per_') && document.querySelector('${box}').value.includes('from:')`, 3000);
   check(!String(await p.eval(`document.querySelector('${box}').value`)).includes('per_'), 'the From picker puts a readable sender in the editable box');
-  check((await hash()).includes('from:') && (await p.eval<string>(`document.querySelector('.search-chip.on')?.textContent ?? ''`)).startsWith('From:'), 'the From chip sets from: and shows who', await hash());
-  await p.eval(`document.querySelector('.search-chip.on .search-chip-x').click()`);
+  check((await hash()).includes('from:') && (await p.eval<string>(`document.querySelector('.search-tag')?.textContent ?? ''`)).startsWith('From:'), 'picking From sets from: and shows an active tag', await hash());
+  await p.eval(`document.querySelector('.search-tag .search-tag-x').click()`);
   await p.until(`!decodeURIComponent(location.hash).includes('from:')`, 3000).catch(() => {});
   check(!(await hash()).includes('from:'), 'its × clears it', await hash());
 
@@ -199,10 +193,14 @@ try {
   const jumps = await p.eval<string[]>(`[...document.querySelectorAll('.search-jump-row .search-jump-label')].map((r) => r.textContent)`);
   check(jumps.some((j) => j.toLowerCase().includes('libdither')), 'Jump to lists places Ctrl+K would', jumps);
   await p.shot(join(shots, 'jump-to.png'));
-  await p.eval(`[...document.querySelectorAll('.search-tabs button')].find((b) => b.textContent === 'Chats').click()`);
+  await p.eval(`document.querySelector('[data-ctl="kind"]').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim() === 'Chats').click()`);
   await Bun.sleep(200);
-  check((await p.eval<number>(`document.querySelectorAll('.search-hit').length`)) === 0 && (await p.eval<number>(`document.querySelectorAll('.search-jump-row').length`)) > 0, 'the Chats tab shows places, not messages');
-  await p.eval(`[...document.querySelectorAll('.search-tabs button')].find((b) => b.textContent === 'All').click()`);
+  check((await p.eval<number>(`document.querySelectorAll('.search-hit').length`)) === 0 && (await p.eval<number>(`document.querySelectorAll('.search-jump-row').length`)) > 0, 'the Chats kind shows places, not messages');
+  await p.eval(`document.querySelector('[data-ctl="kind"]').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim() === 'All').click()`);
 
   await p.goto(`${hub}/#/search`);
   await p.until(`!!document.querySelector('${box}')`, 8000);
@@ -218,8 +216,8 @@ try {
   await p.until(`document.querySelectorAll('.msg-body').length > 2`, 15000);
   await p.eval(`document.activeElement?.blur()`);
   await key('f', 2);
-  await p.until(`!!document.querySelector('.search-scope')`, 5000).catch(() => {});
-  check((await hash()).includes(`in:${general.id}`) && (await p.eval<string>(`document.querySelector('.search-scope')?.textContent ?? ''`)).includes('general'), 'Ctrl+F in a chat searches it', await hash());
+  await p.until(`!!document.querySelector('.search-tag')`, 5000).catch(() => {});
+  check((await hash()).includes(`in:${general.id}`) && (await p.eval<string>(`document.querySelector('.search-tag')?.textContent ?? ''`)).includes('general'), 'Ctrl+F in a chat searches it', await hash());
   await key('f', 2);
   check((await p.eval(`document.activeElement === document.querySelector('${box}')`)) === true, 'Ctrl+F again goes to the box');
   // The list must sit on top of what is below it, not be clipped by it.
@@ -253,7 +251,7 @@ try {
       await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: c, code: `Key${c.toUpperCase()}`, text: c, windowsVirtualKeyCode: c.toUpperCase().charCodeAt(0) });
       await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: c, code: `Key${c.toUpperCase()}` });
     }
-    await p.until(`document.querySelector('${inbox}').value.length >= ${word.length} && !!document.querySelector('.inbox-found')`, 5000).catch(() => {});
+    await p.until(`document.querySelector('${inbox}').value.length >= ${word.length} && !!document.querySelector('.search-inline')`, 5000).catch(() => {});
     return { box: await p.eval<string>(`document.querySelector('${inbox}').value`), hash: await hash(), titles: await titles() };
   };
   const word = name.toLowerCase();
@@ -262,27 +260,27 @@ try {
   const holds = (t: string) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(word));
   check(typed[1].titles.length > 0 && typed[1].titles.some(holds), 'the inbox narrows to the chats named so, from the first key', { word, titles: typed[1].titles });
 
-  // Messages: the newest few, from the hub a moment later, and Full results opens the search page with the words.
+  // Unified inline search: compact search controls and message hits appear directly inside Inbox.
   await p.eval(`document.querySelector('${inbox}').select()`);
   await type('the');
-  await p.until(`!document.querySelector('.inbox-found.waiting') && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
-  const found = await p.eval<{ hits: number; more: boolean; rows: number }>(`({ hits: document.querySelectorAll('.inbox-found .inbox-hit').length, more: !!document.querySelector('.inbox-found-more'), rows: document.querySelectorAll('.inbox-side .side-scroll button.row').length })`);
-  check(found.hits > 0 && found.hits <= 3 && found.more, 'the newest three messages show under the chats, with more a tap away', found);
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  const found = await p.eval<{ hits: number; controls: number; rows: number }>(`({ hits: document.querySelectorAll('.search-inline .search-hit').length, controls: document.querySelectorAll('.search-inline .search-ctl').length, rows: document.querySelectorAll('.inbox-side .side-scroll button.row').length })`);
+  check(found.hits > 0 && found.controls > 0, 'compact search controls and message hits render directly inside Inbox', found);
   await p.shot(join(shots, 'sidebar-found.png'));
-  // InboxFound error + Retry: a failed /api/search clears .waiting and shows Retry instead of sticking.
+  // Inline search error + Retry: a failed /api/search clears .searching and shows Retry instead of sticking.
   await p.eval(`(() => { const orig = window.fetch; window.__failNextInboxSearch = true; window.fetch = function(u, o) { if (window.__failNextInboxSearch && String(u).includes('/api/search?')) { window.__failNextInboxSearch = false; return Promise.resolve(new Response(JSON.stringify({ error: 'index locked' }), { status: 500, headers: { 'content-type': 'application/json' } })); } return orig.call(this, u, o); }; window.__restoreInboxFetch = () => { window.fetch = orig; }; })()`);
   await p.eval(`document.querySelector('${inbox}').focus()`);
   await type('s');
-  await p.until(`!!document.querySelector('.inbox-found-error')`, 5000).catch(() => {});
-  const inboxErr = await p.eval<{ text: string; waiting: boolean }>(`({ text: document.querySelector('.inbox-found-error')?.textContent ?? '', waiting: !!document.querySelector('.inbox-found.waiting') })`);
-  check(inboxErr.text.includes('index locked') && inboxErr.text.includes('Retry') && !inboxErr.waiting, 'InboxFound shows an error with Retry and drops .waiting when /api/search fails', inboxErr);
-  await p.eval(`document.querySelector('.inbox-found-error button').click()`);
-  await p.until(`!document.querySelector('.inbox-found-error') && !document.querySelector('.inbox-found.waiting')`, 8000).catch(() => {});
-  check(!(await p.eval<boolean>(`!!document.querySelector('.inbox-found-error')`)), 'Retry in InboxFound recovers');
+  await p.until(`!!document.querySelector('.search-inline .search-error')`, 5000).catch(() => {});
+  const inboxErr = await p.eval<{ text: string; waiting: boolean }>(`({ text: document.querySelector('.search-inline .search-error')?.textContent ?? '', waiting: !!document.querySelector('.search-inline.searching') })`);
+  check(inboxErr.text.includes('index locked') && inboxErr.text.includes('Retry') && !inboxErr.waiting, 'InboxSearch shows an error with Retry and drops .searching when /api/search fails', inboxErr);
+  await p.eval(`document.querySelector('.search-inline .search-error button').click()`);
+  await p.until(`!document.querySelector('.search-inline .search-error') && !document.querySelector('.search-inline.searching')`, 8000).catch(() => {});
+  check(!(await p.eval<boolean>(`!!document.querySelector('.search-inline .search-error')`)), 'Retry in InboxSearch recovers');
   await p.eval(`window.__restoreInboxFetch?.()`);
   await p.eval(`document.querySelector('${inbox}').select()`);
   await type('the');
-  await p.until(`!document.querySelector('.inbox-found.waiting') && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
 
   // From the box, Down walks the rows and then the messages.
   await closeList();
@@ -292,12 +290,11 @@ try {
   await p.eval(`document.querySelector('${inbox}').focus()`);
   await closeList();
   await key('Escape');
-  check((await p.eval<string>(`document.querySelector('${inbox}').value`)) === '' && !(await p.eval<boolean>(`!!document.querySelector('.inbox-found')`)) && !(await hash()).includes('search'), 'Escape empties the box and gives the whole inbox back', await hash());
+  check((await p.eval<string>(`document.querySelector('${inbox}').value`)) === '' && !(await p.eval<boolean>(`!!document.querySelector('.search-inline')`)) && !(await hash()).includes('search'), 'Escape empties the box and gives the whole inbox back', await hash());
   await type('the');
-  await p.until(`!!document.querySelector('.inbox-found-full')`, 5000).catch(() => {});
-  await p.eval(`document.querySelector('.inbox-found-full').click()`);
-  await p.until(`decodeURIComponent(location.hash).includes('search') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
-  check((await hash()).includes('q=the') && (await p.eval<string>(`document.querySelector('${box}')?.value ?? ''`)) === 'the', 'Full results opens the search page with the words', await hash());
+  await key('Enter');
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  check(!(await hash()).includes('search') && (await p.eval<string>(`document.querySelector('${inbox}')?.value ?? ''`)) === 'the', 'Enter runs full search in place without leaving Inbox', await hash());
 
   // The inbox box has no misleading Ctrl K cue (and ends in "…" when narrow); Ctrl K lives on the TitleBar jump button.
   await p.goto(`${hub}/#/`);
@@ -321,22 +318,27 @@ try {
   check(after > before, 'scrolling to the end loads more results', { before, after });
 
   await p.size(390, 844, true);
-  // On a phone the inbox box narrows the inbox in place too: no page change at the tap.
+  // On a phone the inbox box renders full search results in place too: no page change on typing or Enter.
   await p.goto(`${hub}/#/`);
   await p.until(`!!document.querySelector('${inbox}')`, 8000);
   await emptyInbox();
   await type('lib');
-  await p.until(`document.querySelectorAll('.inbox-found .search-jump-row').length > 0 && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
-  const phoneFound = { hash: await hash(), places: await p.eval<number>(`document.querySelectorAll('.inbox-found .search-jump-row').length`), hits: await p.eval<number>(`document.querySelectorAll('.inbox-found .inbox-hit').length`), focused: await p.eval<boolean>(`document.activeElement === document.querySelector('${inbox}')`) };
-  check(!phoneFound.hash.includes('search') && phoneFound.focused && phoneFound.places > 0 && phoneFound.hits > 0, 'on a phone the inbox box finds places and messages in place, the keyboard kept', phoneFound);
+  await p.until(`document.querySelectorAll('.search-inline .search-jump-row').length > 0 && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  const phoneFound = { hash: await hash(), places: await p.eval<number>(`document.querySelectorAll('.search-inline .search-jump-row').length`), hits: await p.eval<number>(`document.querySelectorAll('.search-inline .search-hit').length`), focused: await p.eval<boolean>(`document.activeElement === document.querySelector('${inbox}')`) };
+  check(!phoneFound.hash.includes('search') && phoneFound.focused && phoneFound.places > 0 && phoneFound.hits > 0, 'on a phone the inbox box renders full places and messages in place, the keyboard kept', phoneFound);
   await p.shot(join(shots, 'phone-found.png'));
-  await p.eval(`document.querySelector('.inbox-found-full').click()`);
-  await p.until(`decodeURIComponent(location.hash).includes('q=lib') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
-  check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'Full results on a phone opens the page to read, with no keyboard', await hash());
+  await key('Enter');
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  check(!(await hash()).includes('search'), 'Enter on a phone stays in place instead of opening a separate search page', await hash());
+  await p.goto(`${hub}/#/search?q=lib`);
+  await p.until(`document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
+  check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'opening #/search?q=lib on a phone opens to read, with no keyboard', await hash());
   await p.until(`!!document.querySelector('.mail-search-group')`, 8000);
   check(await p.eval<boolean>(`document.querySelector('.search-hit .search-hit-body').getBoundingClientRect().bottom <= innerHeight`), 'a complete message is visible above mail on a phone');
   await p.shot(join(shots, 'phone-results.png'));
-  await p.eval(`document.querySelector('[data-chip="from"] .search-chip-main').click()`);
+  await p.eval(`document.querySelector('[data-ctl="filters"]').click()`);
+  await p.until(`!!document.querySelector('.search-chip-pop')`, 3000);
+  await p.eval(`[...document.querySelectorAll('.search-chip-pop .search-pick-row')].find((b) => b.textContent.trim().startsWith('From')).click()`);
   await p.until(`!!document.querySelector('.search-chip-pop input')`, 3000);
   check(await p.eval<boolean>(`document.activeElement !== document.querySelector('.search-chip-pop input')`), 'on a phone the From picker does not focus its input unasked');
   await p.goto(`${hub}/#/search`);

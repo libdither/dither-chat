@@ -32,11 +32,10 @@ import {
   visibleConv,
   type RailEntry,
 } from '../model.ts';
-import { accountsRev, convRev, db, globalRulesRev, go, identitiesRev, placesRev, pref, route, setPrefs, spacesRev } from '../state.ts';
+import { accountsRev, convRev, db, globalRulesRev, identitiesRev, placesRev, pref, route, setPrefs, spacesRev } from '../state.ts';
 import { identityRev, personRev } from '../versions.ts';
 import { arrangeDrop, arrangedFolderItems, arrangedPeople, arrangedRail, snapshot } from '../arrange.ts';
 import { rowTrack } from '../clicks.ts';
-import { openAbout } from '../opening.ts';
 import { openShelves, shelve, toggleShelf } from '../quiet.ts';
 import { nameMatches, peopleFilters, type PeopleFilter } from '../requests.ts';
 import { rowNets, rowNetTitle } from '../rownets.ts';
@@ -56,16 +55,18 @@ import { FolderIcon } from './Rail.tsx';
 import { SortButton, SortIcon, useFlip } from './Reorganize.tsx';
 import { linkAccounts, PeopleAccountPicker, PeopleLinks, usePeopleLinks } from './Requests.tsx';
 import { VoicePeople } from './Ringing.tsx';
-import { Ago, ConvRow, isCollapsed, NewMessageButton, opener, preview, SectionHead, SIDEBAR_VIRTUAL_THRESHOLD, VirtualListWindow } from './Sidebar.tsx';
+import { Ago, ConvRow, isCollapsed, NewMessageButton, preview, SectionHead, SIDEBAR_VIRTUAL_THRESHOLD, VirtualListWindow } from './Sidebar.tsx';
 import { RowTyping } from './Typing.tsx';
+import { scopedOpener, scopedTreeOpener, useNavigation } from './navigation.tsx';
 
 const TREE_VIRTUAL_THRESHOLD = 80;
 
 /** Opens Same person?: who may be one person on several accounts (same/SamePerson.tsx). */
 function SameButton() {
+  const nav = useNavigation();
   const on = route.value.view === 'people' && !!route.value.same;
   return (
-    <button class={`icon-btn small side-same ${on ? 'on' : ''}`} data-track="same person" title="Same person? Accounts that may be one person" aria-label="Same person?" aria-pressed={on} onClick={() => go(on ? { view: 'people' } : { view: 'people', same: true })}>
+    <button class={`icon-btn small side-same ${on ? 'on' : ''}`} data-track="same person" title="Same person? Accounts that may be one person" aria-label="Same person?" aria-pressed={on} onClick={() => nav.go(on ? { view: 'people' } : { view: 'people', same: true })}>
       <Icon name="merge" size={16} />
     </button>
   );
@@ -73,9 +74,10 @@ function SameButton() {
 
 /** Opens the people graph: who shares which servers and groups (graph/GraphView.tsx). */
 function GraphButton() {
+  const nav = useNavigation();
   const on = route.value.view === 'people' && !!route.value.graph;
   return (
-    <button class={`icon-btn small side-graph ${on ? 'on' : ''}`} data-track="people graph" title="Who shares what" aria-label="People graph" aria-pressed={on} onClick={() => go(on ? { view: 'people' } : { view: 'people', graph: true })}>
+    <button class={`icon-btn small side-graph ${on ? 'on' : ''}`} data-track="people graph" title="Who shares what" aria-label="People graph" aria-pressed={on} onClick={() => nav.go(on ? { view: 'people' } : { view: 'people', graph: true })}>
       <Icon name="graph" size={16} />
     </button>
   );
@@ -98,7 +100,7 @@ const PersonRow = memo(function PersonRow({ person, directs, active, onClick }: 
   const last = directs.reduce<P.ConversationView | null>((a, c) => (!a || (c.lastMessageAt ?? 0) > (a.lastMessageAt ?? 0) ? c : a), null);
   const u = sumUnread(directs);
   const { shown, more } = rowNets(directs);
-  const ctx = useMenu(() => personMenu(person));
+  const ctx = useMenu((nav) => personMenu(person, undefined, nav));
   return (
     <button class={`row conv-row ${active ? 'active' : ''} ${u.unread ? 'unread' : ''}`} data-person={person.id} data-track={rowTrack('person', !!u.unread)} onClick={onClick} {...ctx}>
       <span class="row-avatar">
@@ -202,6 +204,7 @@ function FindBox({ value, set, placeholder }: { value: string; set: (v: string) 
 const FIND: Record<PeopleFilter, string> = { chats: 'Filter people', friend: 'Filter friends', contact: 'Filter contacts', following: 'Filter follows' };
 
 export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
+  const nav = useNavigation();
   placesRev.value;
   // Friends, contacts and follows, where an account keeps such a list (docs/add.md "Relationships").
   const chips = peopleFilters(db.accounts.values());
@@ -218,7 +221,7 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
   const scroll = useRef<HTMLDivElement>(null);
   const peopleKeys = useMemo(() => (virtualPeople ? list.map((x) => x.person.id) : []), [virtualPeople, list]);
   const renderPerson = ({ person, directs }: (typeof list)[number]) => (
-    <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={opener(`people:${person.id}`, () => go({ view: 'people', person: person.id }))} />
+    <PersonRow key={person.id} person={person} directs={directs} active={person.id === activePerson} onClick={scopedOpener(nav, `people:${person.id}`, () => nav.go({ view: 'people', person: person.id }))} />
   );
   return (
     <div class="sidebar-inner" data-track-area="people">
@@ -256,20 +259,6 @@ export function PeopleSidebar({ activePerson }: { activePerson?: string }) {
 
 // ------------------------------------------------------------------ space tree
 
-/** One opener per list a channel tree is in, bounded so long sessions never accumulate dead closures. */
-const treeOpeners = new Map<string, (c: P.ConversationView) => void>();
-function treeOpener(key: string, open: (c: P.ConversationView) => void) {
-  let f = treeOpeners.get(key);
-  if (!f) {
-    if (treeOpeners.size >= 500) {
-      const oldest = treeOpeners.keys().next().value;
-      if (oldest !== undefined) treeOpeners.delete(oldest);
-    }
-    treeOpeners.set(key, (f = open));
-  }
-  return f;
-}
-
 /** A thread under its channel: drawn again only when it changes or is opened or left, not when another is. */
 const ThreadRow = memo(function ThreadRow({ t, active, depth, onOpen }: { t: P.ConversationView; active: boolean; depth: number; onOpen: (c: P.ConversationView) => void }) {
   identitiesRev.value;
@@ -279,7 +268,7 @@ const ThreadRow = memo(function ThreadRow({ t, active, depth, onOpen }: { t: P.C
   convRev(t.id).value;
   if (t.parentId) convRev(t.parentId).value;
   const tu = unreadOf(t);
-  const ctx = useMenu(() => conversationMenu(t));
+  const ctx = useMenu((nav) => conversationMenu(t, undefined, false, nav));
   return (
     <button class={`chan thread ${active ? 'active' : ''} ${tu.unread && !tu.muted ? 'unread' : ''}`} style={{ paddingLeft: `${26 + depth * 12}px` }} onClick={() => onOpen(t)} title={kindLabel(t)} {...ctx}>
       <span class="thread-elbow" />
@@ -316,7 +305,7 @@ const ChannelHead = memo(function ChannelHead({ c, folded, active, depth, onOpen
   convRev(c.id).value;
   const muted = unreadOf(c).muted;
   const lvl = effectiveLevel(c);
-  const ctx = useMenu(() => conversationMenu(c));
+  const ctx = useMenu((nav) => conversationMenu(c, undefined, false, nav));
   const threads = folded === undefined ? null : threadWords(c);
   return (
     <div class="chan-line">
@@ -371,7 +360,7 @@ function MoreThreadsRow({ c, more, depth, onOpen }: { c: P.ConversationView; mor
 const TreeGroupHead = memo(function TreeGroupHead({ s, kind, depth, collapsed, badge }: { s: P.SpaceView; kind: 'section' | 'subspace'; depth: number; collapsed: boolean; badge: number }) {
   const key = `space:${s.id}`;
   return (
-    <Menuable build={() => spaceMenu(s)}>
+    <Menuable build={(nav) => spaceMenu(s, nav)}>
       {(ctx) => (
         <button class="tree-head" style={{ paddingLeft: `${6 + depth * 12}px` }} onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} {...ctx}>
           <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={11} />
@@ -437,9 +426,10 @@ function SpaceTree({ spaceId, active, onOpen, depth = 0, seen = new Set<string>(
 }
 
 function SpaceHeader({ space }: { space: P.SpaceView }) {
+  const nav = useNavigation();
   const accounts = space.accountIds.map((id) => db.accounts.get(id)).filter((a): a is P.AccountView => !!a);
   const noun = NETWORK_META[space.network].spaceNoun;
-  const ctx = useMenu(() => spaceMenu(space));
+  const ctx = useMenu((scope) => spaceMenu(space, scope));
   return (
     <header class="space-head" style={{ '--net': NETWORK_META[space.network].color } as any} {...ctx}>
       <div class="space-head-top">
@@ -450,7 +440,7 @@ function SpaceHeader({ space }: { space: P.SpaceView }) {
             <NetGlyph network={space.network} size={12} /> {netName(space.network)} {noun}
           </span>
         </div>
-        <button class="icon-btn small space-about" title={`About this ${noun}`} aria-label={`About this ${noun}`} onClick={() => openAbout('space', space.id)}>
+        <button class="icon-btn small space-about" title={`About this ${noun}`} aria-label={`About this ${noun}`} onClick={() => nav.openAbout('space', space.id)}>
           <Icon name="info" size={15} />
         </button>
       </div>
@@ -519,12 +509,13 @@ function flattenSpaceTree(spaceId: string, active: string | undefined, folds: Re
 }
 
 export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeConv?: string }) {
+  const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
   const space = db.spaces.get(spaceId);
   const scroll = useRef<HTMLDivElement>(null);
   if (!space) return <div class="sidebar-inner" />;
-  const open = treeOpener(`space:${spaceId}`, (c) => go({ view: 'space', space: spaceId, conv: c.id }));
+  const open = scopedTreeOpener(nav, `space:${spaceId}`, (c) => nav.go({ view: 'space', space: spaceId, conv: c.id }));
   const folds = pref('collapsed');
   const dots = space.accountIds.length > 1;
   const flat = flattenSpaceTree(spaceId, activeConv, folds, dots);
@@ -573,6 +564,7 @@ export function SpaceSidebar({ spaceId, activeConv }: { spaceId: string; activeC
 // ------------------------------------------------------------------ folders
 
 export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId: string; activeConv?: string; activePerson?: string }) {
+  const nav = useNavigation();
   placesRev.value;
   const found = db.folders.find((x) => x.id === folderId);
   if (!found) return <div class="sidebar-inner" />;
@@ -585,10 +577,10 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
     if (it.kind === 'person') directsOf(it.id).forEach((d) => nets.add(d.network));
   }
   nets.delete('');
-  const open = treeOpener(`folder:${f.id}`, (c: P.ConversationView) => go({ view: 'folder', folder: f.id, conv: c.id }));
+  const open = scopedTreeOpener(nav, `folder:${f.id}`, (c: P.ConversationView) => nav.go({ view: 'folder', folder: f.id, conv: c.id }));
   return (
     <div class="sidebar-inner">
-      <header class="side-head folder-head" style={{ '--folder': f.color ?? '#8b93a7' } as any} onContextMenu={onMenu(() => folderMenuSpec(f.id))}>
+      <header class="side-head folder-head" style={{ '--folder': f.color ?? '#8b93a7' } as any} onContextMenu={onMenu(() => folderMenuSpec(f.id), nav)}>
         <h1>
           <span class="folder-head-icon">{f.icon ?? <Icon name="folder" />}</span>
           {f.name}
@@ -597,7 +589,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
           {outer ? (
             <>
               In{' '}
-              <button class="link-btn" onClick={() => go({ view: 'folder', folder: outer.id })}>
+              <button class="link-btn" onClick={() => nav.go({ view: 'folder', folder: outer.id })}>
                 {outer.name}
               </button>
               {' · '}
@@ -637,7 +629,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
       const u = sumUnread(folderConvs(c));
       const n = folderLeaves(c).length;
       return (
-        <button key={`folder:${c.id}`} class="row conv-row place-row" onClick={opener(`folder:${c.id}`, () => go({ view: 'folder', folder: c.id }))} onContextMenu={onMenu(() => folderMenuSpec(c.id))}>
+        <button key={`folder:${c.id}`} class="row conv-row place-row" onClick={scopedOpener(nav, `folder:${c.id}`, () => nav.go({ view: 'folder', folder: c.id }))} onContextMenu={onMenu(() => folderMenuSpec(c.id), nav)}>
           <span class="row-avatar">
             {c.icon ? (
               <span class="folder-row-icon" style={{ '--folder': c.color ?? '#8b93a7' } as any}>
@@ -667,7 +659,7 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
       const u = spaceUnread(s.id);
       return (
         <div key={`space:${s.id}`} class="folder-space">
-          <button class="folder-space-head" onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} onContextMenu={onMenu(() => spaceMenu(s))}>
+          <button class="folder-space-head" onClick={() => setPrefs({ collapsed: { ...pref('collapsed'), [key]: !collapsed } })} onContextMenu={onMenu((scope) => spaceMenu(s, scope), nav)}>
             <Icon name={collapsed ? 'chevronRight' : 'chevronDown'} size={12} />
             <Avatar id={s.id} name={s.name} url={s.icon} size={22} square network={s.network} />
             <span class="folder-space-name">{s.name}</span>
@@ -680,10 +672,10 @@ export function FolderSidebar({ folderId, activeConv, activePerson }: { folderId
     }
     if (it.kind === 'person') {
       const p = db.persons.get(it.id);
-      return p ? <PersonRow key={`person:${p.id}`} person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={opener(`folder:${f.id}:p:${p.id}`, () => go({ view: 'folder', folder: f.id, person: p.id }))} /> : null;
+      return p ? <PersonRow key={`person:${p.id}`} person={p} directs={directsOf(p.id)} active={p.id === activePerson} onClick={scopedOpener(nav, `folder:${f.id}:p:${p.id}`, () => nav.go({ view: 'folder', folder: f.id, person: p.id }))} /> : null;
     }
     const c = db.conversations.get(it.id);
-    return c && visibleConv(c) ? <ConvRow key={`conv:${c.id}`} c={c} active={c.id === activeConv} onClick={opener(`folder:${f.id}:c:${c.id}`, () => go({ view: 'folder', folder: f.id, conv: c.id }))} /> : null;
+    return c && visibleConv(c) ? <ConvRow key={`conv:${c.id}`} c={c} active={c.id === activeConv} onClick={scopedOpener(nav, `folder:${f.id}:c:${c.id}`, () => nav.go({ view: 'folder', folder: f.id, conv: c.id }))} /> : null;
   }
 }
 
@@ -706,6 +698,7 @@ function ShelfRow({ list, n, open, frozen }: { list: string; n: number; open: bo
 
 const spacesDrop = arrangeDrop(dropPlace);
 function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean }) {
+  const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
   const label = placeLabel(e.key);
@@ -716,7 +709,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
     group: 'spaces',
     accepts: !hidden,
     onDrop: hidden ? undefined : spacesDrop,
-    onMenu: (x, y) => openPlaceMenu(e.key, label, x, y),
+    onMenu: (x, y) => openPlaceMenu(e.key, label, x, y, undefined, nav),
   });
   const pinned = placePref(e.kind, e.key.slice(e.key.indexOf(':') + 1)).pinned;
   const icon =
@@ -744,7 +737,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
     <button
       class={`row conv-row place-row ${dropClass(e.key)}`}
       {...props}
-      onClick={() => (folderId ? go({ view: 'folder', folder: folderId }) : e.kind === 'space' ? go({ view: 'space', space: e.space.id }) : e.kind === 'conversation' ? go({ view: 'inbox', conv: e.conv.id }) : undefined)}
+      onClick={() => (folderId ? nav.go({ view: 'folder', folder: folderId }) : e.kind === 'space' ? nav.go({ view: 'space', space: e.space.id }) : e.kind === 'conversation' ? nav.go({ view: 'inbox', conv: e.conv.id }) : undefined)}
     >
       <span class="row-avatar">{icon}</span>
       <span class="row-main">
@@ -764,6 +757,7 @@ function SpacesEntry({ entry: e, hidden }: { entry: RailEntry; hidden?: boolean 
 }
 
 export function SpacesSidebar() {
+  const nav = useNavigation();
   placesRev.value;
   const hidden = railEntries('hidden');
   const scroll = useRef<HTMLDivElement>(null);
@@ -775,7 +769,7 @@ export function SpacesSidebar() {
         <span class="side-sub">Hold and drag to arrange, tap and hold for more</span>
       </header>
       <div class="side-scroll" ref={scroll}>
-        <button class="row conv-row" onClick={() => go({ view: 'directory' })}>
+        <button class="row conv-row" onClick={() => nav.go({ view: 'directory' })}>
           <span class="row-avatar">
             <span class="folder-row-icon">
               <Icon name="grid" />

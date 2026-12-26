@@ -8,6 +8,10 @@ export const pinZone = /* @__PURE__ */ endpoint<Ok, P.ZonePinBody>()('PUT', `/ap
   body: ({ zone }) => zone === null || typeof zone === 'string'
     ? { ok: true, value: { zone } } : { ok: false, error: 'zone: an IANA name, or null' },
 });
+export const zoneFeedback = /* @__PURE__ */ endpoint<Ok, P.ZoneFeedbackBody>()('POST', `/api/people/${id}/zone-feedback`, {
+  body: ({ action }) => action === 'confirm' || action === 'travel'
+    ? { ok: true, value: { action } } : { ok: false, error: 'action: confirm or travel' },
+});
 export const profileBatch = /* @__PURE__ */ endpoint<P.ProfileBatchResponse, P.ProfileBatchRequest>()('POST', '/api/profiles/batch');
 export const about = /* @__PURE__ */ endpoint<P.PersonAboutView, undefined, { fresh?: '1' }>()('GET', `/api/identities/${id}/about`);
 export type ProfileEdit = Omit<P.ProfileChange, 'avatar' | 'banner'> & { avatar?: string | null; banner?: string | null };

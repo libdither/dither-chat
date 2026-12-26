@@ -176,21 +176,28 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   Enter or when you open one of its results, not at every key. As you type, the hub skips its slow fallbacks (`typing=1`:
   the scan inside words and the spelling fix; "As you type and on Enter"); Enter and the full results page run them,
   and Enter asks again in full when typing found nothing.
-- **In the inbox**: typing in the inbox's box narrows the inbox in place, on a computer and a phone alike; the cursor
-  stays in the box and no page opens (`inboxfilter.ts`, `ui/Sidebar.tsx`). At every key the rows left are those whose
-  names hold every word typed, each word starting a word of a name ("sa ri" finds Sam Rivera; in Japanese or Chinese,
-  anywhere in it): the chat's or channel's name, the person's names and handles on every network, the place it is in.
-  They keep the inbox's order. With a filter on (DMs, Groups, Mail) the narrowing stays inside it, and a line says how
-  many more rows hold the words with no filter. Operators (`from:`, `in:`, `has:` and the rest) ask for messages, not
-  a name: the rows make way for the messages. Under the rows (`InboxFound` in `ui/Search.tsx`): **Not in the inbox**,
-  places that hold the words by the same rule but have no row (a server's channels, a community, a folder, a hidden or
-  quiet chat), up to four, from what the app holds; then **Messages**, the newest three the hub finds
-  (`sort:newest&limit=3&typing=1`, asked 150 ms after the last key, a newer key giving up the older ask), with **Full
-  results**, which opens the search page with the words (so does Enter, and More messages). Up and Down walk the box,
-  the rows and what was found; Escape or the ✕ empties the box and gives the whole inbox back. The box keeps its words
-  while you move between pages, until emptied. A narrower box ends its placeholder in "…" (Ctrl+K belongs to the title
-  bar's jump button, not the inbox box). On a phone the search page opened from Full results starts without
-  the keyboard, to read; on a computer it takes the cursor.
+- **In the inbox**: typing in the inbox's box narrows matching inbox chats at the top and renders the full search
+  results directly underneath (`InboxSearch` in `ui/Search.tsx`, sharing `SearchBody` with `SearchPane`) — on a
+  computer and a phone alike, with no separate mini-search and no jump or new page on Enter (`inboxfilter.ts`,
+  `ui/Sidebar.tsx`). At every key, matching inbox rows stay above (each typed word starting a word of a name; in
+  Japanese or Chinese, anywhere in it) and vanish with no empty spacer when none match. Operators (`from:`, `in:`,
+  `has:` and the rest) skip inbox rows and go straight to search results. Underneath any matching rows, `InboxSearch`
+  draws the same compact search bar (kind selector, sort selector and filter menu), Jump to (skipping rows already shown above), Top matches, People, Mail, grouped
+  message hits, pagination and network search (`typing=1` while typing; pressing Enter upgrades to a full search in
+  place and records it in Recent). Clicking a hit opens that conversation directly (beside the live search results on a
+  computer, with the active hit highlighted; as a chat card on a phone, where Back returns to your search results). Up
+  and Down walk the box, matching rows and search hits; Escape or the ✕ empties the box and gives the whole inbox back.
+  The box keeps its words while you move between pages, until emptied. A narrower box ends its placeholder in "…"
+  (Ctrl+K belongs to the title bar's jump button, not the inbox box).
+- **In the sidebar on desktop**: on a wide desktop window, Search lives in the left sidebar from the start
+  (`SearchSidebarPane` in `ui/Search.tsx`, wrapped in a `NavigationScope`), matching Inbox, People, Spaces and Folders.
+  Pressing Ctrl+F or clicking Search in a chat header keeps that conversation open in the center pane while opening
+  Search in the left sidebar scoped to `in:<chat>`. Direct `#/search` keeps For you in the center pane until a match is
+  picked, and its header aligns with the Inbox header so pressing Enter from the Inbox box keeps the search input in
+  place. The opened hit stays highlighted, clicking another hit swaps the conversation in place without stacking browser history entries, editing the query or filter chips updates the sidebar live without closing the chat,
+  and Ctrl+F focuses the sidebar search box when focus is inside it or starts an `in:<chat>` search when focus is in the
+  chat. Clicking Back in the sidebar leaves Search back to where you came from. Phone and narrow single-pane desktop
+  windows keep the full-pane behavior.
 - **Loading**: the search page is a chunk of its own (`ui/Search.tsx`, its styles in `ui/search.css`), loaded the
   first time it opens or the first time the inbox's box takes the cursor, which also draws what the inbox finds beyond
   its rows. Ctrl+F stays in the startup bundle (`ui/SearchLazy.tsx`).
@@ -200,13 +207,12 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   a non-empty box, and Escape on an empty box leaves search for where you were (docs/desktop.md "Escape and back"). A chat picked after `in:` goes in as its id
   (names repeat, and a direct chat has none), shown as the In chip under the box rather than in the text; the box keeps
   the words. An `in:` typed with a name replaces the chip.
-- **Tabs** under the box: All, Messages, People, Chats, Pictures (`has:image`, as a grid), Links (`has:link`), Files
-  (`has:file`). A tab adds its `has:` to what is sent, not to the box.
-- **Filter chips**, one row: From, In (both pick from what Ctrl+K would jump to, or take a name as typed), Date (today,
-  the last 7 or 30 days, this year, or two dates), Network (only with accounts on more than one), Mentions me, More
-  (pinned, edited, deleted when kept messages are shown, has a file, link, embed or reactions), and the sort. Each
-  chip's popover anchors to that chip (clamped inside the bar, right-aligned for Sort), and a set chip — including a
-  non-default sort — shows its value and an × that clears it.
+- **Compact controls** under the box (`SearchControls`): one slim borderless row with a kind menu (`All ▾`: All,
+  Messages, People, Chats, Pictures (`has:image`, as a grid), Links (`has:link`), Files (`has:file`) — adding its
+  `has:` to what is sent, not to the box), a sort menu (`Top ▾`: Top then newest, Best match, Newest, Oldest), and a
+  `Filter` menu button (opening one popover for From, In, Date, Network, Mentions me and Has/Is). Active filters —
+  including a scoped `in:<chat>` from Ctrl+F — appear as compact removable tags only while set, leaving room for more
+  results by default.
 - **Jump to** uses Ctrl+K's local destinations that contain the words as written. All shows up to two on phones and
   three on larger screens for a plain query. Filters and scoped searches go straight to matches.
 - **All** shows Top matches or the first conversation with matching messages, followed by People and Mail, then

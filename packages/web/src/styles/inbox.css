@@ -339,11 +339,7 @@
     color: var(--text-faint);
     font-size: 13px;
   }
-  /* The inbox narrowed by its box (docs/search.md "In the inbox"); what it finds beyond its rows is in ui/search.css. */
-  .inbox-found-none {
-    padding-bottom: 4px;
-  }
-  /* Also drawn before search's chunk (and ui/search.css) is here: SearchLazy.tsx's InboxFoundLazy. */
+  /* Also drawn before search's chunk (and ui/search.css) is here: SearchLazy.tsx's InboxSearchLazy. */
   .inbox-found-note {
     margin: 2px 12px 6px;
     color: var(--text-faint);

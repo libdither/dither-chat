@@ -12,8 +12,8 @@ import { fullKey, pageOf } from '../clicks.ts';
 import { readHoverKey } from '../hoverkeys.ts';
 import { isMailThread } from '../mail/chats.ts';
 import { layerCount, touchOnly } from '../phone.ts';
-import { route } from '../state.ts';
 import { contextMenu, openHoverMenu, openMenu, peekMenuOrAsync, type MenuEntry, type MenuSpec } from './menuState.tsx';
+import { resolveNavigation, type Navigation } from './navigation.tsx';
 
 const COVERS = '[data-overlay]:not([data-overlay="passive"])';
 
@@ -28,28 +28,29 @@ function isCovered(): boolean {
 type ActionItem = Extract<MenuEntry, { label: string; kind?: 'item' }>;
 const isAction = (e: MenuEntry): e is ActionItem => (!e.kind || e.kind === 'item') && !e.disabled;
 
-function applyMenuHint(spec: MenuSpec | null, x: number, y: number, hint: string, force: boolean): boolean {
+function applyMenuHint(spec: MenuSpec | null, x: number, y: number, hint: string, force: boolean, nav: Navigation): boolean {
   if (!spec) return false;
   const matches = (it: MenuEntry): it is ActionItem => isAction(it) && (it.hint?.toLowerCase() === hint || !!it.altHints?.includes(hint));
   const item = (spec.link?.expanded && spec.link.actions.find(matches)) || spec.items.find(matches) || spec.items.find((it): it is ActionItem => isAction(it) && !!it.hoverShortcuts)?.sub?.find(matches);
   if (!item) return false;
   if (force && !item.forceRun) return false;
-  if (item.track) countKey(`${fullKey(item.track, spec.track ?? null, pageOf(route.value))} (hover ${force ? `Shift+${item.hint}` : item.hint})`);
+  if (item.track) countKey(`${fullKey(item.track, spec.track ?? null, pageOf(nav.currentRoute()))} (hover ${force ? `Shift+${item.hint}` : item.hint})`);
   else countKey(`keys: hover (${force ? `Shift+${item.hint}` : item.hint})`);
   if (force && item.forceRun) item.forceRun();
-  else if (item.sub) openMenu({ x, y }, { label: item.label, track: spec.track, items: item.sub });
+  else if (item.sub) openMenu({ x, y }, { label: item.label, track: spec.track, items: item.sub }, undefined, nav);
   else item.run?.();
   return true;
 }
 
 function runMenuHint(el: Element, x: number, y: number, hint: string, force = false): boolean {
+  const nav = resolveNavigation(el);
   const res = peekMenuOrAsync(el, x, y);
   if (!res) return false;
   if (typeof (res as Promise<MenuSpec | null>).then === 'function') {
-    void (res as Promise<MenuSpec | null>).then((spec) => applyMenuHint(spec, x, y, hint, force));
+    void (res as Promise<MenuSpec | null>).then((spec) => applyMenuHint(spec, x, y, hint, force, nav));
     return true;
   }
-  return applyMenuHint(res as MenuSpec, x, y, hint, force);
+  return applyMenuHint(res as MenuSpec, x, y, hint, force, nav);
 }
 
 /** Mounted once at the app root (App.tsx). */
@@ -68,7 +69,7 @@ export function HoverKeys() {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || touchOnly.value) return;
       const target = e.target instanceof Element ? e.target : null;
-      const r = route.value;
+      const r = resolveNavigation(target).currentRoute();
       const mail = r.view === 'inbox' ? (isMailThread(r.conv) ? 'thread' : r.mail ? 'list' : 'none') : 'none';
       const out = readHoverKey({
         key: e.key,

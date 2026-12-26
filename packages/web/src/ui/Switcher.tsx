@@ -6,7 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import type { JSX } from 'preact';
 import { useMemo } from 'preact/hooks';
 import { shownInbox } from '../inbox.ts';
-import { db, go, noticesBoot, type Route } from '../state.ts';
+import { db, noticesBoot, type Route } from '../state.ts';
 import { requestSummary } from '../requestfeed.ts';
 import { describeAddRef, joinsSomething, mailboxList, parseAdd, viewList } from '@dither-chat/protocol';
 import { holdsOnlyMailboxes, MAIL_LISTS } from '../mail/model.ts';
@@ -19,6 +19,7 @@ import { Icon } from './icons.tsx';
 import { closePalette, pushPage } from './Palette.tsx';
 import { Frame, type Row } from './PaletteFrame.tsx';
 import { jumpTargets } from '../jump.ts';
+import { useNavigation } from './navigation.tsx';
 
 interface Item {
   key: string;
@@ -103,6 +104,7 @@ function items(): Item[] {
 const inboxTop = () => shownInbox('all').map((r) => (r.kind !== 'conv' ? r.key : r.conv.shape === 'direct' && r.conv.peerPersonId ? r.conv.peerPersonId : r.conv.id));
 
 export function RootPage({ e }: { e: Entry }) {
+  const nav = useNavigation();
   // Taken once as it opens: nothing moves under the pointer while it is open.
   const all = useMemo(items, []);
   const top = useMemo(inboxTop, []);
@@ -111,7 +113,7 @@ export function RootPage({ e }: { e: Entry }) {
   const take = (i: Item) => {
     if (i.page) return pushPage(i.page);
     closePalette();
-    go(i.to!);
+    nav.go(i.to!);
   };
   const rows: Row[] = rootKeys(all, needle, top).map((key): Row => {
     if (key === JOIN) {

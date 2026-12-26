@@ -23,7 +23,7 @@ import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
 import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
 import { askConfirm } from '../confirm.ts';
-import { api, canDelete, canEdit, db, deleteMessage, go, href, isSelfIdentity, markAllRead, markRead, metaRev, openMessage, openProfile, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
+import { api, canDelete, canEdit, db, deleteMessage, href, isSelfIdentity, markAllRead, markRead, metaRev, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
 import { hasHistory, openHistory } from '../messageHistory.ts';
 import { DecisionVotes, MarkToggles, TriageWhy, tierHeading, tierIcon } from './Marks.tsx';
@@ -34,11 +34,10 @@ import { forwarding } from './forwardState.ts';
 import { appsFor, can } from '../apps.ts';
 import { Icon } from './icons.tsx';
 import { nicknameEntries } from './Nickname.tsx';
-import { openAbout } from '../opening.ts';
+import { browserNavigation, type Navigation } from './navigation.tsx';
 import { canIndex, startIndexing } from '../indexjobs.ts';
 import { canCheck, checkChat } from '../catchupask.ts';
 import { arrangeEntries, folderEntries, placeConvs } from './Organize.tsx';
-import { openConv } from '../opening.ts';
 import { viewer, type ViewerImage } from '../viewer.ts';
 import { canMarkUnread, markUnreadFrom } from '../unread.ts';
 import { openAttachment, openWith, save } from './fileopen.tsx';
@@ -392,7 +391,7 @@ function selectableBody(m: P.MessageView, fallback: string) {
 }
 
 /** `marks` false leaves the two triage marks out: the phone's sheet has them under the reasons (`TriageFoot`). */
-function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false, onQuote?: (id: string) => void): MenuEntry[] {
+function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false, onQuote?: (id: string) => void, nav: Navigation = browserNavigation): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
   const thread = m.threadId ? db.conversations.get(m.threadId) : null;
@@ -421,7 +420,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
     [
       live && onReply && { label: 'Reply', icon: 'reply', hint: 'R', track: 'reply', run: onReply },
       forwardable(m) && { label: 'Forward', icon: 'forward', hint: 'F', track: 'forward', run: () => (forwarding.value = m) },
-      thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => openConv(thread) },
+      thread && { label: 'Open Thread', icon: 'thread', hint: 'T', track: 'open thread', run: () => nav.openConv(thread) },
       // Create Thread, Publish (threads.ts).
       ...threadMessageEntries(m),
       copyable && { label: 'Copy Text', icon: 'copy', hint: 'C', track: 'copy text', run: () => copy(plainBody(text, m.network), 'Text copied') },
@@ -457,10 +456,10 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
         label: 'Go to Replied Message',
         icon: 'chevronUp',
         track: 'go to replied',
-        run: () => (onQuote ? onQuote(m.replyToId!) : openMessage(quoted.get(m.replyToId!)?.conversationId ?? m.conversationId, m.replyToId!)),
+        run: () => (onQuote ? onQuote(m.replyToId!) : nav.openMessage(quoted.get(m.replyToId!)?.conversationId ?? m.conversationId, m.replyToId!)),
       },
-      original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
-      m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => openProfile(m.authorId) },
+      original && { label: 'Go to Original Message', icon: 'external', track: 'go to original', run: () => nav.go({ view: 'inbox', conv: original.conversationId!, msg: original.messageId! }) },
+      m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => nav.openProfile(m.authorId) },
       // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
       ...sendingEntries(m),
     ],
@@ -529,16 +528,16 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
   ].filter(Boolean) as MenuEntry[];
 }
 
-export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void, target?: { url: string; text: string }): MenuSpec {
+export function messageMenu(m: P.MessageView, onReply?: () => void, onQuote?: (id: string) => void, target?: { url: string; text: string }, nav: Navigation = browserNavigation): MenuSpec {
   const desktop = !phone.value;
   const canReact = !m.deleted && m.kind !== 'system' && reactionScope(m.conversationId) === 'all';
   return {
     label: 'Message actions',
     track: 'message menu',
     layout: 'palette',
-    link: messageLinkCard(m, target),
+    link: messageLinkCard(m, target, nav),
     paletteHead: desktop && canReact ? (ctx) => <MessageEmojiPalette m={m} ctx={ctx} /> : undefined,
-    items: messageEntries(m, onReply, desktop, true, onQuote),
+    items: messageEntries(m, onReply, desktop, true, onQuote, nav),
     head: <MessageHead m={m} />,
     quick: canReact && !desktop ? <QuickReactions m={m} close={closeMenu} sheet limit={5} /> : undefined,
     foot: <TriageFoot m={m} />,
@@ -574,7 +573,7 @@ function targetTitle(text: string): MenuEntry {
   return { kind: 'row', render: () => <div class="cm-target" dir="auto">{text}</div> };
 }
 
-export function attachmentMenu(a: P.AttachmentView | FileSource, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
+export function attachmentMenu(a: P.AttachmentView | FileSource, m: P.MessageView | null, images: ViewerImage[] = [], onReply?: () => void, onQuote?: (id: string) => void, nav: Navigation = browserNavigation): MenuSpec {
   // A Lottie sticker is an animation's JSON, not a picture to open or copy.
   const image = a.kind === 'image' && !isLottie(a);
   const forms = image && hubMedia(a.url) ? downloadsAs(fileMime(a)) : [];
@@ -601,20 +600,20 @@ export function attachmentMenu(a: P.AttachmentView | FileSource, m: P.MessageVie
   return {
     label: `${noun} actions`,
     track: 'attachment menu',
-    items: withMessageActions(items, m ? messageEntries(m, onReply, true, false, onQuote) : []),
+    items: withMessageActions(items, m ? messageEntries(m, onReply, true, false, onQuote, nav) : []),
     head: m ? <MessageHead m={m} /> : undefined,
   };
 }
 
-export function imageMenu(url: string, name: string | null | undefined, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void): MenuSpec {
-  return attachmentMenu({ id: url, kind: 'image', url, name: name ?? null, mime: null, size: null, width: null, height: null }, m, [{ url, name }], onReply, onQuote);
+export function imageMenu(url: string, name: string | null | undefined, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void, nav: Navigation = browserNavigation): MenuSpec {
+  return attachmentMenu({ id: url, kind: 'image', url, name: name ?? null, mime: null, size: null, width: null, height: null }, m, [{ url, name }], onReply, onQuote, nav);
 }
 
-function linkActions(url: string, m: P.MessageView | null): MenuItem[] {
+function linkActions(url: string, m: P.MessageView | null, nav: Navigation = browserNavigation): MenuItem[] {
   const invite = !!inviteRef(url);
   const installer = stickerInstaller(url, m?.seenVia);
   const actions: MenuItem[] = [];
-  if (invite) actions.push({ label: 'Preview Invite', icon: 'eye', hint: 'P', track: 'preview invite', run: () => openPalette({ kind: 'new', mode: 'join' }, url) });
+  if (invite) actions.push({ label: 'Preview Invite', icon: 'eye', hint: 'P', track: 'preview invite', run: () => openPalette({ kind: 'new', mode: 'join' }, url, nav) });
   if (installer) actions.push({ label: 'Install Sticker Pack', icon: 'sticker', track: 'install sticker pack', run: () => void installStickerLink(url, installer) });
   actions.push(
     { label: invite ? 'Open in Browser' : 'Open Link', icon: 'external', hint: 'O', track: 'open url', run: () => openOut(url) },
@@ -624,7 +623,7 @@ function linkActions(url: string, m: P.MessageView | null): MenuItem[] {
 }
 
 /** On a message with several links only a direct hit has an unambiguous destination. */
-function messageLinkCard(m: P.MessageView, target?: { url: string; text: string }): MenuSpec['link'] {
+function messageLinkCard(m: P.MessageView, target?: { url: string; text: string }, nav: Navigation = browserNavigation): MenuSpec['link'] {
   if (m.deleted || m.kind === 'encrypted') return;
   const expanded = !!target;
   if (!target) {
@@ -636,12 +635,12 @@ function messageLinkCard(m: P.MessageView, target?: { url: string; text: string 
   }
   const { url, text } = target;
   const shown = linkMismatch(new URL(url), text);
-  return { url, shown, expanded, actions: linkActions(url, m) };
+  return { url, shown, expanded, actions: linkActions(url, m, nav) };
 }
 
-export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void, text = ''): MenuSpec {
-  if (m) return messageMenu(m, onReply, onQuote, { url, text });
-  return { label: 'Link actions', track: 'link menu', items: [targetTitle(url), ...linkActions(url, null)] };
+export function linkMenu(url: string, m: P.MessageView | null, onReply?: () => void, onQuote?: (id: string) => void, text = '', nav: Navigation = browserNavigation): MenuSpec {
+  if (m) return messageMenu(m, onReply, onQuote, { url, text }, nav);
+  return { label: 'Link actions', track: 'link menu', items: [targetTitle(url), ...linkActions(url, null, nav)] };
 }
 
 // ------------------------------------------------------------------ notification settings
@@ -755,7 +754,7 @@ function readChannelEntry(c: P.ConversationView): MenuEntry {
  * `why`: the inbox's reasons for where this row sits (docs/inbox.md), shown first. `channelRow`: the menu of a
  * channel's inbox row, which stands for its threads too (Mark As Read reads them all).
  */
-export function conversationMenu(c: P.ConversationView, why?: string[], channelRow = false): MenuSpec {
+export function conversationMenu(c: P.ConversationView, why?: string[], channelRow = false, nav: Navigation = browserNavigation): MenuSpec {
   const eff = effectiveLevel(c);
   const own = ruleOn('conversation', c.id);
   const muted = own === 'none';
@@ -773,9 +772,9 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
       why?.length ? [{ kind: 'row', render: () => <WhyHere reasons={why} /> }] : [],
       !frozen ? [channelRow ? readChannelEntry(c) : markReadEntry(c)] : [],
       [
-        person && { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: person.id }) },
-        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', hint: 'A', run: () => openAbout('conversation', c.id) },
-        { label: `Search in ${noun}`, icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${c.id}` }) },
+        person && { label: 'Profile', icon: 'user', hint: 'P', run: () => nav.go({ view: 'profile', person: person.id }) },
+        { label: `About This ${c.shape === 'direct' ? 'Chat' : noun}`, icon: 'info', hint: 'A', run: () => nav.openAbout('conversation', c.id) },
+        { label: `Search in ${noun}`, icon: 'search', hint: 'S', run: () => nav.go({ view: 'search', q: `in:${c.id}` }) },
         !frozen && c.shape !== 'self' && canIndex('conversation', c.id) && { label: `Index This ${channel ? 'Channel' : 'Chat'}…`, icon: 'archive', run: () => startIndexing('conversation', c.id) },
         !frozen && c.shape !== 'self' && canCheck(c.id) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(c.id) },
         { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(link ?? appLink({ view: 'inbox', conv: c.id }), 'Link copied') },
@@ -828,7 +827,7 @@ export function conversationMenu(c: P.ConversationView, why?: string[], channelR
  * The inbox's row for a person reached by several routes (model.ts): its actions act on the whole chat. Mark As Read
  * reads every route, Mute and the rule go on each, search looks in every chat with them.
  */
-export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: string[]): MenuSpec {
+export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: string[], nav: Navigation = browserNavigation): MenuSpec {
   const rules = routes.map((c) => ruleOn('conversation', c.id));
   // The rule they all have, if they agree; otherwise none is shown as set.
   const own = rules.every((r) => r === rules[0]) ? rules[0] : null;
@@ -846,13 +845,13 @@ export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: st
               label: 'Open Route',
               icon: 'external',
               hint: 'O',
-              sub: routes.map((c): MenuEntry => ({ label: netName(c.network), count: unreadOf(c).unread || undefined, run: () => openConv(c) })),
+              sub: routes.map((c): MenuEntry => ({ label: netName(c.network), count: unreadOf(c).unread || undefined, run: () => nav.openConv(c) })),
             },
           ]
         : [],
       [
-        { label: 'Profile', icon: 'user', hint: 'P', run: () => go({ view: 'profile', person: p.id }) },
-        { label: 'Search in Chat', icon: 'search', hint: 'S', run: () => go({ view: 'search', q: `in:${p.id}` }) },
+        { label: 'Profile', icon: 'user', hint: 'P', run: () => nav.go({ view: 'profile', person: p.id }) },
+        { label: 'Search in Chat', icon: 'search', hint: 'S', run: () => nav.go({ view: 'search', q: `in:${p.id}` }) },
         routes.some((c) => canCheck(c.id)) && { label: 'Check for Missing Messages', icon: 'refresh', run: () => void checkChat(ids) },
         { label: 'Copy Link', icon: 'link', hint: 'L', run: () => copy(appLink({ view: 'people', person: p.id }), 'Link copied') },
       ],
@@ -868,7 +867,7 @@ export function chatMenu(p: P.PersonView, routes: P.ConversationView[], why?: st
 
 // ------------------------------------------------------------------ spaces, folders, places
 
-export function spaceMenu(s: P.SpaceView): MenuSpec {
+export function spaceMenu(s: P.SpaceView, nav: Navigation = browserNavigation): MenuSpec {
   const own = ruleOn('space', s.id);
   const muted = own === 'none';
   const section = s.kind === 'section';
@@ -882,7 +881,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
       head: <div class="cm-sheet-title">{s.name}</div>,
       items: groups(
         [
-          { label: `About This ${noun}`, icon: 'info', run: () => openAbout('space', s.id) },
+          { label: `About This ${noun}`, icon: 'info', run: () => nav.openAbout('space', s.id) },
           !section && {
             label: `Rejoin ${noun}`,
             icon: 'plus',
@@ -935,7 +934,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
           hint: String(i + 1),
           count: unreadOf(c).unread || undefined,
           track: 'space quick jump',
-          run: () => go({ view: 'space', space: s.id, conv: c.id }),
+          run: () => nav.go({ view: 'space', space: s.id, conv: c.id }),
         }));
   return {
     label: `${s.name} actions`,
@@ -944,7 +943,7 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
       quickChans,
       [{ label: 'Mark As Read', icon: 'check', hint: 'R', disabled: !sumUnread(convs).unread, run: () => markAllRead(convs, s.name) }],
       [
-        { label: `About This ${noun}`, icon: 'info', hint: 'A', run: () => openAbout('space', s.id) },
+        { label: `About This ${noun}`, icon: 'info', hint: 'A', run: () => nav.openAbout('space', s.id) },
         !section && canIndex('space', s.id) && { label: `Index This ${noun}…`, icon: 'archive', run: () => startIndexing('space', s.id) },
       ],
       [
@@ -977,29 +976,29 @@ export function spaceMenu(s: P.SpaceView): MenuSpec {
 }
 
 /** Whatever sits in the sidebar or the directory, by its place key ("space:…", "conversation:…", "folder:…", "person:…"). */
-function placeMenu(key: string, _folder?: string): MenuSpec | null {
+function placeMenu(key: string, _folder?: string, nav: Navigation = browserNavigation): MenuSpec | null {
   rev.value;
   const i = key.indexOf(':');
   const kind = key.slice(0, i);
   const id = key.slice(i + 1);
   if (kind === 'space') {
     const s = db.spaces.get(id);
-    return s ? spaceMenu(s) : null;
+    return s ? spaceMenu(s, nav) : null;
   }
   if (kind === 'conversation') {
     const c = db.conversations.get(id);
-    return c ? conversationMenu(c) : null;
+    return c ? conversationMenu(c, undefined, false, nav) : null;
   }
   if (kind === 'person') {
     const p = db.persons.get(id);
-    return p ? personMenu(p, key) : null;
+    return p ? personMenu(p, key, nav) : null;
   }
   if (kind === 'folder') return folderMenuSpec(id);
   return null;
 }
 
 /** Opens what a right-click or a held finger opens on a place: dnd.tsx calls this. Here, not in Organize.tsx, which this file imports. */
-export const openPlaceMenu = (key: string, _label: string, x: number, y: number, folder?: string) => openMenu({ x, y }, placeMenu(key, folder));
+export const openPlaceMenu = (key: string, _label: string, x: number, y: number, folder?: string, nav: Navigation = browserNavigation) => openMenu({ x, y }, placeMenu(key, folder, nav), undefined, nav);
 
 export function folderMenuSpec(id: string): MenuSpec | null {
   const f = db.folders.find((x) => x.id === id);
@@ -1012,7 +1011,7 @@ function canStartDirect(network?: P.Network) {
   return [...db.accounts.values()].some((a) => a.status === 'online' && a.capabilities.includes('openDirect') && (!network || a.network === network));
 }
 
-export function personMenu(p: P.PersonView, placeKey?: string): MenuSpec {
+export function personMenu(p: P.PersonView, placeKey?: string, nav: Navigation = browserNavigation): MenuSpec {
   const directs = directsOf(p.id);
   const idents = p.identityIds.map((id) => db.identities.get(id)).filter((x): x is P.IdentityView => !!x);
   return {
@@ -1020,9 +1019,9 @@ export function personMenu(p: P.PersonView, placeKey?: string): MenuSpec {
     head: <div class="cm-sheet-title">{p.name}</div>,
     items: groups(
       [
-        { label: 'Profile', icon: 'user', run: () => go({ view: 'profile', person: p.id }) },
-        !p.isSelf && directs.length > 0 && { label: 'Message', icon: 'groups', run: () => go({ view: 'people', person: p.id }) },
-        !p.isSelf && !directs.length && idents[0] && canStartDirect() && { label: 'Message', icon: 'groups', run: () => messageSomeone(idents[0].id) },
+        { label: 'Profile', icon: 'user', run: () => nav.go({ view: 'profile', person: p.id }) },
+        !p.isSelf && directs.length > 0 && { label: 'Message', icon: 'groups', run: () => nav.go({ view: 'people', person: p.id }) },
+        !p.isSelf && !directs.length && idents[0] && canStartDirect() && { label: 'Message', icon: 'groups', run: () => messageSomeone(idents[0].id, nav) },
       ],
       [
         directs.length > 0 && { label: 'Mark As Read', icon: 'check', disabled: !sumUnread(directs).unread, run: () => markAllRead(directs, p.name) },
@@ -1056,16 +1055,16 @@ export function copyEntries(idents: P.IdentityView[]): MenuEntry[] {
 }
 
 /** An author, an avatar or a mention: the person behind it if the hub merged one, else just this identity. */
-export function identityMenu(identityId: string | null | undefined): MenuSpec | null {
+export function identityMenu(identityId: string | null | undefined, nav: Navigation = browserNavigation): MenuSpec | null {
   if (!identityId) return null;
   const ident = db.identities.get(identityId);
   const person = ident?.personId ? db.persons.get(ident.personId) : null;
   // Their nickname is this account's (docs/chats.md, Names), so it goes with the person's entries.
   if (person) {
-    const m = personMenu(person);
+    const m = personMenu(person, undefined, nav);
     // One of your own accounts, messaged from another of yours on its network (personMenu has no Message for you).
     const own = person.isSelf && ident && ident.network !== 'email' && messageFrom(ident.id).length > 0;
-    return { ...m, items: groups(own ? [{ label: 'Message', icon: 'groups', run: () => messageSomeone(ident.id) }] : [], m.items, nicknameEntries(ident)) };
+    return { ...m, items: groups(own ? [{ label: 'Message', icon: 'groups', run: () => messageSomeone(ident.id, nav) }] : [], m.items, nicknameEntries(ident)) };
   }
   if (!ident) return null;
   const name = isSelfIdentity(identityId) ? 'You' : authorName(identityId);
@@ -1074,8 +1073,8 @@ export function identityMenu(identityId: string | null | undefined): MenuSpec | 
     head: <div class="cm-sheet-title">{name}</div>,
     items: groups(
       [
-        { label: 'Profile', icon: 'user', run: () => openProfile(identityId) },
-        ident.network !== 'email' && messageFrom(identityId).length > 0 && { label: 'Message', icon: 'groups', run: () => messageSomeone(identityId) },
+        { label: 'Profile', icon: 'user', run: () => nav.openProfile(identityId) },
+        ident.network !== 'email' && messageFrom(identityId).length > 0 && { label: 'Message', icon: 'groups', run: () => messageSomeone(identityId, nav) },
       ],
       nicknameEntries(ident),
       identityCopies([ident]),
@@ -1088,14 +1087,14 @@ export function identityMenu(identityId: string | null | undefined): MenuSpec | 
 // One account's menu (accountMenu, accountEntries) is in accountMenu.tsx.
 
 /** The accounts button in the rail: every account, each with its own actions. */
-export function accountsMenu(): MenuSpec {
+export function accountsMenu(nav: Navigation = browserNavigation): MenuSpec {
   const accs = [...db.accounts.values()];
   return {
     label: 'Accounts',
     head: <div class="cm-sheet-title">Accounts</div>,
     items: groups(
-      accs.map((a, i): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', hint: i < 9 ? String(i + 1) : undefined, sub: accountEntries(a) })),
-      [{ label: 'Accounts and Connections', icon: 'power', hint: 'A', run: () => go({ view: 'accounts' }) }],
+      accs.map((a, i): MenuEntry => ({ label: `${netName(a.network)} · ${a.label}${a.status === 'online' ? '' : ` (${a.status})`}`, icon: 'user', hint: i < 9 ? String(i + 1) : undefined, sub: accountEntries(a, nav) })),
+      [{ label: 'Accounts and Connections', icon: 'power', hint: 'A', run: () => nav.go({ view: 'accounts' }) }],
     ),
   };
 }

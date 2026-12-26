@@ -25,6 +25,9 @@
 .zm-city.lit {
   fill: var(--accent);
 }
+.zm-city.suggested {
+  fill: var(--warn);
+}
 .zm-mark {
   fill: none;
   stroke: var(--text);

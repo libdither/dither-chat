@@ -7,13 +7,14 @@ import { isJumbo, renderMarkdown } from '../../markdown.ts';
 import { recentEditBodies } from '../../historyRows.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
 import { authorName, convByNative, convTitle, netName } from '../../model.ts';
-import { convNamesRev, db, go, identitiesRev, isSelfIdentity, openProfile, readMinute } from '../../state.ts';
+import { convNamesRev, db, identitiesRev, isSelfIdentity, readMinute } from '../../state.ts';
 import { markChanged } from '../../wordDiff.ts';
 import { stickerInstaller } from '../ComposerMedia.tsx';
 import { Icon } from '../icons.tsx';
 import { lazyChunk } from '../lazy.ts';
 import { linkMenuLazy } from '../menusLazy.ts';
 import { openMenu } from '../menuState.tsx';
+import { useNavigation } from '../navigation.tsx';
 import { openPaletteLazy as openPalette } from '../paletteOpen.tsx';
 
 export function useMdContext(network: P.Network) {
@@ -81,6 +82,7 @@ export function PendingBody({ body, conversationId }: { body: string; conversati
 
 /** The text; `tail` (your message's ticks) sits right after its last word. */
 export function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }) {
+  const nav = useNavigation();
   // Only mentions and room links read the db (names may arrive later); other bodies render once.
   // A role's name comes with the message (docs/rich-messages.md); a relative <t:…:R> moves on with the list.
   const roles = m.rich?.roles;
@@ -118,21 +120,21 @@ export function Body({ m, tail }: { m: P.MessageView; tail?: ComponentChildren }
     if (changed && !getSelection()?.toString()) openHistory(m, 'edits', changed.getBoundingClientRect());
     if (el.classList?.contains('spoiler')) el.classList.add('shown');
     const user = el.dataset?.user;
-    if (user) openProfile(db.identityByNative.get(`${m.network}:${user}`));
+    if (user) nav.openProfile(db.identityByNative.get(`${m.network}:${user}`));
     // A reference names a person, or one of their accounts (docs/mentions.md).
-    if (el.dataset?.person) go({ view: 'profile', person: el.dataset.person });
-    else if (el.dataset?.identity) openProfile(el.dataset.identity);
+    if (el.dataset?.person) nav.go({ view: 'profile', person: el.dataset.person });
+    else if (el.dataset?.identity) nav.openProfile(el.dataset.identity);
     // An invite link opens the New box on it, not the browser; the link's menu still opens it there.
     const a = el.closest?.('a[href]') as HTMLAnchorElement | null;
     if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
     if (inviteRef(a.href)) {
       e.preventDefault();
-      openPalette({ kind: 'new', mode: 'join' }, a.href);
+      openPalette({ kind: 'new', mode: 'join' }, a.href, nav);
     }
     // A sticker pack link opens its menu, where Install Sticker Pack is (ComposerMedia.tsx).
     else if (stickerInstaller(a.href, m.seenVia)) {
       e.preventDefault();
-      openMenu({ x: e.clientX, y: e.clientY }, linkMenuLazy(a.href, m));
+      openMenu({ x: e.clientX, y: e.clientY }, linkMenuLazy(a.href, m, undefined, undefined, '', nav), undefined, nav);
     }
   };
   const multi = !!(prevs && prevs.length > 1);

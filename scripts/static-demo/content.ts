@@ -85,7 +85,8 @@ export async function contentRoutes(state: DemoStore, { u, path, method, readBod
       const q = (u.searchParams.get('q') ?? '').trim().toLowerCase();
       const boot = await getBootstrap();
       const threads = (boot?.mail?.threads ?? []).filter((t: any) => !q || `${t.subject ?? ''} ${t.preview ?? ''}`.toLowerCase().includes(q));
-      return jsonRes({ threads, next: null, server: { state: 'done', count: 0 } });
+      const hits = threads.map((thread: any) => ({ thread, snippet: thread.preview ?? null, messageId: null }));
+      return jsonRes({ hits, next: null, mode: 'fulltext', server: { hits: [], accounts: [] } });
     }
     if (path === '/api/mail/addresses' || path === '/api/mail/contacts') return jsonRes({ addresses: [] });
     if (path === '/api/mail/refresh' || path.startsWith('/api/mail/refresh/')) return jsonRes({ ok: true });

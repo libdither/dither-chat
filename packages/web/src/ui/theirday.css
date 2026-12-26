@@ -179,3 +179,115 @@
 .td-zone-btn[aria-expanded='true'] {
   background: var(--accent-soft);
 }
+/* Shift / zone-mismatch feedback box inside TheirDay (when the time button is orange). */
+.td-feedback {
+  margin: 6px 0;
+  padding: 7px 9px;
+  border: 1px solid color-mix(in oklab, var(--warn) 42%, var(--border));
+  border-radius: var(--radius-sm);
+  background: color-mix(in oklab, var(--warn) 9%, var(--bg-raised));
+}
+.td-fb-text {
+  color: var(--text);
+  font-size: 12px;
+}
+.td-fb-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.td-fb-btn {
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: 11px;
+  color: var(--text-dim);
+  background: var(--bg-raised);
+}
+.td-fb-btn:hover {
+  color: var(--text);
+  background: var(--bg-hover);
+}
+.td-fb-btn.primary {
+  border-color: color-mix(in oklab, var(--warn) 55%, var(--border));
+  color: var(--warn);
+}
+.td-fb-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.td-err {
+  margin: 4px 0;
+  color: var(--danger);
+  font-size: 12px;
+}
+/* Joint (time zone, sleep schedule) hypothesis breakdown. */
+.td-hyps {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 6px 0;
+}
+.td-hyp {
+  display: grid;
+  grid-template-columns: 1fr 56px 28px;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 5px;
+  border-radius: var(--radius-sm);
+  font-size: 11.5px;
+  color: var(--text-dim);
+  text-align: left;
+}
+.td-hyp:hover,
+.td-hyp.on {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+.td-hyp.on {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.td-hyp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.td-hyp-name b {
+  font-weight: 600;
+  color: var(--text);
+}
+.td-hyp-bar {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+.td-hyp-bar i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  opacity: 0.8;
+}
+.td-hyp-pct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+/* Weekly quiet-midpoint trend strip. */
+.td-trend {
+  margin: 6px 0 2px;
+}
+.td-shift-mark {
+  stroke: var(--warn);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 2;
+}
+.td-trend-dot {
+  fill: var(--accent);
+}
+.td-trend-dot.shifted {
+  fill: var(--warn);
+}

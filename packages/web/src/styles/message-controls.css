@@ -65,6 +65,18 @@
     color: var(--text-dim);
     background: var(--bg-hover);
   }
+  .msg-their-time.feedback,
+  .msg-time-btn.feedback {
+    color: var(--warn);
+    font-weight: 500;
+  }
+  .msg-their-time.feedback:hover,
+  .msg-their-time.feedback:focus-visible,
+  .msg-time-btn.feedback:hover,
+  .msg-time-btn.feedback:focus-visible {
+    color: var(--warn);
+    background: color-mix(in oklab, var(--warn) 14%, transparent);
+  }
 
   .row-preview,
   .model-msg-text {
