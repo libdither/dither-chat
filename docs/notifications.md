@@ -846,31 +846,45 @@ Their notifications go:
   already held as read because another device read it first), an email route's threads (`mth_*`), a mail thread read,
   the last unread notice of a group read, or a call that stops ringing (`ringing.ts`). Inside the Android WebView,
   `shade.ts` forwards clears directly over the `DitherAndroid` bridge (`notifications.clear`). After every catch-up with
-  the hub (a start, a reconnect) it goes through `getNotifications()` and closes each it can tell is read: a chat's
-  whose `ts` is at or below the chat's read marker, a mail thread's with nothing unread whose `ts` is no newer than the
-  thread's newest message, a group of notices' with nothing unread whose notice the page holds as read. Nothing unread
-  is not enough: a notification with no `ts`, or a newer one (an alert that came between the catch-up and this tidy),
-  stays. So a browser that was closed or offline while you read elsewhere tidies up when the app opens.
+  the hub (a start, a reconnect) it goes through `getNotifications()` — and on Android APKs advertising
+  `notifications.list`, the native notifications returned over the bridge (`packages/web/src/android.ts`) — and closes
+  each it can tell is read: a chat's whose `ts` is at or below the chat's read marker, a mail thread's with nothing
+  unread whose `ts` is no newer than the thread's newest message, a group of notices' with nothing unread whose notice
+  the page holds as read. Nothing unread is not enough: a notification with no `ts`, or a newer one (an alert that came
+  between the catch-up and this tidy), stays. So a browser or phone that was closed or offline while you read elsewhere
+  tidies up when the app opens.
 - **Never what is kept.** A notification whose data has `keep` is closed by no read, here or elsewhere, by no
   `cleared` and by no clear push: only a tap or a swipe ends it. That is a reminder you set on a network
   (Discord's "Remind me") and held sends (`Notifier.message` kind `held`, which also says
   `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`, Android `ReplyReceiver`),
   the only copy of what you typed in the notification. They share their chat's tag and show no message's time.
-- **From the Android app.** A push `{ clear: tag, upTo }` for each read, only to clear-capable registrations
-  (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7) that actually have that tag showing up to
-  `upTo` in `active_notification`: devices skipped by device rules, or that already tapped/swiped/replied or replaced
-  the tag with a `keep` notification, are not woken unnecessarily. Unconditional clears without `upTo` (such as a call
-  that stopped ringing) still go to every clear-capable Android registration. A registration made before an app said so
-  keeps its endpoint and so never registers again: the app's page also says it in its device hello (`clears: true` on
-  `POST /api/devices/hello`, sent when the app reports version 0.7 or later), which sets it on that endpoint's
+- **From the Android app.** A push `{ clear: tag, upTo }` (and any `more` entries) for each read, only to clear-capable
+  registrations (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7) that actually have that tag
+  showing up to `upTo` in `active_notification`: devices skipped by device rules, or that already tapped/swiped/replied
+  or replaced the tag with a `keep` notification, are not woken unnecessarily. Unconditional clears without `upTo` (such
+  as a call that stopped ringing) still go to every clear-capable Android registration. A registration made before an app
+  said so keeps its endpoint and so never registers again: the app's page also says it in its device hello (`clears: true`
+  on `POST /api/devices/hello`, sent when the app reports version 0.7 or later), which sets it on that endpoint's
   registration. From 0.15 the app drops only the messages at or before `upTo` (a list row's lines too), and closes the
   notification only when none newer than it is left; one that came after the read stays, without sounding again.
   Without `upTo` (a read in the app itself) the whole notification goes, and a kept one (`keep`) stays either way. Older
-  apps close the whole notification.
+  apps close the whole notification. To handle pushes delivered out of order or a clear arriving while a background
+  thread fetches avatars, the app serializes clear checks against notification posting (`clearLock`), remembers up to
+  256 cleared watermarks in SharedPreferences (`cleared-chats`, surviving process restarts) and an in-memory clear
+  generation for clears without `upTo`, and suppresses or trims late message renders (`suppressed`). If a locked phone
+  still wakes late and reports `shown` for a message in a conversation that was already read after its clear was sent,
+  the hub (`clearLateShown` in `packages/hub/src/clears.ts`) sends a targeted catch-up clear (`PushService.clearDevice`)
+  back to that device.
 - **From desktop browsers with no page in use.** One push to each for everything it shows that was read:
   `{ clear, upTo, more: [{ clear, upTo }, …] }`. In `sw.js` each closes the notification with its tag only when that
   shows nothing newer than `upTo` (its `ts`), so a clear that comes late never closes an alert that came after the
-  read; one without `upTo` (from an older hub) closes whatever shows.
+  read; one without `upTo` (from an older hub) closes whatever shows. `sw.js` also remembers recent cleared watermarks
+  and unconditional clear generations in memory so a clear arriving ahead of a message push or during avatar fetches
+  forces the push silent, closes it immediately, and reports `suppressed`.
+- **In-flight send races on the hub.** `Notifier.message` and `Notifier.mail` re-check `Delivery.read` after warming
+  open pages and again after push delivery finishes: if the conversation became read during warm-up the push is skipped
+  (`why: 'read'`), and if it became read while push delivery was in flight an immediate clear follows without waiting
+  for the 5 s sweep.
 
 Chromium's `getNotifications()` lists only what it sees on screen, or what was written after the call began: one
 written just before it and still on its way to the screen is deleted from the list for good, though it still shows,

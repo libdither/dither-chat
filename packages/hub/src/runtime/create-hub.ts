@@ -2,6 +2,7 @@ import { findJxl } from '../jxl.ts';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Categorizer, JevProvider, KeywordProvider, OllamaProvider, type CategoryProvider } from '../categorize.ts';
+import { clearLateShown } from '../clears.ts';
 import { ActivityStore } from '../activity.ts';
 import { ForYou } from '../foryou.ts';
 import { Attention } from '../attention.ts';
@@ -206,9 +207,22 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   rollback.defer(async () => { await backup.stop(); });
 
   const push = new PushService(store, loadVapidKeys(dataDir), config.pushSubject);
-  // A tap or a swipe: a browser no longer shows that notification (clears.ts).
+  // A tap or a swipe: a browser no longer shows that notification (clears.ts). A late `shown` for a chat already read
+  // past that message gets a targeted clear back to that Android registration so races never leave stale shade rows.
   activity.noted = (w) => {
     push.browsers.noted(w);
+    void clearLateShown(
+      {
+        store,
+        delivery,
+        push,
+        failed: (e) => {
+          console.error('push clear failed', e);
+          jobFailed('push: clear', e);
+        },
+      },
+      w,
+    );
   };
 
   /**

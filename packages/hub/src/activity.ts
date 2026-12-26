@@ -14,9 +14,12 @@ import type { NumericFeatures } from './interact.ts';
 import { sliced, whole, type SliceOptions } from './slices.ts';
 
 /** What the activity log heard from a device about a notification (`noted`). */
-interface DeviceWord {
+export interface DeviceWord {
   event: string;
+  notificationId?: string;
   conversationId: string | null;
+  messageId?: string | null;
+  kind?: string;
   device: string;
   at: number;
 }
@@ -461,7 +464,7 @@ export class ActivityStore {
       for (const e of events.slice(0, 200)) {
         const id = str(e?.id, 64);
         if (!id || !NOTIFICATION_EVENTS.includes(e.event as P.NotificationEventKind)) continue;
-        const row = this.db.query('SELECT sent_at, conversation_id FROM notification WHERE id = ?').get(id) as Row | null;
+        const row = this.db.query('SELECT sent_at, conversation_id, message_id, kind FROM notification WHERE id = ?').get(id) as Row | null;
         if (!row) continue;
         const at = Math.min(Math.max(Number(e.at) || now, row.sent_at), now);
         const seen = cleanSeen(e.seen);
@@ -471,7 +474,15 @@ export class ActivityStore {
         const col = EVENT_COLUMN[e.event as P.NotificationEventKind];
         if (col) this.db.query(`UPDATE notification SET ${col} = MIN(COALESCE(${col}, ?), ?) WHERE id = ?`).run(at, at, id);
         this.changed(row.conversation_id);
-        this.noted?.({ event: e.event!, conversationId: row.conversation_id, device: str(e.device, 64) ?? '', at });
+        this.noted?.({
+          event: e.event!,
+          notificationId: id,
+          conversationId: row.conversation_id,
+          messageId: row.message_id ?? null,
+          kind: row.kind,
+          device: str(e.device, 64) ?? '',
+          at,
+        });
       }
     })();
     return n;

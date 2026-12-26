@@ -66,6 +66,7 @@ try {
   rmSync(data, { recursive: true, force: true });
 }
 await run("a push's copy (verify-android-arrived.ts)", ['bun', 'scripts/verify-android-arrived.ts', '--serial', serial, ...(shots ? ['--shots', shots] : [])]);
+await run('notification clear races (verify-android-clear.ts)', ['bun', 'scripts/verify-android-clear.ts', '--serial', serial]);
 
 console.log('\n== summary');
 for (const r of results) console.log(`${r.ok ? 'ok  ' : 'FAIL'} ${r.name}  ${r.s} s`);

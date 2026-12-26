@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { ActivityStore } from '../src/activity.ts';
-import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
+import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
@@ -612,4 +612,147 @@ test('a round: open pages hear `cleared` once, the app and the browsers get thei
   // Once: the next round has nothing.
   await round();
   expect(live.length).toBe(1);
+});
+
+describe('clear-vs-show races on the hub', () => {
+  test('a late `shown` report from an Android device for an already-read chat triggers a targeted catch-up clear once', async () => {
+    const delivery = new Delivery(store, new Triage(store));
+    const activity = new ActivityStore(store);
+    const failed: unknown[] = [];
+    const pendingClears: Promise<boolean>[] = [];
+    activity.noted = (w) => {
+      push.browsers.noted(w);
+      pendingClears.push(clearLateShown({ store, delivery, push, failed: (e) => void failed.push(e) }, w));
+    };
+
+    let sg = store.createAccount({ network: 'signal', label: 'phone', color: '#000', adapter: 'signal' });
+    store.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+    sg = store.accounts().find((a) => a.id === sg.id)!;
+    store.ingest(sg, { t: 'identity', identity: { nativeId: 'ann', displayName: 'Ann', contact: true } });
+    store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm_late', shape: 'direct', participants: ['ann'] } });
+    const ts = Date.now() - 2000;
+    store.ingest(sg, { t: 'message', message: { nativeId: 'm_late', conversation: 'dm_late', author: 'ann', ts, body: 'are you there' }, live: true });
+    const cid = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'dm_late'`)!.id;
+    const mid = store.one<{ id: string }>(`SELECT id FROM message WHERE native_id = 'm_late'`)!.id;
+    store.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'quiet', '[]', 'rules', ?)`).run(mid, ts);
+    const nid = activity.notification({ kind: 'message', messageId: mid, conversationId: cid })!;
+
+    // Chat is read before the phone reports `shown` (e.g. earlier clear lost a race on a sleeping phone).
+    store.markRead(cid, ts + 500);
+    reset();
+    activity.events([{ id: nid, device: ids.app, event: 'shown', at: Date.now() }]);
+    await Promise.all(pendingClears);
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: cid, upTo: ts, device: ids.app }]);
+    expect(clears('chrome')).toEqual([]);
+    expect(failed).toEqual([]);
+
+    // A duplicate `shown` event is ignored by INSERT OR IGNORE and never re-sends.
+    reset();
+    pendingClears.length = 0;
+    activity.events([{ id: nid, device: ids.app, event: 'shown', at: Date.now() }]);
+    await Promise.all(pendingClears);
+    expect(clears()).toEqual([]);
+
+    // A held/keep notification never triggers a catch-up clear.
+    const heldNid = activity.notification({ kind: 'held', messageId: mid, conversationId: cid })!;
+    reset();
+    pendingClears.length = 0;
+    activity.events([{ id: heldNid, device: ids.app, event: 'shown', at: Date.now() }]);
+    await Promise.all(pendingClears);
+    expect(clears()).toEqual([]);
+
+    // An unread conversation never triggers a catch-up clear on `shown`.
+    store.ingest(sg, { t: 'message', message: { nativeId: 'm_unread', conversation: 'dm_late', author: 'ann', ts: ts + 1000, body: 'new one' }, live: true });
+    const mid2 = store.one<{ id: string }>(`SELECT id FROM message WHERE native_id = 'm_unread'`)!.id;
+    const nid2 = activity.notification({ kind: 'message', messageId: mid2, conversationId: cid })!;
+    reset();
+    pendingClears.length = 0;
+    activity.events([{ id: nid2, device: ids.app, event: 'shown', at: Date.now() }]);
+    await Promise.all(pendingClears);
+    expect(clears()).toEqual([]);
+
+    // Mail/notice notifications whose message id is not in `message` fall back to `notification.look` lines.
+    const mailTriage = new Triage(store);
+    mailTriage.inbox.register({ id: 'mail', readTs: (id) => (id === 'mth_late' ? ts + 100 : null) });
+    const mailDelivery = new Delivery(store, mailTriage);
+    const mailNid = activity.notification({ kind: 'message', messageId: 'mml_late', conversationId: 'mth_late' })!;
+    activity.composed(mailNid, { title: 'Subject', body: 'hi', look: { tier: 'quiet', lines: [{ author: 'Ann', body: 'hi', ts }] }, computerInUse: false });
+    reset();
+    const ok = await clearLateShown({ store, delivery: mailDelivery, push, failed: (e) => void failed.push(e) }, { event: 'shown', notificationId: mailNid, conversationId: 'mth_late', messageId: 'mml_late', kind: 'message', device: ids.app });
+    expect(ok).toBe(true);
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: 'mth_late', upTo: ts, device: ids.app }]);
+  });
+
+  test('Notifier skips push if the chat is read during warm(), and clears immediately if read while push.notify() is in flight', async () => {
+    const delivery = new Delivery(store, new Triage(store));
+    let sg = store.createAccount({ network: 'signal', label: 'phone', color: '#000', adapter: 'signal' });
+    store.ingest(sg, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+    sg = store.accounts().find((a) => a.id === sg.id)!;
+    store.ingest(sg, { t: 'identity', identity: { nativeId: 'ann', displayName: 'Ann', contact: true } });
+    store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm_race', shape: 'direct', participants: ['ann'] } });
+    const cid = store.one<{ id: string }>(`SELECT id FROM conversation WHERE native_id = 'dm_race'`)!.id;
+
+    // 1. Read while server.warm() is awaiting -> push.notify() is skipped entirely.
+    const ts1 = Date.now() - 1000;
+    store.ingest(sg, { t: 'message', message: { nativeId: 'm_warm', conversation: 'dm_race', author: 'ann', ts: ts1, body: 'hello' }, live: true });
+    const mid1 = store.one<{ id: string }>(`SELECT id FROM message WHERE native_id = 'm_warm'`)!.id;
+    store.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'rules', ?)`).run(mid1, ts1);
+    const warmGate = Promise.withResolvers<void>();
+    const warmStarted = Promise.withResolvers<void>();
+    const skips: { messageId: string; conversationId: string; why: string }[] = [];
+    const notifier = new Notifier({
+      store,
+      push,
+      delivery,
+      activity: { notification: () => null, sent: () => {}, skipped: (s) => void skips.push(s) },
+      devices: { addressed: () => false, quietOn: () => [] },
+      server: { notify: () => {}, warm: async () => (warmStarted.resolve(), await warmGate.promise), watched: () => false },
+    });
+    reset();
+    expect(notifier.message('Ann', 'hello', cid, mid1, ['why'], {}, 'message', 'push')).toBe(true);
+    await warmStarted.promise;
+    store.markRead(cid, ts1);
+    warmGate.resolve();
+    await notifier.last;
+    expect(sent).toEqual([]);
+    expect(skips).toEqual([{ messageId: mid1, conversationId: cid, why: 'read' }]);
+
+    // 2. Read + clearRead() while push.notify() is awaiting the push relay -> post-notify check immediately sends clear.
+    const ts2 = ts1 + 500;
+    store.ingest(sg, { t: 'message', message: { nativeId: 'm_flight', conversation: 'dm_race', author: 'ann', ts: ts2, body: 'again' }, live: true });
+    const mid2 = store.one<{ id: string }>(`SELECT id FROM message WHERE native_id = 'm_flight'`)!.id;
+    store.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'rules', ?)`).run(mid2, ts2);
+    const realTransport = push.transport;
+    const relayHit = Promise.withResolvers<void>();
+    const relayRelease = Promise.withResolvers<void>();
+    let holdOnce = true;
+    push.transport = (async (url: string, init: RequestInit) => {
+      if (holdOnce && url === ENDPOINTS.app[0]) {
+        holdOnce = false;
+        relayHit.resolve();
+        await relayRelease.promise;
+      }
+      return realTransport(url, init);
+    }) as unknown as typeof fetch;
+    const notifier2 = new Notifier({
+      store,
+      push,
+      delivery,
+      activity: { notification: () => null, sent: () => {}, skipped: () => {} },
+      devices: { addressed: () => false, quietOn: () => [] },
+      server: { notify: () => {}, warm: async () => {}, watched: () => false },
+    });
+    reset();
+    expect(notifier2.message('Ann', 'again', cid, mid2, ['why'], {}, 'message', 'push')).toBe(true);
+    await relayHit.promise;
+    // Mark read and run clearRead() BEFORE the app relay responds: delivery.showing is emptied while app has no row yet.
+    store.markRead(cid, ts2);
+    await clearRead({ delivery, push, live: () => {}, failed: () => {} });
+    expect(clears('app')).toEqual([]);
+    // Now the push relay answers: Notifier immediately clears the newly recorded active_notification row.
+    relayRelease.resolve();
+    await notifier2.last;
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: cid, upTo: ts2, device: ids.app }]);
+    expect(shownRow('app', cid)).toBeNull();
+  });
 });

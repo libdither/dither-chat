@@ -420,6 +420,24 @@ export class PushService {
   }
 
   /**
+   * Re-sends a clear to one clear-capable Android registration (matched by push subscription id or linked device id)
+   * when it reports `shown` for a notification whose message is already read (e.g. an earlier clear lost a delivery race).
+   */
+  async clearDevice(device: string, tag: string, upTo: number): Promise<boolean> {
+    if (!device) return false;
+    const rows = this.store.db.query('SELECT * FROM push_subscription WHERE clears = 1 AND (id = ? OR device = ?)').all(device, device) as Row[];
+    if (!rows.length) return false;
+    const results = await Promise.all(
+      rows.map(async (r) => {
+        const res = await this.deliver(r, { clear: tag, upTo, device: r.id });
+        if (res.ok) this.browsers.forget(r.id, [{ id: tag, upTo }]);
+        return res.ok;
+      }),
+    );
+    return results.some(Boolean);
+  }
+
+  /**
    * Conversations read anywhere, closed on the desktop browsers that were alerted about them: one push to each, for
    * everything it shows that was read, while its browser's cap allows (clears.ts). It lives ten minutes at the push
    * server, under one topic, so the next one takes its place.

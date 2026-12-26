@@ -36,7 +36,7 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 711168, "reason": "Navigation: migrate Timeline, Details, and FindShortcut to scoped Navigation, keep desktop Search in the left sidebar, and reset active NavigationScope on outside interaction" },
+    "startup.bytes": { "budget": 712192, "reason": "Android bridge: catch-up native notification tidying via notifications.list" },
     "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7303168, "reason": "Search: replace wrapped tabs and filter-pill rows with compact single-line SearchControls dropdowns, drill-in filter popover, and active-only filter tags (ui/Search.tsx, ui/search.css)" },

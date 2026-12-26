@@ -24,7 +24,7 @@ job('ci.yml/perf', ['perf', 'scroll-up']);
 job('ci.yml/mail', ['mail']);
 job('mail-nightly.yml/mail', ['mail']);
 job('perf-nightly.yml/measure', ['memory', 'perf', 'scroll-up']);
-job('android-device.yml/emulator', ['android', 'android-call', 'android-media', 'android-arrived']);
+job('android-device.yml/emulator', ['android', 'android-call', 'android-media', 'android-arrived', 'android-clear']);
 
 const manual = new Map<string, string>();
 function area(description: string, names: string[]) {

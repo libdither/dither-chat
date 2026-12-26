@@ -107,6 +107,10 @@ class BridgeTest {
         override fun onKeyboard(page: Boolean) { lastKeyboard = page; events.add("keyboard:$page") }
         override fun onFile(url: String, name: String?, mime: String?) { lastFile = Triple(url, name, mime); events.add("file") }
         override fun onClearNotification(tag: String, upTo: Long?) { clears.add(Bridge.ClearItem(tag, upTo)) }
+        override fun onNotificationsList(rid: Any?, channel: BridgeChannel) {
+            events.add("notifications.list:$rid")
+            channel.send(BridgeContract.withRid(JSONObject().put("t", "notifications").put("items", JSONArray()), rid))
+        }
         override fun onLocus(conversationId: String?) { lastLocus = conversationId; events.add("locus") }
         override fun onCamera(action: String, m: JSONObject) { cameraActions.add(action) }
     }
@@ -280,6 +284,11 @@ class BridgeTest {
 
         assertTrue("crashes.done" in Bridge.opensForSdk(29))
         assertTrue("crashes.done" in Bridge.opensForSdk(34))
+        assertTrue("notifications.list" in Bridge.opensForSdk(29))
+
+        assertTrue(Bridge.dispatch(JSONObject("""{"t":"notifications.list","rid":10}"""), channel, {}, handler, sdkInt = 34))
+        assertEquals(10, JSONObject(posted.last()).getInt("rid"))
+        assertEquals("notifications", JSONObject(posted.last()).getString("t"))
 
         assertTrue(Bridge.dispatch(JSONObject("""{"t":"audio.get","rid":11}"""), channel, {}, handler, sdkInt = 34))
         assertEquals(11, JSONObject(posted.last()).getInt("rid"))

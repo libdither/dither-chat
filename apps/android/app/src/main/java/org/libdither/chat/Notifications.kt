@@ -84,7 +84,17 @@ object Notifications {
         channels(c)
         // Read on some device: its notification goes, quietly, and that is no outcome of the notification's own.
         // Only what was read: a newer message that came after the read stays (`upTo`, docs/notifications.md).
-        d.optString("clear").ifEmpty { null }?.let { return clear(c, it, if (d.opt("upTo") is Number) d.getLong("upTo") else null) }
+        d.optString("clear").ifEmpty { null }?.let { first ->
+            clear(c, first, if (d.opt("upTo") is Number) d.getLong("upTo") else null)
+            d.optJSONArray("more")?.let { more ->
+                for (i in 0 until more.length()) {
+                    val item = more.optJSONObject(i) ?: continue
+                    val tag = item.optString("clear").ifEmpty { null } ?: continue
+                    clear(c, tag, if (item.opt("upTo") is Number) item.getLong("upTo") else null)
+                }
+            }
+            return
+        }
         val conv = d.optString("conversationId").ifEmpty { null }
         val inbox = d.optBoolean("inbox")
         val test = d.optBoolean("test")
@@ -123,6 +133,10 @@ object Notifications {
         val canReply = conv != null && d.optBoolean("canReply")
         val replyTo = if (canReply) d.optString("replyTo").ifEmpty { null } else null
         val marks = marksOf(d, tier)
+        // Snapshot the clear generation before leaving the receiver thread so an unconditional local clear arriving
+        // while avatars are downloading suppresses this in-flight push without affecting later pushes.
+        val clearKey = conv ?: notice?.let { "notice:$it" } ?: request?.let { "request:$it" }
+        val startGen = clearKey?.let { NotificationRender.clearGeneration(it) }
         // Pictures come from the hub: off the thread the push arrived on.
         Thread {
             val checkPath = staleCheckPath(d)
@@ -135,24 +149,28 @@ object Notifications {
                     return@Thread
                 }
             }
-            val shown = if (tier == "digest") {
-                NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marks)
+            val result = if (tier == "digest") {
+                NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marks, startGen)
             } else if (notice != null) {
                 // Not a conversation: no shortcut, no Conversations section. One plain notification per group (tagged
                 // with it, so the hub's clear takes it away), sounding only when the hub says so.
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"))
-                true
+                val posted = NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
+                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
             } else if (conv != null) {
-                NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks)
-                true
+                val posted = NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
+                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
             } else {
                 val tag = request?.let { "request:$it" } ?: if (inbox) NotificationRender.DIGEST else "dither"
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet")
-                true
+                val posted = NotificationRender.post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet", ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
+                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
             }
-            if (shown) outcome(app, nid, device, "shown", seen(app, d, tier, conv ?: notice?.let { "notice:$it" }))
+            when (result) {
+                NotificationRender.PostResult.SHOWN -> outcome(app, nid, device, "shown", seen(app, d, tier, conv ?: notice?.let { "notice:$it" }))
+                NotificationRender.PostResult.SUPPRESSED -> outcome(app, nid, device, "suppressed")
+                NotificationRender.PostResult.DROPPED -> {}
+            }
         }.start()
     }
 
@@ -211,6 +229,19 @@ object Notifications {
 
     internal fun unreadAfter(ts: LongArray, upTo: Long?): List<Int> = NotificationRender.unreadAfter(ts, upTo)
 
+    internal fun recordCleared(map: LinkedHashMap<String, Long>, tag: String, upTo: Long, max: Int = 256): Boolean =
+        NotificationRender.recordCleared(map, tag, upTo, max)
+
+    internal fun encodeCleared(map: Map<String, Long>): String = NotificationRender.encodeCleared(map)
+
+    internal fun decodeCleared(raw: String?): LinkedHashMap<String, Long> = NotificationRender.decodeCleared(raw)
+
+    internal fun filterUnreadLines(lines: List<Line>, hasExplicitTs: Boolean, clearedUpTo: Long?, keep: Boolean): List<Line> =
+        NotificationRender.filterUnreadLines(lines, hasExplicitTs, clearedUpTo, keep)
+
+    internal fun isCleared(ts: Long?, clearedUpTo: Long?, keep: Boolean, startGen: Long?, currentGen: Long): Boolean =
+        NotificationRender.isCleared(ts, clearedUpTo, keep, startGen, currentGen)
+
     /** One message in a notification, from the payload's `lines`. */
     internal class Line(val author: String, val key: String, val body: String, val ts: Long)
 
@@ -230,7 +261,7 @@ object Notifications {
             }
         }?.takeIf { it.isNotEmpty() }
             // An older hub sends one message as title and body, and so does a request.
-            ?: listOf(Line(sender?.optString("name")?.ifEmpty { null } ?: title, senderKey, d.optString("body"), now))
+            ?: listOf(Line(sender?.optString("name")?.ifEmpty { null } ?: title, senderKey, d.optString("body"), if (d.opt("ts") is Number) d.getLong("ts") else now))
         val last get() = lines.last()
 
         /** A line outside MessagingStyle: in a group it says who wrote it. */
@@ -281,7 +312,11 @@ object Notifications {
         ts: Long? = null,
         keep: Boolean = false,
         channel: String? = null,
-    ) = NotificationRender.post(c, tag, title, body, hash, sticky, nid, device, look, quiet, marks, ts, keep, channel)
+    ) {
+        NotificationRender.post(c, tag, title, body, hash, sticky, nid, device, look, quiet, marks, ts, keep, channel)
+    }
+
+    fun activeItems(c: Context) = NotificationRender.activeItems(c)
 
     fun replied(c: Context, conv: String, text: String) = NotificationRender.replied(c, conv, text)
 
