@@ -2,14 +2,14 @@ import type * as P from '@dither-chat/protocol';
 import { mailSearchable, NETWORKS, parseSearch, searchOp, searchOps, setSearchOp, toggleSearchOp } from '@dither-chat/protocol';
 import { useResource } from './lifetime.ts';
 import { usePagedResource, useWhileLoading } from './pages.ts';
-import { firstPage, inboxPage, nextPage } from './searchPages.ts';
+import { firstPage, nextPage } from './searchPages.ts';
 import { NetworkSearchView } from './NetworkSearch.view.tsx';
 import { useNetworkSearch } from './useNetworkSearch.ts';
 import { SearchError } from './SearchError.view.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { accountsRev, convNamesRev, db, identitiesRev, mailRev, metaRev, placesRev } from '../state.ts';
+import { accountsRev, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openRouteHooks, placesRev, route, type Route } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -25,11 +25,10 @@ import { MoreResults } from './more.tsx';
 import { searchGroups, type SearchGroup } from '../searchResults.ts';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone, useOverlay } from '../phone.ts';
-import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
+import { hasOperators } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
-import { useScrollFade } from './scrollFade.ts';
 import { memo } from './memo.ts';
-import { useNavigation } from './navigation.tsx';
+import { createNavigation, NavigationScope, useNavigation } from './navigation.tsx';
 import './search.css';
 
 /** Split a snippet into text and matches. It is plain text, so it stays out of innerHTML. */
@@ -59,11 +58,11 @@ function scopeOf(q: string): { id: string; label: string; network?: P.Network } 
 }
 
 
-const SORTS: [string | null, string][] = [
-  [null, 'Top, then newest'],
-  ['relevance', 'Best match'],
-  ['newest', 'Newest'],
-  ['oldest', 'Oldest'],
+const SORTS: [string | null, string, string][] = [
+  [null, 'Top, then newest', 'Top'],
+  ['relevance', 'Best match', 'Best'],
+  ['newest', 'Newest', 'Newest'],
+  ['oldest', 'Oldest', 'Oldest'],
 ];
 
 const MORE: [op: string, val: string, label: string][] = [
@@ -150,18 +149,17 @@ function NamePick({ kinds, placeholder, pick }: { kinds: JumpTarget['kind'][]; p
   );
 }
 
-type Chip = 'from' | 'in' | 'date' | 'network' | 'more' | 'sort';
+type Pop = 'kind' | 'sort' | 'filters' | 'from' | 'in' | 'date' | 'network' | 'more';
 
 /**
- * One row of chips (docs/search.md, "In the app"): From, In, Date, Network, Mentions me, More, and the sort. Each opens
- * a picker; a set chip shows its value and an × that clears it. They edit operators in the text, as typing them would.
+ * Compact single-line search toolbar (docs/search.md, "In the app"): Kind dropdown (`All ▾`), Sort dropdown (`Top ▾`),
+ * and a `Filter` menu button (`.search-chip-main`) that opens `.search-chip-pop` for From, In, Date, Network,
+ * Mentions me, and More. Active filters (including a scoped `in:` conversation/person) appear only when set.
  */
-function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
-  metaRev.value; // the names on its chips, and your accounts' networks
-  const [open, setOpen] = useState<Chip | null>(null);
+function SearchControls({ q, set, tab, setTab }: { q: string; set: (q: string) => void; tab: Tab; setTab: (t: Tab) => void }) {
+  metaRev.value; // the names on its filters, and your accounts' networks
+  const [open, setOpen] = useState<Pop | null>(null);
   const bar = useRef<HTMLDivElement>(null);
-  const row = useRef<HTMLDivElement>(null);
-  const rowFade = useScrollFade<HTMLDivElement>('x', row);
   const pop = useRef<HTMLDivElement>(null);
   useOverlay(() => setOpen(null), bar, !!open);
   useLayoutEffect(() => {
@@ -170,85 +168,191 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
     document.addEventListener('pointerdown', away, true);
     return () => document.removeEventListener('pointerdown', away, true);
   }, [open]);
+  const anchorOf = (p: Pop) => (p === 'kind' || p === 'sort' ? p : 'filters');
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
       const barEl = bar.current;
       const popEl = pop.current;
-      const chipEl = barEl?.querySelector<HTMLElement>(`[data-chip="${open}"]`);
-      if (!barEl || !popEl || !chipEl) return;
+      const anchor = anchorOf(open);
+      const ctlEl = barEl?.querySelector<HTMLElement>(`[data-ctl="${anchor}"]`);
+      if (!barEl || !popEl || !ctlEl) return;
       const br = barEl.getBoundingClientRect();
-      const cr = chipEl.getBoundingClientRect();
+      const cr = ctlEl.getBoundingClientRect();
       const parsedPad = parseFloat(getComputedStyle(barEl).paddingLeft);
-      const pad = Number.isFinite(parsedPad) ? parsedPad : 16;
+      const pad = Number.isFinite(parsedPad) ? parsedPad : 10;
       const left = chipPopLeft({
         chipLeft: cr.left - br.left,
         chipRight: cr.right - br.left,
         barWidth: br.width,
         popWidth: popEl.offsetWidth,
         pad,
-        alignRight: open === 'sort',
+        alignRight: anchor !== 'kind',
       });
       popEl.style.left = `${left}px`;
     };
     place();
-    const rowEl = row.current;
     window.addEventListener('resize', place);
-    rowEl?.addEventListener('scroll', place, { passive: true });
-    return () => {
-      window.removeEventListener('resize', place);
-      rowEl?.removeEventListener('scroll', place);
-    };
+    return () => window.removeEventListener('resize', place);
   }, [open, q]);
+
   const apply = (next: string) => (set(next), setOpen(null));
-  const scoped = !!scopeOf(q);
+  const scope = scopeOf(q);
+  const scoped = !!scope;
   const from = searchOp(q, 'from');
+  const fromLabel = from ? (from.startsWith('per_') ? db.persons.get(from)?.name ?? 'Unknown person' : from) : null;
   const place = scoped ? null : searchOp(q, 'in');
+  const placeLabel = place ? (db.conversations.get(place) ? convTitle(db.conversations.get(place)!) : place) : null;
   const date = dateLabel(q);
   const nets = searchOps(q, 'network');
+  const netLabel = nets.length ? nets.map((n) => netName(n as P.Network)).join(', ') : null;
   const mine = [...new Set([...db.accounts.values()].map((a) => a.network))].filter((n) => (NETWORKS as readonly string[]).includes(n)) as P.Network[];
+  const mentionsMe = searchOp(q, 'mentions')?.toLowerCase() === 'me';
   const more = MORE.filter(([op, v]) => (op === 'is' ? searchOps(q, 'is').includes(v) : searchOps(q, 'has').includes(v)));
+  const moreLabel = more.length ? more.map(([, , l]) => l).join(', ') : null;
   const moreShown = MORE.filter(([op, v]) => op !== 'is' || v !== 'deleted' || (retention.value.adversarial && retention.value.show !== 'hidden'));
   const sortNow = searchOp(q, 'sort')?.toLowerCase() ?? null;
-  const sortEntry = SORTS.find(([v]) => v === sortNow);
-  const sortActive = sortEntry && sortEntry[0] !== null ? sortEntry[1] : null;
-  const chip = (key: Chip, label: string, value: string | null, clear: () => string, extra = '', clearLabel = `Clear ${label}`) => (
-    <span class={`search-chip ${value ? 'on' : ''} ${extra}`} data-chip={key}>
-      <button class="search-chip-main" aria-expanded={open === key} onClick={() => setOpen(open === key ? null : key)}>
-        {value ? value : label} <Icon name="chevronDown" size={11} />
+  const sortEntry = SORTS.find(([v]) => v === sortNow) ?? SORTS[0];
+  const sortOn = sortEntry[0] !== null;
+  const tabEntry = TABS.find(([t]) => t === tab) ?? TABS[0];
+  const visibleTabs = TABS.filter(([t]) => !scoped || (t !== 'people' && t !== 'chats'));
+
+  const clearMore = (src: string) => more.reduce((t, [op, v]) => (op === 'is' ? toggleSearchOp(t, 'is', v) : setSearchOp(t, 'has', null)), src);
+  const clearAllFilters = () => {
+    let next = setOps(q, { from: null, during: null, after: null, before: null, network: null, mentions: null });
+    if (!scoped) next = setSearchOp(next, 'in', null);
+    next = clearMore(next);
+    apply(next);
+  };
+
+  const activeTags: { key: string; label: string; openTo?: Pop; icon?: 'user'; network?: P.Network; clear: () => string }[] = [];
+  if (scope) activeTags.push({ key: 'scope', label: `In ${scope.label}`, icon: scope.network ? undefined : 'user', network: scope.network, clear: () => setSearchOp(q, 'in', null) });
+  if (fromLabel) activeTags.push({ key: 'from', label: `From: ${fromLabel}`, openTo: 'from', clear: () => setSearchOp(q, 'from', null) });
+  if (placeLabel) activeTags.push({ key: 'in', label: `In: ${placeLabel}`, openTo: 'in', clear: () => setSearchOp(q, 'in', null) });
+  if (date) activeTags.push({ key: 'date', label: date, openTo: 'date', clear: () => setOps(q, { during: null, after: null, before: null }) });
+  if (netLabel) activeTags.push({ key: 'network', label: netLabel, openTo: 'network', clear: () => setSearchOp(q, 'network', null) });
+  if (mentionsMe) activeTags.push({ key: 'mentions', label: '@ Mentions me', clear: () => setSearchOp(q, 'mentions', null) });
+  if (moreLabel) activeTags.push({ key: 'more', label: moreLabel, openTo: 'more', clear: () => clearMore(q) });
+
+  const filterCount = activeTags.length - (scope ? 1 : 0);
+  const toggle = (p: Pop) => setOpen(open === p ? null : p);
+  const subHead = (title: string) => (
+    <div class="search-pop-head">
+      <button type="button" class="search-pop-back" onClick={() => setOpen('filters')}>
+        <Icon name="back" size={13} /> {title}
       </button>
-      {value && (
-        <button class="search-chip-x" aria-label={clearLabel} onClick={() => apply(clear())}>
-          <Icon name="x" size={11} />
-        </button>
-      )}
-    </span>
+    </div>
   );
-  const name = (v: string | null) => (v && db.conversations.get(v) ? convTitle(db.conversations.get(v)!) : v);
+  const chk = (on: boolean) => (on ? <Icon name="check" size={13} class="search-pick-check" /> : null);
+  const filterMenuRows: [Pop, 'user' | 'hash' | 'calendar' | 'globe' | 'file', string, string | null][] = [
+    ['from', 'user', 'From', fromLabel],
+    ...(!scoped ? ([['in', 'hash', 'In', placeLabel]] as [Pop, 'hash', string, string | null][]) : []),
+    ['date', 'calendar', 'Date', date],
+    ...(mine.length > 1 ? ([['network', 'globe', 'Network', netLabel]] as [Pop, 'globe', string, string | null][]) : []),
+    ['more', 'file', 'Has / Is', moreLabel],
+  ];
+
   return (
-    <div class="search-chips" ref={bar}>
-      <div class="search-chip-row" ref={rowFade}>
-        {chip('from', 'From', from && `From: ${from.startsWith('per_') ? db.persons.get(from)?.name ?? 'Unknown person' : from}`, () => setSearchOp(q, 'from', null))}
-        {!scoped && chip('in', 'In', place && `In: ${name(place)}`, () => setSearchOp(q, 'in', null))}
-        {chip('date', 'Date', date, () => setOps(q, { during: null, after: null, before: null }))}
-        {mine.length > 1 && chip('network', 'Network', nets.length ? nets.map((n) => netName(n as P.Network)).join(', ') : null, () => setSearchOp(q, 'network', null))}
-        <span class={`search-chip ${searchOp(q, 'mentions')?.toLowerCase() === 'me' ? 'on' : ''}`}>
-          <button class="search-chip-main" onClick={() => set(setSearchOp(q, 'mentions', searchOp(q, 'mentions')?.toLowerCase() === 'me' ? null : 'me'))}>
-            <Icon name="at" size={12} /> Mentions me
+    <div class="search-controls" ref={bar}>
+      <div class="search-bar">
+        <button type="button" class={`search-ctl ${tab !== 'all' ? 'on' : ''}`} data-ctl="kind" aria-expanded={open === 'kind'} onClick={() => toggle('kind')}>
+          {tabEntry[1]} <Icon name="chevronDown" size={11} />
+        </button>
+        <div class="search-bar-end">
+          <button type="button" class={`search-ctl ${sortOn ? 'on' : ''}`} data-ctl="sort" aria-expanded={open === 'sort'} title={`Sort: ${sortEntry[1]}`} onClick={() => toggle('sort')}>
+            {sortEntry[2]} <Icon name="chevronDown" size={11} />
           </button>
-        </span>
-        {chip('more', 'More', more.length ? more.map(([, , l]) => l).join(', ') : null, () => more.reduce((t, [op, v]) => (op === 'is' ? toggleSearchOp(t, 'is', v) : setSearchOp(t, 'has', null)), q))}
-        {chip('sort', SORTS[0][1], sortActive, () => setSearchOp(q, 'sort', null), 'search-chip-sort', 'Reset sort')}
+          <button
+            type="button"
+            class={`search-ctl search-chip-main ${filterCount > 0 ? 'on' : ''}`}
+            data-ctl="filters"
+            aria-expanded={open !== null && open !== 'kind' && open !== 'sort'}
+            onClick={() => setOpen(open && open !== 'kind' && open !== 'sort' ? null : 'filters')}
+          >
+            <Icon name="filter" size={12} /> Filter{filterCount > 0 ? ` (${filterCount})` : ''}
+          </button>
+        </div>
       </div>
+      {activeTags.length > 0 && (
+        <div class="search-active">
+          {activeTags.map((t) => (
+            <span key={t.key} class="search-tag">
+              {t.openTo ? (
+                <button type="button" class="search-tag-main" onClick={() => setOpen(t.openTo!)}>
+                  {t.label}
+                </button>
+              ) : (
+                <span class="search-tag-main">
+                  {t.network ? <NetGlyph network={t.network} size={11} /> : t.icon ? <Icon name={t.icon} size={11} /> : null}
+                  {t.label}
+                </span>
+              )}
+              <button type="button" class="search-tag-x" aria-label={`Remove ${t.label}`} onClick={() => apply(t.clear())}>
+                <Icon name="x" size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
       {open && (
         <div class="search-chip-pop" ref={pop} data-overlay="" role="dialog">
-          {open === 'from' && <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />}
-          {open === 'in' && <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />}
+          {open === 'kind' && (
+            <div class="search-pick" role="menu">
+              {visibleTabs.map(([t, label]) => (
+                <button key={t} type="button" role="menuitemradio" aria-checked={tab === t} class={`search-pick-row ${tab === t ? 'on' : ''}`} data-track={`search: tab (${t})`} onClick={() => (setTab(t), setOpen(null))}>
+                  <span>{label}</span>
+                  {chk(tab === t)}
+                </button>
+              ))}
+            </div>
+          )}
+          {open === 'sort' && (
+            <div class="search-pick" role="menu">
+              {SORTS.map(([v, label]) => (
+                <button key={label} type="button" role="menuitemradio" aria-checked={v === sortNow} class={`search-pick-row ${v === sortNow ? 'on' : ''}`} onClick={() => apply(setSearchOp(q, 'sort', v))}>
+                  <span>{label}</span>
+                  {chk(v === sortNow)}
+                </button>
+              ))}
+            </div>
+          )}
+          {open === 'filters' && (
+            <div class="search-pick" role="menu">
+              {filterMenuRows.map(([k, ic, label, val]) => (
+                <button key={k} type="button" class={`search-pick-row ${val ? 'on' : ''}`} onClick={() => setOpen(k)}>
+                  <Icon name={ic} size={13} /> <span>{label}</span> <small>{val ?? 'Any'}</small>
+                </button>
+              ))}
+              <button type="button" class={`search-pick-row ${mentionsMe ? 'on' : ''}`} onClick={() => set(setSearchOp(q, 'mentions', mentionsMe ? null : 'me'))}>
+                <Icon name="at" size={13} /> <span>Mentions me</span>
+                {chk(mentionsMe)}
+              </button>
+              {filterCount > 0 && (
+                <button type="button" class="search-pick-row search-pick-clear" onClick={clearAllFilters}>
+                  <Icon name="x" size={13} /> <span>Clear filters</span>
+                </button>
+              )}
+            </div>
+          )}
+          {open === 'from' && (
+            <>
+              {subHead('From')}
+              <NamePick kinds={['person']} placeholder="Someone’s name" pick={(v) => apply(setSearchOp(q, 'from', v))} />
+            </>
+          )}
+          {open === 'in' && (
+            <>
+              {subHead('In')}
+              <NamePick kinds={['place', 'community']} placeholder="A chat, channel or server" pick={(v) => apply(setSearchOp(q, 'in', v))} />
+            </>
+          )}
           {open === 'date' && (
             <div class="search-pick">
+              {subHead('Date')}
               {DATES.map(([label, ops]) => (
-                <button class={`search-pick-row ${date === label ? 'on' : ''}`} onClick={() => apply(setOps(q, ops()))}>
-                  {label}
+                <button key={label} type="button" class={`search-pick-row ${date === label ? 'on' : ''}`} onClick={() => apply(setOps(q, ops()))}>
+                  <span>{label}</span>
+                  {chk(date === label)}
                 </button>
               ))}
               <div class="search-pick-dates">
@@ -265,32 +369,27 @@ function FilterBar({ q, set }: { q: string; set: (q: string) => void }) {
           )}
           {open === 'network' && (
             <div class="search-pick">
+              {subHead('Network')}
               {mine.map((n) => (
-                <button class={`search-pick-row ${nets.includes(n) ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, 'network', n))}>
-                  <NetBadge network={n} size={14} /> {netName(n)} {nets.includes(n) && <Icon name="check" size={13} />}
+                <button key={n} type="button" class={`search-pick-row ${nets.includes(n) ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, 'network', n))}>
+                  <NetBadge network={n} size={14} /> <span>{netName(n)}</span>
+                  {chk(nets.includes(n))}
                 </button>
               ))}
             </div>
           )}
           {open === 'more' && (
             <div class="search-pick">
+              {subHead('Has / Is')}
               {moreShown.map(([op, v, label]) => {
                 const on = more.some(([o, x]) => o === op && x === v);
                 return (
-                  <button class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, op, v))}>
-                    {label} {on && <Icon name="check" size={13} />}
+                  <button key={`${op}:${v}`} type="button" class={`search-pick-row ${on ? 'on' : ''}`} onClick={() => set(toggleSearchOp(q, op, v))}>
+                    <span>{label}</span>
+                    {chk(on)}
                   </button>
                 );
               })}
-            </div>
-          )}
-          {open === 'sort' && (
-            <div class="search-pick">
-              {SORTS.map(([v, label]) => (
-                <button class={`search-pick-row ${v === sortNow ? 'on' : ''}`} onClick={() => apply(setSearchOp(q, 'sort', v))}>
-                  {label} {v === sortNow && <Icon name="check" size={13} />}
-                </button>
-              ))}
             </div>
           )}
         </div>
@@ -369,7 +468,7 @@ function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
 }
 
 /** A hit, or a line of what was said around it. */
-const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+const Line = memo(function Line({ m, hit, active, snippet, why }: { m: P.MessageView; hit?: boolean; active?: boolean; snippet?: string; why?: string }) {
   const nav = useNavigation();
   convNamesRev.value;
   identitiesRev.value;
@@ -382,8 +481,8 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
       </button>
     );
   return (
-    <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="search-hit" onClick={open} {...ctx}>
-      <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={30} network={m.network} />
+    <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class={`search-hit${active ? ' active' : ''}`} aria-current={active ? 'true' : undefined} data-hit={m.id} onClick={open} {...ctx}>
+      <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={26} network={m.network} />
       <span class="search-hit-main">
         <span class="search-hit-top">
           <b>{authorName(m.authorId)}</b>
@@ -401,7 +500,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
   );
 });
 
-const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; why?: boolean }) {
+const Results = memo(function Results({ groups, why, activeMsg }: { groups: SearchGroup[]; why?: boolean; activeMsg?: string }) {
   const nav = useNavigation();
   metaRev.value;
   const ctx = (ms: P.MessageView[] | undefined) => ms?.map((m) => <Line key={m.id} m={m} />);
@@ -419,7 +518,7 @@ const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; 
             {hits.map((h) => (
               <div key={h.message.id} class="search-block">
                 {ctx(h.before)}
-                <Line key={h.message.id} m={h.message} hit snippet={h.snippet} why={why ? h.why : undefined} />
+                <Line key={h.message.id} m={h.message} hit active={activeMsg === h.message.id} snippet={h.snippet} why={why ? h.why : undefined} />
                 {ctx(h.after)}
               </div>
             ))}
@@ -481,7 +580,7 @@ function NetPlace({ p, jev }: { p: P.NetSearchPlace; jev: boolean }) {
  * and this follows it each second while any is still being asked. What it finds is stored, so the hub's own search
  * finds it from then on; here it shows below the hub's own hits, without those.
  */
-function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few: boolean }) {
+function NetworkSearch({ q, local, few, activeMsg }: { q: string; local: P.SearchHit[]; few: boolean; activeMsg?: string }) {
   placesRev.value;
   identitiesRev.value;
   const nets = searchableNetworks();
@@ -508,7 +607,7 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
       loading={<Loading inline label="Choosing where to look…" />}
       places={view?.places.map((p) => <NetPlace p={p} jev={view.ranked === 'jev'} />)}
     >
-      <Results groups={searchGroups([], hits, false).groups} />
+      <Results groups={searchGroups([], hits, false).groups} activeMsg={activeMsg} />
     </NetworkSearchView>
   );
 }
@@ -545,92 +644,233 @@ const TYPE_PAUSE_MS = 150;
 
 const EMPTY_HITS: P.SearchHit[] = [];
 
+interface BodyProps {
+  q: string;
+  set: (next: string, keepDraft?: boolean) => void;
+  typing: boolean;
+  retrySeq: number;
+  onRetry: () => void;
+  activeMsg?: string;
+  /** Keys of inbox rows already drawn above, so Jump to does not repeat them. */
+  skip?: Set<string>;
+  /** True when mounted inline inside the Inbox list (single outer scrollbar, no empty-box onboarding). */
+  inline?: boolean;
+  onLoading?: (busy: boolean) => void;
+  listRef?: { current: HTMLDivElement | null };
+  onListKeyDown?: (e: KeyboardEvent) => void;
+}
+
 /**
- * What the inbox finds beyond its own rows while you type in its box (docs/search.md "In the inbox"): places it does
- * not list (a server's channels, a hidden chat, a community), from what the app holds, and the newest few messages,
- * asked of the hub a moment after the last key. `skip`: what the inbox's rows already stand for.
+ * Shared search results body used by both `SearchPane` (`#/search`) and `InboxSearch` (typing directly in Inbox):
+ * scope chip, tabs, filter chips, Jump to, Top matches, People, Mail, grouped hits, pagination and network search.
  */
-export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
-  const nav = useNavigation();
+function SearchBody({ q, set, typing, retrySeq, onRetry, activeMsg, skip, inline = false, onLoading, listRef, onListKeyDown }: BodyProps) {
   placesRev.value;
   identitiesRev.value;
-  const targets = useMemo(jumpTargets, []);
-  const words = typedWords(q);
-  const text = words.join(' ');
-  // By the inbox's rule (every word starts a word of the name), not Jump to's looser one, so the two lists agree.
-  const elsewhere = hasOperators(q)
-    ? []
-    : jumpMatches(targets, text, 24)
-        .filter((j) => namesMatch([j.label, ...(j.also ?? [])], words) && !skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id)))
-        .slice(0, 4);
-  const result = useResource(q.trim() ? q : null, inboxPage, { delayMs: TYPE_PAUSE_MS });
-  const page = useWhileLoading(result);
-  const fresh = result?.tag === 'ready';
-  const err = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
-  const waiting = result?.tag === 'loading';
-  const hits = (page?.hits ?? []).filter((h) => {
+  const [tab, setTab] = useState<Tab>('all');
+  const scope = scopeOf(q);
+  const typed = scope ? setSearchOp(q, 'in', null) : q;
+  const parsed = parseSearch(q);
+  const kind = TAB_HAS[tab];
+  const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
+  const hasQ = !!q.trim();
+  const request = useMemo(() => (hasQ ? { query: asked, typing } : null), [asked, q, typing, retrySeq]);
+  const { result, more, progress } = usePagedResource(request, firstPage, nextPage);
+  const curPage = useWhileLoading(result);
+  const curHits = curPage?.hits ?? EMPTY_HITS;
+  const curLoading = result?.tag === 'loading';
+  useEffect(() => onLoading?.(curLoading), [curLoading]);
+  const curError = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
+  const curMoreError = progress?.tag === 'failed' ? (progress.error as Error)?.message || 'Could not load more results' : null;
+  const moreBusy = progress?.tag === 'loading';
+  const text = [...parsed.phrases, ...parsed.terms].join(' ');
+  const shown = (h: P.SearchHit) => {
     const c = db.conversations.get(h.message.conversationId);
     return !!c && visibleConv(c);
-  });
+  };
+  const visible = curHits.filter(shown);
+  const top = tab === 'all' && !searchOp(q, 'sort') ? (curPage?.top ?? []).filter(shown) : [];
+  const topIds = new Set(top.map((h) => h.message.id));
+  const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
+  const targets = useMemo(jumpTargets, []);
+  const jumpAll = scope || (tab === 'all' && hasOperators(q))
+    ? []
+    : jumpMatches(targets, text, 40).filter((j) => !skip || (!skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id))));
+  const jumps = tab === 'all' ? jumpAll.slice(0, phone.value ? 2 : 3) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
+  const jumped = new Set(jumps.map((j) => j.key));
+  // Keep a complete message above slower People and Mail results, even when there is no ranked section.
+  const { best, groups } = searchGroups(top, rest, parsed.relevance);
+  const lead = tab === 'all' && !top.length && groups.length > 0;
+  const people = (curPage?.people ?? []).filter(({ id }) => !jumped.has(db.identities.get(id)?.personId ?? id));
+  const recent = !inline && !hasQ ? recentSearches() : [];
+  const remember = () => rememberSearch(q);
+  const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
+  const scrollRoot = inline ? '.side-scroll' : '.search-results';
+  const matchedAbove = !!skip?.size;
   return (
-    <div class={`inbox-found ${waiting ? 'waiting' : ''}`}>
-      {elsewhere.length > 0 && (
-        <>
-          <h3 class="search-sec">Not in the inbox</h3>
-          <JumpTo found={elsewhere} text={text} onGo={() => rememberSearch(q)} />
-        </>
-      )}
-      <div class="inbox-found-head">
-        <h3 class="search-sec">Messages</h3>
-        <button class="link-btn inbox-found-full" data-track="inbox search: full results" onClick={onFull}>
-          Full results
-        </button>
+    <>
+      {(hasQ || scope) && <SearchControls q={q} set={set} tab={tab} setTab={setTab} />}
+      <div
+        class={`search-results${inline ? ' search-inline-results' : ''}`}
+        ref={listRef}
+        onKeyDown={onListKeyDown}
+        onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}
+      >
+        {!inline && !hasQ && (
+          <Empty icon="search" title="Search everything on this hub">
+            Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:me, mentions:, in:, has:, filename:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
+          </Empty>
+        )}
+        {recent.length > 0 && (
+          <div class="search-places search-recent">
+            {recent.map((r) => (
+              <button class="search-place" onClick={() => (rememberSearch(r), set(r))}>
+                <Icon name="clock" size={13} /> {readableSearch(r)}
+              </button>
+            ))}
+          </div>
+        )}
+        {jumps.length > 0 && <h3 class="search-sec">{inline && matchedAbove ? 'Not in the inbox' : 'Jump to'}</h3>}
+        <JumpTo found={jumps} text={text} onGo={remember} />
+        {curLoading && !curPage && <Loading label="Searching…" />}
+        {curError && !curLoading && (
+          <div class="search-error" role="alert">
+            <Icon name="alert" size={16} />
+            <span>Could not search: {curError}</span>
+            <button type="button" class="btn ghost small" onClick={onRetry}>
+              Retry
+            </button>
+          </div>
+        )}
+        {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && !matchedAbove && (
+          <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>
+        )}
+        {!curLoading && curPage?.corrected && visible.length > 0 && (
+          <p class="set-help search-note">
+            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
+          </p>
+        )}
+        {!curLoading && curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
+        {!curLoading && messagesShown && curPage?.limited && (
+          <p class="set-help search-note">
+            Ranked a selection of matches. <button class="link-btn" onClick={() => set(setSearchOp(q, 'sort', 'newest'))}>See all by date</button>
+          </p>
+        )}
+        {top.length > 0 && (
+          <>
+            <h3 class="search-sec">Top matches</h3>
+            <Results groups={best} why activeMsg={activeMsg} />
+          </>
+        )}
+        {lead && <Results groups={groups.slice(0, 1)} why={parsed.relevance} activeMsg={activeMsg} />}
+        {(tab === 'all' || tab === 'people') && people.length > 0 && (
+          <>
+            {tab === 'all' && <h3 class="search-sec">People</h3>}
+            <Places found={people} max={tab === 'people' ? 12 : 3} />
+          </>
+        )}
+        {tab === 'all' && <MailGroup q={q} />}
+        {top.length > 0 && rest.length > 0 && <h3 class="search-sec">Newest</h3>}
+        {tab === 'pictures' && <PictureGrid hits={visible} />}
+        {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} activeMsg={activeMsg} />}
+        {(messagesShown || tab === 'pictures') &&
+          !curLoading && curPage?.next &&
+          (curMoreError ? (
+            <div class="search-error" role="alert">
+              <Icon name="alert" size={16} />
+              <span>Could not load more results: {curMoreError}</span>
+              <button type="button" class="btn ghost small" onClick={() => void more()}>
+                Retry
+              </button>
+            </div>
+          ) : (
+            <MoreResults key={curPage.next} class="btn ghost small search-more" root={scrollRoot} busy={moreBusy} onMore={() => void more()} />
+          ))}
+        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} activeMsg={activeMsg} />}
       </div>
-      {result?.tag === 'failed' && <SearchError class="inbox-found-error" message={`Could not search: ${err}`} retry={result.retry} />}
-      {!err && !page && <p class="inbox-found-note">Searching…</p>}
-      {!err && page && !hits.length && fresh && <p class="inbox-found-note">No messages found yet. Full results looks inside words too.</p>}
-      {hits.map((h) => {
-        const m = h.message;
-        const c = db.conversations.get(m.conversationId)!;
-        const com = c.shape === 'direct' ? undefined : communitiesOf(c)[0];
-        return (
-          <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="inbox-hit" data-track="inbox search: message" onClick={() => (rememberSearch(q), nav.openMessage(c.id, m.id))} {...ctx}>
-            <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={28} network={m.network} />
-            <span class="inbox-hit-main">
-              <span class="inbox-hit-top">
-                <span class="inbox-hit-where">
-                  {c.shape === 'direct' ? convTitle(c) : `${convLabel(c)}${com ? ` · ${com.name}` : ''}`}
-                  {c.shape !== 'direct' && <> · {authorName(m.authorId)}</>}
-                </span>
-                <span class="inbox-hit-time">{dayLabel(m.ts)}</span>
-              </span>
-              <span class="inbox-hit-body"><Snippet text={h.snippet ?? ''} network={m.network} /></span>
-            </span>
-          </button>}</Menuable>
-        );
-      })}
-      {fresh && page?.next && (
-        <button class="btn ghost small inbox-found-more" data-track="inbox search: more" onClick={onFull}>
-          More messages
-        </button>
-      )}
+    </>
+  );
+}
+
+/**
+ * Full search results rendered directly inside the Inbox list while typing in the Inbox box (docs/search.md
+ * "In the inbox"): same tabs, filter chips, ranking, pagination and network search as `SearchPane`, with no jump
+ * or separate page when pressing Enter.
+ */
+export function InboxSearch({ q, setQ, submitSeq, skip, activeMsg }: { q: string; setQ: (next: string) => void; submitSeq: number; skip: Set<string>; activeMsg?: string }) {
+  const [settled, setSettled] = useState(q);
+  const [typing, setTyping] = useState(true);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lastSubmit = useRef(submitSeq);
+  const chipSent = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    clearTimeout(pending.current);
+    if (chipSent.current === q) {
+      chipSent.current = null;
+      return;
+    }
+    if (q === settled) return;
+    pending.current = setTimeout(() => {
+      setTyping(true);
+      setSettled(q);
+    }, TYPE_PAUSE_MS);
+    return () => clearTimeout(pending.current);
+  }, [q]);
+
+  // Pressing Enter in the Inbox box upgrades the in-place search to a full search (no typing=1) or retries.
+  useLayoutEffect(() => {
+    if (submitSeq === lastSubmit.current) return;
+    lastSubmit.current = submitSeq;
+    clearTimeout(pending.current);
+    setTyping(false);
+    setSettled(q);
+    setRetrySeq((n) => n + 1);
+  }, [submitSeq]);
+
+  const setFromChip = (next: string) => {
+    clearTimeout(pending.current);
+    chipSent.current = next;
+    setQ(next);
+    setTyping(false);
+    setSettled(next);
+  };
+
+  return (
+    <div class={`search-sidebar search-inline${busy ? ' searching' : ''}`}>
+      <SearchBody
+        q={settled}
+        set={setFromChip}
+        typing={typing}
+        retrySeq={retrySeq}
+        onRetry={() => {
+          setTyping(false);
+          setSettled(q);
+          setRetrySeq((n) => n + 1);
+        }}
+        activeMsg={activeMsg}
+        skip={skip}
+        inline
+        onLoading={setBusy}
+      />
     </div>
   );
 }
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
-export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
+export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { q: string; onBack?: () => void; sidebar?: boolean; activeMsg?: string }) {
   const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
-  const [tab, setTab] = useState<Tab>('all');
   const scope = scopeOf(q);
   // The box shows what you typed. A conversation scope is the chip below it, not an opaque id in the text.
   const typed = scope ? setSearchOp(q, 'in', null) : q;
   const [draft, setDraft] = useState(typed);
+  const [busy, setBusy] = useState(false);
   const box = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const tabsFade = useScrollFade<HTMLElement>('x');
   // Only typing and taking a suggestion already updated the draft. Keep their caret and trailing
   // space. Chip edits, recent searches and Back must update the editable text as well as the route.
   const sent = useRef(q);
@@ -641,9 +881,6 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     else typedQ.current = null;
     nav.go({ view: 'search', q: next }, true);
   };
-  const parsed = parseSearch(q);
-  const kind = TAB_HAS[tab];
-  const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
   // The query the pause after the last key sent, and a count of Enters that upgrade or retry that search.
   const typedQ = useRef<string | null>(null);
   const [entered, setEntered] = useState(0);
@@ -672,172 +909,113 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     pending.current = setTimeout(() => ((typedQ.current = next), set(next, true)), TYPE_PAUSE_MS);
     return () => clearTimeout(pending.current);
   }, [draft, scope?.id]);
-  // The cursor starts in the box on a computer. A phone opens this page from Full results or a link, to read: its
-  // keyboard would cover what was found.
+  // The cursor starts in the box on a computer. A phone opens this page from a link, to read: its
+  // keyboard would cover what was found. When deep-linked to a specific message in split search, keep focus on the chat.
   useEffect(() => {
     const el = box.current;
-    if (!el || phone.value) return;
+    if (!el || phone.value || (sidebar && activeMsg)) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
-  const hasQ = !!q.trim();
-  // Enter after typing gives even the same query a fresh cursor and the hub's full search.
-  const request = useMemo(() => hasQ ? { query: asked, typing: typedQ.current === q } : null, [asked, q, entered]);
-  const { result, more, progress } = usePagedResource(request, firstPage, nextPage);
-  const curPage = useWhileLoading(result);
-  const curHits = curPage?.hits ?? EMPTY_HITS;
-  const curLoading = result?.tag === 'loading';
-  const curError = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
-  const curMoreError = progress?.tag === 'failed' ? (progress.error as Error)?.message || 'Could not load more results' : null;
-  const moreBusy = progress?.tag === 'loading';
-  const text = [...parsed.phrases, ...parsed.terms].join(' ');
-  const shown = (h: P.SearchHit) => {
-    const c = db.conversations.get(h.message.conversationId);
-    return !!c && visibleConv(c);
-  };
-  const visible = curHits.filter(shown);
-  const top = tab === 'all' && !searchOp(q, 'sort') ? (curPage?.top ?? []).filter(shown) : [];
-  const topIds = new Set(top.map((h) => h.message.id));
-  const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
-  const targets = useMemo(jumpTargets, []);
-  const jumpAll = scope || (tab === 'all' && hasOperators(q)) ? [] : jumpMatches(targets, text, 40);
-  const jumps = tab === 'all' ? jumpAll.slice(0, phone.value ? 2 : 3) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
-  const jumped = new Set(jumps.map((j) => j.key));
-  // Keep a complete message above slower People and Mail results, even when there is no ranked section.
-  const { best, groups } = searchGroups(top, rest, parsed.relevance);
-  const lead = tab === 'all' && !top.length && groups.length > 0;
-  const people = (curPage?.people ?? []).filter(({ id }) => !jumped.has(db.identities.get(id)?.personId ?? id));
-  const recent = !hasQ ? recentSearches() : [];
   const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
-  const remember = () => rememberSearch(q);
-  const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
+  const searchBox = (
+    <SearchBox
+      class="search-main"
+      inputRef={box}
+      value={draft}
+      setValue={edit}
+      onClear={() => {
+        const next = full('');
+        setDraft('');
+        set(next);
+      }}
+      onDown={first}
+      busy={busy}
+      placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
+      submit={(t) => {
+        const next = full(t);
+        rememberSearch(next);
+        // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
+        const again = next === q && (typedQ.current === q || busy || !list.current?.querySelector('.search-hit'));
+        typedQ.current = null;
+        set(next, true);
+        if (again) setEntered((n) => n + 1);
+      }}
+    />
+  );
   return (
-    <section class={`pane search-pane ${curLoading ? 'searching' : ''}`}>
-      <header class="conv-head search-head">
-        <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
-          <Icon name="back" />
-        </button>
-        <SearchBox
-          class="search-main"
-          inputRef={box}
-          value={draft}
-          setValue={edit}
-          onClear={() => {
-            const next = full('');
-            setDraft('');
-            set(next);
-          }}
-          onDown={first}
-          busy={curLoading}
-          placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
-          submit={(t) => {
-            const next = full(t);
-            rememberSearch(next);
-            // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
-            const again = next === q && (!!curError || (typedQ.current === q && (curLoading || !curPage?.hits.length)));
-            typedQ.current = null;
-            set(next, true);
-            if (again) setEntered((n) => n + 1);
-          }}
-        />
-        <HeadOrb />
-      </header>
-      {scope && (
-        <div class="search-scope">
-          <button class="chip-btn on" title="Search everywhere instead" onClick={() => set(setSearchOp(q, 'in', null))}>
-            {scope.network ? <NetGlyph network={scope.network} size={11} /> : <Icon name="user" size={12} />} In {scope.label} <Icon name="x" size={12} />
+    <section class={`pane search-pane ${busy ? 'searching' : ''}${sidebar ? ' search-sidebar' : ''}`}>
+      {sidebar ? (
+        <>
+          <header class="side-head search-side-head">
+            <button class="icon-btn small search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <h1>Search</h1>
+          </header>
+          <div class="search-side-bar">{searchBox}</div>
+        </>
+      ) : (
+        <header class="conv-head search-head">
+          <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+            <Icon name="back" />
           </button>
-        </div>
+          {searchBox}
+          <HeadOrb />
+        </header>
       )}
-      {hasQ && (
-        <nav class="search-tabs" role="tablist" ref={tabsFade}>
-          {TABS.filter(([t]) => !scope || (t !== 'people' && t !== 'chats')).map(([t, label]) => (
-            <button role="tab" aria-selected={tab === t} class={tab === t ? 'on' : ''} data-track={`search: tab (${t})`} onClick={() => setTab(t)}>
-              {label}
-            </button>
-          ))}
-        </nav>
-      )}
-      {hasQ && <FilterBar q={q} set={set} />}
-      <div class="search-results" ref={list} onKeyDown={(e) => walk(e, box.current)} onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}>
-        {!hasQ && (
-          <Empty icon="search" title="Search everything on this hub">
-            Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:me, mentions:, in:, has:, filename:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
-          </Empty>
-        )}
-        {recent.length > 0 && (
-          <div class="search-places search-recent">
-            {recent.map((r) => (
-              <button class="search-place" onClick={() => (rememberSearch(r), set(r))}>
-                <Icon name="clock" size={13} /> {readableSearch(r)}
-              </button>
-            ))}
-          </div>
-        )}
-        {jumps.length > 0 && <h3 class="search-sec">Jump to</h3>}
-        <JumpTo found={jumps} text={text} onGo={remember} />
-        {curLoading && !curPage && <Loading label="Searching…" />}
-        {curError && !curLoading && (
-          <div class="search-error" role="alert">
-            <Icon name="alert" size={16} />
-            <span>Could not search: {curError}</span>
-            <button
-              type="button"
-              class="btn ghost small"
-              onClick={() => {
-                typedQ.current = null;
-                setEntered((n) => n + 1);
-              }}
-            >
-              Retry
-            </button>
-          </div>
-        )}
-        {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
-        {!curLoading && curPage?.corrected && visible.length > 0 && (
-          <p class="set-help search-note">
-            Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
-          </p>
-        )}
-        {!curLoading && curPage?.mode === 'substring' && visible.length > 0 && <p class="set-help search-note">These match inside words, not whole words.</p>}
-        {!curLoading && messagesShown && curPage?.limited && (
-          <p class="set-help search-note">
-            Ranked a selection of matches. <button class="link-btn" onClick={() => set(setSearchOp(q, 'sort', 'newest'))}>See all by date</button>
-          </p>
-        )}
-        {top.length > 0 && (
-          <>
-            <h3 class="search-sec">Top matches</h3>
-            <Results groups={best} why />
-          </>
-        )}
-        {lead && <Results groups={groups.slice(0, 1)} why={parsed.relevance} />}
-        {(tab === 'all' || tab === 'people') && people.length > 0 && (
-          <>
-            {tab === 'all' && <h3 class="search-sec">People</h3>}
-            <Places found={people} max={tab === 'people' ? 12 : 3} />
-          </>
-        )}
-        {tab === 'all' && <MailGroup q={q} />}
-        {top.length > 0 && rest.length > 0 && <h3 class="search-sec">Newest</h3>}
-        {tab === 'pictures' && <PictureGrid hits={visible} />}
-        {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} />}
-        {(messagesShown || tab === 'pictures') &&
-          !curLoading && curPage?.next &&
-          (curMoreError ? (
-            <div class="search-error" role="alert">
-              <Icon name="alert" size={16} />
-              <span>Could not load more results: {curMoreError}</span>
-              <button type="button" class="btn ghost small" onClick={() => void more()}>
-                Retry
-              </button>
-            </div>
-          ) : (
-            <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
-          ))}
-        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} />}
-      </div>
+      <SearchBody
+        q={q}
+        set={set}
+        typing={typedQ.current === q}
+        retrySeq={entered}
+        onRetry={() => {
+          typedQ.current = null;
+          setEntered((n) => n + 1);
+        }}
+        activeMsg={activeMsg}
+        onLoading={setBusy}
+        listRef={list}
+        onListKeyDown={(e) => walk(e, box.current)}
+      />
     </section>
+  );
+}
+
+/**
+ * Desktop split-search sidebar: keeps Search in the left sidebar inside its own `NavigationScope`,
+ * switching hits in place (`replace: true`) and keeping any open chat visible while refining filters.
+ */
+export function SearchSidebarPane({ q, activeMsg }: { q: string; activeMsg?: string }) {
+  const nav = useMemo(
+    () =>
+      createNavigation({
+        go: (next, replace) => {
+          const cur = route.peek();
+          if (cur.view === 'search' && next.view === 'search') {
+            if (!next.conv && cur.conv && replace) return go({ ...next, conv: cur.conv, msg: cur.msg }, true);
+            if (next.conv) return go(next, true);
+          }
+          go(next, replace);
+        },
+        back: () => {
+          const cur = route.peek();
+          const fallback: Route = cur.view === 'search' && cur.conv ? { view: 'inbox', conv: cur.conv } : { view: 'inbox' };
+          back(fallback);
+        },
+        openMessage: (conv, msg) => {
+          const cur = route.peek();
+          go(cur.view === 'search' ? { view: 'search', q: cur.q, conv, msg } : { view: 'inbox', conv, msg }, cur.view === 'search');
+          const next = route.peek();
+          for (const h of openRouteHooks) h(next);
+        },
+      }),
+    [],
+  );
+  return (
+    <NavigationScope value={nav} class="sidebar-inner">
+      <SearchPane q={q} sidebar activeMsg={activeMsg} onBack={() => nav.back({ view: 'inbox' })} />
+    </NavigationScope>
   );
 }
 

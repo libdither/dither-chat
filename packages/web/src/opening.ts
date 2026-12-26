@@ -30,8 +30,3 @@ export function homeRoute(c: P.ConversationView): Route {
   // Group chats, rooms outside a space and notes to self live in the inbox.
   return { view: 'inbox', conv: c.id };
 }
-
-/** About lives on the place's profile page now (PlaceProfile.tsx). */
-export function openAbout(kind: 'space' | 'conversation', id: string) {
-  go(kind === 'space' ? { view: 'profile', space: id } : { view: 'profile', conv: id });
-}

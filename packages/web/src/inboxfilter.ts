@@ -1,7 +1,7 @@
 /**
  * Typing in the inbox's box narrows the inbox in place (docs/search.md "In the inbox"): the rows whose names hold the
  * words, from what the app already holds, at every key. Messages come from the hub a moment later (ui/Search.tsx
- * `InboxFound`); this part never waits for it.
+ * `InboxSearch`); this part never waits for it.
  */
 import { foldSearch, parseSearch, SEARCH_OPS } from '@dither-chat/protocol';
 import { convLabel, convTitle } from './model/conversation.ts';
