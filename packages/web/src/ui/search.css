@@ -326,10 +326,14 @@
     display: none;
   }
   .search-sidebar .search-tabs {
+    flex-wrap: wrap;
     padding: 2px 8px 0;
+    overflow-x: visible;
+    -webkit-mask-image: none;
+    mask-image: none;
   }
   .search-sidebar .search-tabs button {
-    padding: 6px 8px;
+    padding: 5px 8px;
     font-size: 12.5px;
   }
   .search-sidebar .search-chips {
