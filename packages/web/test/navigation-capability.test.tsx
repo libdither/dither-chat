@@ -751,3 +751,70 @@ test('SearchSidebarPane focuses search on fresh open, switches hits in place, pr
   dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
   expect(navigated[3]).toEqual({ view: 'inbox' });
 });
+
+test('InboxSidebar renders unified Search results inline, upgrades in place on Enter, and routes hits via Navigation', async () => {
+  const scoped = makeRecorder({ view: 'inbox' });
+  const page = () => ({
+    hits: [
+      {
+        message: {
+          id: 'm1',
+          conversationId: 'conv_dm',
+          network: 'discord',
+          nativeId: 'm1',
+          authorId: 'id_alex',
+          body: 'Can you review the layout?',
+          kind: 'text',
+          ts: 1000,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: 'Can you review the \u0001layout\u0002?',
+      },
+    ],
+    top: [],
+    people: [],
+    identities: [],
+    next: null,
+  });
+  answers.set('/api/search?q=layout&context=1&typing=1', page);
+  answers.set('/api/search?q=layout&context=1', page);
+
+  await dom.mount(
+    <NavigationProvider value={scoped.nav}>
+      <InboxSidebar activeMsg="m1" />
+    </NavigationProvider>,
+  );
+
+  // Typing mounts unified search tabs, filter chips, and hits right inside Inbox (no empty-name spacer).
+  const input = dom.container.querySelector<HTMLInputElement>('.inbox-search input')!;
+  input.value = 'layout';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await dom.flush();
+  await dom.flush();
+  expect(dom.container.querySelector('.search-inline')).toBeTruthy();
+  expect(dom.container.querySelectorAll('.search-inline .search-tabs button').length).toBeGreaterThan(0);
+  expect(dom.container.querySelector('.inbox-found-none')).toBeNull();
+  const hit = dom.container.querySelector<HTMLButtonElement>('.search-inline [data-hit="m1"]');
+  expect(hit?.classList.contains('active')).toBe(true);
+  expect(hit?.getAttribute('aria-current')).toBe('true');
+
+  // Pressing Enter upgrades to a full search (no typing=1) IN PLACE without navigating away from Inbox.
+  input.closest('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  await dom.flush();
+  await dom.flush();
+  expect(asked).toContain('/api/search?q=layout&context=1');
+  expect(scoped.calls).toEqual([]);
+  expect(navigated).toEqual([]);
+
+  // Clicking a hit opens it via the scoped Navigation without leaving the inline search.
+  hit!.click();
+  expect(scoped.calls.map((c) => c.route)).toEqual([{ view: 'inbox', conv: 'conv_dm', msg: 'm1' }]);
+  expect(navigated).toEqual([]);
+
+  // Clear inboxQuery so subsequent tests start with an empty inbox search box.
+  dom.container.querySelector<HTMLButtonElement>('.inbox-search .search-clear')?.click();
+  await dom.flush();
+});

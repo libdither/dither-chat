@@ -290,7 +290,7 @@ function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => voi
       return <InboxSidebar />;
     case 'inbox':
       // A mail list (Updates, Everything, Starred, Sent, a mailbox, a search) under the Inbox's header (docs/inbox.md "Mail lists").
-      return <InboxSidebar activeConv={r.conv} mail={r.mail} />;
+      return <InboxSidebar activeConv={r.conv} activeMsg={r.msg} mail={r.mail} />;
     case 'people':
       return <PeopleSidebar activePerson={r.person} />;
     case 'profile': {

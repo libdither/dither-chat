@@ -1,8 +1,8 @@
 /**
  * Search's page, loaded when first opened (docs/search.md, "In the app"): its tabs, chips, ranking reasons and Jump to
  * are a chunk of their own (Search.tsx), so the app's first load does not carry them. What must be there from the
- * start stays here: Ctrl+F. What the inbox finds as you type in
- * its box beyond its own rows (InboxFound) is in the same chunk, which the box starts loading on focus.
+ * start stays here: Ctrl+F. Full search results rendered inline under the inbox's box (`InboxSearch`) live in the same
+ * chunk, which the box starts loading on focus.
  */
 import { useEffect } from 'preact/hooks';
 import { countKey } from '../clicklog.ts';
@@ -15,7 +15,7 @@ import { resolveNavigation, resolveScopeRoot } from './navigation.tsx';
 
 const chunk = lazyChunk(() =>
   // Named, so the check for unused exports sees all three used.
-  import('./Search.tsx').then((m) => ({ default: m.default, InboxFound: m.InboxFound, SearchSidebarPane: m.SearchSidebarPane })),
+  import('./Search.tsx').then((m) => ({ default: m.default, InboxSearch: m.InboxSearch, SearchSidebarPane: m.SearchSidebarPane })),
 );
 /** Starts loading the page; the inbox's box calls it on focus, so the page is usually there by the first key. */
 export const preloadSearch = () => chunk.load().catch(() => {});
@@ -44,10 +44,10 @@ export function SearchSidebarPane(props: { q: string; activeMsg?: string }) {
   );
 }
 
-/** The inbox's finds beyond its rows (Search.tsx InboxFound); a line saying so until the chunk is here. */
-export function InboxFoundLazy(props: { q: string; skip: Set<string>; onFull: () => void }) {
+/** Full search results rendered directly inside the Inbox list (`Search.tsx` `InboxSearch`). */
+export function InboxSearchLazy(props: { q: string; setQ: (next: string) => void; submitSeq: number; skip: Set<string>; activeMsg?: string }) {
   const { mod: m, failed, retry } = chunk.use();
-  if (m) return <m.InboxFound {...props} />;
+  if (m) return <m.InboxSearch {...props} />;
   if (failed) return <LoadFailure what="search" retry={retry} />;
   return <p class="inbox-found-note">Searching…</p>;
 }

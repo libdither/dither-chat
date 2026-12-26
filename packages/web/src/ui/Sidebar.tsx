@@ -42,9 +42,7 @@ import { NoticesRow } from './Notices.tsx';
 import type { RequestsChatSummary } from '../requestsSummary.ts';
 import { useFlip } from './Reorganize.tsx';
 import { rememberSearch, SearchBox } from './SearchBox.tsx';
-import { InboxFoundLazy, preloadSearch } from './SearchLazy.tsx';
-import { fitsSplit } from '../panes.ts';
-import { phone } from '../phone.ts';
+import { InboxSearchLazy, preloadSearch } from './SearchLazy.tsx';
 import { filterRows, hasOperators, rowStandsFor } from '../inboxfilter.ts';
 import { counting, rendered } from '../perf.ts';
 import { memo, sameProps } from './memo.ts';
@@ -919,7 +917,7 @@ function MailListSearch({ list }: { list: string }) {
  * Inbox's header stays as it is, title, search box and Mail filter, with the list under the same chips (docs/inbox.md
  * "Mail lists").
  */
-export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?: string }) {
+export function InboxSidebar({ activeConv, activeMsg, mail }: { activeConv?: string; activeMsg?: string; mail?: string }) {
   const nav = useNavigation();
   if (counting) rendered('InboxSidebar');
   rev.value;
@@ -936,6 +934,7 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   if (mail) filter = 'mail';
   const [q, setQ] = useState('');
   const [quickOnly, setQuickOnly] = useState(false);
+  const [submitSeq, setSubmitSeq] = useState(0);
   // Words in the box narrow the list in place, by name, at every key (docs/search.md "In the inbox").
   const finding = !mail && !!q.trim();
   // from:, in:, has: and the rest ask for messages, not a name: the list gives the room to them.
@@ -971,10 +970,11 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   const outside = finding && !asking && filter !== 'all' ? filterRows(shownInbox('all'), q).length - rows.length : 0;
   const virtualInbox = rows.length > SIDEBAR_VIRTUAL_THRESHOLD;
   const [drawn, more] = useShown(virtualInbox ? 0 : rows.length);
-  const full = () => {
-    rememberSearch(q.trim());
-    const keepConv = !!activeConv && !phone.value && fitsSplit() && !activeConv.startsWith('pst_') && !activeConv.startsWith('ntg_') && !activeConv.startsWith('apv_chat:');
-    nav.go({ view: 'search', q: q.trim(), ...(keepConv ? { conv: activeConv } : {}) });
+  const submitSearch = (t: string) => {
+    const trimmed = t.trim();
+    if (!trimmed) return;
+    rememberSearch(trimmed);
+    setSubmitSeq((n) => n + 1);
   };
   const scroll = useRef<HTMLDivElement>(null);
   // A row and its ↩ button move as one (ReplyMark.tsx), and a channel row with the threads under it; anything else keyed by its own data-row.
@@ -1045,13 +1045,12 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
           value={q}
           setValue={setQ}
           onClear={() => setQ('')}
-          // The cursor stays here, on a phone too: the list narrows under it. What it finds beyond its rows is search's
-          // chunk (InboxFound), loaded from the focus so it is there by the first key.
+          // The cursor stays here, on a phone too: matching inbox chats stay above the real search results (InboxSearch),
+          // loaded from focus so results are ready by the first key; Enter runs a full search in place without jumping.
           onFocusBox={preloadSearch}
           onDown={() => scroll.current?.querySelector<HTMLElement>(WALK)?.focus()}
           placeholder="Search chats and messages"
-          // Enter: the full results, on the search page.
-          submit={(t) => t && full()}
+          submit={submitSearch}
         />}
         <InboxFilterButton filter={filter} />
       </div>
@@ -1107,20 +1106,19 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
           </>
         )}
         {!rows.length && !finding && <p class="inbox-empty">{EMPTY[filter]}</p>}
-        {finding && !asking && !rows.length && <p class="inbox-empty inbox-found-none">No chat in the inbox is named “{q.trim()}”.</p>}
         {outside > 0 && (
           <button class="link-btn inbox-found-outside" data-track="inbox search: more without the filter" onClick={() => setPrefs({ inboxFilter: 'all' })}>
             {outside} more with no filter
           </button>
         )}
-        {finding && <InboxFoundLazy q={q} skip={rowStandsFor(rows)} onFull={full} />}
+        {finding && <InboxSearchLazy q={q} setQ={setQ} submitSeq={submitSeq} skip={rowStandsFor(rows)} activeMsg={activeMsg} />}
       </div>}
     </div>
   );
 }
 
-/** What Up and Down walk while the inbox is narrowed: its rows, then what was found beyond them. */
-const WALK = 'button.row, .search-jump-row, .inbox-found-full, .inbox-hit, .inbox-found-more';
+/** What Up and Down walk while searching in the inbox: matching inbox rows, then Jump to and message hits. */
+const WALK = 'button.row, .search-jump-row, .search-hit, .search-place';
 
 /** Up and Down through the narrowed inbox; Up from the first goes back to the box. */
 function walkFound(e: KeyboardEvent, list: HTMLElement | null) {

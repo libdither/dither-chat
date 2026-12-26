@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { mailSearchable, NETWORKS, parseSearch, searchOp, searchOps, setSearchOp, toggleSearchOp } from '@dither-chat/protocol';
 import { useResource } from './lifetime.ts';
 import { usePagedResource, useWhileLoading } from './pages.ts';
-import { firstPage, inboxPage, nextPage } from './searchPages.ts';
+import { firstPage, nextPage } from './searchPages.ts';
 import { NetworkSearchView } from './NetworkSearch.view.tsx';
 import { useNetworkSearch } from './useNetworkSearch.ts';
 import { SearchError } from './SearchError.view.tsx';
@@ -25,7 +25,7 @@ import { MoreResults } from './more.tsx';
 import { searchGroups, type SearchGroup } from '../searchResults.ts';
 import { jumpMatches, jumpTargets, type JumpTarget } from '../jump.ts';
 import { phone, useOverlay } from '../phone.ts';
-import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
+import { hasOperators } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
 import { useScrollFade } from './scrollFade.ts';
 import { memo } from './memo.ts';
@@ -545,148 +545,43 @@ const TYPE_PAUSE_MS = 150;
 
 const EMPTY_HITS: P.SearchHit[] = [];
 
-/**
- * What the inbox finds beyond its own rows while you type in its box (docs/search.md "In the inbox"): places it does
- * not list (a server's channels, a hidden chat, a community), from what the app holds, and the newest few messages,
- * asked of the hub a moment after the last key. `skip`: what the inbox's rows already stand for.
- */
-export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; onFull: () => void }) {
-  const nav = useNavigation();
-  placesRev.value;
-  identitiesRev.value;
-  const targets = useMemo(jumpTargets, []);
-  const words = typedWords(q);
-  const text = words.join(' ');
-  // By the inbox's rule (every word starts a word of the name), not Jump to's looser one, so the two lists agree.
-  const elsewhere = hasOperators(q)
-    ? []
-    : jumpMatches(targets, text, 24)
-        .filter((j) => namesMatch([j.label, ...(j.also ?? [])], words) && !skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id)))
-        .slice(0, 4);
-  const result = useResource(q.trim() ? q : null, inboxPage, { delayMs: TYPE_PAUSE_MS });
-  const page = useWhileLoading(result);
-  const fresh = result?.tag === 'ready';
-  const err = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
-  const waiting = result?.tag === 'loading';
-  const hits = (page?.hits ?? []).filter((h) => {
-    const c = db.conversations.get(h.message.conversationId);
-    return !!c && visibleConv(c);
-  });
-  return (
-    <div class={`inbox-found ${waiting ? 'waiting' : ''}`}>
-      {elsewhere.length > 0 && (
-        <>
-          <h3 class="search-sec">Not in the inbox</h3>
-          <JumpTo found={elsewhere} text={text} onGo={() => rememberSearch(q)} />
-        </>
-      )}
-      <div class="inbox-found-head">
-        <h3 class="search-sec">Messages</h3>
-        <button class="link-btn inbox-found-full" data-track="inbox search: full results" onClick={onFull}>
-          Full results
-        </button>
-      </div>
-      {result?.tag === 'failed' && <SearchError class="inbox-found-error" message={`Could not search: ${err}`} retry={result.retry} />}
-      {!err && !page && <p class="inbox-found-note">Searching…</p>}
-      {!err && page && !hits.length && fresh && <p class="inbox-found-note">No messages found yet. Full results looks inside words too.</p>}
-      {hits.map((h) => {
-        const m = h.message;
-        const c = db.conversations.get(m.conversationId)!;
-        const com = c.shape === 'direct' ? undefined : communitiesOf(c)[0];
-        return (
-          <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="inbox-hit" data-track="inbox search: message" onClick={() => (rememberSearch(q), nav.openMessage(c.id, m.id))} {...ctx}>
-            <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={28} network={m.network} />
-            <span class="inbox-hit-main">
-              <span class="inbox-hit-top">
-                <span class="inbox-hit-where">
-                  {c.shape === 'direct' ? convTitle(c) : `${convLabel(c)}${com ? ` · ${com.name}` : ''}`}
-                  {c.shape !== 'direct' && <> · {authorName(m.authorId)}</>}
-                </span>
-                <span class="inbox-hit-time">{dayLabel(m.ts)}</span>
-              </span>
-              <span class="inbox-hit-body"><Snippet text={h.snippet ?? ''} network={m.network} /></span>
-            </span>
-          </button>}</Menuable>
-        );
-      })}
-      {fresh && page?.next && (
-        <button class="btn ghost small inbox-found-more" data-track="inbox search: more" onClick={onFull}>
-          More messages
-        </button>
-      )}
-    </div>
-  );
+interface BodyProps {
+  q: string;
+  set: (next: string, keepDraft?: boolean) => void;
+  typing: boolean;
+  retrySeq: number;
+  onRetry: () => void;
+  activeMsg?: string;
+  /** Keys of inbox rows already drawn above, so Jump to does not repeat them. */
+  skip?: Set<string>;
+  /** True when mounted inline inside the Inbox list (single outer scrollbar, no empty-box onboarding). */
+  inline?: boolean;
+  onLoading?: (busy: boolean) => void;
+  listRef?: { current: HTMLDivElement | null };
+  onListKeyDown?: (e: KeyboardEvent) => void;
 }
 
-/** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
-export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { q: string; onBack?: () => void; sidebar?: boolean; activeMsg?: string }) {
-  const nav = useNavigation();
+/**
+ * Shared search results body used by both `SearchPane` (`#/search`) and `InboxSearch` (typing directly in Inbox):
+ * scope chip, tabs, filter chips, Jump to, Top matches, People, Mail, grouped hits, pagination and network search.
+ */
+function SearchBody({ q, set, typing, retrySeq, onRetry, activeMsg, skip, inline = false, onLoading, listRef, onListKeyDown }: BodyProps) {
   placesRev.value;
   identitiesRev.value;
   const [tab, setTab] = useState<Tab>('all');
-  const scope = scopeOf(q);
-  // The box shows what you typed. A conversation scope is the chip below it, not an opaque id in the text.
-  const typed = scope ? setSearchOp(q, 'in', null) : q;
-  const [draft, setDraft] = useState(typed);
-  const box = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const tabsFade = useScrollFade<HTMLElement>('x');
-  // Only typing and taking a suggestion already updated the draft. Keep their caret and trailing
-  // space. Chip edits, recent searches and Back must update the editable text as well as the route.
-  const sent = useRef(q);
-  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const set = (next: string, keepDraft = false) => {
-    clearTimeout(pending.current);
-    if (keepDraft) sent.current = next;
-    else typedQ.current = null;
-    nav.go({ view: 'search', q: next }, true);
-  };
+  const scope = scopeOf(q);
+  const typed = scope ? setSearchOp(q, 'in', null) : q;
   const parsed = parseSearch(q);
   const kind = TAB_HAS[tab];
   const asked = kind && !parsed.has.includes(kind) ? `${q} has:${kind}` : q;
-  // The query the pause after the last key sent, and a count of Enters that upgrade or retry that search.
-  const typedQ = useRef<string | null>(null);
-  const [entered, setEntered] = useState(0);
-  // Finish syncing the route before another key or selection can change sent.current.
-  useLayoutEffect(() => {
-    if (q !== sent.current) (sent.current = q, setDraft(typed));
-  }, [q]);
-  // A chat's id in the box (opened before the chats had loaded) moves to the chip once they have.
-  useLayoutEffect(() => {
-    if (scope && searchOp(draft, 'in') === scope.id) setDraft(setSearchOp(draft, 'in', null));
-  }, [scope?.id]);
-  // The box's words as a query: an in: typed there replaces the chip's, and with none the chip's still holds.
-  const full = (t: string) => (scope && !searchOp(t, 'in') ? setSearchOp(t, 'in', scope.id) : t);
-  // A chat picked from in:'s suggestions comes in as its id: it becomes the chip at once, and the box keeps the words.
-  const edit = (t: string) => {
-    const id = searchOp(t, 'in');
-    if (!id || !(db.conversations.has(id) || db.persons.has(id))) return setDraft(t);
-    const words = setSearchOp(t, 'in', null);
-    setDraft(words && /\s$/.test(t) ? words + ' ' : words);
-    set(setSearchOp(words, 'in', id), true);
-  };
-  // As you type: the search goes out a moment after the last key, no Enter needed.
-  useLayoutEffect(() => {
-    const next = full(draft);
-    if (next === q) return;
-    pending.current = setTimeout(() => ((typedQ.current = next), set(next, true)), TYPE_PAUSE_MS);
-    return () => clearTimeout(pending.current);
-  }, [draft, scope?.id]);
-  // The cursor starts in the box on a computer. A phone opens this page from Full results or a link, to read: its
-  // keyboard would cover what was found. When deep-linked to a specific message in split search, keep focus on the chat.
-  useEffect(() => {
-    const el = box.current;
-    if (!el || phone.value || (sidebar && activeMsg)) return;
-    el.focus();
-    el.setSelectionRange(el.value.length, el.value.length);
-  }, []);
   const hasQ = !!q.trim();
-  // Enter after typing gives even the same query a fresh cursor and the hub's full search.
-  const request = useMemo(() => hasQ ? { query: asked, typing: typedQ.current === q } : null, [asked, q, entered]);
+  const request = useMemo(() => (hasQ ? { query: asked, typing } : null), [asked, q, typing, retrySeq]);
   const { result, more, progress } = usePagedResource(request, firstPage, nextPage);
   const curPage = useWhileLoading(result);
   const curHits = curPage?.hits ?? EMPTY_HITS;
   const curLoading = result?.tag === 'loading';
+  useEffect(() => onLoading?.(curLoading), [curLoading]);
   const curError = result?.tag === 'failed' ? (result.error as Error)?.message || 'Search failed' : null;
   const curMoreError = progress?.tag === 'failed' ? (progress.error as Error)?.message || 'Could not load more results' : null;
   const moreBusy = progress?.tag === 'loading';
@@ -700,63 +595,22 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
   const topIds = new Set(top.map((h) => h.message.id));
   const rest = top.length ? visible.filter((h) => !topIds.has(h.message.id)) : visible;
   const targets = useMemo(jumpTargets, []);
-  const jumpAll = scope || (tab === 'all' && hasOperators(q)) ? [] : jumpMatches(targets, text, 40);
+  const jumpAll = scope || (tab === 'all' && hasOperators(q))
+    ? []
+    : jumpMatches(targets, text, 40).filter((j) => !skip || (!skip.has(j.key) && !(j.person && skip.has(j.person.id)) && !(j.conv && skip.has(j.conv.id))));
   const jumps = tab === 'all' ? jumpAll.slice(0, phone.value ? 2 : 3) : tab === 'people' ? jumpAll.filter((j) => j.kind === 'person') : tab === 'chats' ? jumpAll.filter((j) => j.kind !== 'person') : [];
   const jumped = new Set(jumps.map((j) => j.key));
   // Keep a complete message above slower People and Mail results, even when there is no ranked section.
   const { best, groups } = searchGroups(top, rest, parsed.relevance);
   const lead = tab === 'all' && !top.length && groups.length > 0;
   const people = (curPage?.people ?? []).filter(({ id }) => !jumped.has(db.identities.get(id)?.personId ?? id));
-  const recent = !hasQ ? recentSearches() : [];
-  const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
+  const recent = !inline && !hasQ ? recentSearches() : [];
   const remember = () => rememberSearch(q);
   const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
-  const searchBox = (
-    <SearchBox
-      class="search-main"
-      inputRef={box}
-      value={draft}
-      setValue={edit}
-      onClear={() => {
-        const next = full('');
-        setDraft('');
-        set(next);
-      }}
-      onDown={first}
-      busy={curLoading}
-      placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
-      submit={(t) => {
-        const next = full(t);
-        rememberSearch(next);
-        // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
-        const again = next === q && (!!curError || (typedQ.current === q && (curLoading || !curPage?.hits.length)));
-        typedQ.current = null;
-        set(next, true);
-        if (again) setEntered((n) => n + 1);
-      }}
-    />
-  );
+  const scrollRoot = inline ? '.side-scroll' : '.search-results';
+  const matchedAbove = !!skip?.size;
   return (
-    <section class={`pane search-pane ${curLoading ? 'searching' : ''}${sidebar ? ' search-sidebar' : ''}`}>
-      {sidebar ? (
-        <>
-          <header class="side-head search-side-head">
-            <button class="icon-btn small search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
-              <Icon name="back" size={16} />
-            </button>
-            <h1>Search</h1>
-          </header>
-          <div class="search-side-bar">{searchBox}</div>
-        </>
-      ) : (
-        <header class="conv-head search-head">
-          <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
-            <Icon name="back" />
-          </button>
-          {searchBox}
-          <HeadOrb />
-        </header>
-      )}
+    <>
       {scope && (
         <div class="search-scope">
           <button class="chip-btn on" title="Search everywhere instead" onClick={() => set(setSearchOp(q, 'in', null))}>
@@ -774,8 +628,13 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
         </nav>
       )}
       {hasQ && <FilterBar q={q} set={set} />}
-      <div class="search-results" ref={list} onKeyDown={(e) => walk(e, box.current)} onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}>
-        {!hasQ && (
+      <div
+        class={`search-results${inline ? ' search-inline-results' : ''}`}
+        ref={listRef}
+        onKeyDown={onListKeyDown}
+        onClickCapture={(e) => (e.target as HTMLElement).closest('.search-hit, .search-ctx, .search-place, .search-picture') && remember()}
+      >
+        {!inline && !hasQ && (
           <Empty icon="search" title="Search everything on this hub">
             Results come as you type. Use "quotes" for a phrase, -word to exclude, or from:me, mentions:, in:, has:, filename:, is:pinned, network:, account:, before:, during: and after:. Ctrl+F in a chat searches that chat.
           </Empty>
@@ -789,26 +648,21 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
             ))}
           </div>
         )}
-        {jumps.length > 0 && <h3 class="search-sec">Jump to</h3>}
+        {jumps.length > 0 && <h3 class="search-sec">{inline && matchedAbove ? 'Not in the inbox' : 'Jump to'}</h3>}
         <JumpTo found={jumps} text={text} onGo={remember} />
         {curLoading && !curPage && <Loading label="Searching…" />}
         {curError && !curLoading && (
           <div class="search-error" role="alert">
             <Icon name="alert" size={16} />
             <span>Could not search: {curError}</span>
-            <button
-              type="button"
-              class="btn ghost small"
-              onClick={() => {
-                typedQ.current = null;
-                setEntered((n) => n + 1);
-              }}
-            >
+            <button type="button" class="btn ghost small" onClick={onRetry}>
               Retry
             </button>
           </div>
         )}
-        {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>}
+        {curPage && messagesShown && !visible.length && !top.length && !curLoading && !jumps.length && !matchedAbove && (
+          <Empty icon="search" title="No matching messages">Only what your accounts have fetched is stored here, so older messages may exist on the network.</Empty>
+        )}
         {!curLoading && curPage?.corrected && visible.length > 0 && (
           <p class="set-help search-note">
             Nothing matched “{readableSearch(typed)}”, so these are for <b>{readableSearch(scope ? setSearchOp(curPage.corrected, 'in', null) : curPage.corrected)}</b>.
@@ -848,10 +702,200 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
               </button>
             </div>
           ) : (
-            <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
+            <MoreResults key={curPage.next} class="btn ghost small search-more" root={scrollRoot} busy={moreBusy} onMore={() => void more()} />
           ))}
         {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} activeMsg={activeMsg} />}
       </div>
+    </>
+  );
+}
+
+/**
+ * Full search results rendered directly inside the Inbox list while typing in the Inbox box (docs/search.md
+ * "In the inbox"): same tabs, filter chips, ranking, pagination and network search as `SearchPane`, with no jump
+ * or separate page when pressing Enter.
+ */
+export function InboxSearch({ q, setQ, submitSeq, skip, activeMsg }: { q: string; setQ: (next: string) => void; submitSeq: number; skip: Set<string>; activeMsg?: string }) {
+  const [settled, setSettled] = useState(q);
+  const [typing, setTyping] = useState(true);
+  const [retrySeq, setRetrySeq] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const lastSubmit = useRef(submitSeq);
+  const chipSent = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    clearTimeout(pending.current);
+    if (chipSent.current === q) {
+      chipSent.current = null;
+      return;
+    }
+    if (q === settled) return;
+    pending.current = setTimeout(() => {
+      setTyping(true);
+      setSettled(q);
+    }, TYPE_PAUSE_MS);
+    return () => clearTimeout(pending.current);
+  }, [q]);
+
+  // Pressing Enter in the Inbox box upgrades the in-place search to a full search (no typing=1) or retries.
+  useLayoutEffect(() => {
+    if (submitSeq === lastSubmit.current) return;
+    lastSubmit.current = submitSeq;
+    clearTimeout(pending.current);
+    setTyping(false);
+    setSettled(q);
+    setRetrySeq((n) => n + 1);
+  }, [submitSeq]);
+
+  const setFromChip = (next: string) => {
+    clearTimeout(pending.current);
+    chipSent.current = next;
+    setQ(next);
+    setTyping(false);
+    setSettled(next);
+  };
+
+  return (
+    <div class={`search-sidebar search-inline${busy ? ' searching' : ''}`}>
+      <SearchBody
+        q={settled}
+        set={setFromChip}
+        typing={typing}
+        retrySeq={retrySeq}
+        onRetry={() => {
+          setTyping(false);
+          setSettled(q);
+          setRetrySeq((n) => n + 1);
+        }}
+        activeMsg={activeMsg}
+        skip={skip}
+        inline
+        onLoading={setBusy}
+      />
+    </div>
+  );
+}
+
+/** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
+export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { q: string; onBack?: () => void; sidebar?: boolean; activeMsg?: string }) {
+  const nav = useNavigation();
+  placesRev.value;
+  identitiesRev.value;
+  const scope = scopeOf(q);
+  // The box shows what you typed. A conversation scope is the chip below it, not an opaque id in the text.
+  const typed = scope ? setSearchOp(q, 'in', null) : q;
+  const [draft, setDraft] = useState(typed);
+  const [busy, setBusy] = useState(false);
+  const box = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  // Only typing and taking a suggestion already updated the draft. Keep their caret and trailing
+  // space. Chip edits, recent searches and Back must update the editable text as well as the route.
+  const sent = useRef(q);
+  const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const set = (next: string, keepDraft = false) => {
+    clearTimeout(pending.current);
+    if (keepDraft) sent.current = next;
+    else typedQ.current = null;
+    nav.go({ view: 'search', q: next }, true);
+  };
+  // The query the pause after the last key sent, and a count of Enters that upgrade or retry that search.
+  const typedQ = useRef<string | null>(null);
+  const [entered, setEntered] = useState(0);
+  // Finish syncing the route before another key or selection can change sent.current.
+  useLayoutEffect(() => {
+    if (q !== sent.current) (sent.current = q, setDraft(typed));
+  }, [q]);
+  // A chat's id in the box (opened before the chats had loaded) moves to the chip once they have.
+  useLayoutEffect(() => {
+    if (scope && searchOp(draft, 'in') === scope.id) setDraft(setSearchOp(draft, 'in', null));
+  }, [scope?.id]);
+  // The box's words as a query: an in: typed there replaces the chip's, and with none the chip's still holds.
+  const full = (t: string) => (scope && !searchOp(t, 'in') ? setSearchOp(t, 'in', scope.id) : t);
+  // A chat picked from in:'s suggestions comes in as its id: it becomes the chip at once, and the box keeps the words.
+  const edit = (t: string) => {
+    const id = searchOp(t, 'in');
+    if (!id || !(db.conversations.has(id) || db.persons.has(id))) return setDraft(t);
+    const words = setSearchOp(t, 'in', null);
+    setDraft(words && /\s$/.test(t) ? words + ' ' : words);
+    set(setSearchOp(words, 'in', id), true);
+  };
+  // As you type: the search goes out a moment after the last key, no Enter needed.
+  useLayoutEffect(() => {
+    const next = full(draft);
+    if (next === q) return;
+    pending.current = setTimeout(() => ((typedQ.current = next), set(next, true)), TYPE_PAUSE_MS);
+    return () => clearTimeout(pending.current);
+  }, [draft, scope?.id]);
+  // The cursor starts in the box on a computer. A phone opens this page from a link, to read: its
+  // keyboard would cover what was found. When deep-linked to a specific message in split search, keep focus on the chat.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || phone.value || (sidebar && activeMsg)) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+  const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
+  const searchBox = (
+    <SearchBox
+      class="search-main"
+      inputRef={box}
+      value={draft}
+      setValue={edit}
+      onClear={() => {
+        const next = full('');
+        setDraft('');
+        set(next);
+      }}
+      onDown={first}
+      busy={busy}
+      placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
+      submit={(t) => {
+        const next = full(t);
+        rememberSearch(next);
+        // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
+        const again = next === q && (typedQ.current === q || busy || !list.current?.querySelector('.search-hit'));
+        typedQ.current = null;
+        set(next, true);
+        if (again) setEntered((n) => n + 1);
+      }}
+    />
+  );
+  return (
+    <section class={`pane search-pane ${busy ? 'searching' : ''}${sidebar ? ' search-sidebar' : ''}`}>
+      {sidebar ? (
+        <>
+          <header class="side-head search-side-head">
+            <button class="icon-btn small search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <h1>Search</h1>
+          </header>
+          <div class="search-side-bar">{searchBox}</div>
+        </>
+      ) : (
+        <header class="conv-head search-head">
+          <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+            <Icon name="back" />
+          </button>
+          {searchBox}
+          <HeadOrb />
+        </header>
+      )}
+      <SearchBody
+        q={q}
+        set={set}
+        typing={typedQ.current === q}
+        retrySeq={entered}
+        onRetry={() => {
+          typedQ.current = null;
+          setEntered((n) => n + 1);
+        }}
+        activeMsg={activeMsg}
+        onLoading={setBusy}
+        listRef={list}
+        onListKeyDown={(e) => walk(e, box.current)}
+      />
     </section>
   );
 }

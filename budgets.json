@@ -36,10 +36,10 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 711424, "reason": "Navigation: keep desktop Search in the left sidebar from the start, preserve open chat on Ctrl+F/search-here/Inbox full search, migrate Timeline/Details, and reset active NavigationScope on outside interaction" },
+    "startup.bytes": { "budget": 711168, "reason": "Navigation: migrate Timeline, Details, and FindShortcut to scoped Navigation, keep desktop Search in the left sidebar, and reset active NavigationScope on outside interaction" },
     "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7303424, "reason": "Navigation: always-in-sidebar desktop Search (SearchSidebarPane) via NavigationScope aligned with Inbox header geometry, wrapped sidebar tabs/chips, and migrate Timeline, Details, and FeedNav to useNavigation" },
+    "total.bytes": { "budget": 7301120, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
     "total.gzip": { "budget": 2296832, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

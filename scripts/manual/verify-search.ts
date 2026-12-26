@@ -253,7 +253,7 @@ try {
       await p.send('Input.dispatchKeyEvent', { type: 'keyDown', key: c, code: `Key${c.toUpperCase()}`, text: c, windowsVirtualKeyCode: c.toUpperCase().charCodeAt(0) });
       await p.send('Input.dispatchKeyEvent', { type: 'keyUp', key: c, code: `Key${c.toUpperCase()}` });
     }
-    await p.until(`document.querySelector('${inbox}').value.length >= ${word.length} && !!document.querySelector('.inbox-found')`, 5000).catch(() => {});
+    await p.until(`document.querySelector('${inbox}').value.length >= ${word.length} && !!document.querySelector('.search-inline')`, 5000).catch(() => {});
     return { box: await p.eval<string>(`document.querySelector('${inbox}').value`), hash: await hash(), titles: await titles() };
   };
   const word = name.toLowerCase();
@@ -262,27 +262,27 @@ try {
   const holds = (t: string) => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).some((w) => w.startsWith(word));
   check(typed[1].titles.length > 0 && typed[1].titles.some(holds), 'the inbox narrows to the chats named so, from the first key', { word, titles: typed[1].titles });
 
-  // Messages: the newest few, from the hub a moment later, and Full results opens the search page with the words.
+  // Unified inline search: full search tabs, filter chips, and message hits appear directly inside Inbox.
   await p.eval(`document.querySelector('${inbox}').select()`);
   await type('the');
-  await p.until(`!document.querySelector('.inbox-found.waiting') && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
-  const found = await p.eval<{ hits: number; more: boolean; rows: number }>(`({ hits: document.querySelectorAll('.inbox-found .inbox-hit').length, more: !!document.querySelector('.inbox-found-more'), rows: document.querySelectorAll('.inbox-side .side-scroll button.row').length })`);
-  check(found.hits > 0 && found.hits <= 3 && found.more, 'the newest three messages show under the chats, with more a tap away', found);
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  const found = await p.eval<{ hits: number; tabs: number; rows: number }>(`({ hits: document.querySelectorAll('.search-inline .search-hit').length, tabs: document.querySelectorAll('.search-inline .search-tabs button').length, rows: document.querySelectorAll('.inbox-side .side-scroll button.row').length })`);
+  check(found.hits > 0 && found.tabs > 0, 'full search tabs and message hits render directly inside Inbox', found);
   await p.shot(join(shots, 'sidebar-found.png'));
-  // InboxFound error + Retry: a failed /api/search clears .waiting and shows Retry instead of sticking.
+  // Inline search error + Retry: a failed /api/search clears .searching and shows Retry instead of sticking.
   await p.eval(`(() => { const orig = window.fetch; window.__failNextInboxSearch = true; window.fetch = function(u, o) { if (window.__failNextInboxSearch && String(u).includes('/api/search?')) { window.__failNextInboxSearch = false; return Promise.resolve(new Response(JSON.stringify({ error: 'index locked' }), { status: 500, headers: { 'content-type': 'application/json' } })); } return orig.call(this, u, o); }; window.__restoreInboxFetch = () => { window.fetch = orig; }; })()`);
   await p.eval(`document.querySelector('${inbox}').focus()`);
   await type('s');
-  await p.until(`!!document.querySelector('.inbox-found-error')`, 5000).catch(() => {});
-  const inboxErr = await p.eval<{ text: string; waiting: boolean }>(`({ text: document.querySelector('.inbox-found-error')?.textContent ?? '', waiting: !!document.querySelector('.inbox-found.waiting') })`);
-  check(inboxErr.text.includes('index locked') && inboxErr.text.includes('Retry') && !inboxErr.waiting, 'InboxFound shows an error with Retry and drops .waiting when /api/search fails', inboxErr);
-  await p.eval(`document.querySelector('.inbox-found-error button').click()`);
-  await p.until(`!document.querySelector('.inbox-found-error') && !document.querySelector('.inbox-found.waiting')`, 8000).catch(() => {});
-  check(!(await p.eval<boolean>(`!!document.querySelector('.inbox-found-error')`)), 'Retry in InboxFound recovers');
+  await p.until(`!!document.querySelector('.search-inline .search-error')`, 5000).catch(() => {});
+  const inboxErr = await p.eval<{ text: string; waiting: boolean }>(`({ text: document.querySelector('.search-inline .search-error')?.textContent ?? '', waiting: !!document.querySelector('.search-inline.searching') })`);
+  check(inboxErr.text.includes('index locked') && inboxErr.text.includes('Retry') && !inboxErr.waiting, 'InboxSearch shows an error with Retry and drops .searching when /api/search fails', inboxErr);
+  await p.eval(`document.querySelector('.search-inline .search-error button').click()`);
+  await p.until(`!document.querySelector('.search-inline .search-error') && !document.querySelector('.search-inline.searching')`, 8000).catch(() => {});
+  check(!(await p.eval<boolean>(`!!document.querySelector('.search-inline .search-error')`)), 'Retry in InboxSearch recovers');
   await p.eval(`window.__restoreInboxFetch?.()`);
   await p.eval(`document.querySelector('${inbox}').select()`);
   await type('the');
-  await p.until(`!document.querySelector('.inbox-found.waiting') && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
 
   // From the box, Down walks the rows and then the messages.
   await closeList();
@@ -292,12 +292,11 @@ try {
   await p.eval(`document.querySelector('${inbox}').focus()`);
   await closeList();
   await key('Escape');
-  check((await p.eval<string>(`document.querySelector('${inbox}').value`)) === '' && !(await p.eval<boolean>(`!!document.querySelector('.inbox-found')`)) && !(await hash()).includes('search'), 'Escape empties the box and gives the whole inbox back', await hash());
+  check((await p.eval<string>(`document.querySelector('${inbox}').value`)) === '' && !(await p.eval<boolean>(`!!document.querySelector('.search-inline')`)) && !(await hash()).includes('search'), 'Escape empties the box and gives the whole inbox back', await hash());
   await type('the');
-  await p.until(`!!document.querySelector('.inbox-found-full')`, 5000).catch(() => {});
-  await p.eval(`document.querySelector('.inbox-found-full').click()`);
-  await p.until(`decodeURIComponent(location.hash).includes('search') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
-  check((await hash()).includes('q=the') && (await p.eval<string>(`document.querySelector('${box}')?.value ?? ''`)) === 'the', 'Full results opens the search page with the words', await hash());
+  await key('Enter');
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  check(!(await hash()).includes('search') && (await p.eval<string>(`document.querySelector('${inbox}')?.value ?? ''`)) === 'the', 'Enter runs full search in place without leaving Inbox', await hash());
 
   // The inbox box has no misleading Ctrl K cue (and ends in "…" when narrow); Ctrl K lives on the TitleBar jump button.
   await p.goto(`${hub}/#/`);
@@ -321,18 +320,21 @@ try {
   check(after > before, 'scrolling to the end loads more results', { before, after });
 
   await p.size(390, 844, true);
-  // On a phone the inbox box narrows the inbox in place too: no page change at the tap.
+  // On a phone the inbox box renders full search results in place too: no page change on typing or Enter.
   await p.goto(`${hub}/#/`);
   await p.until(`!!document.querySelector('${inbox}')`, 8000);
   await emptyInbox();
   await type('lib');
-  await p.until(`document.querySelectorAll('.inbox-found .search-jump-row').length > 0 && document.querySelectorAll('.inbox-found .inbox-hit').length > 0`, 8000).catch(() => {});
-  const phoneFound = { hash: await hash(), places: await p.eval<number>(`document.querySelectorAll('.inbox-found .search-jump-row').length`), hits: await p.eval<number>(`document.querySelectorAll('.inbox-found .inbox-hit').length`), focused: await p.eval<boolean>(`document.activeElement === document.querySelector('${inbox}')`) };
-  check(!phoneFound.hash.includes('search') && phoneFound.focused && phoneFound.places > 0 && phoneFound.hits > 0, 'on a phone the inbox box finds places and messages in place, the keyboard kept', phoneFound);
+  await p.until(`document.querySelectorAll('.search-inline .search-jump-row').length > 0 && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  const phoneFound = { hash: await hash(), places: await p.eval<number>(`document.querySelectorAll('.search-inline .search-jump-row').length`), hits: await p.eval<number>(`document.querySelectorAll('.search-inline .search-hit').length`), focused: await p.eval<boolean>(`document.activeElement === document.querySelector('${inbox}')`) };
+  check(!phoneFound.hash.includes('search') && phoneFound.focused && phoneFound.places > 0 && phoneFound.hits > 0, 'on a phone the inbox box renders full places and messages in place, the keyboard kept', phoneFound);
   await p.shot(join(shots, 'phone-found.png'));
-  await p.eval(`document.querySelector('.inbox-found-full').click()`);
-  await p.until(`decodeURIComponent(location.hash).includes('q=lib') && document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
-  check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'Full results on a phone opens the page to read, with no keyboard', await hash());
+  await key('Enter');
+  await p.until(`!document.querySelector('.search-inline.searching') && document.querySelectorAll('.search-inline .search-hit').length > 0`, 8000).catch(() => {});
+  check(!(await hash()).includes('search'), 'Enter on a phone stays in place instead of opening a separate search page', await hash());
+  await p.goto(`${hub}/#/search?q=lib`);
+  await p.until(`document.querySelectorAll('.search-hit').length > 0`, 8000).catch(() => {});
+  check((await hash()).includes('q=lib') && (await p.eval<boolean>(`document.activeElement !== document.querySelector('${box}')`)), 'opening #/search?q=lib on a phone opens to read, with no keyboard', await hash());
   await p.until(`!!document.querySelector('.mail-search-group')`, 8000);
   check(await p.eval<boolean>(`document.querySelector('.search-hit .search-hit-body').getBoundingClientRect().bottom <= innerHeight`), 'a complete message is visible above mail on a phone');
   await p.shot(join(shots, 'phone-results.png'));
