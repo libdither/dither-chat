@@ -21,6 +21,8 @@ import {
   ruleOn,
   visibleAccount,
 } from '../../model.ts';
+import { fitsSplit } from '../../panes.ts';
+import { phone } from '../../phone.ts';
 import { accountsRev, convNamesRev, convRev, db, globalRulesRev, identitiesRev, metaRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
 import { Avatar, FromChips, Menu, variantIcon } from '../bits.tsx';
 import { WorthMenu } from '../ChatWorth.tsx';
@@ -407,7 +409,7 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
             <Icon name="info" size={16} />
           </button>
         )}
-        <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => nav.go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
+        <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => nav.go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}`, ...(!phone.value && fitsSplit() ? { conv: c.id } : {}) })}>
           <Icon name="search" size={16} />
         </button>
         {(c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (

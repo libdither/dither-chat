@@ -328,8 +328,35 @@
   .search-sidebar .search-tabs {
     padding: 2px 8px 0;
   }
+  .search-sidebar .search-tabs button {
+    padding: 6px 8px;
+    font-size: 12.5px;
+  }
   .search-sidebar .search-chips {
     padding: 6px 10px;
+  }
+  .search-sidebar .search-chip-row {
+    flex-wrap: wrap;
+    gap: 5px;
+    overflow-x: visible;
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+  .search-sidebar .search-chip {
+    font-size: 12px;
+  }
+  .search-sidebar .search-chip-main {
+    padding: 2px 7px;
+  }
+  .search-sidebar .search-chip-x {
+    padding: 2px 6px 2px 2px;
+  }
+  .search-sidebar .search-chip-sort {
+    margin-left: 0;
+  }
+  .search-sidebar .search-chip-pop {
+    left: 8px;
+    width: calc(100% - 16px);
   }
   .search-sidebar .search-scope {
     padding: 6px 10px 0;

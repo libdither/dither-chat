@@ -227,7 +227,7 @@ function convDetail(id: string): { kind: 'conv' | 'person'; id: string } | undef
 }
 
 /** What the center pane shows, and whether a details pane is available. */
-function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
+function centerFor(r: Route, back: () => void, preview: boolean, splitSearch = false): { pane: any; detail?: { kind: 'conv' | 'person'; id: string } } {
   switch (r.view) {
     case 'foryou':
       return { pane: <ForYou /> };
@@ -267,7 +267,9 @@ function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; d
     case 'directory':
       return { pane: <DirectoryPane onBack={back} /> };
     case 'search':
-      return r.conv ? { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) } : { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
+      if (r.conv) return { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) };
+      if (splitSearch) return { pane: <WelcomePane view="search" /> };
+      return { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
     case 'requests':
       return { pane: <RequestsPaneLazy focus={r.request} onBack={back} /> };
     case 'notices':
@@ -312,8 +314,8 @@ function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => voi
     case 'directory':
       return <SpacesSidebar />;
     case 'search':
-      // On desktop with a split layout, keep search results live in the sidebar beside the opened conversation.
-      if (splitSearch && r.conv) return <SearchSidebarPane q={r.q} activeMsg={r.msg} />;
+      // On desktop with a split layout, Search always lives in the left sidebar beside the opened conversation.
+      if (splitSearch) return <SearchSidebarPane q={r.q} activeMsg={r.msg} />;
       // On a phone a conversation opened from search sits on the list it lives in, which a swipe shows (pages.ts).
       return phone.value && isPage(r) ? sidebarFor(ownList(r, places), onAdd) : <InboxSidebar activeConv={r.conv} />;
     case 'requests':
@@ -377,6 +379,7 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
     space: { h: space?.name ?? 'Communities', p: space ? 'Pick a channel on the left.' : 'Pick a server or space, then a channel.', icon: 'hash' },
     folder: { h: folder?.name ?? 'Folder', p: 'A custom grouping that spans networks. Pick anything on the left.', icon: 'folder' },
     accounts: { h: 'Accounts', p: 'Pick an account to check its status, or add a new one.', icon: 'power' },
+    search: { h: 'Search', p: 'Search messages, people and places on the left, then pick a match to read it in context here.', icon: 'search' },
   };
   const t = titles[view] ?? titles.space;
   return (
@@ -598,8 +601,9 @@ function AppInner() {
   useLayoutEffect(() => {
     if (!single) flip(null);
   }, [single]);
+  const splitSearch = !p && !single;
   // The phone can retain a preview of the previous page. Never keep destructive controls armed behind the list.
-  const { pane, detail } = centerFor(shown, () => leave(shown), shown !== r);
+  const { pane, detail } = centerFor(shown, () => leave(shown), shown !== r, splitSearch);
   const details = p ? panel.value === 'details' && !!detail : !listOnly && pref('details') && !!detail;
   const rest: Rest = !p ? 'open' : detailRoute || tabRoot ? (details ? 'details' : 'open') : lastDetail && listKey(lastDetail, places) === listKey(r, places) ? 'peek' : 'away';
   // Exactly where leave(r) will land, so the card goes the way the page does.
@@ -684,7 +688,7 @@ function AppInner() {
                 showSection(id, 'instant');
               }
             : undefined,
-          !p && !single,
+          splitSearch,
         )}
       </aside>
       {!p && !full && <PaneEdge pane="sidebar" width={widths.sidebar} other={details ? widths.details : 0} />}

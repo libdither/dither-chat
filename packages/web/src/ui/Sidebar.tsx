@@ -43,6 +43,8 @@ import type { RequestsChatSummary } from '../requestsSummary.ts';
 import { useFlip } from './Reorganize.tsx';
 import { rememberSearch, SearchBox } from './SearchBox.tsx';
 import { InboxFoundLazy, preloadSearch } from './SearchLazy.tsx';
+import { fitsSplit } from '../panes.ts';
+import { phone } from '../phone.ts';
 import { filterRows, hasOperators, rowStandsFor } from '../inboxfilter.ts';
 import { counting, rendered } from '../perf.ts';
 import { memo, sameProps } from './memo.ts';
@@ -971,7 +973,8 @@ export function InboxSidebar({ activeConv, mail }: { activeConv?: string; mail?:
   const [drawn, more] = useShown(virtualInbox ? 0 : rows.length);
   const full = () => {
     rememberSearch(q.trim());
-    nav.go({ view: 'search', q: q.trim() });
+    const keepConv = !!activeConv && !phone.value && fitsSplit() && !activeConv.startsWith('pst_') && !activeConv.startsWith('ntg_') && !activeConv.startsWith('apv_chat:');
+    nav.go({ view: 'search', q: q.trim(), ...(keepConv ? { conv: activeConv } : {}) });
   };
   const scroll = useRef<HTMLDivElement>(null);
   // A row and its ↩ button move as one (ReplyMark.tsx), and a channel row with the threads under it; anything else keyed by its own data-row.

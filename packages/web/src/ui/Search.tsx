@@ -9,7 +9,7 @@ import { SearchError } from './SearchError.view.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { accountsRev, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openRouteHooks, placesRev, route } from '../state.ts';
+import { accountsRev, back, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openRouteHooks, placesRev, route, type Route } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -673,10 +673,10 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
     return () => clearTimeout(pending.current);
   }, [draft, scope?.id]);
   // The cursor starts in the box on a computer. A phone opens this page from Full results or a link, to read: its
-  // keyboard would cover what was found. In the desktop search sidebar, keep focus on the opened conversation.
+  // keyboard would cover what was found. When deep-linked to a specific message in split search, keep focus on the chat.
   useEffect(() => {
     const el = box.current;
-    if (!el || phone.value || sidebar) return;
+    if (!el || phone.value || (sidebar && activeMsg)) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
@@ -842,8 +842,8 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
 }
 
 /**
- * Desktop split-search sidebar: keeps the search results live beside the opened conversation inside its own
- * `NavigationScope`, switching hits in-place (`replace: true`) and keeping the chat open while refining filters.
+ * Desktop split-search sidebar: keeps Search in the left sidebar inside its own `NavigationScope`,
+ * switching hits in place (`replace: true`) and keeping any open chat visible while refining filters.
  */
 export function SearchSidebarPane({ q, activeMsg }: { q: string; activeMsg?: string }) {
   const nav = useMemo(
@@ -851,20 +851,20 @@ export function SearchSidebarPane({ q, activeMsg }: { q: string; activeMsg?: str
       createNavigation({
         go: (next, replace) => {
           const cur = route.peek();
-          if (cur.view === 'search' && cur.conv && next.view === 'search') {
-            if (!next.conv && replace) return go({ ...next, conv: cur.conv, msg: cur.msg }, true);
+          if (cur.view === 'search' && next.view === 'search') {
+            if (!next.conv && cur.conv && replace) return go({ ...next, conv: cur.conv, msg: cur.msg }, true);
             if (next.conv) return go(next, true);
           }
           go(next, replace);
         },
         back: () => {
           const cur = route.peek();
-          if (cur.view !== 'search') return go({ view: 'inbox' });
-          go(cur.q.trim() ? { view: 'search', q: cur.q } : cur.conv ? { view: 'inbox', conv: cur.conv } : { view: 'inbox' });
+          const fallback: Route = cur.view === 'search' && cur.conv ? { view: 'inbox', conv: cur.conv } : { view: 'inbox' };
+          back(fallback);
         },
         openMessage: (conv, msg) => {
           const cur = route.peek();
-          go(cur.view === 'search' ? { view: 'search', q: cur.q, conv, msg } : { view: 'inbox', conv, msg }, cur.view === 'search' && !!cur.conv);
+          go(cur.view === 'search' ? { view: 'search', q: cur.q, conv, msg } : { view: 'inbox', conv, msg }, cur.view === 'search');
           const next = route.peek();
           for (const h of openRouteHooks) h(next);
         },

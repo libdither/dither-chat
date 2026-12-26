@@ -6,6 +6,8 @@
  */
 import { useEffect } from 'preact/hooks';
 import { countKey } from '../clicklog.ts';
+import { fitsSplit } from '../panes.ts';
+import { phone } from '../phone.ts';
 import { lazyChunk } from './lazy.ts';
 import { LoadFailure } from './LoadFailure.view.tsx';
 import { Loading } from './Loader.tsx';
@@ -63,7 +65,9 @@ export function FindShortcut() {
       const input = (scopeRoot ?? document).querySelector<HTMLInputElement>('.search-pane .search-main input');
       if (r.view === 'search' && input && (!r.conv || scopeRoot !== null)) return (input.focus(), input.select());
       const conv = r.view !== 'profile' && 'conv' in r ? r.conv : undefined;
-      nav.go({ view: 'search', q: conv ? `in:${conv}` : '' });
+      const keepConv = !!conv && !phone.value && fitsSplit();
+      nav.go({ view: 'search', q: conv ? `in:${conv}` : '', ...(keepConv ? { conv } : {}) });
+      if (keepConv && input) (input.focus(), input.select());
     };
     window.addEventListener('keydown', k);
     return () => window.removeEventListener('keydown', k);

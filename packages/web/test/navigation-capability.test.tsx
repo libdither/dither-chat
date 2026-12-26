@@ -396,10 +396,10 @@ test('global keyboard shortcuts (Ctrl+F, Ctrl+Shift+2, N, Ctrl+K) follow the foc
   const leftBtn = dom.container.querySelector<HTMLButtonElement>('.focus-left')!;
   const rightBtn = dom.container.querySelector<HTMLButtonElement>('.focus-right')!;
 
-  // Ctrl+F in left pane searches in left's active conversation.
+  // Ctrl+F in left pane searches in left's active conversation while keeping it open on split desktop.
   leftBtn.focus();
   leftBtn.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
-  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'search', q: 'in:conv_dm' }]);
+  expect(left.calls.map((c) => c.route)).toEqual([{ view: 'search', q: 'in:conv_dm', conv: 'conv_dm' }]);
   expect(right.calls).toEqual([]);
 
   // Ctrl+Shift+2 in right pane navigates right pane to People.
@@ -673,7 +673,7 @@ test('ConversationDetails, PersonDetails, ConvHeader, and MessageItem route clic
 
   expect(scoped.calls.map((c) => c.route)).toEqual([
     { view: 'profile', conv: 'conv_chan' },
-    { view: 'search', q: 'in:conv_chan' },
+    { view: 'search', q: 'in:conv_chan', conv: 'conv_chan' },
     { view: 'space', space: 'sp1' },
     { view: 'profile', person: 'per_alex' },
     { view: 'space', space: 'sp1', conv: 'conv_th1' },
@@ -683,8 +683,8 @@ test('ConversationDetails, PersonDetails, ConvHeader, and MessageItem route clic
   expect(navigated).toEqual([]);
 });
 
-test('SearchSidebarPane switches hits in place, preserves open chat on filter edits, and returns to full search on Back', async () => {
-  route.value = { view: 'search', q: 'layout', conv: 'conv_dm', msg: 'm1' };
+test('SearchSidebarPane focuses search on fresh open, switches hits in place, preserves open chat on filter edits, and leaves search on Back', async () => {
+  route.value = { view: 'search', q: 'layout' };
   answers.set('/api/search?q=layout&context=1', () => ({
     hits: [
       {
@@ -728,10 +728,13 @@ test('SearchSidebarPane switches hits in place, preserves open chat on filter ed
     next: null,
   }));
 
-  await dom.mount(<SearchSidebarPane q="layout" activeMsg="m1" />);
+  await dom.mount(<SearchSidebarPane q="layout" />);
   await dom.flush();
 
-  // Clicking a second hit keeps search split and targets the new conversation/message.
+  // Opening Search in the sidebar without a deep-linked activeMsg focuses the search box right away.
+  expect(document.activeElement).toBe(dom.container.querySelector('.search-pane .search-main input'));
+
+  // Clicking a hit opens it beside the search sidebar in place.
   dom.container.querySelector<HTMLButtonElement>('[data-hit="m2"]')!.click();
   expect(navigated[0]).toEqual({ view: 'search', q: 'layout', conv: 'conv_chan', msg: 'm2' });
 
@@ -739,12 +742,12 @@ test('SearchSidebarPane switches hits in place, preserves open chat on filter ed
   dom.container.querySelector<HTMLButtonElement>('.search-clear')!.click();
   expect(navigated[1]).toEqual({ view: 'search', q: '', conv: 'conv_chan', msg: 'm2' });
 
-  // Back with an empty query returns to inbox while keeping the conversation open.
+  // Back leaves Search, falling back to inbox beside the open conversation when opened directly.
   dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
   expect(navigated[2]).toEqual({ view: 'inbox', conv: 'conv_chan' });
 
-  // Back with a non-empty query expands back to the full search page.
-  route.value = { view: 'search', q: 'layout', conv: 'conv_chan', msg: 'm2' };
+  // Back with no open conversation falls back to inbox.
+  route.value = { view: 'search', q: 'layout' };
   dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
-  expect(navigated[3]).toEqual({ view: 'search', q: 'layout' });
+  expect(navigated[3]).toEqual({ view: 'inbox' });
 });
