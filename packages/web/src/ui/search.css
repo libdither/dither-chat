@@ -377,11 +377,16 @@
   }
   .search-hit-top {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 1px 8px;
   }
   .search-hit-top b {
+    min-width: 0;
+    overflow: hidden;
     color: var(--text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .search-hit-time {
     margin-left: auto;
@@ -432,8 +437,10 @@
     margin: 0;
   }
   .search-more {
+    max-width: 100%;
     margin: 12px auto 24px;
     display: block;
+    white-space: normal;
   }
   /* On the networks (Search.tsx NetworkSearch): the networks' own search, below the hub's own hits. */
   .net-search {
@@ -468,6 +475,8 @@
     align-items: center;
     gap: 6px;
     max-width: 100%;
+    text-align: left;
+    white-space: normal;
   }
   .ns-places {
     display: flex;

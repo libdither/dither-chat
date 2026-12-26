@@ -39,7 +39,7 @@
     "startup.bytes": { "budget": 711424, "reason": "Navigation: keep desktop Search in the left sidebar from the start, preserve open chat on Ctrl+F/search-here/Inbox full search, migrate Timeline/Details, and reset active NavigationScope on outside interaction" },
     "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7302912, "reason": "Navigation: always-in-sidebar desktop Search (SearchSidebarPane) via NavigationScope, wrapped sidebar filter chips, and migrate Timeline, Details, and FeedNav to useNavigation" },
+    "total.bytes": { "budget": 7303168, "reason": "Navigation: always-in-sidebar desktop Search (SearchSidebarPane) via NavigationScope, wrapped sidebar filter chips and narrow-sidebar overflow rules, and migrate Timeline, Details, and FeedNav to useNavigation" },
     "total.gzip": { "budget": 2296832, "reason": "Clocks: add shift/mismatch feedback banner, joint (time zone, sleep schedule) hypotheses, weekly trend strip in TheirDay, and posterior-shaded ZoneMap" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
