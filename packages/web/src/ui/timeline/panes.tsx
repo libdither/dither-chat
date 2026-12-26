@@ -16,7 +16,6 @@ import {
   convRev,
   db,
   editing,
-  go,
   identitiesRev,
   isSelfIdentity,
   ownAccount,
@@ -45,6 +44,7 @@ import { Loading } from '../Loader.tsx';
 import { MailDraftPillLazy } from '../mail/lazy.tsx';
 import { BackBar, DraftPillButton, MailThreadHeader, MailThreadLead, ReplySubject, SubjectChip, threadPlaceholder } from '../MailChat.tsx';
 import { badgeShows, focusedPair, focusPair, loadChat, PairLead, SendAsLead, setView, viewOf } from '../Pairs.tsx';
+import { useNavigation } from '../navigation.tsx';
 import { openPaletteLazy as openPalette } from '../paletteOpen.tsx';
 import { ForumLazy } from '../ThreadsLazy.tsx';
 import { TypingBar } from '../Typing.tsx';
@@ -303,6 +303,7 @@ export function ViewSwitch({ c, shows }: { c: P.ConversationView; shows: Channel
 
 /** A person's page: the chat with them. One conversation is that conversation's page; several are one chat over them. */
 export function PersonPane({ personId, onBack }: { personId: string; onBack?: () => void }) {
+  const nav = useNavigation();
   identitiesRev.value;
   accountsRev.value;
   convNamesRev.value;
@@ -316,8 +317,8 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
     const idents = person.isSelf ? [] : person.identityIds.map((id) => db.identities.get(id)).filter((i): i is P.IdentityView => !!i && !isSelfIdentity(i.id));
     const startable = startableIdentities(idents, db.accounts.values(), (a) => (a.selfIdentityId ? db.identities.get(a.selfIdentityId) : undefined));
     const startChat = () => {
-      if (startable.length === 1) void import('../Palette.tsx').then((m) => m.messageSomeone(startable[0].id));
-      else if (startable.length > 1) openPalette({ kind: 'reach', key: person.id });
+      if (startable.length === 1) void import('../Palette.tsx').then((m) => m.messageSomeone(startable[0].id, nav));
+      else if (startable.length > 1) openPalette({ kind: 'reach', key: person.id }, '', nav);
     };
     return (
       <section class="pane">
@@ -331,7 +332,7 @@ export function PersonPane({ personId, onBack }: { personId: string; onBack?: ()
                   <Icon name="send" size={14} /> Start a chat
                 </button>
               )}
-              <button class={startable.length > 0 ? 'btn ghost' : 'btn primary'} data-track="view profile" onClick={() => go({ view: 'profile', person: person.id })}>
+              <button class={startable.length > 0 ? 'btn ghost' : 'btn primary'} data-track="view profile" onClick={() => nav.go({ view: 'profile', person: person.id })}>
                 <Icon name="user" size={14} /> View profile
               </button>
             </>

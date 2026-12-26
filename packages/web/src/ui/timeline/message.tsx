@@ -7,13 +7,12 @@ import { gifLinkOf } from '../../gifs.ts';
 import { convById, isMailPlace } from '../../mail/chats.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
 import { authorName, chatPersonOf, convTitle, directsOf, faceOf, netName, plainBody, selfNameParts } from '../../model.ts';
-import { openConv } from '../../opening.ts';
 import type { OriginCue } from '../../originCue.ts';
 import { counting, rendered } from '../../perf.ts';
 import { touchOnly } from '../../phone.ts';
 import { picturesOf } from '../../pictures.ts';
 import { calendarOn } from '../../plans.ts';
-import { accountsRev, convNamesRev, db, identitiesRev, isSelfIdentity, openProfile, readMinute } from '../../state.ts';
+import { accountsRev, convNamesRev, db, identitiesRev, isSelfIdentity, readMinute } from '../../state.ts';
 import { Avatar, NetGlyph } from '../bits.tsx';
 import { PlanChipLazy } from '../calendar/lazy.tsx';
 import { DisappearsMark } from '../Disappearing.tsx';
@@ -26,6 +25,7 @@ import { mailMessageMenu, MailWords, SubjectTag } from '../MailChat.tsx';
 import { memo } from '../memo.ts';
 import { attachmentMenuLazy, identityMenuLazy, imageMenuLazy, linkMenuLazy, messageMenuLazy } from '../menusLazy.ts';
 import { onMenu, openMenu, type MenuResult } from '../menuState.tsx';
+import { useNavigation } from '../navigation.tsx';
 import { MessageBell } from '../MessageBell.tsx';
 import { ContactCards, MissingFiles, QuoteFallback, ReplyQuote, SendFailures, StoryReplyLine, withoutCardLines } from '../MessageExtras.tsx';
 import { swipeReply } from '../Pager.ts';
@@ -158,6 +158,7 @@ function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | '
  * a message of a run whose pictures the run's last message draws.
  */
 export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
+  const nav = useNavigation();
   if (counting) rendered('MessageItem');
   identitiesRev.value;
   accountsRev.value;
@@ -192,14 +193,14 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
       const owner = (att.dataset.msg && run?.find((x) => x.id === att.dataset.msg)) || m;
       const a = owner.attachments[Number(att.dataset.att)];
       const pics = (run ?? [m]).flatMap(picturesOf).map(({ a: x }) => ({ url: x.url, name: x.name, width: x.width, height: x.height }));
-      if (a) return attachmentMenuLazy(a, owner, pics, owner === m ? reply : () => onReply(owner), onQuote);
+      if (a) return attachmentMenuLazy(a, owner, pics, owner === m ? reply : () => onReply(owner), onQuote, nav);
     }
     const img = el?.closest<HTMLImageElement>('img.embed-image');
-    if (img) return imageMenuLazy(img.src, null, m, reply, onQuote);
+    if (img) return imageMenuLazy(img.src, null, m, reply, onQuote, nav);
     const user = el?.closest<HTMLElement>('[data-user], [data-identity]');
     if (user) {
       const id = user.dataset.identity ?? db.identityByNative.get(`${m.network}:${user.dataset.user}`);
-      if (id && db.identities.get(id)) return identityMenuLazy(id);
+      if (id && db.identities.get(id)) return identityMenuLazy(id, nav);
     }
     const link = el?.closest<HTMLAnchorElement>('a[href]');
     const targetLink = link && /^(https?|tel|mailto):$/.test(link.protocol);
@@ -207,10 +208,10 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
       const menu = mailMessageMenu(m, reply);
       return targetLink ? mailLinkMenu(link, m.id, menu) : menu;
     }
-    return targetLink ? linkMenuLazy(link.href, m, reply, onQuote, link.textContent ?? '') : messageMenuLazy(m, reply, onQuote);
+    return targetLink ? linkMenuLazy(link.href, m, reply, onQuote, link.textContent ?? '', nav) : messageMenuLazy(m, reply, onQuote, undefined, nav);
   };
-  const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target)));
-  const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target))(e) };
+  const press = useLongPress((e) => openMenu({ x: e.clientX, y: e.clientY }, menuAt(e.target), undefined, nav));
+  const menuProps = { ...press, onContextMenu: (e: MouseEvent) => onMenu(() => menuAt(e.target), nav)(e) };
 
   if (m.kind === 'system')
     return (
@@ -283,7 +284,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
             {clock(m.ts)}
           </span>
         ) : (
-          <button class="avatar-btn" data-identity={m.authorId ?? undefined} onClick={() => openProfile(m.authorId)} aria-label={`Profile of ${name}`}>
+          <button class="avatar-btn" data-identity={m.authorId ?? undefined} onClick={() => nav.openProfile(m.authorId)} aria-label={`Profile of ${name}`}>
             <Avatar id={(face ? face.id : m.authorId) || m.authorId || m.id} name={name} url={picture} size={36} network={net || faceElsewhere ? m.network : undefined} accountIds={net ? conv?.vantages.map((v) => v.accountId) : undefined} />
           </button>
         )}
@@ -294,7 +295,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
         {chip && <PictureChip runKey={chipOn![0].id} convId={m.conversationId} layout={pictures} />}
         {!grouped && (
           <div class="msg-head">
-            <span class={`msg-author ${self ? 'self' : ''}`} data-identity={m.authorId ?? undefined} role="link" tabindex={0} onClick={() => openProfile(m.authorId)} onKeyDown={(e) => e.key === 'Enter' && openProfile(m.authorId)} title={author ? `${author.nickname ? `${author.nickname} (your nickname; their name: ${author.displayName ?? author.handle ?? author.nativeId})` : (author.displayName ?? '')} ${author.handle ? '· ' + author.handle : ''} on ${netName(author.network)}` : ''}>
+            <span class={`msg-author ${self ? 'self' : ''}`} data-identity={m.authorId ?? undefined} role="link" tabindex={0} onClick={() => nav.openProfile(m.authorId)} onKeyDown={(e) => e.key === 'Enter' && nav.openProfile(m.authorId)} title={author ? `${author.nickname ? `${author.nickname} (your nickname; their name: ${author.displayName ?? author.handle ?? author.nativeId})` : (author.displayName ?? '')} ${author.handle ? '· ' + author.handle : ''} on ${netName(author.network)}` : ''}>
               {name}
             </span>
             {ident && (
@@ -395,7 +396,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
         {/* A plan the calendar found in this message (docs/calendar.md): nothing at all on a hub without a calendar. */}
         {calendarOn && <PlanChipLazy messageId={m.id} />}
         {thread && (
-          <button class="thread-chip" onClick={() => openConv(thread)}>
+          <button class="thread-chip" onClick={() => nav.openConv(thread)}>
             <Icon name="thread" size={13} />
             <b>{convTitle(thread)}</b>
             <span>{thread.lastMessage ? `${authorName(thread.lastMessage.authorId)}: ${plainBody(thread.lastMessage.text, thread.network)}` : 'Open thread'}</span>

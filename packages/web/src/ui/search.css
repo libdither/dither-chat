@@ -307,9 +307,42 @@
     padding: 10px 12px;
     border-radius: 10px;
   }
-  .search-hit:hover,
-  .search-hit.active {
+  .search-hit:hover {
     background: var(--bg-hover);
+  }
+  .search-hit.active {
+    background: var(--bg-active);
+    box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .search-sidebar {
+    flex: 1;
+    min-height: 0;
+  }
+  .search-sidebar .search-head {
+    padding: 10px 10px 8px 6px;
+    gap: 4px;
+  }
+  .search-sidebar .head-orb {
+    display: none;
+  }
+  .search-sidebar .search-tabs {
+    padding: 2px 8px 0;
+  }
+  .search-sidebar .search-chips {
+    padding: 6px 10px;
+  }
+  .search-sidebar .search-scope {
+    padding: 6px 10px 0;
+  }
+  .search-sidebar .search-results {
+    padding: 8px 8px 24px;
+  }
+  .search-sidebar .search-hit {
+    gap: 8px;
+    padding: 8px;
+  }
+  .search-sidebar .search-ctx {
+    padding: 1px 8px 1px 44px;
   }
   .search-hit-main {
     flex: 1;

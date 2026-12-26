@@ -21,8 +21,7 @@ import {
   ruleOn,
   visibleAccount,
 } from '../../model.ts';
-import { openAbout, openConv } from '../../opening.ts';
-import { accountsRev, convNamesRev, convRev, db, globalRulesRev, go, identitiesRev, metaRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
+import { accountsRev, convNamesRev, convRev, db, globalRulesRev, identitiesRev, metaRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
 import { Avatar, FromChips, Menu, variantIcon } from '../bits.tsx';
 import { WorthMenu } from '../ChatWorth.tsx';
 import { Icon } from '../icons.tsx';
@@ -30,6 +29,7 @@ import { lazyChunk } from '../lazy.ts';
 import { TriageWhy } from '../Marks.tsx';
 import { conversationMenuLazy, personMenuLazy } from '../menusLazy.ts';
 import { onMenu, openMenu } from '../menuState.tsx';
+import { useNavigation } from '../navigation.tsx';
 import { nicknamable, NicknamedName, ownName } from '../Nickname.tsx';
 import { HeadOrb } from '../Offline.tsx';
 import { detailsShown, showDetails } from '../Pager.ts';
@@ -42,6 +42,7 @@ import { RequestSentMarkLazy } from './requests.tsx';
  * before it (FromChips), and a chat's own name is the title, so neither repeats here; nor does "Groups".
  */
 function Crumbs({ c }: { c: P.ConversationView }) {
+  const nav = useNavigation();
   spacesRev.value;
   convNamesRev.value;
   identitiesRev.value;
@@ -58,11 +59,11 @@ function Crumbs({ c }: { c: P.ConversationView }) {
         <>
           {i > 0 && <span class="crumb-sep">›</span>}
           {x.kind === 'space' ? (
-            <button class="crumb link" data-track="crumb (community)" onClick={() => go({ view: 'space', space: x.id! })}>
+            <button class="crumb link" data-track="crumb (community)" onClick={() => nav.go({ view: 'space', space: x.id! })}>
               {x.label}
             </button>
           ) : x.kind === 'conversation' ? (
-            <button class="crumb link" data-track="crumb (parent)" onClick={() => openConv(db.conversations.get(x.id!)!)}>
+            <button class="crumb link" data-track="crumb (parent)" onClick={() => nav.openConv(db.conversations.get(x.id!)!)}>
               {x.label}
             </button>
           ) : (
@@ -263,6 +264,7 @@ function LevelItems({ c, also, close }: { c: P.ConversationView; also?: P.Conver
  * details panel, and the notification rules.
  */
 function HeadMore({ c, also, profile }: { c: P.ConversationView; also?: P.ConversationView[]; profile?: string }) {
+  const nav = useNavigation();
   return (
     <Menu
       align="right"
@@ -279,8 +281,8 @@ function HeadMore({ c, also, profile }: { c: P.ConversationView; also?: P.Conver
             data-track={profile ? 'profile' : 'about'}
             onClick={() => {
               close();
-              if (profile) go({ view: 'profile', person: profile });
-              else openAbout('conversation', c.id);
+              if (profile) nav.go({ view: 'profile', person: profile });
+              else nav.openAbout('conversation', c.id);
             }}
           >
             <Icon name="info" size={15} />
@@ -317,6 +319,7 @@ function HeadMore({ c, also, profile }: { c: P.ConversationView; also?: P.Conver
  * the same, saying the same of that route; it adds one control, the pill that opens the list of routes (Pairs.tsx).
  */
 export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?: () => void; chat?: { person: P.PersonView; directs: P.ConversationView[]; all: boolean; onView: (view: string) => void } }) {
+  const nav = useNavigation();
   // Scoped subscriptions: names, accounts, spaces, broad rules, and this conversation's own state/rules.
   identitiesRev.value;
   accountsRev.value;
@@ -335,9 +338,9 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
   const peer = isDirect && !chat ? db.identities.get(peerIdentity(c) ?? '') : null;
   // The pencil by its name gives the person a nickname, no account's (docs/chats.md, Names).
   const peerPerson = peer && c.peerPersonId ? db.persons.get(c.peerPersonId) : undefined;
-  const openWho = () => go(person && isDirect ? { view: 'profile', person: person.id } : { view: 'profile', conv: c.id });
+  const openWho = () => nav.go(person && isDirect ? { view: 'profile', person: person.id } : { view: 'profile', conv: c.id });
   return (
-    <header class="conv-head" data-track-area="chat header" onContextMenu={onMenu(() => (all ? personMenuLazy(chat!.person) : conversationMenuLazy(c)))}>
+    <header class="conv-head" data-track-area="chat header" onContextMenu={onMenu((scope) => (all ? personMenuLazy(chat!.person, undefined, scope) : conversationMenuLazy(c, undefined, false, scope)), nav)}>
       {onBack && (
         <button class="icon-btn back" data-track="pager: back button" onClick={onBack} aria-label="Back">
           <Icon name="back" />
@@ -400,11 +403,11 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         <JoinCallButtonLazy c={c} />
         {/* A DM's profile is its picture and name, and the details panel's Profile. */}
         {!isDirect && (
-          <button class="hdr-btn phone-hide" data-track="about" title="About and settings" aria-label="About and settings" onClick={() => openAbout('conversation', c.id)}>
+          <button class="hdr-btn phone-hide" data-track="about" title="About and settings" aria-label="About and settings" onClick={() => nav.openAbout('conversation', c.id)}>
             <Icon name="info" size={16} />
           </button>
         )}
-        <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
+        <button class="hdr-btn" data-track="search here" title={all ? 'Search in every chat with them' : 'Search in this conversation'} aria-label={all ? 'Search in every chat with them' : 'Search in this conversation'} onClick={() => nav.go({ view: 'search', q: `in:${all ? chat!.person.id : c.id}` })}>
           <Icon name="search" size={16} />
         </button>
         {(c.shape === 'group' || c.shape === 'channel' || c.shape === 'thread') && !isMailPlace(c.id) && (

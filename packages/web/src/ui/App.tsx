@@ -66,7 +66,7 @@ import { ThreadsLayerLazy } from './ThreadsLazy.tsx';
 import { FrozenLayerLazy } from './FrozenPartsLazy.tsx';
 import { Rail } from './Rail.tsx';
 import { TitleBar } from './TitleBar.tsx';
-import { FindShortcut, SearchPane } from './SearchLazy.tsx';
+import { FindShortcut, SearchPane, SearchSidebarPane } from './SearchLazy.tsx';
 import { activeSettingsSection, visibleDeviceRules, visibleSections } from './settingsSections.ts';
 import { surfaceShown } from '../surfaces.ts';
 import { lazyPane, preloadPanes, whenTouched } from './LazyPane.tsx';
@@ -281,7 +281,7 @@ function centerFor(r: Route, back: () => void, preview: boolean): { pane: any; d
   }
 }
 
-function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => void): ComponentChildren {
+function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => void, splitSearch = false): ComponentChildren {
   switch (r.view) {
     case 'foryou':
     case 'model':
@@ -312,6 +312,8 @@ function sidebarFor(r: Route, onAdd: () => void, onSection?: (id: string) => voi
     case 'directory':
       return <SpacesSidebar />;
     case 'search':
+      // On desktop with a split layout, keep search results live in the sidebar beside the opened conversation.
+      if (splitSearch && r.conv) return <SearchSidebarPane q={r.q} activeMsg={r.msg} />;
       // On a phone a conversation opened from search sits on the list it lives in, which a swipe shows (pages.ts).
       return phone.value && isPage(r) ? sidebarFor(ownList(r, places), onAdd) : <InboxSidebar activeConv={r.conv} />;
     case 'requests':
@@ -673,10 +675,17 @@ function AppInner() {
       {!p && <TitleBar listShown={listOnly} toggleList={canFlip ? () => flip(flipped === r ? null : r) : undefined} />}
       <Rail />
       <aside class="sidebar">
-        {sidebarFor(r, openAddAccount, listOnly ? (id) => {
-          flip(null);
-          showSection(id, 'instant');
-        } : undefined)}
+        {sidebarFor(
+          r,
+          openAddAccount,
+          listOnly
+            ? (id) => {
+                flip(null);
+                showSection(id, 'instant');
+              }
+            : undefined,
+          !p && !single,
+        )}
       </aside>
       {!p && !full && <PaneEdge pane="sidebar" width={widths.sidebar} other={details ? widths.details : 0} />}
       <main class="center" ref={card} inert={listOnly || rest === 'away'}>

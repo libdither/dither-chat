@@ -89,14 +89,24 @@ export const useNavigation = (): Navigation => useContext(NavigationContext);
 // ------------------------------------------------------------------ focused scope resolution
 
 const SCOPE_ATTR = 'data-nav-scope';
+const OVERLAY_SEL = '.ctx-menu, .palette-wrap, .modal, .sheet';
 const scopeNodes = new WeakMap<Element, Navigation>();
 let activeScopeEl: Element | null = null;
+let scopeCount = 0;
 
 function scopeElementOf(target: EventTarget | null | undefined): Element | null {
   if (!target || typeof (target as Element).closest !== 'function') return null;
   const el = (target as Element).closest(`[${SCOPE_ATTR}]`);
   return el && scopeNodes.has(el) ? el : null;
 }
+
+const trackScope = (e: Event) => {
+  const el = scopeElementOf(e.target);
+  if (el) activeScopeEl = el;
+  else if (typeof (e.target as Element | null)?.closest === 'function' && !(e.target as Element).closest(OVERLAY_SEL)) {
+    activeScopeEl = null;
+  }
+};
 
 /**
  * Bind a DOM container element to a `Navigation` capability so global keyboard shortcuts
@@ -108,14 +118,15 @@ function useNavigationScope(ref: { current: Element | null }, nav: Navigation) {
     if (!el) return;
     el.setAttribute(SCOPE_ATTR, '');
     scopeNodes.set(el, nav);
-    const activate = () => {
-      activeScopeEl = el;
-    };
-    el.addEventListener('focusin', activate, true);
-    el.addEventListener('pointerdown', activate, true);
+    if (scopeCount++ === 0 && typeof document !== 'undefined') {
+      document.addEventListener('focusin', trackScope, true);
+      document.addEventListener('pointerdown', trackScope, true);
+    }
     return () => {
-      el.removeEventListener('focusin', activate, true);
-      el.removeEventListener('pointerdown', activate, true);
+      if (--scopeCount === 0 && typeof document !== 'undefined') {
+        document.removeEventListener('focusin', trackScope, true);
+        document.removeEventListener('pointerdown', trackScope, true);
+      }
       if (scopeNodes.get(el) === nav) {
         scopeNodes.delete(el);
         el.removeAttribute(SCOPE_ATTR);

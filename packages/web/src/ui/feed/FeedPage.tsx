@@ -23,7 +23,7 @@ import { clip, feedUnits, parsePostKey, postKey } from '../../feed.ts';
 import { ago, fullTime } from '../../format.ts';
 import { authorName } from '../../model.ts';
 import { phone as isPhone } from '../../phone.ts';
-import { api, db, go, loadTimeline, markRead, previousRoute, timelineKey, timelines, toast } from '../../state.ts';
+import { api, db, loadTimeline, markRead, timelineKey, timelines, toast } from '../../state.ts';
 import { DateTimePicker, Picker } from '../kit/index.ts';
 import { uploadFile } from '../../upload.ts';
 import { accountsRev, rev, timelineRev } from '../../versions.ts';
@@ -31,6 +31,7 @@ import { Avatar, Empty } from '../bits.tsx';
 import { Icon } from '../icons.tsx';
 import { Loading } from '../Loader.tsx';
 import { Sheet } from '../Sheet.tsx';
+import { useNavigation, type Navigation } from '../navigation.tsx';
 import { useVirtualList } from '../virtual.ts';
 import { FeedNavContext, identityAvatar, identityHandle, isSelfId, useFeedNav, type FeedNav } from './nav.ts';
 import { PostActions, type AnswerCtx } from './Actions.tsx';
@@ -115,8 +116,8 @@ function titleOf(s: Src): { title: string; sub: string; icon: string } {
 
 /** Navigation context for posts on the Feed page: a post opens beside the source (a link to one too: a quote, a reply's time),
  * and acts as the given account. */
-function feedNav(source: string, account?: string): FeedNav {
-  const open = (network: P.Network, post: string) => go({ view: 'feed', source, post: postKey(network, post) });
+function feedNav(source: string, nav: Navigation, account?: string): FeedNav {
+  const open = (network: P.Network, post: string) => nav.go({ view: 'feed', source, post: postKey(network, post) });
   // As routes.ts writes a Feed route: an account's source keeps its colon.
   const postHref = (network: P.Network, post: string) => `#/feed/${encodeURIComponent(source).replace(/%3A/g, ':')}/p/${postKey(network, post)}`;
   return { account, openPost: open, backToPost: open, postHref };
@@ -139,13 +140,13 @@ function DensitySwitch() {
   return <Seg value={density.value} options={DENSITY_OPTS} pick={pick} label="Spacing" cls="feed-density" />;
 }
 
-const toFeed = (source: string, replace = false) => go({ view: 'feed', source }, replace);
+const toFeed = (nav: Navigation, source: string, replace = false) => nav.go({ view: 'feed', source }, replace);
 
 /** A new feed, opened with its tuning, for its name and timelines. */
-async function makeMix() {
+async function makeMix(nav: Navigation) {
   try {
     const m = await newMix();
-    toFeed(m.id);
+    toFeed(nav, m.id);
     tuning.value = true;
   } catch (e) {
     toast({ title: 'Could not make a feed', body: (e as Error).message, kind: 'error' });
@@ -153,8 +154,9 @@ async function makeMix() {
 }
 
 function SourceRow({ to, at, icon, label, hint, count, dot }: { to: string; at: string; icon: string; label: string; hint?: string; count?: number; dot?: boolean }) {
+  const nav = useNavigation();
   return (
-    <button class={`feed-src ${to === at ? 'active' : ''}`} aria-current={to === at ? 'page' : undefined} data-source={to} onClick={() => toFeed(to)}>
+    <button class={`feed-src ${to === at ? 'active' : ''}`} aria-current={to === at ? 'page' : undefined} data-source={to} onClick={() => toFeed(nav, to)}>
       <Icon name={icon} size={16} />
       <span class="feed-src-label">{label}</span>
       {hint && <span class="feed-src-hint">{hint}</span>}
@@ -165,6 +167,7 @@ function SourceRow({ to, at, icon, label, hint, count, dot }: { to: string; at: 
 }
 
 export function FeedSidebar({ source }: { source?: string }) {
+  const nav = useNavigation();
   useEffect(() => void loadSources(), []);
   // Activity's dot follows the notifications conversations as they change.
   rev.value;
@@ -187,7 +190,7 @@ export function FeedSidebar({ source }: { source?: string }) {
             {mixes().map((m) => (
               <SourceRow to={m.id} at={at} icon={mixIcon(m.id)} label={m.name} hint={ORDER[m.order].name} />
             ))}
-            <button class="feed-src feed-src-new" onClick={() => void makeMix()} data-track="feed: new feed">
+            <button class="feed-src feed-src-new" onClick={() => void makeMix(nav)} data-track="feed: new feed">
               <Icon name="plus" size={16} />
               <span class="feed-src-label">New feed</span>
             </button>
@@ -210,6 +213,7 @@ export function FeedSidebar({ source }: { source?: string }) {
 // ------------------------------------------------------------------ the page
 
 export function FeedPane({ source, post, onBack }: { source?: string; post?: string; onBack?: () => void }) {
+  const appNav = useNavigation();
   useEffect(() => void loadSources(), []);
   sources.value;
   const at = normal(source ?? defaultSource());
@@ -226,7 +230,7 @@ export function FeedPane({ source, post, onBack }: { source?: string; post?: str
       if (s.kind === 'mix' || s.kind === 'line') void openSource(at);
     });
   }, [accs]);
-  const nav = useMemo(() => feedNav(at), [at]);
+  const nav = useMemo(() => feedNav(at, appNav), [at, appNav]);
   const src = post ? parsePostKey(post) : null;
   const l = s.kind === 'mix' || s.kind === 'line' || s.kind === 'mine' ? line(at).value : null;
   const phone = isPhone.value;
@@ -238,9 +242,9 @@ export function FeedPane({ source, post, onBack }: { source?: string; post?: str
   const tune = !!mix && tuning.value;
   const [composing, setComposing] = useState(false);
   const side = src && 'network' in src && isEventNetwork(src.network) ? (
-    <EventViewLazy key={post} network={src.network} event={src.post} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
+    <EventViewLazy key={post} network={src.network} event={src.post} onBack={() => (onBack && phone ? onBack() : toFeed(appNav, at))} />
   ) : src ? (
-    <ThreadView key={post} src={src} onBack={() => (onBack && phone ? onBack() : toFeed(at))} />
+    <ThreadView key={post} src={src} onBack={() => (onBack && phone ? onBack() : toFeed(appNav, at))} />
   ) : tune && !phone ? (
     <TunePanel mix={mix!} entries={l?.entries ?? []} onClose={() => (tuning.value = false)} />
   ) : null;
@@ -257,7 +261,7 @@ export function FeedPane({ source, post, onBack }: { source?: string; post?: str
         {s.kind === 'activity' ? (
           <ActivityList account={s.account} />
         ) : s.kind === 'drafts' ? (
-          <DraftsList onEdit={() => (phone ? setComposing(true) : toFeed(defaultSource()))} />
+          <DraftsList onEdit={() => (phone ? setComposing(true) : toFeed(appNav, defaultSource()))} />
         ) : (
           <EntriesList source={at} s={s} order={mix?.order} top={composer} />
         )}
@@ -284,13 +288,14 @@ const readWords = (l: LineState | null) => (l?.reading === 'top' ? 'reading…' 
 
 /** A computer's head over the posts, and a phone's over a page that is not a feed (with Back). */
 function PageHead({ s, at, l, phone, onCompose }: { s: Src; at: string; l: LineState | null; phone: boolean; onCompose?: () => void }) {
+  const nav = useNavigation();
   const t = titleOf(s);
   const mix = s.kind === 'mix' ? s.mix : undefined;
   const read = readWords(l);
   const back = () => {
-    const prev = previousRoute();
-    if (prev?.view === 'feed') history.back();
-    else toFeed(defaultSource(), true);
+    const prev = nav.previousRoute();
+    if (prev?.view === 'feed') nav.back({ view: 'feed', source: defaultSource() });
+    else toFeed(nav, defaultSource(), true);
   };
   return (
     <header class="conv-head feed-head">
@@ -336,6 +341,7 @@ function PageHead({ s, at, l, phone, onCompose }: { s: Src; at: string; l: LineS
 
 /** A phone's Feed tab: Post, the bell and ⋯ in the head, the feeds as tabs, the order under them. */
 function PhoneHead({ s, l, onCompose }: { s: Extract<Src, { kind: 'mix' }>; l: LineState | null; onCompose?: () => void }) {
+  const nav = useNavigation();
   rev.value;
   const [menu, setMenu] = useState(false);
   const n = said(activityConvs());
@@ -355,7 +361,7 @@ function PhoneHead({ s, l, onCompose }: { s: Extract<Src, { kind: 'mix' }>; l: L
             <span>Post</span>
           </button>
         )}
-        <button class="icon-btn feed-bell" title={n ? `Activity, ${n} new` : 'Activity'} aria-label={n ? `Activity, ${n} new` : 'Activity'} onClick={() => toFeed('activity')} data-source="activity">
+        <button class="icon-btn feed-bell" title={n ? `Activity, ${n} new` : 'Activity'} aria-label={n ? `Activity, ${n} new` : 'Activity'} onClick={() => toFeed(nav, 'activity')} data-source="activity">
           <Icon name="bell" size={22} />
           {n > 0 && <span class="feed-bell-count">{n > 99 ? '99+' : n}</span>}
         </button>
@@ -365,11 +371,11 @@ function PhoneHead({ s, l, onCompose }: { s: Extract<Src, { kind: 'mix' }>; l: L
       </header>
       <nav class="feed-tabs" role="tablist" aria-label="Your feeds" ref={tabs}>
         {mixes().map((m) => (
-          <button role="tab" class="feed-tab" aria-selected={m.id === s.id} data-source={m.id} onClick={() => toFeed(m.id, true)}>
+          <button role="tab" class="feed-tab" aria-selected={m.id === s.id} data-source={m.id} onClick={() => toFeed(nav, m.id, true)}>
             {m.name}
           </button>
         ))}
-        <button class="feed-tab feed-tab-add" title="New feed" aria-label="New feed" onClick={() => void makeMix()}>
+        <button class="feed-tab feed-tab-add" title="New feed" aria-label="New feed" onClick={() => void makeMix(nav)}>
           <Icon name="plus" size={18} />
         </button>
       </nav>
@@ -384,16 +390,16 @@ function PhoneHead({ s, l, onCompose }: { s: Extract<Src, { kind: 'mix' }>; l: L
       )}
       {menu && (
         <Sheet label="Feed" onClose={() => setMenu(false)}>
-          <button class="sheet-action" onClick={() => (setMenu(false), toFeed('mine'))} data-source="mine">
+          <button class="sheet-action" onClick={() => (setMenu(false), toFeed(nav, 'mine'))} data-source="mine">
             <Icon name="pencil" size={20} /> Your posts
           </button>
-          <button class="sheet-action" onClick={() => (setMenu(false), toFeed('drafts'))} data-source="drafts">
+          <button class="sheet-action" onClick={() => (setMenu(false), toFeed(nav, 'drafts'))} data-source="drafts">
             <Icon name="clock" size={20} /> Drafts{v?.drafts ? ` (${v.drafts})` : ''}
           </button>
           <button class="sheet-action" onClick={() => (setMenu(false), (tuning.value = true))}>
             <Icon name="settings" size={20} /> Tune {s.mix?.name ?? 'this feed'}
           </button>
-          <button class="sheet-action" onClick={() => (setMenu(false), void makeMix())}>
+          <button class="sheet-action" onClick={() => (setMenu(false), void makeMix(nav))}>
             <Icon name="plus" size={20} /> New feed
           </button>
           <div class="sheet-row feed-density-row">
@@ -435,6 +441,7 @@ function OrderButton({ mix }: { mix: P.FeedMixView }) {
 
 /** Activity's and Your posts' accounts: all of them, or one. */
 function AccountFilter({ kind, account }: { kind: 'activity' | 'mine'; account?: string }) {
+  const nav = useNavigation();
   const accs = accounts().filter((a) => kind === 'mine' || a.feedConvId);
   if (accs.length < 2) return null;
   return (
@@ -443,7 +450,7 @@ function AccountFilter({ kind, account }: { kind: 'activity' | 'mine'; account?:
       aria-label="Which account"
       title="Which account"
       value={account ?? ''}
-      onChange={(v) => toFeed(v ? `${v}:${kind}` : kind, true)}
+      onChange={(v) => toFeed(nav, v ? `${v}:${kind}` : kind, true)}
       options={[
         { value: '', label: 'All accounts' },
         ...accs.map((a) => ({ value: a.accountId, label: handleOf(a) })),
@@ -459,6 +466,7 @@ function AccountFilter({ kind, account }: { kind: 'activity' | 'mine'; account?:
  * from. Each change is saved and the posts put in order again as it is made.
  */
 function TunePanel({ mix, entries, onClose }: { mix: P.FeedMixView; entries: readonly P.FeedEntryView[]; onClose: () => void }) {
+  const nav = useNavigation();
   const [name, setName] = useState(mix.name);
   // A share dragged shows its word before it is let go.
   const [dragging, setDragging] = useState<Record<string, number>>({});
@@ -519,7 +527,7 @@ function TunePanel({ mix, entries, onClose }: { mix: P.FeedMixView; entries: rea
               <li class={`feed-tune-src ${share ? '' : 'off'}`} data-src={keyOf(x)}>
                 <span class="feed-tune-swatch" style={{ background: hue(i) }} aria-hidden="true" />
                 <Avatar id={a?.identityId ?? x.accountId} name={authorName(a?.identityId)} url={identityAvatar(a?.identityId)} size={28} />
-                <button class="feed-tune-who" title="This timeline alone" onClick={() => toFeed(keyOf(x))}>
+                <button class="feed-tune-who" title="This timeline alone" onClick={() => toFeed(nav, keyOf(x))}>
                   <b>{handleOf(a)}</b>
                   <small>
                     {lineName(x.accountId, x.feed)} · {NETWORK_META[a?.network ?? 'x'].name}
@@ -563,9 +571,9 @@ function TunePanel({ mix, entries, onClose }: { mix: P.FeedMixView; entries: rea
             <button
               class="btn danger"
               onClick={() => {
-                const undo = scheduleDropMix(mix, fail, () => toFeed(mix.id));
+                const undo = scheduleDropMix(mix, fail, () => toFeed(nav, mix.id));
                 onClose();
-                toFeed('following', true);
+                toFeed(nav, 'following', true);
                 toast({ title: `Deleted “${mix.name}”`, body: 'Tap Undo to keep it.', kind: 'info', actionLabel: 'Undo', action: undo }, 6000);
               }}
             >

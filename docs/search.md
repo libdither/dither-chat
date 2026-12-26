@@ -191,6 +191,13 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
   while you move between pages, until emptied. A narrower box ends its placeholder in "…" (Ctrl+K belongs to the title
   bar's jump button, not the inbox box). On a phone the search page opened from Full results starts without
   the keyboard, to read; on a computer it takes the cursor.
+- **Beside the chat on desktop**: opening a hit from search on a wide desktop window keeps the search results live in
+  the left sidebar beside the opened conversation (`SearchSidebarPane` in `ui/Search.tsx`, wrapped in a `NavigationScope`).
+  The opened hit stays highlighted, clicking another hit swaps the conversation in place without stacking browser
+  history entries, editing the query or filter chips updates the sidebar live without closing the chat, and Ctrl+F
+  focuses the sidebar search box when focus is inside it or starts an `in:<chat>` search when focus is in the chat.
+  Clicking Back in the sidebar returns to the full search page (or restores the inbox sidebar when the query is empty).
+  Phone and narrow single-pane desktop windows keep the full-pane behavior.
 - **Loading**: the search page is a chunk of its own (`ui/Search.tsx`, its styles in `ui/search.css`), loaded the
   first time it opens or the first time the inbox's box takes the cursor, which also draws what the inbox finds beyond
   its rows. Ctrl+F stays in the startup bundle (`ui/SearchLazy.tsx`).

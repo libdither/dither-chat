@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
-import { answers, asked, db, navigated, resetStateMock, stateMock } from './fixtures/state.ts';
+import { answers, asked, db, navigated, resetStateMock, route, stateMock } from './fixtures/state.ts';
 import type { Route } from '../src/routes.ts';
 
 mock.module('../src/state.ts', stateMock);
@@ -27,7 +27,10 @@ await import('../src/ui/NextUnread.tsx');
 const { PlaceKeys } = await import('../src/ui/PlaceKeys.tsx');
 const { FindShortcut } = await import('../src/ui/SearchLazy.tsx');
 const { NextUnreadKey } = await import('../src/ui/NextUnreadLazy.tsx');
-const { default: SearchPane } = await import('../src/ui/Search.tsx');
+const { default: SearchPane, SearchSidebarPane } = await import('../src/ui/Search.tsx');
+const { ConversationDetails, PersonDetails } = await import('../src/ui/Details.tsx');
+const { ConvHeader } = await import('../src/ui/timeline/header.tsx');
+const { MessageItem } = await import('../src/ui/timeline/message.tsx');
 const { inboxSnap } = await import('../src/inbox.ts');
 const { rev, placesRev, metaRev } = await import('../src/versions.ts');
 
@@ -509,4 +512,239 @@ test('switching NavigationProvider value above memoized rows routes subsequent c
   expect(first.calls).toHaveLength(1);
   expect(second.calls).toHaveLength(1);
   expect(browserNavigation).not.toBe(second.nav);
+});
+
+test('split SearchPane highlights activeMsg, preserves focus on mount, and scopes Ctrl+F per pane', async () => {
+  const split = makeRecorder({ view: 'search', q: 'layout', conv: 'conv_dm', msg: 'm1' });
+  answers.set('/api/search?q=layout&context=1', () => ({
+    hits: [
+      {
+        message: {
+          id: 'm1',
+          conversationId: 'conv_dm',
+          network: 'discord',
+          nativeId: 'm1',
+          authorId: 'id_alex',
+          body: 'Can you review the layout?',
+          kind: 'text',
+          ts: 1000,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: 'Can you review the \u0001layout\u0002?',
+      },
+      {
+        message: {
+          id: 'm2',
+          conversationId: 'conv_chan',
+          network: 'discord',
+          nativeId: 'm2',
+          authorId: 'id_alex',
+          body: 'Layout notes in general',
+          kind: 'text',
+          ts: 900,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: '\u0001Layout\u0002 notes in general',
+      },
+    ],
+    top: [],
+    people: [],
+    identities: [],
+    next: null,
+  }));
+
+  // Render an existing center button outside the sidebar scope and focus it before mounting sidebar SearchPane.
+  await dom.mount(
+    <>
+      <FindShortcut />
+      <button class="center-focus">Center chat</button>
+    </>,
+  );
+  const centerBtn = dom.container.querySelector<HTMLButtonElement>('.center-focus')!;
+  centerBtn.focus();
+  expect(document.activeElement).toBe(centerBtn);
+
+  await dom.rerender(
+    <>
+      <FindShortcut />
+      <NavigationScope value={split.nav} class="sidebar-inner">
+        <SearchPane q="layout" sidebar activeMsg="m1" />
+      </NavigationScope>
+      <button class="center-focus">Center chat</button>
+    </>,
+  );
+  await dom.flush();
+
+  // Sidebar search does not steal focus from the center pane on mount.
+  expect(dom.container.querySelector('.search-pane.search-sidebar')).toBeTruthy();
+  const activeHit = dom.container.querySelector<HTMLButtonElement>('[data-hit="m1"]');
+  const otherHit = dom.container.querySelector<HTMLButtonElement>('[data-hit="m2"]');
+  expect(activeHit?.classList.contains('active')).toBe(true);
+  expect(activeHit?.getAttribute('aria-current')).toBe('true');
+  expect(otherHit?.classList.contains('active')).toBe(false);
+  expect(otherHit?.getAttribute('aria-current')).toBeNull();
+  expect(document.activeElement).not.toBe(dom.container.querySelector('.search-pane .search-main input'));
+
+  // Clicking the second hit routes through the split scope.
+  otherHit!.click();
+  expect(split.calls.map((c) => c.route)).toEqual([{ view: 'search', q: 'layout', conv: 'conv_chan', msg: 'm2' }]);
+
+  // Ctrl+F while focused inside the sidebar scope focuses the sidebar search input instead of navigating away.
+  otherHit!.focus();
+  otherHit!.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+  const searchInput = dom.container.querySelector<HTMLInputElement>('.search-pane .search-main input')!;
+  expect(document.activeElement).toBe(searchInput);
+  expect(navigated).toEqual([]);
+
+  // Interacting outside the NavigationScope resets the active scope so Ctrl+F falls back to browserNavigation.
+  const center = dom.container.querySelector<HTMLButtonElement>('.center-focus')!;
+  center.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+  center.focus();
+  center.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true, cancelable: true }));
+  expect(navigated).toEqual([{ view: 'search', q: '' }]);
+});
+
+test('ConversationDetails, PersonDetails, ConvHeader, and MessageItem route clicks through NavigationProvider', async () => {
+  const scoped = makeRecorder({ view: 'space', space: 'sp1', conv: 'conv_chan' });
+  const ch = db.conversations.get('conv_chan')!;
+  const th1 = db.conversations.get('conv_th1')!;
+  const msg: P.MessageView = {
+    id: 'm_tl',
+    conversationId: 'conv_chan',
+    network: 'discord',
+    nativeId: 'm_tl',
+    authorId: 'id_alex',
+    body: 'See the thread below',
+    kind: 'text',
+    ts: 1000,
+    editedTs: null,
+    replyToId: null,
+    threadId: null,
+    mentionsSelf: false,
+    deleted: false,
+    triage: null,
+    attachments: [],
+    embeds: [],
+    reactions: [],
+    seenVia: ['acc1'],
+  };
+
+  await dom.mount(
+    <NavigationProvider value={scoped.nav}>
+      <ConvHeader c={ch} />
+      <MessageItem
+        m={msg}
+        opened
+        grouped={false}
+        onReply={() => {}}
+        onQuote={() => {}}
+        highlight={false}
+        target={null}
+        thread={th1}
+        pictures="mosaic"
+      />
+      <ConversationDetails convId="conv_chan" />
+      <PersonDetails personId="per_alex" />
+    </NavigationProvider>,
+  );
+
+  // Header name, search-here, and crumb.
+  dom.container.querySelector<HTMLButtonElement>('.conv-head-name')!.click();
+  dom.container.querySelector<HTMLButtonElement>('[data-track="search here"]')!.click();
+  dom.container.querySelector<HTMLButtonElement>('[data-track="crumb (community)"]')!.click();
+
+  // Timeline message author and thread chip.
+  dom.container.querySelector<HTMLElement>('.msg-author')!.click();
+  dom.container.querySelector<HTMLButtonElement>('.thread-chip')!.click();
+
+  // Details about button and PersonDetails full profile + DM chat row.
+  dom.container.querySelector<HTMLButtonElement>('.det-about')!.click();
+  const fullProfile = [...dom.container.querySelectorAll<HTMLButtonElement>('.details button')].find((b) =>
+    b.textContent?.includes('Full profile'),
+  );
+  expect(fullProfile).toBeTruthy();
+  fullProfile!.click();
+
+  expect(scoped.calls.map((c) => c.route)).toEqual([
+    { view: 'profile', conv: 'conv_chan' },
+    { view: 'search', q: 'in:conv_chan' },
+    { view: 'space', space: 'sp1' },
+    { view: 'profile', person: 'per_alex' },
+    { view: 'space', space: 'sp1', conv: 'conv_th1' },
+    { view: 'profile', conv: 'conv_chan' },
+    { view: 'profile', person: 'per_alex' },
+  ]);
+  expect(navigated).toEqual([]);
+});
+
+test('SearchSidebarPane switches hits in place, preserves open chat on filter edits, and returns to full search on Back', async () => {
+  route.value = { view: 'search', q: 'layout', conv: 'conv_dm', msg: 'm1' };
+  answers.set('/api/search?q=layout&context=1', () => ({
+    hits: [
+      {
+        message: {
+          id: 'm1',
+          conversationId: 'conv_dm',
+          network: 'discord',
+          nativeId: 'm1',
+          authorId: 'id_alex',
+          body: 'Can you review the layout?',
+          kind: 'text',
+          ts: 1000,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: 'Can you review the \u0001layout\u0002?',
+      },
+      {
+        message: {
+          id: 'm2',
+          conversationId: 'conv_chan',
+          network: 'discord',
+          nativeId: 'm2',
+          authorId: 'id_alex',
+          body: 'Layout notes in general',
+          kind: 'text',
+          ts: 900,
+          attachments: [],
+          embeds: [],
+          reactions: [],
+          seenVia: ['acc1'],
+        },
+        snippet: '\u0001Layout\u0002 notes in general',
+      },
+    ],
+    top: [],
+    people: [],
+    identities: [],
+    next: null,
+  }));
+
+  await dom.mount(<SearchSidebarPane q="layout" activeMsg="m1" />);
+  await dom.flush();
+
+  // Clicking a second hit keeps search split and targets the new conversation/message.
+  dom.container.querySelector<HTMLButtonElement>('[data-hit="m2"]')!.click();
+  expect(navigated[0]).toEqual({ view: 'search', q: 'layout', conv: 'conv_chan', msg: 'm2' });
+
+  // Clearing the query keeps the currently opened conversation visible in the center pane.
+  dom.container.querySelector<HTMLButtonElement>('.search-clear')!.click();
+  expect(navigated[1]).toEqual({ view: 'search', q: '', conv: 'conv_chan', msg: 'm2' });
+
+  // Back with an empty query returns to inbox while keeping the conversation open.
+  dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
+  expect(navigated[2]).toEqual({ view: 'inbox', conv: 'conv_chan' });
+
+  // Back with a non-empty query expands back to the full search page.
+  route.value = { view: 'search', q: 'layout', conv: 'conv_chan', msg: 'm2' };
+  dom.container.querySelector<HTMLButtonElement>('.search-back')!.click();
+  expect(navigated[3]).toEqual({ view: 'search', q: 'layout' });
 });

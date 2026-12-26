@@ -12,20 +12,33 @@ import { Loading } from './Loader.tsx';
 import { resolveNavigation, resolveScopeRoot } from './navigation.tsx';
 
 const chunk = lazyChunk(() =>
-  // Named, so the check for unused exports sees both used.
-  import('./Search.tsx').then((m) => ({ default: m.default, InboxFound: m.InboxFound })),
+  // Named, so the check for unused exports sees all three used.
+  import('./Search.tsx').then((m) => ({ default: m.default, InboxFound: m.InboxFound, SearchSidebarPane: m.SearchSidebarPane })),
 );
 /** Starts loading the page; the inbox's box calls it on focus, so the page is usually there by the first key. */
 export const preloadSearch = () => chunk.load().catch(() => {});
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
-export function SearchPane(props: { q: string; onBack?: () => void }) {
+export function SearchPane(props: { q: string; onBack?: () => void; sidebar?: boolean; activeMsg?: string }) {
   const { mod: m, failed, retry } = chunk.use();
   if (m) return <m.default {...props} />;
   return (
     <section class="pane search-pane">
       {failed ? <LoadFailure pane what="search" retry={retry} /> : <Loading fill label="Loading…" />}
     </section>
+  );
+}
+
+/** Desktop split-search sidebar, kept in the lazy Search chunk so its scope code stays out of startup. */
+export function SearchSidebarPane(props: { q: string; activeMsg?: string }) {
+  const { mod: m, failed, retry } = chunk.use();
+  if (m) return <m.SearchSidebarPane {...props} />;
+  return (
+    <div class="sidebar-inner">
+      <section class="pane search-pane">
+        {failed ? <LoadFailure pane what="search" retry={retry} /> : <Loading fill label="Loading…" />}
+      </section>
+    </div>
   );
 }
 
@@ -46,9 +59,9 @@ export function FindShortcut() {
       countKey('keys: Ctrl+F (search)');
       const nav = resolveNavigation(e.target);
       const r = nav.currentRoute();
-      const root = resolveScopeRoot(e.target) ?? document;
-      const input = root.querySelector<HTMLInputElement>('.search-pane .search-main input');
-      if (r.view === 'search' && !r.conv && input) return (input.focus(), input.select());
+      const scopeRoot = resolveScopeRoot(e.target);
+      const input = (scopeRoot ?? document).querySelector<HTMLInputElement>('.search-pane .search-main input');
+      if (r.view === 'search' && input && (!r.conv || scopeRoot !== null)) return (input.focus(), input.select());
       const conv = r.view !== 'profile' && 'conv' in r ? r.conv : undefined;
       nav.go({ view: 'search', q: conv ? `in:${conv}` : '' });
     };

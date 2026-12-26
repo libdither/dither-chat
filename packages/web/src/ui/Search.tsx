@@ -9,7 +9,7 @@ import { SearchError } from './SearchError.view.tsx';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { clock, dayLabel } from '../format.ts';
 import { authorName, communitiesOf, convLabel, faceOf, convTitle, netName, plainBody, plainMarkdown, resolveTokens, visibleConv } from '../model.ts';
-import { accountsRev, convNamesRev, db, identitiesRev, mailRev, metaRev, placesRev } from '../state.ts';
+import { accountsRev, convNamesRev, db, go, identitiesRev, mailRev, metaRev, openRouteHooks, placesRev, route } from '../state.ts';
 import { retention } from '../history.ts';
 import { Avatar, Empty, NetBadge, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
@@ -29,7 +29,7 @@ import { hasOperators, namesMatch, typedWords } from '../inboxfilter.ts';
 import { chipPopLeft } from '../searchpop.ts';
 import { useScrollFade } from './scrollFade.ts';
 import { memo } from './memo.ts';
-import { useNavigation } from './navigation.tsx';
+import { createNavigation, NavigationScope, useNavigation } from './navigation.tsx';
 import './search.css';
 
 /** Split a snippet into text and matches. It is plain text, so it stays out of innerHTML. */
@@ -369,7 +369,7 @@ function PictureGrid({ hits }: { hits: P.SearchHit[] }) {
 }
 
 /** A hit, or a line of what was said around it. */
-const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hit?: boolean; snippet?: string; why?: string }) {
+const Line = memo(function Line({ m, hit, active, snippet, why }: { m: P.MessageView; hit?: boolean; active?: boolean; snippet?: string; why?: string }) {
   const nav = useNavigation();
   convNamesRev.value;
   identitiesRev.value;
@@ -382,7 +382,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
       </button>
     );
   return (
-    <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class="search-hit" onClick={open} {...ctx}>
+    <Menuable build={(scope) => messageMenu(m, undefined, undefined, undefined, scope)}>{(ctx) => <button class={`search-hit${active ? ' active' : ''}`} aria-current={active ? 'true' : undefined} data-hit={m.id} onClick={open} {...ctx}>
       <Avatar id={faceOf(m.authorId).id || m.id} name={authorName(m.authorId)} url={faceOf(m.authorId).url} size={30} network={m.network} />
       <span class="search-hit-main">
         <span class="search-hit-top">
@@ -401,7 +401,7 @@ const Line = memo(function Line({ m, hit, snippet, why }: { m: P.MessageView; hi
   );
 });
 
-const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; why?: boolean }) {
+const Results = memo(function Results({ groups, why, activeMsg }: { groups: SearchGroup[]; why?: boolean; activeMsg?: string }) {
   const nav = useNavigation();
   metaRev.value;
   const ctx = (ms: P.MessageView[] | undefined) => ms?.map((m) => <Line key={m.id} m={m} />);
@@ -419,7 +419,7 @@ const Results = memo(function Results({ groups, why }: { groups: SearchGroup[]; 
             {hits.map((h) => (
               <div key={h.message.id} class="search-block">
                 {ctx(h.before)}
-                <Line key={h.message.id} m={h.message} hit snippet={h.snippet} why={why ? h.why : undefined} />
+                <Line key={h.message.id} m={h.message} hit active={activeMsg === h.message.id} snippet={h.snippet} why={why ? h.why : undefined} />
                 {ctx(h.after)}
               </div>
             ))}
@@ -481,7 +481,7 @@ function NetPlace({ p, jev }: { p: P.NetSearchPlace; jev: boolean }) {
  * and this follows it each second while any is still being asked. What it finds is stored, so the hub's own search
  * finds it from then on; here it shows below the hub's own hits, without those.
  */
-function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few: boolean }) {
+function NetworkSearch({ q, local, few, activeMsg }: { q: string; local: P.SearchHit[]; few: boolean; activeMsg?: string }) {
   placesRev.value;
   identitiesRev.value;
   const nets = searchableNetworks();
@@ -508,7 +508,7 @@ function NetworkSearch({ q, local, few }: { q: string; local: P.SearchHit[]; few
       loading={<Loading inline label="Choosing where to look…" />}
       places={view?.places.map((p) => <NetPlace p={p} jev={view.ranked === 'jev'} />)}
     >
-      <Results groups={searchGroups([], hits, false).groups} />
+      <Results groups={searchGroups([], hits, false).groups} activeMsg={activeMsg} />
     </NetworkSearchView>
   );
 }
@@ -619,7 +619,7 @@ export function InboxFound({ q, skip, onFull }: { q: string; skip: Set<string>; 
 }
 
 /** `onBack` when searching is a page (one conversation's): App knows where that goes back to. */
-export default function SearchPane({ q, onBack }: { q: string; onBack?: () => void }) {
+export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { q: string; onBack?: () => void; sidebar?: boolean; activeMsg?: string }) {
   const nav = useNavigation();
   placesRev.value;
   identitiesRev.value;
@@ -673,10 +673,10 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
     return () => clearTimeout(pending.current);
   }, [draft, scope?.id]);
   // The cursor starts in the box on a computer. A phone opens this page from Full results or a link, to read: its
-  // keyboard would cover what was found.
+  // keyboard would cover what was found. In the desktop search sidebar, keep focus on the opened conversation.
   useEffect(() => {
     const el = box.current;
-    if (!el || phone.value) return;
+    if (!el || phone.value || sidebar) return;
     el.focus();
     el.setSelectionRange(el.value.length, el.value.length);
   }, []);
@@ -712,7 +712,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
   const remember = () => rememberSearch(q);
   const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
   return (
-    <section class={`pane search-pane ${curLoading ? 'searching' : ''}`}>
+    <section class={`pane search-pane ${curLoading ? 'searching' : ''}${sidebar ? ' search-sidebar' : ''}`}>
       <header class="conv-head search-head">
         <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
           <Icon name="back" />
@@ -808,10 +808,10 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         {top.length > 0 && (
           <>
             <h3 class="search-sec">Top matches</h3>
-            <Results groups={best} why />
+            <Results groups={best} why activeMsg={activeMsg} />
           </>
         )}
-        {lead && <Results groups={groups.slice(0, 1)} why={parsed.relevance} />}
+        {lead && <Results groups={groups.slice(0, 1)} why={parsed.relevance} activeMsg={activeMsg} />}
         {(tab === 'all' || tab === 'people') && people.length > 0 && (
           <>
             {tab === 'all' && <h3 class="search-sec">People</h3>}
@@ -821,7 +821,7 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
         {tab === 'all' && <MailGroup q={q} />}
         {top.length > 0 && rest.length > 0 && <h3 class="search-sec">Newest</h3>}
         {tab === 'pictures' && <PictureGrid hits={visible} />}
-        {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} />}
+        {hasQ && messagesShown && <Results groups={lead ? groups.slice(1) : groups} why={parsed.relevance} activeMsg={activeMsg} />}
         {(messagesShown || tab === 'pictures') &&
           !curLoading && curPage?.next &&
           (curMoreError ? (
@@ -835,9 +835,46 @@ export default function SearchPane({ q, onBack }: { q: string; onBack?: () => vo
           ) : (
             <MoreResults key={curPage.next} class="btn ghost small search-more" root=".search-results" busy={moreBusy} onMore={() => void more()} />
           ))}
-        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} />}
+        {messagesShown && curPage && !curLoading && !parsed.filename.length && <NetworkSearch key={asked} q={asked} local={[...curHits, ...top]} few={!curPage.next && visible.length < OFFER_UNDER} activeMsg={activeMsg} />}
       </div>
     </section>
+  );
+}
+
+/**
+ * Desktop split-search sidebar: keeps the search results live beside the opened conversation inside its own
+ * `NavigationScope`, switching hits in-place (`replace: true`) and keeping the chat open while refining filters.
+ */
+export function SearchSidebarPane({ q, activeMsg }: { q: string; activeMsg?: string }) {
+  const nav = useMemo(
+    () =>
+      createNavigation({
+        go: (next, replace) => {
+          const cur = route.peek();
+          if (cur.view === 'search' && cur.conv && next.view === 'search') {
+            if (!next.conv && replace) return go({ ...next, conv: cur.conv, msg: cur.msg }, true);
+            if (next.conv) return go(next, true);
+          }
+          go(next, replace);
+        },
+        back: () => {
+          const cur = route.peek();
+          if (cur.view !== 'search') return go({ view: 'inbox' });
+          go(cur.q.trim() ? { view: 'search', q: cur.q } : cur.conv ? { view: 'inbox', conv: cur.conv } : { view: 'inbox' });
+        },
+        openMessage: (conv, msg) => {
+          const cur = route.peek();
+          go(cur.view === 'search' ? { view: 'search', q: cur.q, conv, msg } : { view: 'inbox', conv, msg }, cur.view === 'search' && !!cur.conv);
+          const next = route.peek();
+          for (const h of openRouteHooks) h(next);
+        },
+      }),
+    [],
+  );
+  return (
+    <NavigationScope value={nav} class="sidebar-inner">
+      <SearchPane q={q} sidebar activeMsg={activeMsg} onBack={() => nav.back({ view: 'inbox' })} />
+    </NavigationScope>
   );
 }
 
