@@ -2,7 +2,7 @@
 import { effect } from '@preact/signals';
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { clockOf, clockRev, forgetClock } from '../src/theirclock.ts';
+import { clockOf, clockRev, forgetClock, myOffset, theirTimeAt, wallClock, wallRange } from '../src/theirclock.ts';
 
 /** How often an author's change signal has moved since this was called, and a promise for its first move. */
 function watch(id: string) {
@@ -64,4 +64,38 @@ test('an answer bumps only the authors whose clock came in different, and forget
     sam.stop();
     globalThis.fetch = realFetch;
   }
+});
+
+test('theirTimeAt shows a credible interval for guesses, hides intervals covering your zone, and preserves feedback', () => {
+  const ts = Date.UTC(2026, 11, 18, 15, 8); // 15:08 UTC
+  const mine = myOffset(ts);
+  // Single-hour guess collapses to one time; multi-hour guess formats as an en-dash range.
+  expect(wallRange(ts, 480, 480, 0)).toBe(wallClock(ts, 480, false));
+  const sameHalf = wallRange(ts, 0, 120, -300); // 3:08 PM to 5:08 PM
+  expect(sameHalf).toContain('–');
+  // Crossing noon keeps both meridiems; crossing midnight onto next day includes the weekday.
+  const crossNoon = wallRange(ts, -240, -120, -300); // 11:08 AM to 1:08 PM
+  expect(crossNoon).toContain('–');
+  const crossMidnight = wallRange(ts, 480, 600, -360); // Fri 11:08 PM to Sat 1:08 AM
+  expect(crossMidnight).toContain('–');
+  // Overly wide (>4h) guessed interval stays off timeline messages even with feedback (TheirTime turns your time orange).
+  const wideShift: P.TheirClock = { source: 'rhythm', offset: 540, low: 300, high: 660, sure: 0.5, days: 30, feedback: { kind: 'shift', shiftHours: 6, confidence: 0.95 } };
+  expect(theirTimeAt(wideShift, ts)).toBeNull();
+  // Guessed clock far away shows interval with low/high.
+  const far = mine >= 0 ? -480 : 540;
+  const guess: P.TheirClock = { source: 'rhythm', offset: far, low: far - 60, high: far + 60, sure: 0.72, days: 30 };
+  const shown = theirTimeAt(guess, ts)!;
+  expect(shown).not.toBeNull();
+  expect(shown.guessed).toBe(true);
+  expect(shown.text).toContain('–');
+  expect(shown.low).toBe(far - 60);
+  expect(shown.high).toBe(far + 60);
+
+  // Guessed clock whose credible interval includes your own offset stays hidden unless feedback is attached.
+  const overlapping: P.TheirClock = { source: 'rhythm', offset: mine + 120, low: mine, high: mine + 180, sure: 0.6, days: 30 };
+  expect(theirTimeAt(overlapping, ts)).toBeNull();
+  const withFeedback: P.TheirClock = { ...overlapping, feedback: { kind: 'shift', shiftHours: 5, confidence: 0.96 } };
+  const shownFb = theirTimeAt(withFeedback, ts)!;
+  expect(shownFb).not.toBeNull();
+  expect(shownFb.feedback?.kind).toBe('shift');
 });

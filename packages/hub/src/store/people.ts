@@ -422,6 +422,21 @@ export function mergePersons(host: PeopleHost, intoId: string, fromId: string): 
       host.db.query(`DELETE FROM folder_item WHERE item_kind = 'person' AND item_id = ?`).run(fromId);
       host.db.query(`UPDATE OR IGNORE notify_rule SET target = ? WHERE scope = 'person' AND target = ?`).run(intoId, fromId);
       host.db.query(`DELETE FROM notify_rule WHERE scope = 'person' AND target = ?`).run(fromId);
+      // Migrate manual time-zone pin and feedback ack if the merged-away person had one and the target does not.
+      for (const metaKey of ['zone_pins', 'zone_ack'] as const) {
+        const row = host.db.query('SELECT value FROM meta WHERE key = ?').get(metaKey) as { value: string } | null;
+        if (!row) continue;
+        try {
+          const map = JSON.parse(row.value) as Record<string, unknown>;
+          if (fromId in map) {
+            if (!(intoId in map)) map[intoId] = map[fromId];
+            delete map[fromId];
+            host.db.query('UPDATE meta SET value = ? WHERE key = ?').run(JSON.stringify(map), metaKey);
+          }
+        } catch {
+          // ignore malformed meta JSON
+        }
+      }
       host.db.query('DELETE FROM person WHERE id = ?').run(fromId);
       refreshFace(host, intoId);
     })

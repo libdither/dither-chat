@@ -505,8 +505,10 @@ export class HubServer {
     this.clocks = new Clocks({
       db: store.db,
       pins: { get: store.zonePins, set: store.setZonePins },
+      acks: { get: store.zoneAck, set: store.setZoneAck },
       askProfile: (id) => this.people.get(id),
       logged: () => ({ presence: store.logsPresence(), statuses: store.logsStatuses() }),
+      mergeSeq: () => store.personMergeRev,
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });

@@ -443,22 +443,63 @@ export interface ActivityChartView {
   statuses?: { at: number; hour: number; text: string | null; emoji: string | null; network: Network }[];
 }
 
+/** Why a person's time button asks for your eye (orange): a recent shift, or a set zone that clashes with their hours. */
+export interface ClockFeedback {
+  kind: 'shift' | 'mismatch';
+  /** Whole-hour offset (minutes east of UTC) that fits recent activity best, when clear. */
+  suggestedOffset?: number;
+  /** Signed hours their quiet stretch moved in local-equivalent offset (positive = shifted east), for `shift`. */
+  shiftHours?: number;
+  /** Epoch ms when the recent shift appears to have started, for `shift`. */
+  since?: number;
+  /** Model's posterior probability for the shift or mismatch, 0 to 1. */
+  confidence: number;
+  /** Whether the pattern looks more like travel/a move or could be either travel or a sleep shift. */
+  likelyCause?: 'travel' | 'either';
+}
+
 /**
  * Someone's clock (hub theirclock.ts, docs/profile.md "Their time"): a zone you set for them, else the zone a profile of
- * theirs states, else a fixed offset guessed from the hours they write in, with how sure the guess is.
+ * theirs states, else a Bayesian offset estimate with a 75% credible interval from when they are around.
  */
 export type TheirClock =
-  | { source: 'pinned'; /** An IANA name, set on their card. */ zone: string }
-  | { source: 'profile'; /** An IANA name. */ zone: string; /** The network whose profile said it. */ network: Network }
+  | { source: 'pinned'; /** An IANA name, set on their card. */ zone: string; feedback?: ClockFeedback }
+  | { source: 'profile'; /** An IANA name. */ zone: string; /** The network whose profile said it. */ network: Network; feedback?: ClockFeedback }
   | {
       source: 'rhythm';
-      /** Minutes east of UTC, a whole hour. */
+      /** Minutes east of UTC, a whole hour (posterior mode). */
       offset: number;
+      /** 75% credible interval around the mode, minutes east of UTC (low <= offset <= high). */
+      low: number;
+      high: number;
       /** The model’s weight within one hour of the estimated offset, 0 to 1. */
       sure: number;
       /** Days they were around (wrote, reacted, read, came online…) that it was guessed from. */
       days: number;
+      feedback?: ClockFeedback;
     };
+
+/** One plausible (offset, sleep schedule) explanation from the joint Bayesian clock model. */
+export interface ClockHypothesis {
+  /** Minutes east of UTC, a whole hour. */
+  offset: number;
+  /** Posterior probability of this (offset, schedule) explanation, 0 to 1. */
+  prob: number;
+  /** Implied sleep schedule at this offset. */
+  schedule: 'early' | 'typical' | 'late';
+  /** Implied quiet midpoint in local minutes after midnight (0..1439). */
+  quietMid: number;
+}
+
+/** One 7-day bin of quiet-window history, to visualize moves, travel, or sleep drift. */
+export interface ClockTrendWeek {
+  /** Start of this 7-day bin, epoch ms. */
+  from: number;
+  /** Active days in this bin. */
+  days: number;
+  /** Estimated quiet midpoint in minutes after midnight in `frame`, null when too sparse. */
+  quietMid: number | null;
+}
 
 /** What counts as their being around, on their day (TheirDayView.counts): each a moment they did something. */
 export type TheirActivity = 'messages' | 'reactions' | 'reads' | 'votes' | 'calls' | 'statuses' | 'presence';
@@ -495,6 +536,19 @@ export interface TheirDayView {
    * with its spread (minutes, about one standard deviation), from `nights` nights. Absent with fewer than 7.
    */
   quiet?: { from: number; to: number; fromSpread: number; toSpread: number; nights: number };
+  /** Bayesian clock breakdown for the day card & world map: 24-offset posterior, joint (zone, schedule) hypotheses, weekly trend, and feedback. */
+  model?: {
+    /** Posterior weight per whole-hour offset from UTC−11 through UTC+12 (24 values, sum ~1). */
+    post: number[];
+    /** 75% credible interval in minutes east of UTC, when enough data exists. */
+    interval?: [low: number, high: number];
+    /** Top (offset, sleep schedule) explanations, sorted by posterior probability. */
+    hypotheses: ClockHypothesis[];
+    /** Weekly quiet-midpoint history (up to 12 weeks, oldest first) to show travel, moves, or sleep drift. */
+    trend?: ClockTrendWeek[];
+    /** Pending shift or mismatch feedback, if any. */
+    feedback?: ClockFeedback;
+  };
 }
 
 /**
@@ -522,4 +576,9 @@ export interface TheirAnswerView {
 /** PUT /api/people/:id/zone: set their zone by hand (an IANA name), or null to go back to what is said or guessed. */
 export interface ZonePinBody {
   zone: string | null;
+}
+
+/** POST /api/people/:id/zone-feedback: acknowledge a shift or mismatch flag ('confirm' keeps zone/learns baseline, 'travel' snoozes 14 days). */
+export interface ZoneFeedbackBody {
+  action: 'confirm' | 'travel';
 }
