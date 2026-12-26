@@ -793,7 +793,7 @@ async function inThread(themeName: string) {
   const words = 'That works for me. I can sign on **Monday**.';
   await typeInBox(words);
   await click(await at('.composer .composer-full'));
-  await page.until(`${doc(ED)}.includes('I can sign on Monday.')`, 20000);
+  await page.until(`${doc(ED)}.includes('I can sign on Monday.') && !!document.querySelector('${ED} .mc-quote-add')`, 20000);
   const opened = await page.eval<{ box: boolean; to: string; subject: string; bold: string; quote: boolean; add: string; pills: boolean; title: string }>(
     `({ box: !!document.querySelector(${JSON.stringify(BOX)}), to: [...document.querySelectorAll('${ED} .mc-chip')].map((c) => c.textContent).join(','), subject: document.querySelector('${ED} .mc-subject')?.value ?? '', bold: document.querySelector('${ED} .me-rich-doc strong')?.textContent ?? '', quote: !!document.querySelector('${ED} .me-rich-doc blockquote, ${ED} .me-island'), add: document.querySelector('${ED} .mc-quote-add')?.textContent ?? '', pills: !!document.querySelector('${PANE} .mail-pill'), title: document.querySelector('${ED} .mc-title')?.textContent ?? '' })`,
   );

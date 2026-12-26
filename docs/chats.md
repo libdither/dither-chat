@@ -405,11 +405,14 @@ coming back):
   - **By group** ranks places by waiting → relevance tier → recency (folding broad/public `all`-tier places behind a
     quiet `+N …` line when mixed with closer places), each unfolding into its flat transcript.
 
-**In voice now.** At the live end of a DM, each Discord voice or stage channel the person is in gets a separate
-row. Expand it for the channel status and participants, or use ↗ or the jump modifier to open the lobby and return
-with Back. Opening the lobby never joins the call. The row follows current membership (including your own call)
-and disappears on leave. Seeing other channels requires passive voice recording (docs/calls.md "Voice channels").
-It adds no messages, unread counts or history.
+**Voice channels.** With passive voice recording on (docs/calls.md "Voice channels"), a person's completed voice
+stretches (1 minute or longer) interleave into their DM gaps alongside groups, mail and feeds: each channel shows
+total time spent and expands into individual stretches (duration, co-participants with `You` first when shared, and
+time range), while ↗ or the jump modifier opens the channel lobby without joining. At the live end of a DM, each
+Discord voice or stage channel the person is currently in gets a separate row showing live elapsed time (`In voice ·
+12 min` or `In voice now`). Expand it for the channel status and participants, or open the lobby and return with
+Back; it follows current membership (including your own call) and disappears on leave. Turning passive voice recording
+off hides both live other-channel membership and past stretches.
 
 Not yet: new group/feed messages reach an already-open DM on its next load rather than live.
 

@@ -298,7 +298,7 @@ describe('voice channels', () => {
   test('with it on: who is there now, and joins and leaves in the change log', () => {
     store.setRetention({ ...DEFAULT_RETENTION, adversarial: true, voice: true });
     voice([{ who: 'ann', muted: true }]);
-    expect(voiceChannels(store)[0].members).toEqual([{ identityId: ann, muted: true }]);
+    expect(voiceChannels(store)[0].members).toEqual([{ identityId: ann, muted: true, since: expect.any(Number) }]);
     voice([{ who: 'ann', muted: true }]);
     voice([]);
     expect(voiceChannels(store)[0].members).toEqual([]);

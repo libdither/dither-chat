@@ -288,6 +288,9 @@
 .elsewhere .ew-dot-feed {
   background: var(--accent);
 }
+.elsewhere .ew-dot-voice {
+  background: var(--good);
+}
 .elsewhere .ew-dot.waits {
   opacity: 1;
 }

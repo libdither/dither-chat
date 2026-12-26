@@ -464,33 +464,75 @@ describe('account still muted retry across Dock, CallPage, and CallControls', ()
 });
 
 describe('sidebar VoicePeople, VoiceLobby, and CallEffects', () => {
-  test('DM voice rows follow the peer across channels and hide stale or empty membership', async () => {
+  test('DM voice rows follow the peer across channels, show elapsed duration, and hide stale or empty membership', async () => {
     const { ElsewhereVoice } = await import('../src/ui/Elsewhere.tsx');
     const { applyVoice } = await import('../src/ringing.ts');
-    const channel = (conversationId: string, ...ids: string[]) => ({
+    const channel = (conversationId: string, since: number | undefined, ...ids: string[]) => ({
       conversationId, status: 'Playing chess', at: Date.now(),
-      members: ids.map((identityId) => ({ identityId, muted: false, deafened: false, video: false, streaming: false })),
+      members: ids.map((identityId) => ({ identityId, muted: false, deafened: false, video: false, streaming: false, ...(since ? { since } : {}) })),
     });
     connected.value = true;
     await dom.mount(<ElsewhereVoice person={db.persons.get('per_alice')!} />);
     const row = () => dom.container.querySelector('.ew-voice');
-    applyVoice([channel('cnv_voice', 'idn_bob')]);
+    applyVoice([channel('cnv_voice', undefined, 'idn_bob')]);
     await dom.flush();
     expect(row()).toBeNull();
-    applyVoice([channel('cnv_voice', 'idn_alice')]);
+    applyVoice([channel('cnv_voice', Date.now() - 12 * 60_000, 'idn_alice')]);
     await dom.flush();
     expect(row()?.textContent).toContain('General');
-    applyVoice([channel('cnv_voice'), channel('cnv_stage', 'idn_alice')]);
+    expect(row()?.textContent).toContain('In voice · 12 min');
+    applyVoice([channel('cnv_voice', undefined), channel('cnv_stage', undefined, 'idn_alice')]);
     await dom.flush();
     expect(row()?.textContent).toContain('Town Hall');
+    expect(row()?.textContent).toContain('In voice now');
     expect(dom.container.querySelectorAll('.ew-voice')).toHaveLength(1);
     connected.value = false;
     await dom.flush();
     expect(row()).toBeNull();
     connected.value = true;
-    applyVoice([channel('cnv_stage')]);
+    applyVoice([channel('cnv_stage', undefined)]);
     await dom.flush();
     expect(row()).toBeNull();
+  });
+
+  test('DM elsewhere rows show completed voice stretches with duration and expand to session breakdown', async () => {
+    const { ElsewhereRows } = await import('../src/ui/Elsewhere.tsx');
+    const now = Date.now();
+    const MIN = 60_000;
+    const items: P.ElsewhereView[] = [
+      {
+        place: 'cnv_voice',
+        placeKind: 'voice',
+        title: '#General',
+        space: 'Test Server',
+        network: 'discord',
+        why: 'voice',
+        others: ['You', 'Bob'],
+        messageId: 'vc:cnv_voice:1',
+        ts: now - 60 * MIN,
+        voiceFrom: now - 130 * MIN,
+        voiceTo: now - 60 * MIN,
+        unread: false,
+        awaits: false,
+        relevance: 0.65,
+        tier: 'relevant',
+      },
+    ];
+    await dom.mount(<ElsewhereRows person={db.persons.get('per_alice')!} items={items} />);
+    const toggle = dom.container.querySelector<HTMLButtonElement>('.ew-place-toggle')!;
+    expect(toggle.textContent).toContain('General');
+    expect(toggle.textContent).toContain('1 h 10 min');
+    expect(toggle.textContent).toContain('with You, Bob');
+    toggle.click();
+    await dom.flush();
+    const body = dom.container.querySelector('.ew-body')!;
+    expect(body.textContent).toContain('1 h 10 min');
+    expect(body.textContent).toContain('with You, Bob');
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    // Collapse back so heldState stays clean across repeated test runs.
+    toggle.click();
+    await dom.flush();
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
   });
 
   test('VoicePeople shows names, badges, LIVE tag, and falls back to activeCall when adversarial voice presence is off', async () => {

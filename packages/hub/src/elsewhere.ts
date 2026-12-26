@@ -18,12 +18,17 @@ import { AWAITS_MS, excerptOf } from './rungs.ts';
 import type { Store } from './store.ts';
 import { newestMessages } from './store/shared.ts';
 import type { Triage } from './triage.ts';
+import { voiceStretches, voiceStretchesInWindow, type VoiceStretch } from './voicetime.ts';
 
 type Row = Record<string, any>;
 
 const SHARED_MS = 90 * 24 * 3_600_000;
-/** At most this many chat/feed elsewhere items per timeline page. */
+/** At most this many chat/feed/voice elsewhere items per timeline page. */
 const MAX_PAGE = 200;
+/** Shortest completed voice stretch surfaced inline in DMs (filters out accidental 10-second joins). */
+const MIN_VOICE_MS = 60_000;
+/** Max co-participants named on one voice stretch row. */
+const MAX_VOICE_OTHERS = 6;
 /** Bounded messages read per conversation when computing historical continuation outside the live 4-day fold. */
 const HIST_CONT_LIMIT = 600;
 
@@ -283,9 +288,164 @@ function ownLastByConv(store: Store, mine: string[], now: number): Map<string, n
 }
 
 /**
- * Everything a person wrote in groups, channels, threads and public feed networks in [lo, hi), scored on the unified
- * relevance scale (`scoreElsewhere`), oldest first. Returns all items up to `limit` (default `MAX_PAGE`) so the DM
- * can promote relevant items and compact the rest into a clickable summary line.
+ * Completed stretches this person spent in voice channels ending in `[lo, hi)`, when passive adversarial voice logging
+ * is on. Open (live) stretches are excluded because `ElsewhereVoice` shows live membership at the bottom of the DM.
+ */
+function voiceElsewhere(
+  store: Store,
+  personId: string,
+  their: string[],
+  self: Set<string>,
+  lo: number,
+  hi: number,
+  now: number,
+  opts: ElsewhereOpts,
+): P.ElsewhereView[] {
+  const ret = store.retention();
+  if (!ret.adversarial || !ret.voice) return [];
+  const raw = voiceStretches(store.db, now, lo, their).filter(
+    (s) => !s.open && s.to >= lo && s.to < hi && s.to - s.from >= MIN_VOICE_MS,
+  );
+  if (!raw.length) return [];
+
+  // Dedupe identical (channel, start) pairs if a person has multiple logged identities.
+  const byKey = new Map<string, VoiceStretch>();
+  for (const s of raw) {
+    const k = `${s.conversationId}:${s.from}`;
+    const prev = byKey.get(k);
+    if (!prev || s.to > prev.to) byKey.set(k, s);
+  }
+  const stretches = [...byKey.values()];
+
+  const convIds = new Set(stretches.map((s) => s.conversationId));
+  const convMap = new Map<string, { network: P.Network; name: string | null }>();
+  for (const r of store.db
+    .query(`SELECT id, network, name FROM conversation WHERE id IN (SELECT value FROM json_each(?))`)
+    .all(JSON.stringify([...convIds])) as Row[]) {
+    convMap.set(r.id as string, { network: r.network as P.Network, name: r.name as string | null });
+  }
+  const visible = stretches.filter((s) => convMap.has(s.conversationId));
+  if (!visible.length) return [];
+
+  const visibleConvs = new Set(visible.map((s) => s.conversationId));
+  const minFrom = Math.min(...visible.map((s) => s.from));
+  const maxTo = Math.max(...visible.map((s) => s.to));
+  const overlapping = voiceStretchesInWindow(store.db, now, minFrom, maxTo, visibleConvs);
+  const byConv = new Map<string, VoiceStretch[]>();
+  for (const s of overlapping) {
+    let list = byConv.get(s.conversationId);
+    if (!list) byConv.set(s.conversationId, (list = []));
+    list.push(s);
+  }
+
+  const theirSet = new Set(their);
+  const neededIds = new Set<string>();
+  const perStretch = visible.map((s) => {
+    const minOverlap = Math.min(MIN_VOICE_MS, Math.max(1, Math.floor((s.to - s.from) / 2)));
+    let withYou = false;
+    const peerMs = new Map<string, number>();
+    for (const o of byConv.get(s.conversationId) ?? []) {
+      if (theirSet.has(o.identityId)) continue;
+      const ov = Math.min(s.to, o.to) - Math.max(s.from, o.from);
+      if (ov < minOverlap) continue;
+      if (self.has(o.identityId)) {
+        withYou = true;
+      } else {
+        peerMs.set(o.identityId, (peerMs.get(o.identityId) ?? 0) + ov);
+        neededIds.add(o.identityId);
+      }
+    }
+    return { s, withYou, peerMs };
+  });
+
+  const identMap = new Map<string, { personId: string | null; name: string }>();
+  if (neededIds.size) {
+    for (const r of store.db
+      .query(
+        `SELECT i.id, i.person_id, COALESCE(p.name, i.display_name, i.handle, 'Someone') AS name
+         FROM identity i LEFT JOIN person p ON p.id = i.person_id
+         WHERE i.id IN (SELECT value FROM json_each(?))`,
+      )
+      .all(JSON.stringify([...neededIds])) as Row[]) {
+      identMap.set(r.id as string, { personId: (r.person_id as string | null) ?? null, name: r.name as string });
+    }
+  }
+
+  const labelCache = new Map<string, { title: string; space?: string }>();
+  const labelOf = (cid: string) => {
+    let hit = labelCache.get(cid);
+    if (!hit) {
+      const conv = convMap.get(cid)!;
+      const rawLabel = store.placeLabel(cid) ?? (conv.name || 'Voice channel');
+      const at = rawLabel.lastIndexOf(' · ');
+      hit = at > 0 ? { title: rawLabel.slice(0, at), space: rawLabel.slice(at + 3) } : { title: rawLabel };
+      labelCache.set(cid, hit);
+    }
+    return hit;
+  };
+
+  const out: P.ElsewhereView[] = [];
+  for (const { s, withYou, peerMs } of perStretch) {
+    const conv = convMap.get(s.conversationId)!;
+    const { title, space } = labelOf(s.conversationId);
+    const byPerson = new Map<string, { name: string; ms: number }>();
+    for (const [iid, ms] of peerMs) {
+      const info = identMap.get(iid);
+      if (!info || info.personId === personId) continue;
+      const key = info.personId ?? iid;
+      const prev = byPerson.get(key);
+      if (prev) prev.ms += ms;
+      else byPerson.set(key, { name: info.name, ms });
+    }
+    const sortedOthers = [...byPerson.values()]
+      .sort((a, b) => b.ms - a.ms || a.name.localeCompare(b.name))
+      .map((x) => x.name);
+    const others = (withYou ? ['You', ...sortedOthers] : sortedOthers).slice(0, MAX_VOICE_OTHERS);
+
+    const eff = opts.triage?.effectiveLevel(s.conversationId);
+    const rule = eff?.level === 'none' ? 'mute' : eff?.level === 'all' ? 'all' : null;
+    let tier: P.ElsewhereTier;
+    let relevance: number;
+    if (rule === 'mute') {
+      tier = 'all';
+      relevance = 0.1;
+    } else if (withYou) {
+      tier = 'relevant';
+      relevance = 0.65;
+    } else if (rule === 'all') {
+      tier = 'relevant';
+      relevance = 0.55;
+    } else {
+      tier = 'active';
+      relevance = 0.3;
+    }
+
+    out.push({
+      place: s.conversationId,
+      placeKind: 'voice',
+      title,
+      ...(space ? { space } : {}),
+      network: conv.network,
+      why: 'voice',
+      others,
+      messageId: `vc:${s.conversationId}:${s.from}`,
+      ts: s.to,
+      voiceFrom: s.from,
+      voiceTo: s.to,
+      unread: false,
+      awaits: false,
+      relevance,
+      tier,
+    });
+  }
+  return out;
+}
+
+/**
+ * Everything a person wrote in groups, channels, threads and public feed networks (plus completed voice stretches when
+ * passive voice logging is on) in [lo, hi), scored on the unified relevance scale (`scoreElsewhere`), oldest first.
+ * Returns all items up to `limit` (default `MAX_PAGE`) so the DM can promote relevant items and compact the rest into
+ * a clickable summary line.
  */
 export function chatElsewhere(store: Store, personId: string, lo: number, hi: number, opts: ElsewhereOpts = {}): P.ElsewhereView[] {
   const now = opts.now ?? Date.now();
@@ -293,6 +453,9 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
   const mine = ids(store, 'SELECT i.id FROM identity i JOIN person p ON p.id = i.person_id WHERE p.is_self = 1');
   const their = ids(store, 'SELECT id FROM identity WHERE person_id = ? AND person_id NOT IN (SELECT id FROM person WHERE is_self = 1)', personId);
   if (!their.length) return [];
+
+  const self = new Set(mine);
+  const voice = voiceElsewhere(store, personId, their, self, lo, hi, now, opts);
 
   const byAuthor = store.db.query(
     `SELECT m.id, m.conversation_id, m.ts, m.body, m.mentions_self, m.mentions_all, m.reply_to_id, m.extra,
@@ -304,9 +467,10 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
      ORDER BY m.ts DESC, m.id DESC LIMIT ?`,
   );
   const rows = newestMessages(their, limit * 3, (id) => byAuthor.all(id, lo, hi, limit * 3) as Row[]);
-  if (!rows.length) return [];
+  if (!rows.length && !voice.length) return [];
 
-  const self = new Set(mine);
+  const scored: P.ElsewhereView[] = [...voice];
+  if (rows.length) {
   const log = opts.triage?.interactionLog() ?? null;
   const ownLast = ownLastByConv(store, mine, now);
 
@@ -391,7 +555,6 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
     return map.get(r.id) ?? null;
   };
 
-  const scored: P.ElsewhereView[] = [];
   for (const r of rows) {
     const p = placeOf(r);
     const isFeed = r.variant === 'feed' || r.variant === 'posts' || r.variant === 'follow';
@@ -474,6 +637,7 @@ export function chatElsewhere(store: Store, personId: string, lo: number, hi: nu
       tier: sc.tier,
       ...(excerpt ? { excerpt } : {}),
     });
+  }
   }
 
   // If over the per-page cap, prioritize awaiting and higher-tier items so a noisy lurk channel cannot evict close groups.
