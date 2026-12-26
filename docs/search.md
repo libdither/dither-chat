@@ -194,9 +194,9 @@ Case and accents fold on both sides: `zoe` finds Zoë. (`from:` is still `LIKE`,
 - **In the sidebar on desktop**: on a wide desktop window, Search lives in the left sidebar from the start
   (`SearchSidebarPane` in `ui/Search.tsx`, wrapped in a `NavigationScope`), matching Inbox, People, Spaces and Folders.
   Pressing Ctrl+F or clicking Search in a chat header keeps that conversation open in the center pane while opening
-  Search in the left sidebar scoped to `in:<chat>`. Direct `#/search` shows a placeholder in the center pane until a
-  match is picked. The opened hit stays highlighted, clicking another hit swaps the conversation in place without
-  stacking browser history entries, editing the query or filter chips updates the sidebar live without closing the chat,
+  Search in the left sidebar scoped to `in:<chat>`. Direct `#/search` keeps For you in the center pane until a match is
+  picked, and its header aligns with the Inbox header so pressing Enter from the Inbox box keeps the search input in
+  place. The opened hit stays highlighted, clicking another hit swaps the conversation in place without stacking browser history entries, editing the query or filter chips updates the sidebar live without closing the chat,
   and Ctrl+F focuses the sidebar search box when focus is inside it or starts an `in:<chat>` search when focus is in the
   chat. Clicking Back in the sidebar leaves Search back to where you came from. Phone and narrow single-pane desktop
   windows keep the full-pane behavior.

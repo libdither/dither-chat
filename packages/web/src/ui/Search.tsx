@@ -711,37 +711,52 @@ export default function SearchPane({ q, onBack, sidebar = false, activeMsg }: { 
   const first = () => list.current?.querySelector<HTMLElement>('.search-jump-row, .search-hit')?.focus();
   const remember = () => rememberSearch(q);
   const messagesShown = tab === 'all' || tab === 'messages' || tab === 'links' || tab === 'files';
+  const searchBox = (
+    <SearchBox
+      class="search-main"
+      inputRef={box}
+      value={draft}
+      setValue={edit}
+      onClear={() => {
+        const next = full('');
+        setDraft('');
+        set(next);
+      }}
+      onDown={first}
+      busy={curLoading}
+      placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
+      submit={(t) => {
+        const next = full(t);
+        rememberSearch(next);
+        // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
+        const again = next === q && (!!curError || (typedQ.current === q && (curLoading || !curPage?.hits.length)));
+        typedQ.current = null;
+        set(next, true);
+        if (again) setEntered((n) => n + 1);
+      }}
+    />
+  );
   return (
     <section class={`pane search-pane ${curLoading ? 'searching' : ''}${sidebar ? ' search-sidebar' : ''}`}>
-      <header class="conv-head search-head">
-        <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
-          <Icon name="back" />
-        </button>
-        <SearchBox
-          class="search-main"
-          inputRef={box}
-          value={draft}
-          setValue={edit}
-          onClear={() => {
-            const next = full('');
-            setDraft('');
-            set(next);
-          }}
-          onDown={first}
-          busy={curLoading}
-          placeholder={scope ? `Search in ${scope.label}` : 'Search messages, people and places'}
-          submit={(t) => {
-            const next = full(t);
-            rememberSearch(next);
-            // Enter searches in full: inside words and corrections too, when typing found nothing, or retries after an error.
-            const again = next === q && (!!curError || (typedQ.current === q && (curLoading || !curPage?.hits.length)));
-            typedQ.current = null;
-            set(next, true);
-            if (again) setEntered((n) => n + 1);
-          }}
-        />
-        <HeadOrb />
-      </header>
+      {sidebar ? (
+        <>
+          <header class="side-head search-side-head">
+            <button class="icon-btn small search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+              <Icon name="back" size={16} />
+            </button>
+            <h1>Search</h1>
+          </header>
+          <div class="search-side-bar">{searchBox}</div>
+        </>
+      ) : (
+        <header class="conv-head search-head">
+          <button class="icon-btn search-back" data-track="pager: back button" onClick={onBack ?? (() => nav.back({ view: 'inbox' }))} aria-label="Back" title="Back">
+            <Icon name="back" />
+          </button>
+          {searchBox}
+          <HeadOrb />
+        </header>
+      )}
       {scope && (
         <div class="search-scope">
           <button class="chip-btn on" title="Search everywhere instead" onClick={() => set(setSearchOp(q, 'in', null))}>

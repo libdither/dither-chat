@@ -268,7 +268,7 @@ function centerFor(r: Route, back: () => void, preview: boolean, splitSearch = f
       return { pane: <DirectoryPane onBack={back} /> };
     case 'search':
       if (r.conv) return { pane: <ConversationPane convId={r.conv} focus={r.msg} onBack={back} />, detail: convDetail(r.conv) };
-      if (splitSearch) return { pane: <WelcomePane view="search" /> };
+      if (splitSearch) return { pane: <ForYou /> };
       return { pane: <SearchPane q={r.q} onBack={isPage(r) ? back : undefined} /> };
     case 'requests':
       return { pane: <RequestsPaneLazy focus={r.request} onBack={back} /> };
@@ -379,7 +379,6 @@ function WelcomePane({ view, id }: { view: string; id?: string }) {
     space: { h: space?.name ?? 'Communities', p: space ? 'Pick a channel on the left.' : 'Pick a server or space, then a channel.', icon: 'hash' },
     folder: { h: folder?.name ?? 'Folder', p: 'A custom grouping that spans networks. Pick anything on the left.', icon: 'folder' },
     accounts: { h: 'Accounts', p: 'Pick an account to check its status, or add a new one.', icon: 'power' },
-    search: { h: 'Search', p: 'Search messages, people and places on the left, then pick a match to read it in context here.', icon: 'search' },
   };
   const t = titles[view] ?? titles.space;
   return (
