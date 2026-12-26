@@ -10,8 +10,9 @@ import { callEndpoint } from '../api.ts';
 import type * as P from '@dither-chat/protocol';
 import { http, NETWORK_META } from '@dither-chat/protocol';
 import { createPortal } from 'preact';
-import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { useLayer } from '../phone.ts';
+import { db } from '../state.ts';
 import { answerLine, ENOUGH_TURNS } from '../theiranswer.ts';
 import { clockOffset, forgetClock, myOffset, myZone, wallClock } from '../theirclock.ts';
 import { Icon } from './icons.tsx';
@@ -32,6 +33,19 @@ const hourLabel = (h: number) => wallClock(Date.UTC(2000, 0, 1, mod(Math.round(h
 /** "1:10 AM" for minutes after midnight. */
 const minuteLabel = (m: number) => wallClock(Date.UTC(2000, 0, 1) + mod(Math.round(m), 1440) * 60_000, 0);
 const roughly = (min: number) => (min < 55 ? `${Math.round(min / 5) * 5} min` : `${Math.round(min / 30) / 2} h`);
+const cityOf = (zone: string) => zone.slice(zone.lastIndexOf('/') + 1).replace(/_/g, ' ');
+function utcLabel(min: number): string {
+  if (!min) return 'UTC';
+  const a = Math.abs(min);
+  return `UTC${min < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${String(a % 60).padStart(2, '0')}` : ''}`;
+}
+const SCHEDULE_LABEL: Record<P.ClockHypothesis['schedule'], string> = {
+  early: 'early schedule',
+  typical: 'typical schedule',
+  late: 'late schedule',
+};
+let shortDateFmt: Intl.DateTimeFormat | undefined;
+const shortDate = (ts: number) => (shortDateFmt ??= new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' })).format(ts);
 
 /** What they did, in the words the card counts it in: one, many. */
 const KINDS: [P.TheirActivity, string, string][] = [
@@ -51,47 +65,89 @@ function countsLine(counts: P.TheirDayView['counts']): string {
 const total = (counts: P.TheirDayView['counts']) => Object.values(counts).reduce((a, b) => a + (b ?? 0), 0);
 
 /** Where their clock comes from, in a line. */
-function sourceLine(c: P.TheirClock | null, frame: P.TheirDayView['frame']): string {
-  if (!c) return 'Time zone unknown. Times are shown in your zone.';
+function sourceLine(c: P.TheirClock | null, frame: P.TheirDayView['frame'], interval?: [number, number]): string {
+  if (!c) {
+    if (interval && interval[0] < interval[1]) return `Time zone uncertain (${utcLabel(interval[0])} to ${utcLabel(interval[1])}). Shown in your zone.`;
+    return 'Time zone unknown. Times are shown in your zone.';
+  }
   if (c.source === 'pinned') return `${c.zone}, set by you`;
   if (c.source === 'profile') return `${c.zone}, from their ${NETWORK_META[c.network]?.name ?? c.network} profile`;
-  return `Guessed from when they are around (${frame.zone}, ${c.days} active days). Model confidence within an hour is ${Math.round(c.sure * 100)}%.`;
+  const range = c.low < c.high ? `${utcLabel(c.low)} to ${utcLabel(c.high)}, 75% range` : frame.zone;
+  return `Guessed from when they are around (${range}, ${c.days} active days).`;
+}
+
+/** Plain description of why the time button turned orange. */
+function feedbackLine(fb: P.ClockFeedback, clock: P.TheirClock | null, frame: P.TheirDayView['frame']): string {
+  if (fb.kind === 'mismatch') {
+    const setName = clock && clock.source !== 'rhythm' ? cityOf(clock.zone) : frame.zone;
+    const alt = fb.suggestedOffset !== undefined ? ` — looks closer to ${utcLabel(fb.suggestedOffset)}` : '';
+    return `Usually quiet during the day in ${setName}${alt}.`;
+  }
+  const hrs = Math.abs(fb.shiftHours ?? 0);
+  const dir = (fb.shiftHours ?? 0) >= 0 ? 'earlier' : 'later';
+  const since = fb.since ? ` since ${shortDate(fb.since)}` : '';
+  const why = fb.likelyCause === 'travel' ? 'traveling or moved?' : 'traveling, moved, or sleep shifted?';
+  const alt = fb.suggestedOffset !== undefined ? ` Closer to ${utcLabel(fb.suggestedOffset)}.` : '';
+  return `Quiet hours shifted ~${hrs} h ${dir}${since} — ${why}${alt}`;
 }
 
 export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void }) {
   const [frame, setFrame] = useState(card.frame);
   const [week, setWeek] = useState(false);
+  const [trendOpen, setTrendOpen] = useState(false);
   const [zoneOpen, setZoneOpen] = useState(false);
+  const [preview, setPreview] = useState<{ offset: number; schedule: P.ClockHypothesis['schedule'] } | null>(null);
   const [v, setV] = useState(() => days.get(card.identityId)?.v ?? null);
   const [answer, setAnswer] = useState(() => answers.get(card.identityId)?.v ?? null);
   const [failed, setFailed] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const alive = useRef(true);
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
 
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
   const fetchAnswer = () => {
-    const k = answers.get(card.identityId);
+    const id = card.identityId;
+    const k = answers.get(id);
     if (k && Date.now() - k.at < 60_000) return setAnswer(k.v);
-    callEndpoint(http.answer, { params: { id: card.identityId } }).then(
+    callEndpoint(http.answer, { params: { id } }).then(
       (a) => {
-        answers.set(card.identityId, { at: Date.now(), v: a });
-        setAnswer(a);
+        answers.set(id, { at: Date.now(), v: a });
+        if (alive.current) setAnswer(a);
       },
-      () => setAnswer(null),
+      () => alive.current && setAnswer(null),
     );
   };
   const fetchDay = (force = false) => {
-    const k = days.get(card.identityId);
+    const id = card.identityId;
+    const k = days.get(id);
     if (!force && k && Date.now() - k.at < KEEP_MS) return setV(k.v);
-    callEndpoint(http.day, { params: { id: card.identityId }, query: { tz: myZone() } }).then(
+    callEndpoint(http.day, { params: { id }, query: { tz: myZone() } }).then(
       (d) => {
-        days.set(card.identityId, { at: Date.now(), v: d });
-        setV(d);
+        days.set(id, { at: Date.now(), v: d });
+        if (alive.current) {
+          setFailed(false);
+          setV(d);
+        }
       },
-      () => setFailed(true),
+      () => {
+        if (!alive.current) return;
+        if (force) setActionError('Saved, but could not refresh their day.');
+        else setFailed(true);
+      },
     );
   };
   useLayoutEffect(() => {
     setFrame(card.frame);
+    setPreview(null);
+    setActionError(null);
     fetchDay();
     fetchAnswer();
   }, [card.identityId, card.ts, card.frame]);
@@ -131,21 +187,75 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
   const theirs = !!v?.frame.theirs;
   const shown = theirs ? frame : 'yours';
   const now = Date.now();
-  // The hours come in the frame the hub chose; drawn in the other, they slide by the difference now.
-  const target = v ? (shown === 'theirs' ? v.frame.offsetNow : myOffset(now)) : 0;
+  const previewOffset = preview?.offset ?? null;
+  // The hours come in the frame the hub chose; drawn in the other (or a previewed hypothesis), they slide by the difference now.
+  const baseTarget = v ? (shown === 'theirs' ? v.frame.offsetNow : myOffset(now)) : 0;
+  const target = previewOffset ?? baseTarget;
   const shift = v ? (target - (v.frame.theirs ? v.frame.offsetNow : myOffset(now))) / 60 : 0;
-  const atOffset = (ts: number) => (shown === 'theirs' && v?.clock ? (clockOffset(v.clock, ts) ?? target) : myOffset(ts));
+  const atOffset = (ts: number) => (previewOffset !== null ? previewOffset : shown === 'theirs' && v?.clock ? (clockOffset(v.clock, ts) ?? baseTarget) : myOffset(ts));
   const minutesAt = (ts: number) => mod(Math.floor((ts + atOffset(ts) * 60_000) / 60_000), 1440);
-  const who = shown === 'theirs' ? `for ${card.name}` : 'for you';
+  const who = previewOffset !== null ? `at ${utcLabel(previewOffset)} (preview)` : shown === 'theirs' ? `for ${card.name}` : 'for you';
+
+  /** Refresh cached clocks and day views for every identity belonging to this person. */
+  const forgetPersonClocks = () => {
+    const personId = db.identities.get(card.identityId)?.personId;
+    const ids = personId ? (db.persons.get(personId)?.identityIds ?? [card.identityId]) : [card.identityId];
+    for (const id of new Set([card.identityId, ...ids])) {
+      forgetClock(id);
+      days.delete(id);
+    }
+  };
 
   const setZone = (zone: string | null) => {
-    callEndpoint(http.pinZone, { params: { id: card.identityId }, body: { zone } }).then(() => {
-      forgetClock(card.identityId);
-      days.delete(card.identityId);
-      setZoneOpen(false);
-      fetchDay(true);
-    }, () => setFailed(true));
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    callEndpoint(http.pinZone, { params: { id: card.identityId }, body: { zone } }).then(
+      () => {
+        forgetPersonClocks();
+        if (!alive.current) return;
+        setBusy(false);
+        setPreview(null);
+        setZoneOpen(false);
+        fetchDay(true);
+      },
+      () => {
+        if (!alive.current) return;
+        setBusy(false);
+        setActionError('Could not save time zone. Try again.');
+      },
+    );
   };
+
+  const sendFeedback = (action: 'confirm' | 'travel') => {
+    if (busy) return;
+    setBusy(true);
+    setActionError(null);
+    callEndpoint(http.zoneFeedback, { params: { id: card.identityId }, body: { action } }).then(
+      () => {
+        forgetPersonClocks();
+        if (!alive.current) return;
+        setBusy(false);
+        fetchDay(true);
+      },
+      () => {
+        if (!alive.current) return;
+        setBusy(false);
+        setActionError('Could not save response. Try again.');
+      },
+    );
+  };
+
+  const fb = v?.model?.feedback;
+  const hyps = v?.model?.hypotheses ?? [];
+  const showHyps = hyps.length > 0 && (!v?.clock || v.clock.source === 'rhythm' || !!fb);
+  const trend = v?.model?.trend;
+  const hasTrend = !!trend && trend.filter((w) => w.quietMid !== null).length >= 3;
+  const showTrend = hasTrend && (trendOpen || fb?.kind === 'shift');
+  // Estimated UTC quiet midpoint (hours 0..24) from their usual quiet stretch, for ZoneMap's implied-schedule hint.
+  const quietUtcMid = v?.quiet
+    ? mod((mod(v.quiet.from + mod(v.quiet.to - v.quiet.from, 1440) / 2, 1440) - v.frame.offsetNow) / 60, 24)
+    : undefined;
 
   return createPortal(
     <div
@@ -163,10 +273,10 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
         </div>
         {theirs && (
           <div class="td-frames" role="group" aria-label="Show in">
-            <button type="button" class={shown === 'theirs' ? 'on' : ''} aria-pressed={shown === 'theirs'} onClick={() => setFrame('theirs')}>
+            <button type="button" class={preview === null && shown === 'theirs' ? 'on' : ''} aria-pressed={preview === null && shown === 'theirs'} onClick={() => (setPreview(null), setFrame('theirs'))}>
               Their time
             </button>
-            <button type="button" class={shown === 'yours' ? 'on' : ''} aria-pressed={shown === 'yours'} onClick={() => setFrame('yours')}>
+            <button type="button" class={preview === null && shown === 'yours' ? 'on' : ''} aria-pressed={preview === null && shown === 'yours'} onClick={() => (setPreview(null), setFrame('yours'))}>
               Your time
             </button>
           </div>
@@ -177,7 +287,54 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
       ) : (
         <>
           {card.answer && answer?.waiting != null && answer.turns >= ENOUGH_TURNS && <AnswerPart a={answer} v={v} at={atOffset} who={card.name} />}
-          <div class="td-line">{sourceLine(v.clock, v.frame)}</div>
+          {actionError && (
+            <div class="td-err" role="alert">
+              {actionError}
+            </div>
+          )}
+          {fb && (
+            <div class="td-feedback" role="status">
+              <div class="td-fb-text">{feedbackLine(fb, v.clock, v.frame)}</div>
+              <div class="td-fb-actions">
+                <button type="button" class="td-fb-btn primary" disabled={busy} onClick={() => setZoneOpen(true)}>
+                  Change zone
+                </button>
+                <button type="button" class="td-fb-btn" disabled={busy} onClick={() => sendFeedback('travel')}>
+                  Traveling (2 wk)
+                </button>
+                <button type="button" class="td-fb-btn" disabled={busy} onClick={() => sendFeedback('confirm')}>
+                  {v.clock && v.clock.source !== 'rhythm' ? `Still in ${cityOf(v.clock.zone)}` : 'Dismiss'}
+                </button>
+              </div>
+            </div>
+          )}
+          <div class="td-line">{sourceLine(v.clock, v.frame, v.model?.interval)}</div>
+          {showHyps && (
+            <div class="td-hyps" role="group" aria-label="Likely time zone and sleep schedule combinations">
+              {hyps.slice(0, 3).map((h) => {
+                const active = preview?.offset === h.offset && preview?.schedule === h.schedule;
+                const pct = Math.round(h.prob * 100);
+                return (
+                  <button
+                    key={`${h.offset}-${h.schedule}`}
+                    type="button"
+                    aria-pressed={active}
+                    class={`td-hyp${active ? ' on' : ''}`}
+                    title={`If in ${utcLabel(h.offset)}: quiet around ${minuteLabel(h.quietMid)} (${SCHEDULE_LABEL[h.schedule]}). Click to preview.`}
+                    onClick={() => setPreview(active ? null : { offset: h.offset, schedule: h.schedule })}
+                  >
+                    <span class="td-hyp-name">
+                      <b>{utcLabel(h.offset)}</b> · {SCHEDULE_LABEL[h.schedule]}
+                    </span>
+                    <span class="td-hyp-bar" aria-hidden="true">
+                      <i style={{ width: `${Math.max(4, Math.min(100, pct))}%` }} />
+                    </span>
+                    <span class="td-hyp-pct">{pct}%</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           {total(v.counts) < 10 ? (
             <div class="td-line">Too little from them in the last {v.days} days to show their day.</div>
           ) : (
@@ -201,6 +358,7 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
                   ? `Usually quiet ${minuteLabel(v.quiet.from + shift * 60)} to ${minuteLabel(v.quiet.to + shift * 60)}, give or take ${roughly((v.quiet.fromSpread + v.quiet.toSpread) / 2)} (${v.quiet.nights} nights)`
                   : 'Not enough nights yet to say when they are usually quiet.'}
               </div>
+              {showTrend && <TrendStrip trend={trend!} shift={shift} since={fb?.kind === 'shift' ? fb.since : undefined} />}
               <div class="td-line td-dim">
                 From {countsLine(v.counts)} over {v.days} days. A bar is the share of days they were around in that hour, its solid part the days they wrote; its line, the likely range.
               </div>
@@ -219,12 +377,25 @@ export function TheirDay({ card, onClose }: { card: DayCard; onClose: () => void
                 {week ? 'Hide week' : 'Week'}
               </button>
             )}
+            {hasTrend && fb?.kind !== 'shift' && (
+              <button type="button" class="link-btn" aria-expanded={trendOpen} onClick={() => setTrendOpen(!trendOpen)}>
+                {trendOpen ? 'Hide trend' : 'Trend'}
+              </button>
+            )}
             <button type="button" class="td-zone-btn" aria-expanded={zoneOpen} onClick={() => setZoneOpen(!zoneOpen)}>
               <Icon name="globe" size={13} />
-              {v.clock && v.clock.source !== 'rhythm' ? v.clock.zone.slice(v.clock.zone.lastIndexOf('/') + 1).replace(/_/g, ' ') : 'Set time zone'}
+              {v.clock && v.clock.source !== 'rhythm' ? cityOf(v.clock.zone) : 'Set time zone'}
             </button>
             {zoneOpen && (
-              <ZonePick current={v.clock && v.clock.source !== 'rhythm' ? v.clock.zone : null} pinned={v.clock?.source === 'pinned'} guess={v.clock?.source === 'rhythm' ? v.clock : null} onPick={setZone} />
+              <ZonePick
+                current={v.clock && v.clock.source !== 'rhythm' ? v.clock.zone : null}
+                pinned={v.clock?.source === 'pinned'}
+                guess={v.clock?.source === 'rhythm' ? v.clock : null}
+                post={v.model?.post}
+                suggested={fb?.suggestedOffset}
+                quietUtcMid={quietUtcMid}
+                onPick={setZone}
+              />
             )}
           </div>
         </>
@@ -369,6 +540,66 @@ function WeekGrid({ v, shift }: { v: P.TheirDayView; shift: number }) {
         return [draw(col, row, `${i}`), ...(col + 1 > 24 ? [draw(col - 24, mod(row + 1, 7), `${i}w`)] : [])];
       })}
     </svg>
+  );
+}
+
+/** Weekly quiet-midpoint history, unwrapped around the median so midnight crossings don't jump. */
+function TrendStrip({ trend, shift, since }: { trend: P.ClockTrendWeek[]; shift: number; since?: number }) {
+  const H = 44;
+  const L = 36;
+  const plotW = W - L;
+  const shifted = trend.map((w) => (w.quietMid === null ? null : mod(w.quietMid + shift * 60, 1440)));
+  const vals = shifted.filter((x): x is number => x !== null);
+  if (vals.length < 2) return null;
+  // Circular L1 median (never degenerates on 12h flips), rounded to a whole hour so the center line matches its label.
+  let bestC = vals[0];
+  let bestDist = Infinity;
+  for (const cand of vals) {
+    let d = 0;
+    for (const m of vals) d += Math.abs(mod(m - cand + 720, 1440) - 720);
+    if (d < bestDist) (bestDist = d), (bestC = cand);
+  }
+  const center = mod(Math.round(bestC / 60) * 60, 1440);
+  const unwrap = (m: number) => mod(m - center + 720, 1440) - 720; // [-720, +720)
+  const rels = shifted.map((m) => (m === null ? null : unwrap(m)));
+  const maxAbs = Math.max(300, ...rels.filter((r): r is number => r !== null).map((r) => Math.abs(r) + 60));
+  const span = Math.min(660, Math.ceil(maxAbs / 60) * 60);
+  const x = (i: number) => L + ((i + 0.5) / trend.length) * plotW;
+  const y = (rel: number) => H / 2 - (Math.max(-span, Math.min(span, rel)) / span) * (H / 2 - 5);
+  const pts = rels.flatMap((r, i) => (r === null ? [] : [`${x(i).toFixed(1)},${y(r).toFixed(1)}`])).join(' ');
+  const shiftIdx = since ? trend.findIndex((w) => w.from + 7 * 86_400_000 > since) : -1;
+  return (
+    <div class="td-trend">
+      <div class="td-dim">Quiet midpoint by week ({trend.length} wk)</div>
+      <svg class="td-bar" viewBox={`0 0 ${W} ${H + 12}`} width={W} height={H + 12} role="img" aria-label="Weekly quiet midpoint trend">
+        <rect class="td-track" x={L} y={0} width={plotW} height={H} rx={4} />
+        <line class="td-guide" x1={L} x2={W} y1={H / 2} y2={H / 2} />
+        <text class="td-tick" x={0} y={8}>
+          {hourLabel((center + span) / 60)}
+        </text>
+        <text class="td-tick" x={0} y={H / 2 + 3}>
+          {hourLabel(center / 60)}
+        </text>
+        <text class="td-tick" x={0} y={H - 1}>
+          {hourLabel((center - span) / 60)}
+        </text>
+        {shiftIdx >= 0 && <line class="td-shift-mark" x1={x(shiftIdx)} x2={x(shiftIdx)} y1={0} y2={H} />}
+        <polyline class="td-chance-line" points={pts} />
+        {rels.map((r, i) =>
+          r === null ? null : (
+            <circle key={trend[i].from} class={`td-trend-dot${shiftIdx >= 0 && i >= shiftIdx ? ' shifted' : ''}`} cx={x(i)} cy={y(r)} r={2.6}>
+              <title>{`Week of ${shortDate(trend[i].from)}: quiet around ${minuteLabel(shifted[i]!)} (${trend[i].days} active days)`}</title>
+            </circle>
+          ),
+        )}
+        <text class="td-tick" x={L} y={H + 10}>
+          {shortDate(trend[0].from)}
+        </text>
+        <text class="td-tick" x={W - 26} y={H + 10}>
+          now
+        </text>
+      </svg>
+    </div>
   );
 }
 

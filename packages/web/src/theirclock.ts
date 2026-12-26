@@ -110,11 +110,31 @@ export const myOffset = (ts: number) => -new Date(ts).getTimezoneOffset();
 let clockFmt: Intl.DateTimeFormat | undefined;
 let weekdayFmt: Intl.DateTimeFormat | undefined;
 let fullFmt: Intl.DateTimeFormat | undefined;
+const MERIDIEM = /[\s\u202f]+(AM|PM)$/i;
+const dayNum = (ts: number, offset: number) => Math.floor((ts + offset * 60_000) / 86_400_000);
+const shortDay = (ts: number, offset: number) => (weekdayFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short' })).format(ts + offset * 60_000);
+
 /** A wall-clock time at `offset` minutes east of UTC: "3:41 AM", with the weekday when `withDay`. */
 export function wallClock(ts: number, offset: number, withDay = false): string {
   const at = ts + offset * 60_000;
   const t = (clockFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', hour: 'numeric', minute: '2-digit' })).format(at);
-  return withDay ? `${(weekdayFmt ??= new Intl.DateTimeFormat(undefined, { timeZone: 'UTC', weekday: 'short' })).format(at)} ${t}` : t;
+  return withDay ? `${shortDay(ts, offset)} ${t}` : t;
+}
+
+/** A compact wall-clock range across a credible interval [low, high] minutes east of UTC: "1:10–3:10 PM", "11:10 PM–Sat 1:10 AM". */
+export function wallRange(ts: number, low: number, high: number, mine: number): string {
+  const dMine = dayNum(ts, mine);
+  const dLo = dayNum(ts, low);
+  if (low >= high) return wallClock(ts, low, dLo !== dMine);
+  const dHi = dayNum(ts, high);
+  const loRaw = wallClock(ts, low, false);
+  const hiRaw = wallClock(ts, high, false);
+  const mLo = MERIDIEM.exec(loRaw);
+  const mHi = MERIDIEM.exec(hiRaw);
+  const sameHalf = !!mLo && !!mHi && mLo[1].toUpperCase() === mHi[1].toUpperCase() && dLo === dHi;
+  const loPart = `${dLo !== dMine ? `${shortDay(ts, low)} ` : ''}${sameHalf ? loRaw.slice(0, mLo!.index) : loRaw}`;
+  const hiPart = `${dHi !== dMine && dHi !== dLo ? `${shortDay(ts, high)} ` : ''}${hiRaw}`;
+  return `${loPart}–${hiPart}`;
 }
 
 /** "Saturday, November 28, 2026 at 10:58 PM" at a UTC offset in minutes, as format.ts fullTime writes yours. */
@@ -123,17 +143,30 @@ export function fullWallClock(ts: number, offset: number): string {
 }
 
 /**
- * Their time at a moment, for beside yours: null when it is the same as yours, or a guess within two hours of it (a
- * guess can be an hour out either way, so that close it says nothing). `day` when their date is not yours, `night`
- * between 10 at night and 7 in the morning for them.
+ * Their time at a moment, for beside yours: null when it is the same as yours, or when a guess's credible interval
+ * includes yours (or sits within two hours without feedback). Guessed clocks show their credible interval by default.
  */
-export function theirTimeAt(c: P.TheirClock, ts: number): { text: string; guessed: boolean; night: boolean; offset: number } | null {
+export function theirTimeAt(
+  c: P.TheirClock,
+  ts: number,
+): { text: string; guessed: boolean; night: boolean; offset: number; low?: number; high?: number; feedback?: P.ClockFeedback } | null {
   const theirs = clockOffset(c, ts);
   const mine = myOffset(ts);
   if (theirs === null || theirs === mine) return null;
   const guessed = c.source === 'rhythm';
-  if (guessed && Math.abs(theirs - mine) < 120) return null;
-  const day = (o: number) => Math.floor((ts + o * 60_000) / 86_400_000);
+  const low = guessed ? (c.low ?? theirs) : theirs;
+  const high = guessed ? (c.high ?? theirs) : theirs;
+  // Never print an overly wide (>4h) interval on timeline messages; if feedback is pending, TheirTime turns your time orange.
+  if (guessed && high - low > 240) return null;
+  if (guessed && !c.feedback && ((mine >= low && mine <= high) || Math.abs(theirs - mine) < 120)) return null;
   const hour = Math.floor((((ts + theirs * 60_000) % 86_400_000) + 86_400_000) % 86_400_000 / 3_600_000);
-  return { text: wallClock(ts, theirs, day(theirs) !== day(mine)), guessed, night: hour >= 22 || hour < 7, offset: theirs };
+  const text = guessed ? wallRange(ts, low, high, mine) : wallClock(ts, theirs, dayNum(ts, theirs) !== dayNum(ts, mine));
+  return {
+    text,
+    guessed,
+    night: hour >= 22 || hour < 7,
+    offset: theirs,
+    ...(guessed ? { low, high } : {}),
+    ...(c.feedback ? { feedback: c.feedback } : {}),
+  };
 }

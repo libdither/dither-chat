@@ -248,6 +248,11 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
     return ctx.clocks.pin(params.id, b.zone) ? ok({ ok: true }) : bad('nobody by that id, or no such zone', 404);
   });
 
+  route(router, http.zoneFeedback, async ({ params, ctx, json, ok, bad }) => {
+    const b = await json();
+    return ctx.clocks.ackFeedback(params.id, b.action) ? ok({ ok: true }) : bad('nobody by that id', 404);
+  });
+
   // Person & identity views, activity, voice, closeness, change history
   router.get(/^\/api\/(persons|identities)\/([\w-]+)\/(voice|close)$/, async ({ match, url, ctx, ok, bad }) => {
     const s = ctx.store;

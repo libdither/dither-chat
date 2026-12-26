@@ -12,6 +12,7 @@ import {
   PROTOCOL_VERSION,
 } from '@dither-chat/protocol';
 import type { Zone } from './activitychart.ts';
+import type { ZoneAck } from './theirclock.ts';
 import { runStartupMigrations } from './migrations/runner.ts';
 import { showResolvedTopics } from './migrations/registry.ts';
 import { Journal } from './journal.ts';
@@ -683,6 +684,8 @@ export class Store {
   setMetaValue = (key: string, value: unknown) => this.setMetaJson(key, value);
   zonePins = () => this.metaJson<Record<string, string>>('zone_pins') ?? {};
   setZonePins = (m: Record<string, string>) => this.setMetaJson('zone_pins', m);
+  zoneAck = () => this.metaJson<Record<string, ZoneAck>>('zone_ack') ?? {};
+  setZoneAck = (m: Record<string, ZoneAck>) => this.setMetaJson('zone_ack', m);
   privacy = (): P.PrivacySettings => ({ shareTyping: this.metaJson<P.PrivacySettings>('privacy')?.shareTyping ?? true });
   setPrivacy = (p: P.PrivacySettings) => this.setMetaJson('privacy', p);
   cutSettings = (): P.CutSettings => ({ ...CUT_SETTINGS_DEFAULT, ...this.metaJson<P.CutSettings>('cutUploads') });
