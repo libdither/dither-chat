@@ -29,6 +29,7 @@ import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { FORGET_MS, type Delivery, type Read } from './delivery.ts';
 import type { PushService } from './push.ts';
+import type { DeviceWord } from './activity.ts';
 
 type Row = Record<string, any>;
 
@@ -240,4 +241,40 @@ export function clearRead(
   // clear push: an alert that reached the device after the read stays.
   d.live({ t: 'cleared', reads: reads.map((r) => ({ id: r.id, upTo: r.upTo })) });
   return Promise.all([...reads.map((r) => d.push.clear(r.id, r.upTo, now).catch(d.failed)), d.push.clearBrowsers(reads, now).catch(d.failed)]);
+}
+
+/**
+ * A clear-capable device just reported `shown` for a notification whose conversation is already read past that message
+ * (for example, an earlier clear push arrived before the message push on a sleeping phone, or an older APK lacked
+ * client-side clear ordering). Re-send a targeted clear to that device so the stale notification leaves its shade.
+ */
+export function clearLateShown(
+  d: {
+    store: { one: <T = Record<string, any>>(sql: string, ...args: any[]) => T | null };
+    delivery: Pick<Delivery, 'readTs'>;
+    push: Pick<PushService, 'clearDevice'>;
+    failed: (e: unknown) => void;
+  },
+  w: Pick<DeviceWord, 'event' | 'notificationId' | 'conversationId' | 'messageId' | 'kind' | 'device'>,
+): Promise<boolean> {
+  if (w.event !== 'shown' || w.kind !== 'message' || !w.conversationId || !w.device) return Promise.resolve(false);
+  let msgTs: number | undefined;
+  if (w.messageId) {
+    const m = d.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', w.messageId);
+    if (typeof m?.ts === 'number') msgTs = m.ts;
+  }
+  if (msgTs === undefined && w.notificationId) {
+    const n = d.store.one<{ look: string | null }>('SELECT look FROM notification WHERE id = ?', w.notificationId);
+    if (n?.look) {
+      try {
+        const parsed = JSON.parse(n.look) as { lines?: { ts?: unknown }[]; keep?: unknown };
+        if (parsed.keep === true) return Promise.resolve(false);
+        const lastTs = parsed.lines?.at(-1)?.ts;
+        if (typeof lastTs === 'number') msgTs = lastTs;
+      } catch {}
+    }
+  }
+  if (typeof msgTs !== 'number') return Promise.resolve(false);
+  if (d.delivery.readTs(w.conversationId) < msgTs) return Promise.resolve(false);
+  return d.push.clearDevice(w.device, w.conversationId, msgTs).catch((e) => (d.failed(e), false));
 }

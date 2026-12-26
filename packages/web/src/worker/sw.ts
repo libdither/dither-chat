@@ -962,16 +962,28 @@ function grouped(d: Push) {
   };
 }
 
-/** Shows a notification from the hub's payload (webpush.ts pushPayload, or a page's notify event). Returns its tag. */
-async function show(d: Push) {
+/**
+ * Shows a notification from the hub's payload (webpush.ts pushPayload, or a page's notify event).
+ * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
+ * it immediately so browser `userVisibleOnly` is satisfied without overwriting any newer or kept notification on `tag`.
+ */
+async function show(d: Push, startGen?: number): Promise<{ tag: string; suppressed: boolean }> {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
   // A call ringing you (docs/calls.md "Ringing"): one per call, with Answer and Decline, kept up until it is handled.
   const ring = d.call && typeof d.call.id === 'string' ? d.call : null;
-  if (ring) return showRing(d, ring);
+  if (ring) return { tag: await showRing(d, ring), suppressed: false };
   const tag = cal ? `calendar:${cal.eventKey}` : d.conversationId ?? (d.requestId ? `request:${d.requestId}` : d.inbox ? 'dither-inbox' : 'dither');
+  const suppressSilently = async () => {
+    const tmp = `dither:suppressed:${tag}`;
+    await self.registration.showNotification(d.title ?? 'dither-chat', { body: d.body ?? '', tag: tmp, silent: true });
+    (await self.registration.getNotifications({ tag: tmp })).forEach((n) => n.close());
+    return { tag, suppressed: true };
+  };
+  if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
   const look = await looks(d);
+  if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
   // Its tier (docs/notifications.md): an alert, a Conversation or a list row. A hub from before the tiers says only
   // `level`: 'quiet' for what is silent, else an alert.
   const tier = d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push');
@@ -1000,11 +1012,38 @@ async function show(d: Push) {
   // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
   // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
   performance.mark('dither:shown', { detail: tag });
-  return tag;
+  return { tag, suppressed: false };
 }
 
-// A clear can arrive while the worker is fetching the caller's picture or posting the notification.
+// A clear can arrive while the worker is fetching a picture or before the message/ring push arrives.
 const stoppedRings = new Set<string>();
+const CLEARED_MAX = 128;
+const clearedUpTo = new Map<string, number>();
+const clearedGen = new Map<string, number>();
+
+function noteCleared(tag: string, upTo?: number) {
+  if (typeof upTo === 'number') {
+    const prev = clearedUpTo.get(tag);
+    if (prev === undefined || upTo > prev) {
+      clearedUpTo.delete(tag);
+      clearedUpTo.set(tag, upTo);
+      if (clearedUpTo.size > CLEARED_MAX) clearedUpTo.delete(clearedUpTo.keys().next().value!);
+    }
+    return;
+  }
+  const next = (clearedGen.get(tag) ?? 0) + 1;
+  clearedGen.delete(tag);
+  clearedGen.set(tag, next);
+  if (clearedGen.size > CLEARED_MAX) clearedGen.delete(clearedGen.keys().next().value!);
+}
+
+function wasCleared(d: Push, startGen: number): boolean {
+  if (d.keep === true || d.test || !d.conversationId) return false;
+  if ((clearedGen.get(d.conversationId) ?? 0) !== startGen) return true;
+  const ts = newest(d);
+  const upTo = clearedUpTo.get(d.conversationId);
+  return typeof ts === 'number' && upTo !== undefined && ts <= upTo;
+}
 
 /** A call ringing you: Answer opens the chat and joins that call; Decline stops it ringing everywhere. */
 async function showRing(d: Push, ring: NonNullable<Push['call']>) {
@@ -1046,6 +1085,8 @@ async function clear(d: Push) {
     if (c.clear.startsWith('call:')) {
       stoppedRings.add(c.clear);
       if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value!);
+    } else {
+      noteCleared(c.clear, c.upTo);
     }
     for (const n of await self.registration.getNotifications({ tag: c.clear })) {
       if (n.data?.keep === true) continue;
@@ -1158,6 +1199,7 @@ self.addEventListener('push', (e) => {
   }
   // Kept first: a push's work can be cut short (the hub's requests below may never be answered off its network), and a
   // tap can start the page at once.
+  const startGen = d.conversationId ? (clearedGen.get(d.conversationId) ?? 0) : 0;
   const keeping = keepArrived(arrivedRecords(d, Date.now()));
   e.waitUntil(
     (async () => {
@@ -1166,12 +1208,22 @@ self.addEventListener('push', (e) => {
       // elsewhere first: Safari revokes subscriptions that receive a push and show nothing, so show silently before closing.
       const clients = (await self.clients.matchAll({ type: 'window' })).filter(isAppWindow);
       const looking = clients.some((c) => c.focused && c.visibilityState === 'visible');
-      const staleRead = !looking && !(await stillUnread(d));
-      const quiet = (looking || staleRead) && !d.test;
-      const tag = await show(quiet ? { ...d, alert: false } : d);
-      const suppress = quiet || stoppedRings.has(tag);
+      const clearedEarly = wasCleared(d, startGen);
+      const staleRead = !looking && !clearedEarly && !(await stillUnread(d));
+      const quiet = (looking || clearedEarly || staleRead) && !d.test;
+      const { tag, suppressed: clearedInShow } = await show(quiet ? { ...d, alert: false } : d, startGen);
+      const suppress = quiet || clearedInShow || stoppedRings.has(tag) || wasCleared(d, startGen);
       if (suppress) {
-        (await self.registration.getNotifications({ tag })).forEach((n) => n.close());
+        if (!clearedInShow) {
+          for (const n of await self.registration.getNotifications({ tag })) {
+            if (!looking && !staleRead && !stoppedRings.has(tag)) {
+              if (n.data?.keep === true) continue;
+              const upTo = clearedUpTo.get(tag);
+              if ((clearedGen.get(tag) ?? 0) === startGen && typeof n.data?.ts === 'number' && upTo !== undefined && n.data.ts > upTo) continue;
+            }
+            n.close();
+          }
+        }
         performance.mark('dither:suppressed', { detail: tag });
       }
       await outcome(d, 'delivered');

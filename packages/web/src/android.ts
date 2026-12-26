@@ -18,6 +18,7 @@ import type { AudioRoute } from './callmarks.ts';
 import type * as P from '@dither-chat/protocol';
 import { onIme, keepKeyboardRoom } from './phone.ts';
 import { control, onNowPlaying } from './nowplaying.ts';
+import { readIn } from './shade.ts';
 
 export interface AndroidPort {
   postMessage(msg: string): void;
@@ -179,8 +180,26 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
 
   // Never register handlers from a saved snapshot. A new connection needs a new sync.
   const fresh = signal(false);
+  let tidied = false;
+  const tidyNative = () => {
+    if (tidied || !fresh.peek() || login.peek() || !info.peek()?.opens.includes('notifications.list')) return;
+    tidied = true;
+    void request({ t: 'notifications.list' }, 5_000)
+      .then((res) => {
+        const check = readIn(db);
+        const items = (res.items ?? [])
+          .filter((n) => !n.keep && check(n.tag, n.ts, {}) === true)
+          .map(({ tag, ts }) => (ts === undefined ? { tag } : { tag, upTo: ts }));
+        if (items.length) send({ t: 'notifications.clear', items });
+      })
+      .catch(() => {});
+  };
   const watchLinks = () => {
-    const synced = () => { fresh.value = true; };
+    const synced = () => {
+      tidied = false;
+      fresh.value = true;
+      tidyNative();
+    };
     freshHooks.add(synced);
     let last: string | undefined;
     const stop = effect(() => {
@@ -239,6 +258,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
           linkHosts: d.linkHosts,
           ...(d.device ? { device: d.device } : {}),
         };
+        tidyNative();
         break;
       case 'share':
         if (d.id !== share.peek()?.id) share.value = d;

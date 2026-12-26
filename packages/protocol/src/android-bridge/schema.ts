@@ -54,6 +54,7 @@ export const commands = {
   keyboard: { page: 'boolean' },
   file: { url: 'string', 'name?': 'string | null', 'mime?': 'string | null' },
   'notifications.clear': { items: '{ tag: string; upTo?: number }[]' },
+  'notifications.list': {},
   locus: { conversationId: 'string | null' },
   'camera.open': { ...save, 'mode?': 'string', 'rect?': rect },
   'camera.close': {},
@@ -99,6 +100,7 @@ export const events = {
   crashes: { list: 'AppCrash[]' },
   'crashes.done': { ok: 'boolean', removed: 'number' },
   arrived: { list: 'ArrivedRecord[]' },
+  notifications: { items: '{ tag: string; ts?: number; keep?: boolean }[]' },
   'call.answer': { 'call?': 'string', 'conversationId?': 'string', 'accountId?': 'string' },
   'call.hangup': { 'key?': 'string' },
   'call.mute': { muted: 'boolean' },
@@ -123,6 +125,7 @@ export const replies = {
   'crashes.list': 'crashes', 'crashes.take': 'crashes', 'crashes.done': 'crashes.done',
   'audio.get': 'audio', 'audio.set': 'audio', 'push.status': 'push', 'push.register': 'push',
   'link.done': 'link.done', 'upload.status': 'upload', 'device.media': 'device.media', 'device.files': 'device.files',
+  'notifications.list': 'notifications',
 } as const satisfies Partial<Record<keyof typeof commands, keyof typeof events>>;
 
 /** Device.run can return just the error, with the usual reply tag and request id. */

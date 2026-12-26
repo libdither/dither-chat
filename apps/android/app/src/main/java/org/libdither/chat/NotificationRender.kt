@@ -36,6 +36,118 @@ internal object NotificationRender {
     // Keep just the last few call tags across process starts. Never match on the chat: it may ring again.
     private val rings = Any()
     private fun stopped(c: Context) = c.getSharedPreferences("stopped-rings", Context.MODE_PRIVATE)
+
+    /**
+     * Serializes posting and clearing of chat/mail/notice notifications so a clear push arriving before a message
+     * push, or while its background thread is downloading avatars, is never lost. Lock order: [clearLock] -> [changes].
+     */
+    private val clearLock = Any()
+    private const val CLEARED_PREFS = "cleared-chats"
+    private const val CLEARED_MAX = 256
+    private val clearGen = HashMap<String, Long>()
+    private var clearedCache: LinkedHashMap<String, Long>? = null
+
+    internal enum class PostResult { SHOWN, SUPPRESSED, DROPPED }
+
+    internal fun clearGeneration(tag: String): Long = synchronized(clearLock) { clearGen[tag] ?: 0L }
+
+    /** Records a monotonic `upTo` high-water mark in LRU order, returning true if the map changed. */
+    internal fun recordCleared(map: LinkedHashMap<String, Long>, tag: String, upTo: Long, max: Int = CLEARED_MAX): Boolean {
+        val prev = map[tag]
+        if (prev != null && prev >= upTo) return false
+        map.remove(tag)
+        map[tag] = upTo
+        while (map.size > max) {
+            val eldest = map.keys.iterator().next()
+            map.remove(eldest)
+        }
+        return true
+    }
+
+    internal fun encodeCleared(map: Map<String, Long>): String = JSONArray().apply {
+        for ((tag, upTo) in map) put(JSONArray().put(tag).put(upTo))
+    }.toString()
+
+    internal fun decodeCleared(raw: String?): LinkedHashMap<String, Long> {
+        val out = LinkedHashMap<String, Long>()
+        if (raw.isNullOrEmpty()) return out
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return out
+        for (i in 0 until arr.length()) {
+            val pair = arr.optJSONArray(i) ?: continue
+            if (pair.length() < 2) continue
+            val tag = pair.optString(0).ifEmpty { continue }
+            val upTo = if (pair.opt(1) is Number) pair.getLong(1) else continue
+            recordCleared(out, tag, upTo)
+        }
+        return out
+    }
+
+    internal fun filterUnreadLines(
+        lines: List<Notifications.Line>,
+        hasExplicitTs: Boolean,
+        clearedUpTo: Long?,
+        keep: Boolean,
+    ): List<Notifications.Line> {
+        if (keep || clearedUpTo == null || !hasExplicitTs) return lines
+        return lines.filter { it.ts > clearedUpTo }
+    }
+
+    internal fun isCleared(
+        ts: Long?,
+        clearedUpTo: Long?,
+        keep: Boolean,
+        startGen: Long?,
+        currentGen: Long,
+    ): Boolean {
+        if (keep) return false
+        if (startGen != null && currentGen != startGen) return true
+        if (ts != null && clearedUpTo != null && ts <= clearedUpTo) return true
+        return false
+    }
+
+    private fun loadCleared(c: Context): LinkedHashMap<String, Long> {
+        clearedCache?.let { return it }
+        val loaded = decodeCleared(c.getSharedPreferences(CLEARED_PREFS, Context.MODE_PRIVATE).getString("items", null))
+        clearedCache = loaded
+        return loaded
+    }
+
+    private fun noteCleared(c: Context, tag: String, upTo: Long?) {
+        if (upTo == null) {
+            clearGen[tag] = (clearGen[tag] ?: 0L) + 1L
+            return
+        }
+        val map = loadCleared(c)
+        if (recordCleared(map, tag, upTo)) {
+            c.getSharedPreferences(CLEARED_PREFS, Context.MODE_PRIVATE).edit().putString("items", encodeCleared(map)).commit()
+        }
+    }
+
+    /** Active non-summary, non-call notifications for WebView catch-up tidying (`notifications.list`). */
+    fun activeItems(c: Context): JSONArray = synchronized(clearLock) {
+        val out = JSONArray()
+        for (s in nm(c).activeNotifications) {
+            if (s.id != ID) continue
+            val rawTag = s.tag ?: continue
+            if (rawTag == SHADE_GROUP || rawTag == LIST_GROUP || rawTag == DIGEST || rawTag.startsWith("call:")) continue
+            val n = s.notification
+            if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) continue
+            val isList = rawTag.startsWith("list:")
+            val tag = if (isList) rawTag.removePrefix("list:") else rawTag
+            val ts = if (isList) {
+                n.extras.getLongArray(LINE_TS)?.maxOrNull() ?: n.`when`.takeIf { it > 0 }
+            } else {
+                if (n.extras.containsKey(TS)) n.extras.getLong(TS) else null
+            }
+            val keep = !isList && n.extras.getBoolean(KEEP)
+            out.put(JSONObject().apply {
+                put("tag", tag)
+                if (ts != null) put("ts", ts)
+                if (keep) put("keep", true)
+            })
+        }
+        out
+    }
     /** Every Show conversation is in this group, under one summary whose tag this is too: several fold into one row. */
     private const val SHADE_GROUP = "dither-shade"
     /** Every list row is in this group, under one summary whose tag this is too. */
@@ -206,62 +318,83 @@ internal object NotificationRender {
         nid: String?,
         device: String?,
         marks: Notifications.Marks?,
-    ) {
+        startGen: Long? = null,
+    ): Boolean {
         val chat = Notifications.Chat(d)
+        val keep = d.optBoolean("keep")
+        val explicitNewest = newest(d)
+        val hasExplicitTs = explicitNewest != null
+        val earlySuppressed = synchronized(clearLock) {
+            if (keep) false
+            else if (startGen != null && (clearGen[conv] ?: 0L) != startGen) true
+            else filterUnreadLines(chat.lines, hasExplicitTs, loadCleared(c)[conv], keep = false).isEmpty()
+        }
+        if (earlySuppressed) return false
+
         val pictures = HashMap<String, Bitmap?>()
         fun picture(src: String?): Bitmap? = src?.let { pictures.getOrPut(it) { runCatching { Looks.picture(c, it) }.getOrNull() } }
         // All of them at once first: one at a time, a slow hub ran out the wait.
         pictures.putAll(Looks.pictures(c, chat.pictures()))
-        val people = LinkedHashMap<String, Person>()
-        fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
-            Person.Builder().setName(l.author).setKey(l.key).apply {
-                picture(chat.iconOf(l.key))?.let { setIcon(Icon.createWithBitmap(Looks.round(it))) }
-            }.build()
+
+        return synchronized(clearLock) {
+            if (!keep && startGen != null && (clearGen[conv] ?: 0L) != startGen) return@synchronized false
+            val clearedUpTo = if (keep) null else loadCleared(c)[conv]
+            val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
+            if (lines.isEmpty()) return@synchronized false
+
+            val people = LinkedHashMap<String, Person>()
+            fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
+                Person.Builder().setName(l.author).setKey(l.key).apply {
+                    picture(chat.iconOf(l.key))?.let { setIcon(Icon.createWithBitmap(Looks.round(it))) }
+                }.build()
+            }
+            val me = Person.Builder().setName("You").setKey("self").build()
+            val style = Notification.MessagingStyle(me).setConversationTitle(if (chat.group) chat.name else null).setGroupConversation(chat.group)
+            for (l in lines) style.addMessage(Notification.MessagingStyle.Message(l.body, l.ts, person(l)))
+
+            val last = lines.last()
+            val pic = chat.icon().firstNotNullOfOrNull { picture(it) }
+            publishShortcut(c, conv, chat.name, Looks.adaptive(pic, chat.name), people.values.toList())
+            // A chat shows once: its row on the list goes.
+            unlist(c, conv)
+
+            val alert = d.optBoolean("alert", true)
+            val (small, color) = Looks.badge(c, d.optString("network"))
+            val sid = Notifications.shortcutId(conv)
+            val b = Notification.Builder(c, if (tier == "quiet") NotificationChannels.QUIET else NotificationChannels.MESSAGES)
+                .setSmallIcon(small)
+                .setColor(color)
+                .setContentTitle(chat.name)
+                .setContentText(chat.text(last))
+                .setStyle(style)
+                .setShortcutId(sid)
+                .setLocusId(LocusId(sid))
+                .setCategory(Notification.CATEGORY_MESSAGE)
+                .setWhen(last.ts)
+                .setShowWhen(true)
+                .setContentIntent(Notifications.open(c, hash, conv.hashCode()))
+                .setAutoCancel(true)
+                // A burst updates the text without sounding again.
+                .setOnlyAlertOnce(!alert)
+                // One that sounds: a group of its own, which never gets a summary, so Android shows it as a row by itself and
+                // does not gather it into a bundle of its own making as it does those without any group. Show ones fold
+                // together under one summary (foldShade): the bundle is how they look, not when they come.
+                .setGroup(if (tier == "quiet") SHADE_GROUP else sid)
+            // Not even a new one may sound: a notification in a group that leaves alerting to the group's summary is
+            // muted, and neither summary ever alerts. setSilent (Android 12+) does exactly this; this also works on 10 and 11.
+            if (!alert || tier == "quiet") b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
+            b.addExtras(
+                Bundle().apply {
+                    latestTs?.let { putLong(TS, it) }
+                    putBoolean(KEEP, keep)
+                },
+            )
+            attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null }, shade = tier == "quiet")
+            nm(c).notify(conv, ID, b.build())
+            foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
+            true
         }
-        val me = Person.Builder().setName("You").setKey("self").build()
-        val style = Notification.MessagingStyle(me).setConversationTitle(if (chat.group) chat.name else null).setGroupConversation(chat.group)
-        for (l in chat.lines) style.addMessage(Notification.MessagingStyle.Message(l.body, l.ts, person(l)))
-
-        val last = chat.last
-        val pic = chat.icon().firstNotNullOfOrNull { picture(it) }
-        publishShortcut(c, conv, chat.name, Looks.adaptive(pic, chat.name), people.values.toList())
-        // A chat shows once: its row on the list goes.
-        unlist(c, conv)
-
-        val alert = d.optBoolean("alert", true)
-        val (small, color) = Looks.badge(c, d.optString("network"))
-        val sid = Notifications.shortcutId(conv)
-        val b = Notification.Builder(c, if (tier == "quiet") NotificationChannels.QUIET else NotificationChannels.MESSAGES)
-            .setSmallIcon(small)
-            .setColor(color)
-            .setContentTitle(chat.name)
-            .setContentText(chat.text(last))
-            .setStyle(style)
-            .setShortcutId(sid)
-            .setLocusId(LocusId(sid))
-            .setCategory(Notification.CATEGORY_MESSAGE)
-            .setWhen(last.ts)
-            .setShowWhen(true)
-            .setContentIntent(Notifications.open(c, hash, conv.hashCode()))
-            .setAutoCancel(true)
-            // A burst updates the text without sounding again.
-            .setOnlyAlertOnce(!alert)
-            // One that sounds: a group of its own, which never gets a summary, so Android shows it as a row by itself and
-            // does not gather it into a bundle of its own making as it does those without any group. Show ones fold
-            // together under one summary (foldShade): the bundle is how they look, not when they come.
-            .setGroup(if (tier == "quiet") SHADE_GROUP else sid)
-        // Not even a new one may sound: a notification in a group that leaves alerting to the group's summary is
-        // muted, and neither summary ever alerts. setSilent (Android 12+) does exactly this; this also works on 10 and 11.
-        if (!alert || tier == "quiet") b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-        b.addExtras(
-            Bundle().apply {
-                newest(d)?.let { putLong(TS, it) }
-                putBoolean(KEEP, d.optBoolean("keep"))
-            },
-        )
-        attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null }, shade = tier == "quiet")
-        nm(c).notify(conv, ID, b.build())
-        foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
     }
 
     /**
@@ -327,67 +460,95 @@ internal object NotificationRender {
      * of Android's Conversations section, in one bundle with the other rows. Android orders the bundle by the sort
      * key. False when the row is not shown, because the list is full of rows that come before it.
      */
-    fun listRow(c: Context, key: String, d: JSONObject, hash: String?, nid: String?, device: String?, marks: Notifications.Marks?): Boolean {
+    fun listRow(
+        c: Context,
+        key: String,
+        d: JSONObject,
+        hash: String?,
+        nid: String?,
+        device: String?,
+        marks: Notifications.Marks?,
+        startGen: Long? = null,
+    ): PostResult {
         val chat = Notifications.Chat(d)
-        val tag = "list:$key"
-        val last = chat.last
-        val text = chat.text(last)
+        val keep = d.optBoolean("keep")
+        val hasExplicitTs = newest(d) != null
+        val earlySuppressed = synchronized(clearLock) {
+            if (keep) false
+            else if (startGen != null && (clearGen[key] ?: 0L) != startGen) true
+            else filterUnreadLines(chat.lines, hasExplicitTs, loadCleared(c)[key], keep = false).isEmpty()
+        }
+        if (earlySuppressed) return PostResult.SUPPRESSED
+
         val pic = chat.icon().firstNotNullOfOrNull { runCatching { Looks.picture(c, it) }.getOrNull() }
+        val tag = "list:$key"
         val importance = d.optDouble("importance", 0.5).let { if (it.isNaN()) 0.5 else it }
-        val row = Row(
-            SpannableStringBuilder(chat.name).apply {
-                setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                append("  ").append(text)
-            },
-            sortKey(importance, last.ts),
-        )
         val (small, color) = Looks.badge(c, d.optString("network"))
-        val b = Notification.Builder(c, NotificationChannels.LIST)
-            .setSmallIcon(small)
-            .setColor(color)
-            .setContentTitle(chat.name)
-            .setContentText(text)
-            .setWhen(last.ts)
-            .setShowWhen(true)
-            .setContentIntent(Notifications.open(c, hash, tag.hashCode()))
-            .setAutoCancel(true)
-            .setGroup(LIST_GROUP)
-            .setSortKey(row.sort)
-            .setOnlyAlertOnce(true)
-            .addExtras(
-                Bundle().apply {
-                    putCharSequence(LINE, row.line)
-                    putCharSequenceArray(LINES, chat.lines.map { chat.text(it) }.toTypedArray())
-                    putLongArray(LINE_TS, chat.lines.map { it.ts }.toLongArray())
+        val large = Looks.row(c, d.optString("network"), pic, chat.name)
+
+        return synchronized(clearLock) {
+            if (!keep && startGen != null && (clearGen[key] ?: 0L) != startGen) return@synchronized PostResult.SUPPRESSED
+            val clearedUpTo = if (keep) null else loadCleared(c)[key]
+            val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
+            if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
+
+            val last = lines.last()
+            val text = chat.text(last)
+            val row = Row(
+                SpannableStringBuilder(chat.name).apply {
+                    setSpan(StyleSpan(Typeface.BOLD), 0, length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    append("  ").append(text)
                 },
+                sortKey(importance, last.ts),
             )
-        // Several messages are a line each; one is shown whole.
-        if (chat.lines.size > 1) b.setStyle(Notification.InboxStyle().also { s -> chat.lines.forEach { s.addLine(chat.text(it)) } })
-        else b.setStyle(Notification.BigTextStyle().bigText(text))
-        Looks.row(c, d.optString("network"), pic, chat.name)?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
-        attachActions(c, b, tag, nid, device, marks, false, null, list = true)
-        return synchronized(changes) {
-            val rows = listing(c).rows
-            rows[tag] = row
-            // The list is full: the rows that come last go, and a new one that would be last is not shown at all.
-            val over = rows.entries.sortedBy { it.value.sort }.drop(LIST_MAX).map { it.key }
-            for (t in over) {
-                rows.remove(t)
-                nm(c).cancel(t, ID)
-                note(t, null)
+            val b = Notification.Builder(c, NotificationChannels.LIST)
+                .setSmallIcon(small)
+                .setColor(color)
+                .setContentTitle(chat.name)
+                .setContentText(text)
+                .setWhen(last.ts)
+                .setShowWhen(true)
+                .setContentIntent(Notifications.open(c, hash, tag.hashCode()))
+                .setAutoCancel(true)
+                .setGroup(LIST_GROUP)
+                .setSortKey(row.sort)
+                .setOnlyAlertOnce(true)
+                .addExtras(
+                    Bundle().apply {
+                        putCharSequence(LINE, row.line)
+                        putCharSequenceArray(LINES, lines.map { chat.text(it) }.toTypedArray())
+                        putLongArray(LINE_TS, lines.map { it.ts }.toLongArray())
+                    },
+                )
+            // Several messages are a line each; one is shown whole.
+            if (lines.size > 1) b.setStyle(Notification.InboxStyle().also { s -> lines.forEach { s.addLine(chat.text(it)) } })
+            else b.setStyle(Notification.BigTextStyle().bigText(text))
+            large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
+            attachActions(c, b, tag, nid, device, marks, false, null, list = true)
+            val shown = synchronized(changes) {
+                val rows = listing(c).rows
+                rows[tag] = row
+                // The list is full: the rows that come last go, and a new one that would be last is not shown at all.
+                val over = rows.entries.sortedBy { it.value.sort }.drop(LIST_MAX).map { it.key }
+                for (t in over) {
+                    rows.remove(t)
+                    nm(c).cancel(t, ID)
+                    note(t, null)
+                }
+                val kept = tag !in over
+                if (kept) {
+                    // A chat shows once: its conversation notification goes.
+                    val inShade = shadeChanges[key]?.first != null ||
+                        nm(c).activeNotifications.any { it.tag == key && it.id == ID && it.notification.group == SHADE_GROUP }
+                    nm(c).cancel(key, ID)
+                    if (inShade) foldShade(c, removed = key)
+                    nm(c).notify(tag, ID, b.build())
+                    note(tag, row)
+                }
+                summarize(c, rows)
+                kept
             }
-            val shown = tag !in over
-            if (shown) {
-                // A chat shows once: its conversation notification goes.
-                val inShade = shadeChanges[key]?.first != null ||
-                    nm(c).activeNotifications.any { it.tag == key && it.id == ID && it.notification.group == SHADE_GROUP }
-                nm(c).cancel(key, ID)
-                if (inShade) foldShade(c, removed = key)
-                nm(c).notify(tag, ID, b.build())
-                note(tag, row)
-            }
-            summarize(c, rows)
-            shown
+            if (shown) PostResult.SHOWN else PostResult.DROPPED
         }
     }
 
@@ -472,7 +633,8 @@ internal object NotificationRender {
         ts: Long? = null,
         keep: Boolean = false,
         channel: String? = null,
-    ) {
+        startGen: Long? = null,
+    ): Boolean {
         val b = Notification.Builder(c, channel ?: if (quiet) NotificationChannels.QUIET else NotificationChannels.MESSAGES)
             .setSmallIcon(look?.small ?: R.drawable.ic_notification)
             .setColor(look?.color ?: c.getColor(R.color.accent))
@@ -490,7 +652,12 @@ internal object NotificationRender {
             )
         look?.large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
         attachActions(c, b, tag, nid, device, marks, false, null, list = false)
-        nm(c).notify(tag, ID, b.build())
+        return synchronized(clearLock) {
+            val clearedUpTo = if (keep) null else loadCleared(c)[tag]
+            if (isCleared(ts, clearedUpTo, keep, startGen, clearGen[tag] ?: 0L)) return@synchronized false
+            nm(c).notify(tag, ID, b.build())
+            true
+        }
     }
 
     /** The delete intent, Reply and the marks. */
@@ -584,14 +751,17 @@ internal object NotificationRender {
             }
             return
         }
-        val active = nm(c).activeNotifications
-        val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
-        if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
-            nm(c).cancel(chat, ID)
-            if (shown?.group == SHADE_GROUP || synchronized(changes) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
+        synchronized(clearLock) {
+            noteCleared(c, chat, upTo)
+            val active = nm(c).activeNotifications
+            val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
+            if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
+                nm(c).cancel(chat, ID)
+                if (shown?.group == SHADE_GROUP || synchronized(changes) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
+            }
+            val row = active.firstOrNull { it.tag == "list:$chat" && it.id == ID }?.notification
+            if (row == null || !trimRow(c, "list:$chat", row, upTo)) unlist(c, chat)
         }
-        val row = active.firstOrNull { it.tag == "list:$chat" && it.id == ID }?.notification
-        if (row == null || !trimRow(c, "list:$chat", row, upTo)) unlist(c, chat)
     }
 
     /**

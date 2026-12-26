@@ -40,6 +40,7 @@ export type AndroidCommand = { rid?: number } & (
   | { t: 'keyboard'; page: boolean }
   | { t: 'file'; url: string; name?: string | null; mime?: string | null }
   | { t: 'notifications.clear'; items: { tag: string; upTo?: number }[] }
+  | { t: 'notifications.list' }
   | { t: 'locus'; conversationId: string | null }
   | { t: 'camera.open'; saveGallery?: boolean; mode?: string; rect?: { x: number; y: number; w: number; h: number } }
   | { t: 'camera.close' }
@@ -77,6 +78,7 @@ type Payload = { rid?: number | null; error?: string | null } & (
   | { t: 'crashes'; list: AppCrash[] }
   | { t: 'crashes.done'; ok: boolean; removed: number }
   | { t: 'arrived'; list: ArrivedRecord[] }
+  | { t: 'notifications'; items: { tag: string; ts?: number; keep?: boolean }[] }
   | { t: 'call.answer'; call?: string; conversationId?: string; accountId?: string }
   | { t: 'call.hangup'; key?: string }
   | { t: 'call.mute'; muted: boolean }
@@ -105,6 +107,7 @@ type Replies = {
   'upload.status': 'upload';
   'device.media': 'device.media';
   'device.files': 'device.files';
+  'notifications.list': 'notifications';
 };
 
 export type RpcCommand = Extract<AndroidCommand, { t: keyof Replies }>;

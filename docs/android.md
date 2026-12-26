@@ -28,7 +28,7 @@ Around the WebView:
 | Launch | Theme, splash and WebView background are the page's own colour (`#14151b`, or the light theme's after the page reports it), so there is no white flash |
 | System bars | Edge to edge; the bars are padding around the WebView, and so is the keyboard for a page that doesn't keep its room itself (below) |
 | Keyboard | A page that says it keeps the keyboard's room (`{ t: 'keyboard', page: true }`, after `info` lists `keyboard`) gets the WebView's whole height, and the keyboard's height over the navigation bar on every frame of its slide (`{ t: 'ime', h, done }`, from a `WindowInsetsAnimation` callback; Android 11+). The page then sizes itself to what the keyboard leaves, so the message box rides on the keyboard, and a panel can take the keyboard's place without the box moving ([phone.md](phone.md), "The keyboard and the panel"). Each new page starts with the app making room, until it says so again |
-| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `link.done`, `crashes.list`, legacy `crashes.take`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
+| Bridge | `WebViewCompat.addWebMessageListener` named `DitherAndroid`, with an allowed-origin rule of the hub's origin only, so no other page, frame or redirect target can post to it. Page side: `packages/web/src/android.ts`. Request/reply RPCs (`audio.get`, `audio.set`, `push.status`, `push.register`, `upload.status`, `device.media`, `device.files`, `link.done`, `notifications.list`, `crashes.list`, legacy `crashes.take`, `crashes.done`) correlate replies by a monotonic `rid` echoed back by `Bridge.kt` (`Push.kt` queues overlapping `push.register` `rid`s so concurrent calls do not time out). Legacy APKs that omit `rid` remain supported on `ask()`, but once the app advertises `crashes.done` in `info.opens` (or echoes `rid`), rid-less broadcasts no longer settle pending `ask()` calls |
 | Calls | `CallService`: a foreground service while the page says a call is live (`phoneCall`, and `microphone` once the microphone is allowed: [The call service](#the-call-service)), with an ongoing notification (Hang up, Mute when speaking is available, Audio when there is a choice) |
 | Playing in the background | `MediaService`: a `mediaPlayback` foreground service while the page plays a voice message or a sound file, with a media notification and session (play and pause, the position, Close, the lock screen, a headset's button). See [Playing in the background](#playing-in-the-background) |
 | Audio route | `AudioManager.setCommunicationDevice` (Android 12+: speaker, earpiece, Bluetooth, wired, USB); speaker or earpiece before that. When there is a choice, the notification’s Audio button cycles through the outputs. The call UI's speaker button uses `android.setAudioRoute()`. On the earpiece a proximity wake lock turns the screen off at the ear |
@@ -332,15 +332,19 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   heads-up. When it is the conversation's first notification it is muted with `GROUP_ALERT_SUMMARY`: a notification
   in a group that leaves alerting to the group's summary never alerts, and its group has none. That is what
   `setSilent(true)` does on Android 12+, and it also works on 10 and 11.
-- **Read elsewhere.** A `{ clear: <conversationId>, upTo }` push takes what was read off that conversation's
-  notification, whichever kind it has, without any outcome event ([notifications.md](notifications.md#read-elsewhere-gone-here)).
+- **Read elsewhere.** A `{ clear: <conversationId>, upTo }` push (and any `more` entries) takes what was read off that
+  conversation's notification, whichever kind it has, without any outcome event ([notifications.md](notifications.md#read-elsewhere-gone-here)).
   `upTo` is where it was read, in the hub's time: the messages at or before it go (a list row's lines, kept with
   their times in its extras, likewise), and the notification is re-posted quietly with the rest, or cancelled when
   nothing newer from anyone but you is left. A notice's notification goes when its `ts` (kept in its extras) is not
   newer. A clear without `upTo` cancels it whole, and a reminder or held send (`keep`) stays whatever
-  was read. Opening a conversation cancels it whole too, and the page also forwards reads, `markAllRead`, notice reads,
-  stopped rings, and `cleared` events over the bridge (`notifications.clear`) and keeps `setLocusContext` in sync on
-  people routes (`locus`).
+  was read. Every clear records its watermark in SharedPreferences (`cleared-chats`, bounded to 256 chats) or bumps an
+  in-memory clear generation when `upTo` is absent, serialized against posting with `clearLock`, so a clear arriving
+  before a message push or while a render thread fetches avatars suppresses or trims the notification instead of letting
+  it post (`suppressed`). Opening a conversation cancels it whole too; the page forwards reads, `markAllRead`, notice
+  reads, stopped rings, and `cleared` events over the bridge (`notifications.clear`), queries active native
+  notifications on catch-up (`notifications.list`) to tidy any already read elsewhere, and keeps `setLocusContext` in
+  sync on people routes (`locus`).
 - **Reply** sends through the hub, then re-posts the notification (recovered from the one showing) with what you wrote
   as its newest message, quietly, and reports the shortcut as used. On failure it says why, with what you typed, and
   marks the notification `keep` so later reads do not discard the unsent text. It names the message it answers, and one
@@ -708,7 +712,9 @@ through the emulator's UnifiedPush distributor, such as ntfy, or through the tes
 `scripts/verify-android-media.ts` (playing in the background, [above](#playing-in-the-background)) against the same
 hub, then `scripts/verify-android-arrived.ts`, a push's copy of its message (docs/notifications.md, "A copy in the push"): kept
 with the app closed and the hub stopped, shown by an offline start from the notification's intent, a second push shown
-by the open page, and both gone with the app's records once the hub is back.
+by the open page, and both gone with the app's records once the hub is back, and `scripts/verify-android-clear.ts`
+(clear-vs-show races across avatar fetches, out-of-order clears, partial-clear trimming, `force-stop` persistence, list
+rows, and catch-up tidying on open via `notifications.list`).
 
 ```sh
 emulator -avd <avd> -port 5584 -read-only -no-snapshot -no-window -no-audio \

@@ -544,3 +544,42 @@ test('resume, network, and open messages from Android wake the live link immedia
   expect(navigated).toEqual([{ view: 'inbox', conv: 'cnv_tap', msg: undefined }]);
   resetStateMock();
 });
+
+test('catch-up tidies stale native Android notifications via notifications.list without clearing unread, newer, or keep rows', async () => {
+  resetStateMock();
+  const { port, sent, deliver } = fakePort();
+  const bridge = createAndroidBridge(port);
+  const existing = new Set(freshHooks);
+  const stop = bridge.watchLinks();
+  const sync = [...freshHooks].find((h) => !existing.has(h))!;
+  try {
+    bridge.connect();
+    db.conversations.set('cnv_read', { id: 'cnv_read', network: 'discord', nativeId: '1', shape: 'direct', spaceIds: [], vantages: [{ accountId: 'a', unread: 0, mentions: 0, lastReadTs: 2000 }] } as unknown as P.ConversationView);
+    db.conversations.set('cnv_unread', { id: 'cnv_unread', network: 'discord', nativeId: '2', shape: 'direct', spaceIds: [], vantages: [{ accountId: 'a', unread: 1, mentions: 0, lastReadTs: 1000 }] } as unknown as P.ConversationView);
+    db.conversations.set('cnv_newer', { id: 'cnv_newer', network: 'discord', nativeId: '3', shape: 'direct', spaceIds: [], vantages: [{ accountId: 'a', unread: 0, mentions: 0, lastReadTs: 1500 }] } as unknown as P.ConversationView);
+    connected.value = true;
+    deliver({ t: 'info', version: '0.15.19', opens: ['notifications.clear', 'notifications.list'] });
+    sync();
+
+    const listReq = sent.find((m) => m.t === 'notifications.list');
+    expect(listReq).toBeDefined();
+    deliver({
+      t: 'notifications',
+      rid: listReq!.rid,
+      items: [
+        { tag: 'cnv_read', ts: 1900 },
+        { tag: 'cnv_read', ts: 1900, keep: true },
+        { tag: 'cnv_unread', ts: 1800 },
+        { tag: 'cnv_newer', ts: 2500 },
+      ],
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const clears = sent.filter((m) => m.t === 'notifications.clear');
+    expect(clears).toEqual([{ t: 'notifications.clear', items: [{ tag: 'cnv_read', upTo: 1900 }] }]);
+  } finally {
+    stop();
+    resetStateMock();
+  }
+});

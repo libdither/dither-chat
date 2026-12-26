@@ -86,6 +86,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         fun onKeyboard(page: Boolean)
         fun onFile(url: String, name: String?, mime: String?)
         fun onClearNotification(tag: String, upTo: Long?)
+        fun onNotificationsList(rid: Any?, channel: BridgeChannel)
         fun onLocus(conversationId: String?)
         fun onCamera(action: String, m: JSONObject)
     }
@@ -172,7 +173,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             m.optBoolean(BridgeField.PAGE) && sdkInt >= 30
 
         internal fun opensForSdk(sdkInt: Int): List<String> =
-            listOf("app", "appInfo", "notifications", "notifications.clear", "file", "upload", "device", "camera", "crashes.done") +
+            listOf("app", "appInfo", "notifications", "notifications.clear", "notifications.list", "file", "upload", "device", "camera", "crashes.done") +
                 (if (sdkInt >= 30) listOf("keyboard") else emptyList()) +
                 (if (sdkInt >= 31) listOf("linkSettings") else emptyList()) + "links"
 
@@ -223,6 +224,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 BridgeCommand.NOTIFICATIONS_CLEAR -> {
                     for (item in parseClearItems(m)) handler.onClearNotification(item.tag, item.upTo)
                 }
+                BridgeCommand.NOTIFICATIONS_LIST -> handler.onNotificationsList(rid, channel)
                 BridgeCommand.LOCUS -> handler.onLocus(m.optString(BridgeField.CONVERSATION_ID).ifEmpty { null })
                 BridgeCommand.CAMERA_OPEN, BridgeCommand.CAMERA_CLOSE, BridgeCommand.CAMERA_RECT, BridgeCommand.CAMERA_MODE, BridgeCommand.CAMERA_FLIP, BridgeCommand.CAMERA_FLASH,
                 BridgeCommand.CAMERA_TORCH, BridgeCommand.CAMERA_ZOOM, BridgeCommand.CAMERA_EXPOSURE, BridgeCommand.CAMERA_FOCUS, BridgeCommand.CAMERA_SETTINGS,
@@ -308,6 +310,16 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         override fun onKeyboard(page: Boolean) { activity.pageKeyboard = page }
         override fun onFile(url: String, name: String?, mime: String?) = activity.openFileForPage(url, name, mime)
         override fun onClearNotification(tag: String, upTo: Long?) = Notifications.clearAsync(activity, tag, upTo)
+        override fun onNotificationsList(rid: Any?, channel: BridgeChannel) {
+            infoWork.execute {
+                val items = runCatching { Notifications.activeItems(activity) }.getOrDefault(JSONArray())
+                activity.runOnUiThread {
+                    if (activity.bridge === this@Bridge && channel.connected) {
+                        channel.send(withRid(BridgeEvent.NOTIFICATIONS.message().put(BridgeField.ITEMS, items), rid))
+                    }
+                }
+            }
+        }
         override fun onLocus(conversationId: String?) = activity.onLocus(conversationId)
         override fun onCamera(action: String, m: JSONObject) {
             val cam = activity.nativeCamera ?: return

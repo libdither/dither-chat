@@ -284,4 +284,51 @@ class NotificationsTest {
         assertTrue(Notifications.parseStillUnread(500, """{"unread":false}"""))
         assertTrue(Notifications.parseStillUnread(0, ""))
     }
+
+    @Test
+    fun clearedHighWaterMarkIsMonotonicBoundedAndSurvivesRoundTrip() {
+        val map = LinkedHashMap<String, Long>()
+        assertTrue(Notifications.recordCleared(map, "cnv_a", 100L, max = 2))
+        // An older or equal upTo does not regress the mark.
+        assertFalse(Notifications.recordCleared(map, "cnv_a", 50L, max = 2))
+        assertFalse(Notifications.recordCleared(map, "cnv_a", 100L, max = 2))
+        assertEquals(100L, map["cnv_a"])
+
+        // Recording a newer upTo refreshes LRU order before evicting the eldest entry.
+        assertTrue(Notifications.recordCleared(map, "cnv_b", 200L, max = 2))
+        assertTrue(Notifications.recordCleared(map, "cnv_a", 150L, max = 2))
+        assertTrue(Notifications.recordCleared(map, "cnv_c", 300L, max = 2))
+        assertEquals(listOf("cnv_a", "cnv_c"), map.keys.toList())
+        assertEquals(150L, map["cnv_a"])
+        assertEquals(300L, map["cnv_c"])
+
+        val encoded = Notifications.encodeCleared(map)
+        val decoded = Notifications.decodeCleared(encoded)
+        assertEquals(listOf("cnv_a", "cnv_c"), decoded.keys.toList())
+        assertEquals(150L, decoded["cnv_a"])
+        assertEquals(300L, decoded["cnv_c"])
+        assertTrue(Notifications.decodeCleared("not-json").isEmpty())
+    }
+
+    @Test
+    fun clearedHighWaterMarkAndGenerationFilterOrSuppressRaceyPushes() {
+        val lines = listOf(
+            Notifications.Line("Ada", "ada", "old", 100L),
+            Notifications.Line("Ada", "ada", "new", 200L),
+        )
+        // All lines at or before clearedUpTo are dropped.
+        assertTrue(Notifications.filterUnreadLines(lines, hasExplicitTs = true, clearedUpTo = 200L, keep = false).isEmpty())
+        // Partial clear keeps only lines newer than clearedUpTo.
+        assertEquals(listOf("new"), Notifications.filterUnreadLines(lines, hasExplicitTs = true, clearedUpTo = 100L, keep = false).map { it.body })
+        // Keep notifications and payloads without an explicit timestamp are never filtered.
+        assertEquals(2, Notifications.filterUnreadLines(lines, hasExplicitTs = true, clearedUpTo = 200L, keep = true).size)
+        assertEquals(2, Notifications.filterUnreadLines(lines, hasExplicitTs = false, clearedUpTo = 200L, keep = false).size)
+
+        // Plain post clear checks: upTo, generation bump (unconditional local clear), and keep immunity.
+        assertTrue(Notifications.isCleared(ts = 100L, clearedUpTo = 100L, keep = false, startGen = 0L, currentGen = 0L))
+        assertFalse(Notifications.isCleared(ts = 101L, clearedUpTo = 100L, keep = false, startGen = 0L, currentGen = 0L))
+        assertTrue(Notifications.isCleared(ts = 999L, clearedUpTo = null, keep = false, startGen = 0L, currentGen = 1L))
+        assertFalse(Notifications.isCleared(ts = 999L, clearedUpTo = null, keep = false, startGen = 1L, currentGen = 1L))
+        assertFalse(Notifications.isCleared(ts = 100L, clearedUpTo = 200L, keep = true, startGen = 0L, currentGen = 1L))
+    }
 }

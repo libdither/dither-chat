@@ -21,7 +21,7 @@ interface NotifierDeps {
   store: Pick<Store, 'notifyLook' | 'one'> & Partial<Pick<Store, 'messageView' | 'conversationView'>>;
   activity: Pick<ActivityStore, 'notification' | 'sent' | 'skipped'> & Partial<Pick<ActivityStore, 'composed'>>;
   devices: Pick<Devices, 'addressed' | 'quietOn'>;
-  push: Pick<PushService, 'desktops' | 'notify'>;
+  push: Pick<PushService, 'desktops' | 'notify'> & Partial<Pick<PushService, 'clear' | 'clearBrowsers'>>;
   delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse' | 'readTs'>>;
   server: Pick<HubServer, 'notify' | 'warm' | 'watched'> & Partial<Pick<HubServer, 'watchedOnPhone'>>;
   /** The computer comes first (Settings): a chat being read on a computer gets no push. Absent: it does. */
@@ -111,8 +111,9 @@ export class Notifier {
     const { store, activity, devices, push, delivery, server } = this.d;
     // A chat's row in the list is brought up to date now and then, not with every message.
     if (tier === 'digest' && !delivery.listDue(conversationId)) return false;
+    let msgTs: number | undefined;
     if (kind === 'message') {
-      const msgTs = store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts;
+      msgTs = store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts;
       const alreadyRead = typeof msgTs === 'number' && delivery.readTs ? delivery.readTs(conversationId) >= msgTs : false;
       const stale = this.d.maxAgeMs != null && this.d.maxAgeMs > 0 && typeof msgTs === 'number' && !isFreshLive(msgTs, (this.d.now ?? Date.now)(), this.d.maxAgeMs);
       const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(conversationId)) || !!server.watchedOnPhone?.(conversationId);
@@ -163,10 +164,27 @@ export class Notifier {
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
     const quietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const pushOpts = desktopAlert ? { desktopAlert: true } : quietPhones ? { quietPhones: true } : undefined;
+    const notifyTs = kind === 'message' ? (typeof ts === 'number' ? ts : msgTs) : undefined;
+    const isReadNow = () => typeof notifyTs === 'number' && !!delivery.readTs && delivery.readTs(conversationId) >= notifyTs;
     this.last = server
       .warm(pictures(look, grouped))
-      .then(() => (pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level)))
-      .then((r) => nid && activity.sent(nid, r, sounds))
+      .then(async () => {
+        // Re-check after warming avatars: a chat read while warm() waited needs no push at all.
+        if (isReadNow()) {
+          activity.skipped({ messageId, conversationId, why: 'read' });
+          return null;
+        }
+        return pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level);
+      })
+      .then(async (r) => {
+        if (!r) return;
+        if (nid) activity.sent(nid, r, sounds);
+        // If the chat was read while push.notify() was in flight, clearRead() may already have emptied delivery.showing
+        // before browsers.shown() inserted the device's active_notification row: clear it right away.
+        if (r.accepted > 0 && isReadNow() && typeof notifyTs === 'number') {
+          await Promise.all([push.clear?.(conversationId, notifyTs), push.clearBrowsers?.([{ id: conversationId, upTo: notifyTs }])]);
+        }
+      })
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;
   }
@@ -218,10 +236,24 @@ export class Notifier {
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, n.level));
     const mailQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const mailPushOpts = desktopAlert ? { desktopAlert: true } : mailQuietPhones ? { quietPhones: true } : undefined;
+    const mailTs = typeof ts === 'number' ? ts : n.ts;
+    const mailReadNow = () => typeof mailTs === 'number' && !!delivery.readTs && delivery.readTs(n.threadId) >= mailTs;
     this.last = server
       .warm(pictures(n.look, grouped))
-      .then(() => (mailPushOpts ? push.notify(n.title, n.body, n.threadId, extra, skip, level, mailPushOpts) : push.notify(n.title, n.body, n.threadId, extra, skip, level)))
-      .then((r) => nid && activity.sent(nid, r, sounded(level, extra)))
+      .then(async () => {
+        if (mailReadNow()) {
+          activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'read' });
+          return null;
+        }
+        return mailPushOpts ? push.notify(n.title, n.body, n.threadId, extra, skip, level, mailPushOpts) : push.notify(n.title, n.body, n.threadId, extra, skip, level);
+      })
+      .then(async (r) => {
+        if (!r) return;
+        if (nid) activity.sent(nid, r, sounded(level, extra));
+        if (r.accepted > 0 && mailReadNow() && typeof mailTs === 'number') {
+          await Promise.all([push.clear?.(n.threadId, mailTs), push.clearBrowsers?.([{ id: n.threadId, upTo: mailTs }])]);
+        }
+      })
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;
   }

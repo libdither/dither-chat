@@ -1585,3 +1585,69 @@ test('a focused /calendar/ tab does not suppress a chat push notification', asyn
   expect(outcomes.map((e: any) => e.event)).toEqual(['delivered', 'shown']);
   expect(outcomes[1].seen).toMatchObject({ surface: 'browser', sound: 'sound', pageOpen: true });
 });
+
+test('a clear push arriving before or during a message push suppresses it silently, while newer messages and keep stay', async () => {
+  // 1. Out-of-order: clear arrives BEFORE message push for ts <= upTo.
+  const w = worker();
+  await w.push({ clear: 'cnv_ooo', upTo: 500, device: 'sub_1' });
+  await w.push({ title: 'Ann', body: 'late', conversationId: 'cnv_ooo', tier: 'push', alert: true, nid: 'n_ooo', device: 'sub_1', lines: [{ author: 'Ann', key: 'k', body: 'late', ts: 500 }] });
+  expect(w.shown.at(-1)!.o.silent).toBe(true);
+  expect(w.closed).toContain('other:dither:suppressed:cnv_ooo');
+  expect(w.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).map((e: any) => e.event)).toEqual(['delivered', 'suppressed']);
+
+  // A newer message (ts > upTo) and a keep reminder still show normally, and a delayed older push does not clobber them.
+  await w.push({ title: 'Ann', body: 'fresh', conversationId: 'cnv_ooo', tier: 'push', alert: true, nid: 'n_fresh', device: 'sub_1', lines: [{ author: 'Ann', key: 'k', body: 'fresh', ts: 600 }] });
+  expect(w.shown.at(-1)!.o.silent).toBe(false);
+  expect(w.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).slice(-1)[0].event).toBe('shown');
+  w.closed.length = 0;
+  await w.push({ title: 'Ann', body: 'delayed-old', conversationId: 'cnv_ooo', tier: 'push', alert: true, nid: 'n_old', device: 'sub_1', lines: [{ author: 'Ann', key: 'k', body: 'delayed-old', ts: 400 }] });
+  expect(w.closed).toEqual(['other:dither:suppressed:cnv_ooo']);
+  expect(w.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).slice(-1)[0].event).toBe('suppressed');
+  await w.push({ title: 'Reminder', body: 'keep me', conversationId: 'cnv_ooo', tier: 'push', alert: true, keep: true, nid: 'n_keep', device: 'sub_1', lines: [{ author: 'Ann', key: 'k', body: 'keep me', ts: 100 }] });
+  expect(w.shown.at(-1)!.o.silent).toBe(false);
+  expect(w.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).slice(-1)[0].event).toBe('shown');
+
+  // 2. Clear arrives WHILE looks() is fetching an avatar -> silent + suppressed + closed.
+  const g: any = globalThis;
+  const saved = { OffscreenCanvas: g.OffscreenCanvas, Path2D: g.Path2D, createImageBitmap: g.createImageBitmap };
+  const ctx = new Proxy({}, { get: () => () => {}, set: () => true });
+  g.OffscreenCanvas = class {
+    getContext() {
+      return ctx;
+    }
+    async convertToBlob() {
+      return new Blob([new Uint8Array([1])]);
+    }
+  };
+  g.Path2D = class {};
+  g.createImageBitmap = async () => ({ width: 1, height: 1 });
+  try {
+    const picStarted = Promise.withResolvers<void>();
+    const picRelease = Promise.withResolvers<Response>();
+    const w2 = worker({
+      fetch: async (url) => {
+        if (url === '/media/slow-pic') {
+          picStarted.resolve();
+          return picRelease.promise;
+        }
+        return Response.json({ ok: true });
+      },
+    });
+    const showing = w2.push({ title: 'Bo', body: 'hi', conversationId: 'cnv_mid', network: 'discord', icon: '/media/slow-pic', tier: 'push', alert: true, nid: 'n_mid', device: 'sub_1', lines: [{ author: 'Bo', key: 'k', body: 'hi', ts: 800 }] });
+    await picStarted.promise;
+    // Unconditional clear during avatar fetch suppresses the in-flight push without blocking later pushes.
+    await w2.push({ clear: 'cnv_mid', device: 'sub_1' });
+    picRelease.resolve(new Response('img'));
+    await showing;
+    expect(w2.shown[0]!.o.silent).toBe(true);
+    expect(w2.closed).toContain('other:dither:suppressed:cnv_mid');
+    expect(w2.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).map((e: any) => e.event)).toEqual(['delivered', 'suppressed']);
+
+    // A later message arriving after the unconditional clear still shows with sound.
+    await w2.push({ title: 'Bo', body: 'after', conversationId: 'cnv_mid', tier: 'push', alert: true, nid: 'n_after', device: 'sub_1', lines: [{ author: 'Bo', key: 'k', body: 'after', ts: 900 }] });
+    expect(w2.shown.at(-1)!.o.silent).toBe(false);
+    expect(w2.fetched.filter((f) => f.url === '/api/activity/notifications').flatMap((f) => f.body.events).slice(-1)[0].event).toBe('shown');
+  } finally {
+    Object.assign(g, saved);
+  }
+});
