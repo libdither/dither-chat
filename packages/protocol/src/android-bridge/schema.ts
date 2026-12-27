@@ -50,6 +50,7 @@ export const commands = {
   'device.files': { 'path?': 'string', 'q?': 'string', 'recent?': 'boolean' },
   'device.mediaAccess': {},
   'device.filesAccess': {},
+  'share.targets': { items: '{ conversationId: string; title: string; avatar?: string; files: boolean }[]' },
   'share.done': { id: 'number' },
   keyboard: { page: 'boolean' },
   file: { url: 'string', 'name?': 'string | null', 'mime?': 'string | null' },
@@ -84,7 +85,7 @@ export const events = {
     'current?': 'string | null', 'notifications?': 'boolean', 'opens?': 'string[]', 'linkHosts?': 'string[]',
     'device?': { media: access, files: 'boolean', token: 'string' },
   },
-  share: { id: 'number', text: 'string', files: '{ name: string; mime: string }[]' },
+  share: { id: 'number', 'conversationId?': 'string', text: 'string', files: '{ name: string; mime: string }[]' },
   upload: {
     state: "'none' | 'listing' | 'running' | 'paused' | 'error' | 'done' | 'failed'",
     'accountId?': 'string', 'source?': 'string | null', 'name?': 'string | null', 'received?': 'number',

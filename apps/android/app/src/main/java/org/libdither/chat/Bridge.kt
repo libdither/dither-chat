@@ -82,6 +82,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         fun onDeviceFiles(query: FilesQuery, channel: BridgeChannel)
         fun onDeviceMediaAccess()
         fun onDeviceFilesAccess()
+        fun onShareTargets(items: JSONArray)
         fun onShareDone(id: Int)
         fun onKeyboard(page: Boolean)
         fun onFile(url: String, name: String?, mime: String?)
@@ -173,7 +174,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             m.optBoolean(BridgeField.PAGE) && sdkInt >= 30
 
         internal fun opensForSdk(sdkInt: Int): List<String> =
-            listOf("app", "appInfo", "notifications", "notifications.clear", "notifications.list", "file", "upload", "device", "camera", "crashes.done") +
+            listOf("app", "appInfo", "notifications", "notifications.clear", "notifications.list", "file", "upload", "device", "camera", "crashes.done", "share.targets") +
                 (if (sdkInt >= 30) listOf("keyboard") else emptyList()) +
                 (if (sdkInt >= 31) listOf("linkSettings") else emptyList()) + "links"
 
@@ -218,6 +219,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
                 BridgeCommand.DEVICE_FILES -> handler.onDeviceFiles(parseFilesQuery(m), channel)
                 BridgeCommand.DEVICE_MEDIA_ACCESS -> handler.onDeviceMediaAccess()
                 BridgeCommand.DEVICE_FILES_ACCESS -> handler.onDeviceFilesAccess()
+                BridgeCommand.SHARE_TARGETS -> handler.onShareTargets(m.optJSONArray(BridgeField.ITEMS) ?: return false)
                 BridgeCommand.SHARE_DONE -> handler.onShareDone(m.optInt(BridgeField.ID, -1))
                 BridgeCommand.KEYBOARD -> handler.onKeyboard(parseKeyboard(m, sdkInt))
                 BridgeCommand.FILE -> handler.onFile(m.optString(BridgeField.URL), m.optString(BridgeField.NAME).ifEmpty { null }, m.optString(BridgeField.MIME).ifEmpty { null })
@@ -306,6 +308,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         }
         override fun onDeviceMediaAccess() = activity.askMediaAccess()
         override fun onDeviceFilesAccess() = activity.askFilesAccess()
+        override fun onShareTargets(items: JSONArray) = ConversationShortcuts.sync(activity, items)
         override fun onShareDone(id: Int) = activity.incoming.clear(id)
         override fun onKeyboard(page: Boolean) { activity.pageKeyboard = page }
         override fun onFile(url: String, name: String?, mime: String?) = activity.openFileForPage(url, name, mime)

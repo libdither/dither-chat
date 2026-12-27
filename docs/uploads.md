@@ -57,9 +57,13 @@ the network takes; the words and the reply go with the first, silent with all of
 ## Sharing from another Android app
 
 In another app, select one or more files and choose **Share → dither**. Search by chat, network or account.
-The list shows recent conversations first and leaves out places that cannot take the share, including unaccepted
-message requests and read-only archives. Plain text works too. This requires the [Android app](android.md#receiving-a-share)
-and a hub with the share picker.
+The list and search results follow the inbox order, with the newest available route for each person or channel
+first. Other routes and chats outside the inbox follow by last message time. Places that cannot take the share,
+including unaccepted message requests and read-only archives, stay out. Plain text works too.
+
+After the [Android app](android.md#receiving-a-share) syncs, Android may suggest several recent chats directly
+in the Share menu. Tap a chat to go straight to its draft. If that chat can no longer take the share, choose
+another in the picker.
 
 - Close the picker or go back to cancel. No file uploads before you choose a chat.
 - Choosing a chat adds the files to its draft in order. Shared text goes after any text already there.

@@ -5,6 +5,8 @@
    ui/ContextMenu.tsx, ui/menus.tsx, ui/Forward.tsx. Kept together at the end. */
   /* the Forward dialog */
   .fwd {
+    /* Long single-line destinations must not widen the phone sheet and push Close off screen. */
+    contain: inline-size;
     display: flex;
     flex-direction: column;
     gap: 10px;
@@ -134,6 +136,7 @@
     color: var(--text-dim);
   }
   .fwd-preview span {
+    overflow-wrap: anywhere;
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 3;

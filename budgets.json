@@ -37,9 +37,9 @@
   },
   "web": {
     "startup.bytes": { "budget": 712192, "reason": "Android bridge: catch-up native notification tidying via notifications.list" },
-    "startup.gzip": { "budget": 232448, "reason": "Clocks: credible-interval time formatting (wallRange) and orange feedback button styles in TheirTime / message-controls.css" },
+    "startup.gzip": { "budget": 233472, "reason": "Android bridge starts the share target sync after first paint and exposes the live sync state to the picker" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7308288, "reason": "DM elsewhere: inline completed voice channel stretches (VoiceHistory) and live elapsed duration in ElsewhereVoice" },
+    "total.bytes": { "budget": 7312384, "reason": "Android Direct Share shortcut sync and inbox-ranked share picker" },
     "total.gzip": { "budget": 2298880, "reason": "DM elsewhere: inline completed voice channel stretches (VoiceHistory) and live elapsed duration in ElsewhereVoice" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

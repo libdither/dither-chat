@@ -36,6 +36,7 @@ export type AndroidCommand = { rid?: number } & (
   | { t: 'device.files'; path?: string; q?: string; recent?: boolean }
   | { t: 'device.mediaAccess' }
   | { t: 'device.filesAccess' }
+  | { t: 'share.targets'; items: { conversationId: string; title: string; avatar?: string; files: boolean }[] }
   | { t: 'share.done'; id: number }
   | { t: 'keyboard'; page: boolean }
   | { t: 'file'; url: string; name?: string | null; mime?: string | null }
@@ -66,7 +67,7 @@ type Payload = { rid?: number | null; error?: string | null } & (
   | { t: 'network' }
   | { t: 'ime'; h: number; done: boolean }
   | { t: 'info'; version: string; distributors?: (string | { pkg: string; label: string; batteryOk?: boolean })[]; current?: string | null; notifications?: boolean; opens?: string[]; linkHosts?: string[]; device?: { media: 'all' | 'partial' | 'none'; files: boolean; token: string } }
-  | { t: 'share'; id: number; text: string; files: { name: string; mime: string }[] }
+  | { t: 'share'; id: number; conversationId?: string; text: string; files: { name: string; mime: string }[] }
   | { t: 'upload'; state: 'none' | 'listing' | 'running' | 'paused' | 'error' | 'done' | 'failed'; accountId?: string; source?: string | null; name?: string | null; received?: number; size?: number; files?: number; error?: string | null }
   | { t: 'upload.error'; error?: string }
   | { t: 'audio'; routes?: AudioRoute[]; current?: number | null }

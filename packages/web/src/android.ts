@@ -14,6 +14,7 @@ import { reportAppCrashes, type AppCrash } from './errors.ts';
 import { addArrived, onArrivedDone } from './arrived.ts';
 import { accountsRev, connected, convNamesRev, db, freshHooks, openFromNotification, pref, rev, route, spacesRev, unreachable, wakeLink } from './state.ts';
 import { login } from './login.ts';
+import { afterContent } from './boot.ts';
 import type { AudioRoute } from './callmarks.ts';
 import type * as P from '@dither-chat/protocol';
 import { onIme, keepKeyboardRoom } from './phone.ts';
@@ -27,7 +28,7 @@ export interface AndroidPort {
 
 const port: AndroidPort | null = (globalThis as any).DitherAndroid ?? null;
 
-export type NativeShare = Pick<Extract<AndroidEvent, { t: 'share' }>, 'id' | 'text' | 'files'>;
+export type NativeShare = Pick<Extract<AndroidEvent, { t: 'share' }>, 'id' | 'text' | 'files' | 'conversationId'>;
 
 interface NativePush {
   endpoint: string;
@@ -344,6 +345,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
     /** What the app reported about itself: version, UnifiedPush distributors, notification permission. */
     info,
     audio,
+    fresh,
     share,
     sharedDraft,
     finishShare(s: NativeShare, draft?: { convId: string; files: File[] }) {
@@ -436,6 +438,9 @@ export function startAndroid() {
   android.watchLinks();
   android.connect();
   android.hello();
+  afterContent(() => {
+    void import('./shareTargets.ts').then((m) => m.watchShareTargets(android)).catch(() => {});
+  });
   // If the user leaves while the conversation chunk is loading, a later visit must not pick up stale files.
   effect(() => {
     const r = route.value;

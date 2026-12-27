@@ -19,6 +19,10 @@ mock.module('../src/android.ts', () => ({ ...native, android: bridge }));
 const { ShareTo } = await import('../src/ui/ShareTo.tsx');
 const { Composer } = await import('../src/ui/Timeline.tsx');
 const { clearAllDrafts, getDraftFiles } = await import('../src/composerDrafts.ts');
+const { inboxSnap } = await import('../src/inbox.ts');
+const { rankedDestinations, watchShareTargets } = await import('../src/shareTargets.ts');
+const { notifyBootstrapReset } = await import('../src/versions.ts');
+const { login } = await import('../src/login.ts');
 const { channelView } = await import('../src/stream.ts');
 
 let dom: DomEnv;
@@ -34,6 +38,9 @@ function chat(id: string, status: P.AccountView['status'], capabilities: P.Capab
 beforeEach(() => {
   dom = createDom();
   resetStateMock();
+  notifyBootstrapReset();
+  inboxSnap.value = { v: 0, at: null, snap: null };
+  bridge.fresh.value = false;
   clearAllDrafts();
   posts.length = 0;
   send.mockClear();
@@ -53,8 +60,8 @@ afterEach(async () => {
 
 const firstRow = () => dom.document.querySelector<HTMLButtonElement>('.fwd-row')!;
 const close = () => dom.document.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
-async function openShare(items = files) {
-  deliver({ t: 'share', id: 7, files: items, text: 'Caption' });
+async function openShare(items = files, conversationId?: string) {
+  deliver({ t: 'share', id: 7, files: items, text: 'Caption', conversationId });
   await dom.mount(<ShareTo share={bridge.share.peek()!} />);
 }
 
@@ -130,4 +137,106 @@ test('text can go to a text-only chat, and stale dismissals leave the next share
   close();
   expect(bridge.share.peek()?.id).toBe(8);
   expect(posts).toEqual([{ t: 'share.done', id: 7 }]);
+});
+
+test('the picker and filtered matches follow the inbox, then unlisted channels by recency', async () => {
+  const now = Date.now();
+  for (const [id, age] of [['studio', 500], ['library', 100], ['art', 50], ['garden', 10]] as const) {
+    if (!db.conversations.has(id)) chat(id, 'online', ['send']);
+    Object.assign(db.conversations.get(id)!, { lastMessageAt: now - age });
+    if (age < 100) db.conversations.get(id)!.spaceIds = ['rooms'];
+    else db.conversations.get(id)!.name = 'Team ' + id;
+  }
+  inboxSnap.value = { v: 1, at: now, snap: { keys: ['studio', 'library'] } };
+  const names = () => Array.from(dom.document.querySelectorAll('.fwd-row b'), (el) => el.textContent);
+  await openShare([]);
+  expect(names()).toEqual(['#Team studio', '#Team library', '#garden', '#art']);
+  const input = dom.document.querySelector<HTMLInputElement>('input[type=search]')!;
+  input.value = 'team';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await dom.flush();
+  expect(names()).toEqual(['#Team studio', '#Team library']);
+  inboxSnap.value = { v: 2, at: now, snap: { keys: ['library', 'studio'] } };
+  await dom.flush();
+  expect(names()).toEqual(['#Team library', '#Team studio']);
+});
+
+test('publish distinct recent inbox rows after sync, keep their capabilities and clear on sign-out', () => {
+  const now = Date.now();
+  chat('second', 'online', ['send']);
+  chat('old', 'online', ['send']);
+  for (const c of db.conversations.values()) c.lastMessageAt = c.id === 'old' ? 1 : now;
+  db.persons.set('peer', { id: 'peer', name: 'Sam', identityIds: [] } as unknown as P.PersonView);
+  for (const id of ['studio', 'second']) {
+    Object.assign(db.conversations.get(id)!, { shape: 'direct', peerPersonId: 'peer', lastMessageAt: id === 'second' ? now - 1 : now });
+  }
+  inboxSnap.value = { v: 1, at: now, snap: { keys: ['old', 'away', 'person:peer', 'library'] } };
+  expect(rankedDestinations(false).map(({ c }) => c.id)).toEqual(['old', 'studio', 'library', 'second']);
+  const stop = watchShareTargets(bridge);
+  try {
+    deliver({ t: 'info', opens: ['share.targets'] });
+    expect(posts).toEqual([]);
+    bridge.fresh.value = true;
+    const studio = { conversationId: 'studio', title: 'Sam', files: true };
+    const library = { conversationId: 'library', title: 'library', files: false };
+    expect(posts).toEqual([{ t: 'share.targets', items: [studio, library] }]);
+    bridge.fresh.value = false;
+    bridge.fresh.value = true;
+    expect(posts).toHaveLength(1);
+    inboxSnap.value = { v: 2, at: now, snap: { keys: ['library', 'person:peer'] } };
+    login.value = { setup: false };
+    expect(posts.slice(1)).toEqual([{ t: 'share.targets', items: [library, studio] }, { t: 'share.targets', items: [] }]);
+  } finally {
+    stop();
+    login.value = null;
+  }
+});
+
+test('a cold shortcut waits for sync then opens the chosen draft once without a picker or send', async () => {
+  await openShare([], 'library');
+  expect(navigated).toHaveLength(0);
+  expect(firstRow()).toBeNull();
+  bridge.fresh.value = true;
+  await dom.flush();
+  expect(bridge.sharedDraft.peek()).toEqual({ convId: 'library', text: 'Caption', files: [] });
+  expect(navigated).toEqual([{ view: 'inbox', conv: 'library' }]);
+  expect(posts).toEqual([{ t: 'share.done', id: 7 }]);
+  expect(send).not.toHaveBeenCalled();
+});
+
+test('a file shortcut reads only once and rechecks the selected chat before attaching', async () => {
+  let resolve!: (r: Response) => void;
+  const reads: string[] = [];
+  globalThis.fetch = ((url: string) => {
+    reads.push(url);
+    return new Promise<Response>((done) => { resolve = done; });
+  }) as typeof fetch;
+  bridge.fresh.value = true;
+  await openShare(files.slice(0, 1), 'studio');
+  expect(firstRow()).toBeNull();
+  db.accounts.get('studio')!.status = 'offline';
+  resolve(new Response('notes'));
+  await dom.flush();
+  expect(dom.document.querySelector('[role=status]')?.textContent).toContain('no longer available');
+  expect(reads).toEqual(['/__device/demo/share/7/0']);
+  expect(bridge.sharedDraft.peek()).toBeNull();
+  expect(navigated).toHaveLength(0);
+});
+
+test('a stale file shortcut falls back to the picker without starting a read', async () => {
+  const reads: string[] = [];
+  globalThis.fetch = (async (url: string) => {
+    reads.push(url);
+    return new Response('file');
+  }) as typeof fetch;
+  bridge.fresh.value = true;
+  await openShare(files, 'library');
+  expect(reads).toEqual([]);
+  expect(navigated).toHaveLength(0);
+  expect(firstRow().textContent).toContain('studio');
+  firstRow().click();
+  await dom.flush();
+  expect(reads).toEqual(['/__device/demo/share/7/0', '/__device/demo/share/7/1']);
+  expect(bridge.sharedDraft.peek()?.convId).toBe('studio');
+  expect(send).not.toHaveBeenCalled();
 });

@@ -9,7 +9,6 @@ import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.content.LocusId
-import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Bitmap
 import android.graphics.Typeface
@@ -354,7 +353,7 @@ internal object NotificationRender {
 
             val last = lines.last()
             val pic = chat.icon().firstNotNullOfOrNull { picture(it) }
-            publishShortcut(c, conv, chat.name, Looks.adaptive(pic, chat.name), people.values.toList())
+            ConversationShortcuts.forNotification(c, conv, chat.name, Looks.adaptive(pic, chat.name), people.values.toList())
             // A chat shows once: its row on the list goes.
             unlist(c, conv)
 
@@ -431,28 +430,6 @@ internal object NotificationRender {
                 .setOnlyAlertOnce(true)
             nm(c).notify(SHADE_GROUP, ID, b.build())
         }
-    }
-
-    /**
-     * One long-lived shortcut per conversation: what makes Android draw a conversation notification, with the
-     * conversation's picture on the left. Opening it opens the conversation.
-     */
-    private fun publishShortcut(c: Context, conv: String, title: String, icon: Icon, people: List<Person>) {
-        val sm = c.getSystemService(ShortcutManager::class.java) ?: return
-        val sid = Notifications.shortcutId(conv)
-        val s = ShortcutInfo.Builder(c, sid)
-            .setShortLabel(title.take(25).ifEmpty { "Conversation" })
-            .setLongLabel(title.ifEmpty { "Conversation" })
-            .setIcon(icon)
-            .setIntent(Intent(c, MainActivity::class.java).setAction(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_HASH, "/inbox/c/$conv"))
-            .setLocusId(LocusId(sid))
-            .setPersons(people.toTypedArray())
-            .setLongLived(true)
-            .setCategories(setOf("org.libdither.chat.category.CONVERSATION"))
-            .build()
-        // Android caps dynamic shortcuts at about 15 and drops the least used; those a notification uses are cached.
-        if (Build.VERSION.SDK_INT >= 30) runCatching { sm.pushDynamicShortcut(s) }
-        else runCatching { if (!sm.updateShortcuts(listOf(s))) sm.addDynamicShortcuts(listOf(s)) }
     }
 
     /**
