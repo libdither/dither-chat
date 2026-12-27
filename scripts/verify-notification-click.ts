@@ -491,6 +491,14 @@ try {
     return { id: chosen.id.slice(2), count: msgs.length };
   })()`);
   if (olderPick) {
+    // The first tap marks this chat read and closes notifications by tag. Let that read finish
+    // before reusing its tag, then keep the app hidden until the second tap raises it.
+    const readPath = `/api/conversations/${convWarm.id}/read`;
+    await until(
+      async () => (await fetches()).some((f) => f.path === readPath && f.method === 'POST' && f.end > 0 && f.status === 200),
+      { what: 'the warmed reply to be marked read' },
+    );
+    await p.eval('delete document.visibilityState');
     await switchToBlank();
     await pushAndShow({
       title: convWarm.name ?? 'DM',
@@ -501,8 +509,8 @@ try {
       alert: true,
       lines: [{ author: 'Someone', key: 'ko', body: 'Older notified message', ts: Date.now() }],
     });
-    await switchToApp();
     await clickNotification(convWarm.id);
+    await switchToApp();
     await p.until(`document.querySelector('#m-${olderPick.id}')?.classList.contains('flash')`, 5_000);
     const centered = await p.eval<{ inView: boolean; scrollTop: number }>(`(() => {
       const s = document.querySelector('.timeline-scroll');

@@ -3596,6 +3596,13 @@ test('openFromNotification wakes the link, sets one-shot instant pager snap, nav
   }
 });
 
+test('an unused notification snap cannot apply to a later visit to the same chat', () => {
+  state.openFromNotification('#/inbox/c/cnv_1', { wake: false });
+  state.go({ view: 'inbox' });
+  state.go({ view: 'inbox', conv: 'cnv_1' });
+  expect(state.consumeInstantNav()).toBe(false);
+});
+
 test('only the tapped message gets feedback inline, for this visit even when opening the same chat twice', () => {
   const open = (query: string) => state.openFromNotification('#/inbox/c/cnv_1?' + query, { wake: false });
   const seq0 = state.notificationTapSeq.value;

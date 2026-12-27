@@ -57,13 +57,12 @@ export const listUnderHooks = new Set<(list: string, page: string) => void>();
 /** Called synchronously on notification open so panes and timelines begin warming before Preact renders. */
 export const openRouteHooks = new Set<(r: Route) => void>();
 
-/** One-shot timestamp for snapping the phone pager without a 280 ms slide when opened from an OS notification. */
-let instantNavAt = 0;
+/** Snap on this notification's route, even after a slow render. A later visit gets its own route object. */
+let instantNav: Route | undefined;
 export function consumeInstantNav(): boolean {
-  if (!instantNavAt) return false;
-  const fresh = performance.now() - instantNavAt < 500;
-  instantNavAt = 0;
-  return fresh;
+  const snap = instantNav === route.peek();
+  instantNav = undefined;
+  return snap;
 }
 
 /**
@@ -73,8 +72,8 @@ export function consumeInstantNav(): boolean {
 export function openFromNotification(hash: string, o: { wake?: boolean } = {}) {
   if (o.wake !== false) wakeLink('wake');
   const r = parseHash(hash);
-  instantNavAt = performance.now();
   go(r, false);
+  instantNav = route.peek();
   if (r.view === 'inbox' && r.conv) {
     const nm = new URLSearchParams(hash.split('?')[1]).get('nm');
     notificationMessage.value = nm;
@@ -225,8 +224,8 @@ export function onNotify(ev: Extract<P.ClientEvent, { t: 'notify' }>) {
           window.focus();
           if (open) {
             if (messageId) wakeLink('wake');
-            instantNavAt = performance.now();
             open();
+            instantNav = route.peek();
             for (const h of openRouteHooks) h(route.peek());
           } else {
             openFromNotification(href({ view: 'inbox', conv: ev.conversationId }));
