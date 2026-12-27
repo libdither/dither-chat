@@ -11,9 +11,8 @@
  * inbox, unless the hub's copy replaced them already. Kept pages never see it: their catch-up asks from their newest
  * message the hub sent (`heldEnds`), not from a copy.
  *
- * Only what is newer than the snapshot is shown, and nothing kept longer than KEEP_MS. A copy is marked in the timeline
- * (`isArrivedCopy`), with a line above the first that says earlier messages may be missing: only messages that notify
- * are pushed, so the ones between may not be here yet.
+ * Only what is newer than the snapshot is shown, and nothing kept longer than KEEP_MS. Only messages that notify
+ * are pushed. The timeline uses `isArrivedCopy` to warn about possible gaps, on a phone only once offline.
  */
 import type { ArrivedRecord, FromWorker } from './worker/messages.ts';
 import type * as P from '@dither-chat/protocol';

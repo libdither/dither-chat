@@ -3,8 +3,8 @@
  * Chromium at a phone's size against a demo hub of its own:
  *   1. the app opens online, so a snapshot is kept, and is left;
  *   2. the hub stops, and a push about a new message in a group arrives at the worker, with its copy: the worker keeps it;
- *   3. the app opens on that chat with the hub still gone: its row in the list and the chat show the message, under the
- *      line that says earlier messages may be missing;
+ *   3. the app opens on that chat with the hub still gone: its row in the list and the chat show the message, with a
+ *      warning outside the messages once offline;
  *   4. the hub is back: its answer replaces the copy (this hub never had that message, so it goes), the line goes, and
  *      the worker's record is deleted.
  * Pushes go to the worker over DevTools (ServiceWorker.deliverPushMessage): headless Chromium cannot reach a relay.
@@ -108,7 +108,8 @@ try {
   } catch {
     check(false, 'offline: the chat shows the message from the push', await p.eval(`({ app: !!document.querySelector('.app'), msgs: document.querySelectorAll('.timeline-scroll .msg').length })`).catch(() => null));
   }
-  check(await p.eval<boolean>(`!!document.querySelector('.arrived-sep')`), 'with the line that says earlier messages may be missing');
+  await p.until(`!!document.querySelector('.timeline-wrap > .arrived-sep')`, 20_000);
+  check(await p.eval<boolean>(`!document.querySelector('.timeline-scroll .arrived-sep') && (${shown})`), 'the offline warning stays outside the messages');
   if (shots) await p.shot(join(shots, 'arrived-chat.png'));
   await p.eval(`history.back()`);
   await p.until(`!!document.querySelector('[data-row]')`, 10_000).catch(() => {});

@@ -14,6 +14,8 @@ import { createPreferences } from './prefs.ts';
 export interface Timeline extends TimelineCopy {
   key: string;
   loading: boolean;
+  /** Last message appended by a live event, so the phone can distinguish it from a page load. */
+  liveTail?: string;
   /** The load under way is of older messages, above what is shown; otherwise it is the open, which the bar over the message box shows (waits.ts). */
   older?: boolean;
   /** The older-messages load under way is a silent background prefetch ahead of scroll: no top spinner unless the user reaches the top edge. */

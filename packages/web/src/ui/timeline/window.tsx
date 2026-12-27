@@ -12,7 +12,7 @@ import { convById, isMailPlace } from '../../mail/chats.ts';
 import { authorName, convLabel, convTitle, resolvedTopic, threadWords } from '../../model.ts';
 import { createOriginTracker, nextOriginCue, resetOriginTracker } from '../../originCue.ts';
 import { counting, markPainted, rendered } from '../../perf.ts';
-import { appKeyboard, imeHeight } from '../../phone.ts';
+import { appKeyboard, imeHeight, phone } from '../../phone.ts';
 import { onlyPictures, pictureRuns } from '../../pictures.ts';
 import { jumpPillLabel } from '../../scrollStream.ts';
 import {
@@ -296,6 +296,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     const parents = contextParentsOf(slice, base);
     keptInterest = new Set([...base, ...parents]);
   }
+  let incomplete = false;
   const quietBuf: { m: P.MessageView; el: ComponentChildren }[] = [];
   const flushQuiet = () => {
     if (!quietBuf.length) return;
@@ -354,16 +355,19 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
       pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
-    // A push's copy, before the hub has answered (arrived.ts): what came before it may not be here yet.
+    // Don't insert a temporary row on a phone. Show one warning outside the scroll area while offline.
     if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
-      flushQuiet();
-      pushItem(
-        <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
-          <span>From notifications · earlier messages may be missing until the hub is back</span>
-        </div>,
-        `arr-${m.id}`,
-        34,
-      );
+      if (phone.value) incomplete = true;
+      else {
+        flushQuiet();
+        pushItem(
+          <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
+            <span>From notifications · earlier messages may be missing until the hub is back</span>
+          </div>,
+          `arr-${m.id}`,
+          34,
+        );
+      }
     }
     const run = runs.get(m.id);
     const ends = !!run && run[run.length - 1] === m;
@@ -433,6 +437,9 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
 
   return (
     <div class="timeline-wrap">
+      {incomplete && off && (
+        <div class="arrived-sep" role="note">Earlier messages may be missing until you reconnect</div>
+      )}
       <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
           {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}

@@ -494,7 +494,7 @@ let lastFeed: Route = { view: 'feed' };
 let lastDetail: Route | null = null;
 let lastHome: Route = { view: 'inbox' };
 
-function TabBar({ r }: { r: Route }) {
+function TabBar({ r, active }: { r: Route; active: boolean }) {
   rev.value;
   // The calendar's tab comes and goes with its account (plans.ts).
   calendarLink.value;
@@ -515,7 +515,7 @@ function TabBar({ r }: { r: Route }) {
   ];
   const badgeMode = pref('unreadBadges') ?? 'dots';
   return (
-    <nav class="tabbar" aria-label="Sections">
+    <nav class="tabbar" aria-label="Sections" inert={!active}>
       {tabs.map((t) => (
         <button class={`tab ${tab === t.id ? 'active' : ''}`} data-track={`tabs: ${t.label}`} aria-current={tab === t.id ? 'page' : undefined} onClick={() => go(t.to())}>
           <span class="tab-icon">
@@ -708,7 +708,7 @@ function AppInner() {
         </PaneErrorBoundary>
       )}
       {!p && details && <PaneEdge pane="details" width={widths.details} other={widths.sidebar} />}
-      {p && <TabBar r={r} />}
+      {p && <TabBar r={r} active={tabs} />}
       {p && (
         <div class="ptr" ref={pull} aria-hidden="true">
           <Icon name="refresh" size={18} />

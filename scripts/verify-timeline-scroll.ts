@@ -14,7 +14,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { launch } from './browser.ts';
 import { startDemoHub } from './demo-harness.ts';
-import { scrollableChannel } from './scenarios.ts';
+import { loadScenarios, scrollableChannel } from './scenarios.ts';
 
 const args = process.argv.slice(2);
 const si = args.indexOf('--shots');
@@ -54,7 +54,8 @@ try {
     if (!(await send(body, replyTo))) throw new Error('the demo hub refused the send');
     // The message itself, not the hub's row for the send that shows while it goes out (sendrows.ts).
     await p.until(`[...document.querySelectorAll('.timeline-scroll .msg:not(.pending)')].some((m) => m.textContent.includes(${JSON.stringify(body)}))`, 8000);
-    // Two frames: what the browser and the timeline do about it is done.
+    await p.eval(`Promise.all(document.querySelector('.timeline-inner').getAnimations().map(a => a.finished))`);
+    // Allow the browser's scroll anchoring and the timeline's ResizeObserver to settle.
     return p.eval<{ before: number; after: number; below: number; moved: number }>(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => {
       const s = document.querySelector('.timeline-scroll');
       const m = [...s.querySelectorAll('.msg:not(.pending)')].find((x) => x.textContent.includes(${JSON.stringify(body)}));
@@ -187,6 +188,38 @@ try {
     const r = await arrive(off, `phone ${off} ${Date.now()}`);
     check(r.below <= 1 && r.after === 0, `on a phone, ${-off}px above the newest end, a new message is shown`, r);
   }
+  // Observe the exact incoming row at insertion, even if the animation ends before the driver gets to poll it.
+  const { identities, accounts } = (await loadScenarios(hub)).boot;
+  const peer = identities.find(i => i.network === chat.network && !accounts.some(a => a.selfIdentityId === i.id))!;
+  for (const [motion, top] of [['no-preference', 0], ['reduce', 0], ['no-preference', -400]] as const) {
+    await p.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: motion }] });
+    const body = `arrival ${motion} ${top} ${Date.now()}`;
+    await p.eval(`(() => {
+      const s = document.querySelector('.timeline-scroll');
+      s.scrollTop = ${top};
+      window.__arrival = null;
+      const observer = new MutationObserver(() => {
+        const row = [...s.querySelectorAll('.msg')].find(m => m.textContent.includes(${JSON.stringify(body)}));
+        if (!row) return;
+        observer.disconnect();
+        const slide = s.querySelector('.timeline-inner').getAnimations();
+        const fade = row.getAnimations();
+        window.__arrival = [slide.length, fade.length];
+      });
+      observer.observe(s, { childList: true, subtree: true });
+    })()`);
+    const said = await fetch(`${hub}/api/accounts/${chat.vantages[0].accountId}/action`, {
+      method: 'POST', headers: { 'content-type': 'application/json', origin: hub },
+      body: JSON.stringify({ action: 'say', args: { conversation: chat.nativeId, author: peer.nativeId, body } }),
+    });
+    if (!said.ok) throw new Error(`demo arrival failed: ${said.status}`);
+    await p.until('!!window.__arrival');
+    const counts = await p.eval<number[]>('window.__arrival');
+    const expected = motion === 'no-preference' && top === 0 ? 1 : 0;
+    check(counts.every(n => n === expected), `phone slide and fade at ${top}px with ${motion}`, counts);
+    await p.eval(`Promise.all(document.querySelector('.timeline-inner').getAnimations().map(a => a.finished))`);
+  }
+  await p.eval(`document.querySelector('.timeline-scroll').scrollTop = 0`);
   if (shots) await p.shot(join(shots, 'phone-newest.png'));
 
   // A real touch generates the browser's focus change that button.click() misses. Shrink the

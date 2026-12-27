@@ -122,7 +122,7 @@
         position: absolute;
         left: 0;
         top: 0;
-        bottom: 0;
+        bottom: var(--tabbar-h);
         width: var(--rail-w);
         padding-top: calc(10px + env(safe-area-inset-top));
         border-right: none;
@@ -130,19 +130,17 @@
     .app > .sidebar {
         position: absolute;
         top: 0;
-        bottom: 0;
+        bottom: var(--tabbar-h);
         left: var(--rail-w);
         right: 0;
         padding-top: env(safe-area-inset-top);
         border-right: none;
         border-radius: 14px 0 0 0;
       }
-    .app.narrow > .sidebar {
+    /* The list and its tabs are one surface underneath the sliding card, including during a cancelled drag. */
+    .app.narrow > .sidebar,
+      .app.narrow > .tabbar {
         right: var(--peek);
-      }
-    .app.tabs > .rail,
-      .app.tabs > .sidebar {
-        bottom: var(--tabbar-h);
       }
     /* The call bar is the top of the screen (ui/CallBar.css): the lists, the page and the details start below it, so
          it is in one place wherever you are and covers nothing. */
@@ -161,7 +159,7 @@
       }
     .app > .center {
         position: absolute;
-        inset: 0;
+        inset: 0 0 var(--card-bottom, 0px);
         z-index: calc(var(--z-base) + 1);
         padding-top: env(safe-area-inset-top);
         box-shadow: 0 0 28px rgb(0 0 0 / 0.4);
@@ -173,7 +171,7 @@
     .app > .details {
         position: absolute;
         top: 0;
-        bottom: 0;
+        bottom: var(--card-bottom, 0px);
         left: var(--peek);
         right: 0;
         width: auto;
@@ -203,15 +201,12 @@
         left: 0;
         right: 0;
         bottom: 0;
-        z-index: calc(var(--z-base) + 2);
+        z-index: var(--z-base);
         height: var(--tabbar-h);
-        display: none;
+        display: flex;
         padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
         background: var(--bg-rail);
         border-top: 1px solid var(--border-soft);
-      }
-    .app.tabs > .tabbar {
-        display: flex;
       }
     /* Pull to refresh */
     .ptr {
@@ -238,14 +233,17 @@
     .ptr.busy .icon {
         animation: spin 0.8s linear infinite;
       }
-    /* Typing, the keyboard is the bottom of the screen: no tab bar above it. */
-    html.kb-open .app > .tabbar {
-        display: none;
+    /* A chat's keyboard resizes its card only. The lists behind it extend under the keyboard, so
+       dismissing it reveals the same rows and tabs all the way down. A list's own search still resizes. */
+    html.kb-open .app.narrow:not(:has(> .sidebar:focus-within)) {
+        height: 100dvh;
+        --card-bottom: max(0px, 100dvh - var(--app-h, 100dvh));
       }
-    html.kb-open .app.tabs > .rail,
-      html.kb-open .app.tabs > .sidebar,
-      html.kb-open .app.tab-root > .center {
-        bottom: 0;
+    html.kb-open .app:is(:not(.narrow), :has(> .sidebar:focus-within)) {
+        --tabbar-h: 0px;
+      }
+    html.kb-open .app:is(:not(.narrow), :has(> .sidebar:focus-within)) > .tabbar {
+        display: none;
       }
   }
   .app.full {

@@ -343,6 +343,9 @@ not even half a pixel off, whether a message comes in below or a row above grows
 number of pixels tall (`calc-size()` on `.timeline-inner`'s rows), since text makes fractional heights and the browser's
 anchoring scrolls by whole pixels. A message you send goes to the newest end from wherever you were.
 
+On a phone following the newest messages, a live message or a local send slides the previous rows up as it fades in.
+This animation is disabled for reduced motion. Page loads, jumps and send acknowledgements skip it too.
+
 **Jump to latest** keeps the keyboard and the draft selection in place. When the newest messages are already drawn,
 the view glides there in one motion. Touching the timeline or turning the scroll wheel stops the glide. With reduced
 motion, or when the app needs to switch to a different window of messages, it jumps directly.

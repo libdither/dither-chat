@@ -40,7 +40,7 @@
     "startup.gzip": { "budget": 233472, "reason": "Android bridge starts the share target sync after first paint and exposes the live sync state to the picker" },
     "startup.files": { "budget": 3 },
     "total.bytes": { "budget": 7312384, "reason": "Android Direct Share shortcut sync and inbox-ranked share picker" },
-    "total.gzip": { "budget": 2298880, "reason": "DM elsewhere: inline completed voice channel stretches (VoiceHistory) and live elapsed duration in ElsewhereVoice" },
+    "total.gzip": { "budget": 2299904, "reason": "Phone chat: slide and fade live messages, keep the Inbox tabs in place during swipes and move the offline warning outside the timeline" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

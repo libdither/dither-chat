@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, mock, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import type * as P from '@dither-chat/protocol';
 import { MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
+import { pushCopies } from '../src/syncmodel.ts';
 import { dismissToastsWhere, toast, toasts } from '../src/toasts.ts';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
@@ -115,6 +116,29 @@ test('Timeline renders empty state and requests loadTimeline on mount', async ()
 
   expect(loadedTimelines).toEqual(['c:cnv_1']);
   expect(dom.container.textContent).toContain('No messages yet');
+});
+
+test('a phone shows the notification immediately and only warns about gaps once offline, outside the messages', async () => {
+  const { phone } = phoneMock();
+  phone.value = true;
+  try {
+    const m = makeMsg('pushed', 'idn_peer', 'From the push', Date.now());
+    pushCopies.add(m);
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m], hasMore: false, loading: true });
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    const row = dom.container.querySelector('#m-pushed');
+    expect(row?.textContent).toContain(m.body);
+    const { linkPhase } = stateMock();
+    for (const phase of ['quiet', 'connecting', 'slow', 'offline', 'quiet'] as const) {
+      linkPhase.value = phase;
+      await dom.flush();
+      expect(!!dom.container.querySelector('.timeline-wrap > .arrived-sep')).toBe(phase === 'offline');
+      expect(dom.container.querySelector('.timeline-scroll .arrived-sep')).toBeNull();
+      expect(dom.container.querySelector('#m-pushed')).toBe(row);
+    }
+  } finally {
+    phone.value = false;
+  }
 });
 
 test('elsewhere rows across DM gaps share a single preview request for distinct uncached rooms', async () => {
