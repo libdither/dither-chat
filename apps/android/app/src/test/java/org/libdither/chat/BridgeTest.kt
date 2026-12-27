@@ -102,6 +102,7 @@ class BridgeTest {
         override fun onDeviceMedia(query: Bridge.MediaQuery, channel: BridgeChannel) { lastMediaQuery = query; events.add("device.media") }
         override fun onDeviceFiles(query: Bridge.FilesQuery, channel: BridgeChannel) { lastFilesQuery = query; events.add("device.files") }
         override fun onDeviceMediaAccess() { events.add("device.mediaAccess") }
+        override fun onShareTargets(items: JSONArray) { events.add("share.targets:${items.length()}") }
         override fun onShareDone(id: Int) { events.add("share.done:$id") }
         override fun onDeviceFilesAccess() { events.add("device.filesAccess") }
         override fun onKeyboard(page: Boolean) { lastKeyboard = page; events.add("keyboard:$page") }
@@ -171,8 +172,10 @@ class BridgeTest {
         assertEquals(listOf("hello:false"), h.events)
         h.events.clear()
         Bridge.dispatch(JSONObject("""{"t":"hello","shares":true}"""), channel, {}, h, 34)
+        assertTrue("share.targets" in Bridge.opensForSdk(29))
+        Bridge.dispatch(JSONObject("""{"t":"share.targets","items":[{},{}]}"""), channel, {}, h, 29)
         Bridge.dispatch(JSONObject("""{"t":"share.done","id":7}"""), channel, {}, h, 34)
-        assertEquals(listOf("shares", "hello:false", "share.done:7"), h.events)
+        assertEquals(listOf("shares", "hello:false", "share.targets:2", "share.done:7"), h.events)
     }
 
     @Test

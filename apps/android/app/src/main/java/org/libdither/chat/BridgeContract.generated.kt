@@ -34,6 +34,7 @@ internal enum class BridgeCommand(val tag: String, val reply: BridgeEvent? = nul
     DEVICE_FILES("device.files", BridgeEvent.DEVICE_FILES),
     DEVICE_MEDIA_ACCESS("device.mediaAccess"),
     DEVICE_FILES_ACCESS("device.filesAccess"),
+    SHARE_TARGETS("share.targets"),
     SHARE_DONE("share.done"),
     KEYBOARD("keyboard"),
     FILE("file"),

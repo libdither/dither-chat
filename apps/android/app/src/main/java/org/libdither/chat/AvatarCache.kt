@@ -152,7 +152,7 @@ object Looks {
 
     /**
      * A shortcut's adaptive icon: the picture in the middle 72 of 108, which the launcher's mask leaves whole, on
-     * its own edges blown up; without one, the title's first letter on grey.
+     * its own edges blown up; without one, the title's first letter on a stable colour.
      */
     fun adaptive(pic: Bitmap?, title: String): Icon {
         val size = 216
@@ -163,7 +163,9 @@ object Looks {
             cover(g, pic, RectF(0f, 0f, size.toFloat(), size.toFloat()))
             cover(g, pic, inner)
         } else {
-            g.drawColor(GREY)
+            // Help distinguish several shortcuts even when the hub has no picture for them.
+            val hue = kotlin.math.abs(title.hashCode() % 360).toFloat()
+            g.drawColor(Color.HSVToColor(floatArrayOf(hue, 0.64f, 0.52f)))
             letter(g, title, size / 2f, inner.width())
         }
         return Icon.createWithAdaptiveBitmap(out)

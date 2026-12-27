@@ -45,7 +45,8 @@ internal class IncomingShare(private val activity: MainActivity) {
                     ?: i.type?.takeUnless { '*' in it } ?: "application/octet-stream"
                 files.put(JSONObject().put("name", name).put("mime", mime))
             }
-            BridgeEvent.SHARE.message().put(BridgeField.ID, pending.id).put(BridgeField.FILES, files).put(BridgeField.TEXT, text)
+            val target = ConversationShortcuts.selected(activity, i.getStringExtra(Intent.EXTRA_SHORTCUT_ID))
+            BridgeEvent.SHARE.message().put(BridgeField.CONVERSATION_ID, target).put(BridgeField.ID, pending.id).put(BridgeField.FILES, files).put(BridgeField.TEXT, text)
         }) {
             if (batch !== pending || activity.isDestroyed) return@run
             if (it.has("error")) {

@@ -96,8 +96,17 @@ to the main activity, either at launch or through `onNewIntent`. `IncomingShare.
 the extras, falling back to ClipData. The activity keeps one pending share in memory, including across page reloads.
 It ignores a launch from Recents and a restored activity's original intent.
 
+After a live sync, the page sends `share.targets` to supporting apps. It offers up to eight recent chats in inbox
+order, one writable route per row, skipping hidden chats and those without a message in the last 30 days.
+`ConversationShortcuts.kt` publishes [Direct Share targets](https://developer.android.com/develop/ui/compose/sharing/direct-share-targets)
+using the same `conv:<id>` shortcuts as notifications. The categories in `shortcuts.xml` distinguish plain text
+from chats that can also take files. Android decides how many to show and in what order. Signing out or changing
+hubs withdraws the suggestions.
+
 A page that advertises `shares: true` in `hello` gets a `share` message with the selection's ID, file names, types
-and any text. The phone keeps the content URIs. After a chat is picked, the page reads each file through
+and any text. A tap on a published share shortcut also supplies `conversationId` from `Intent.EXTRA_SHORTCUT_ID`.
+The page waits for sync and checks that exact chat can receive the share before opening its draft. It falls back
+to the picker if the target is unavailable. The phone keeps the content URIs. After a chat is picked, the page reads each file through
 `Device.kt` at `/__device/<token>/share/<id>/<index>`. The WebView intercepts these reads locally. The page
 acknowledges the ID with `share.done` on cancellation or after reading the files into the draft, retiring those
 addresses. The app takes no lasting storage permission and makes no copy on disk of its own.
@@ -812,7 +821,7 @@ at all, so they don't decide it.
   an app's notifications by itself may differ (a group without a summary is how a conversation gets a row of its own
   here; if a later Android bundles those, the Conversations show as one bundle inside their section). A conversation
   archived or left keeps its shortcut until Android drops it (`removeLongLivedShortcuts` is not called yet), and
-  there are no bubbles.
+  there are no bubbles. The share sheet drops the dynamic suggestion on the next sync.
 - Changing the hub address leaves the old hub's push registration in place. Remove it in that hub's settings first.
 - The first render still builds the whole conversation list; rendering only what is visible would cut the remaining
   cold-start time further.

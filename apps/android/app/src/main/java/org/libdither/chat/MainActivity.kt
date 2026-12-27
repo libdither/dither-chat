@@ -46,6 +46,7 @@ import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 
@@ -884,6 +885,7 @@ class MainActivity : Activity() {
     private fun showSetup(prefill: String?, prefillFallback: String?, error: String?) {
         splashHeld = false
         links.unavailable()
+        ConversationShortcuts.sync(this, JSONArray())
         dropWeb()
         root.removeAllViews()
         val dp = { v: Int -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt() }
