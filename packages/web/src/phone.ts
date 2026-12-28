@@ -278,7 +278,9 @@ export function trackViewport() {
     // The room below the box, which its own space at the bottom is part of; and what the keyboard covers of the page,
     // which a sheet stays above.
     const cover = app ? ime : Math.max(0, Math.round(innerHeight - h - top));
-    const layout = moving.panel || moving.keyboard ? document.querySelector<HTMLElement>('.app.phone') : null;
+    // At zero the card stops overriding the app's height. Release the old root height in the
+    // same frame, even when Android hasn't sent the end of the animation yet.
+    const layout = a.kb && (moving.panel || moving.keyboard) ? document.querySelector<HTMLElement>('.app.phone') : null;
     if (layout) return frame(layout, a.h ?? innerHeight, a.room, cover);
     for (const [el, prop] of held) el.style.removeProperty(prop);
     held.clear();

@@ -117,6 +117,10 @@ async function app(p: Page) {
   const under = await p.eval<string[]>(`[${H - KB + 20}, ${H - 30}].map((y) => document.elementFromPoint(${W / 2}, y)?.closest('.sidebar, .tabbar, .center')?.className ?? 'none')`);
   check(under.every((c) => c === 'center' || c.startsWith('center ')), 'under the keyboard is the chat, not the list or its tabs', under);
   await shot(p, 'app-under-keyboard');
+  // The app can report zero several frames before the animation ends. The last settled height
+  // must not shrink the card again between zero and the final callback.
+  await p.eval(`__kb.ime(${KB}); __kb.ime(80, false); __kb.ime(0, false)`);
+  check((await bottom(p)) === shut && (await bottom(p, '.center')) === H, 'the first zero frame already restores the full card', await bottom(p));
   await p.eval(`__kb.ime(0)`);
   check((await bottom(p)) === shut, 'and the box is back over the home bar once it is gone');
 
