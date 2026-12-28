@@ -627,7 +627,7 @@ function SheetMenu({ spec, onClose }: { spec: MenuSpec; onClose: () => void }) {
   const grid = !top && spec.layout === 'palette' ? messageGrid(spec.items) : null;
   const items: MenuEntry[] = grid ? [...grid.tiles, { label: 'More', track: 'more actions', icon: 'more', sub: grid.extra }] : top?.items ?? spec.items;
   return (
-    <Sheet onClose={onClose} label={spec.label ?? 'Menu'} class="cm-sheet">
+    <Sheet onClose={onClose} label={spec.label ?? 'Menu'} class="cm-sheet" keepKeyboard>
       <div key={stack.length} class="cm-sheet-scroll">
         {top ? (
           <button class="cm-sheet-back" onClick={() => setStack(stack.slice(0, -1))}>

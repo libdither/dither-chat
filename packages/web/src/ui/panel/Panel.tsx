@@ -9,10 +9,11 @@
  * caption; picking it again takes it back. It can open to the whole screen (a search, every photo).
  */
 import '../ChatTimeline.css';
+import { effect } from '@preact/signals';
 import { createPortal, type ComponentChildren } from 'preact';
 import type * as P from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { appKeyboard, closePanel, imeHeight, panelHeight, panelLift, panelOpen, panelShown, useLayer } from '../../phone.ts';
+import { appKeyboard, closePanel, imeHeight, panelBelow, panelHeight, panelLift, panelOpen, panelShown, useLayer } from '../../phone.ts';
 import { toast } from '../../state.ts';
 import type { Attached } from '../ComposerFiles.tsx';
 import { Icon } from '../icons.tsx';
@@ -144,14 +145,19 @@ export function Panel({ ctx, tab, setTab }: { ctx: PanelCtx; tab: PanelTab; setT
   const own = { stickers: ctx.stickers, gifs: ctx.gifs, emoji: ctx.emoji, poll: ctx.poll } as Partial<Record<PanelTab, () => ComponentChildren>>;
   const tabs = TABS.filter((t) => (t.id === 'photos' || t.id === 'files' ? ctx.canAttach : !!own[t.id]));
   const h = panelHeight();
-  const shown = panelShown.value;
+  // The slide moves the box by itself: drawn again on each frame, all its emoji would be too.
+  useLayoutEffect(() => effect(() => {
+    const el = box.current;
+    const y = up || full ? 0 : Math.round((1 - panelShown.value) * panelHeight());
+    if (el) el.style.transform = y ? `translateY(${y}px)` : '';
+  }), [up, full]);
   // Where the app keeps the keyboard's room the keyboard covers the page's bottom, so the panel sits that far up.
-  const kb = appKeyboard.value ? imeHeight.value : 0;
+  const kb = up && appKeyboard.value ? imeHeight.value : 0;
   const style = up
     ? { bottom: `${kb}px`, height: 'auto', maxHeight: `${Math.round((innerHeight - kb) * 0.5)}px` }
     : full
       ? { top: 'var(--app-top, 0px)', bottom: '0px', height: 'auto' }
-      : { height: `${h}px`, transform: shown < 1 ? `translateY(${Math.round((1 - shown) * h)}px)` : undefined };
+      : { height: `${h}px`, bottom: panelBelow.value ? `-${panelBelow.value}px` : undefined };
   return createPortal(
     <div class={`kp ${full ? 'full' : ''} ${up ? 'lifted' : ''}`} ref={box} style={style} data-overlay="" data-track-area="panel" data-open={panelOpen.value ? '' : undefined} onFocusIn={focusIn} onFocusOut={focusOut}>
       <div class={`kp-body kp-${tab}`}>

@@ -211,22 +211,25 @@ class MainActivity : Activity() {
             val i = insets.getInsets(WindowInsets.Type.systemBars() or (if (page) 0 else WindowInsets.Type.ime()) or WindowInsets.Type.displayCutout())
             v.setPadding(i.left, i.top, i.right, i.bottom)
             // While the keyboard slides, its final height arrives here first: the page hears the frames instead.
-            if (page && !imeMoving) sendIme(insets, true)
+            if (page && imeSlide == null) sendIme(insets, true)
+            imeEnd = imeHeight(insets)
             WindowInsets.CONSUMED
         }
         root.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
             override fun onPrepare(animation: WindowInsetsAnimation) {
-                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeMoving = true
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeSlide = animation
             }
 
             override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
-                if (pageKeyboard && imeMoving) sendIme(insets, false)
+                val a = imeSlide
+                if (pageKeyboard && a != null) sendIme(insets, false, a)
                 return insets
             }
 
             override fun onEnd(animation: WindowInsetsAnimation) {
-                if (animation.typeMask and WindowInsets.Type.ime() == 0) return
-                imeMoving = false
+                // One turned round halfway ends after the next has begun, which goes on.
+                if (animation !== imeSlide) return
+                imeSlide = null
                 val w = root.rootWindowInsets ?: return
                 if (pageKeyboard) sendIme(w, true)
             }
@@ -240,13 +243,25 @@ class MainActivity : Activity() {
             field = v
             root.requestApplyInsets()
         }
-    private var imeMoving = false
+    /** The keyboard's slide under way, and the height it ends at (px over the navigation bar). */
+    private var imeSlide: WindowInsetsAnimation? = null
+    private var imeEnd = 0
 
-    /** The keyboard's height over the navigation bar, in the page's pixels; `done` once it stopped moving. */
-    private fun sendIme(insets: WindowInsets, done: Boolean) {
-        val ime = insets.getInsets(WindowInsets.Type.ime()).bottom
-        val nav = insets.getInsets(WindowInsets.Type.systemBars()).bottom
-        val css = Math.max(0, ime - nav) / resources.displayMetrics.density
+    @androidx.annotation.RequiresApi(30)
+    private fun imeHeight(insets: WindowInsets) =
+        Math.max(0, insets.getInsets(WindowInsets.Type.ime()).bottom - insets.getInsets(WindowInsets.Type.systemBars()).bottom)
+
+    /**
+     * The keyboard's height over the navigation bar, in the page's pixels; `done` once it stopped moving. During a
+     * [slide], the height it will have by the time the page has drawn it (ImeSlide.kt).
+     */
+    private fun sendIme(insets: WindowInsets, done: Boolean, slide: WindowInsetsAnimation? = null) {
+        val now = imeHeight(insets)
+        val px = if (slide == null) now else {
+            val lead = ImeSlide.leadMs(imeEnd > now, 1000f / (display?.refreshRate ?: 60f))
+            ImeSlide.ahead(now, imeEnd, slide.fraction, slide.durationMillis, lead) { slide.interpolator?.getInterpolation(it) ?: it }
+        }
+        val css = px / resources.displayMetrics.density
         bridge?.sendLive(BridgeEvent.IME.message().put(BridgeField.H, Math.round(css * 10) / 10.0).put(BridgeField.DONE, done))
     }
 

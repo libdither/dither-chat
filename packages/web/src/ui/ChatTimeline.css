@@ -2430,8 +2430,10 @@
         border-radius: 10px;
         margin-bottom: 6px;
       }
+    /* On the keyboard, or the panel in its place, with nothing between. The closed box's space is part of the room they
+       take, so it neither jumps as they set off nor drops under them. A browser that says no room has taken it. */
     html.kb-open .composer {
-        padding-bottom: 8px;
+        padding-bottom: max(0px, 10px + env(safe-area-inset-bottom) - var(--kb-room, 100vh));
       }
   }
   /* Phones have no hover: a long-press opens the same actions. */

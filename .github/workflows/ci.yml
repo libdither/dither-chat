@@ -8,7 +8,7 @@
 # bun run web:build, bun run check:boot, bun run check:icons, bun scripts/verify-login.ts, bun scripts/verify-clear.ts, bun run check:offline,
 # bun scripts/verify-offline.ts, bun scripts/verify-loading.ts, bun scripts/verify-link.ts, bun scripts/verify-arrived.ts,
 # bun scripts/verify-notification-click.ts --web packages/web/dist,
-# bun scripts/verify-timeline-scroll.ts, bun scripts/verify-presence.ts, bun scripts/verify-video.ts,
+# bun scripts/verify-timeline-scroll.ts, bun scripts/verify-keyboard.ts, bun scripts/verify-presence.ts, bun scripts/verify-video.ts,
 # bun scripts/verify-playing.ts, bun scripts/verify-calibration.ts, bun scripts/verify-edit.ts, bun scripts/verify-context-menus.ts, bun scripts/verify-layout.ts,
 # bun scripts/verify-emoji.ts,
 # bun scripts/verify-sidebar-counts.ts, bun scripts/verify-pictures.ts, bun scripts/verify-their-time.ts,
@@ -271,7 +271,7 @@ jobs:
       - if: matrix.shard == 1
         run: bun scripts/verify-notification-click.ts --web packages/web/dist
 
-      # --- Shard 2: overflow, loading, timeline scroll, presence, calibration, edit, X kinds (~155 s) ---
+      # --- Shard 2: overflow, loading, timeline scroll, keyboard, presence, calibration, edit, X kinds (~155 s) ---
       # No page scrolls sideways: the demo world's pages at four sizes, each text from the hub made longer in turn
       # (docs/testing.md, "Sideways overflow").
       - if: matrix.shard == 2
@@ -290,6 +290,9 @@ jobs:
       # (docs/chats.md, "Following the newest").
       - if: matrix.shard == 2
         run: bun scripts/verify-timeline-scroll.ts
+      # The phone's keyboard, the panel in its place and the sheets over it (docs/phone.md, "The keyboard and sheets").
+      - if: matrix.shard == 2
+        run: bun scripts/verify-keyboard.ts
       # Status dots drawn on each place, in the dark and light themes, from the demo world's presence
       # (docs/profile.md, "Status dots").
       - if: matrix.shard == 2

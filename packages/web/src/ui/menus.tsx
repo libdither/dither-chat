@@ -17,6 +17,7 @@ import { android } from '../android.ts';
 import { isTier } from '../marks.ts';
 import { answer, saidOf } from '../loudness.ts';
 import { phone } from '../phone.ts';
+import { passFocusOn } from '../sheetfocus.ts';
 import { desk } from '../desk.ts';
 import { linkMismatch, openOut } from './mail/linkOut.tsx';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
@@ -86,6 +87,7 @@ function QuickReactions({ m, close, sheet, limit = 10 }: { m: P.MessageView; clo
           data-track="add reaction (other)"
           aria-label="More reactions"
           onClick={() => {
+            passFocusOn();
             close();
             pickerFor.value = { message: m, anchor: null };
           }}
@@ -413,7 +415,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
               sub: [
                 ...quickReactions(m.network, 10).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
                 { kind: 'sep' },
-                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (pickerFor.value = { message: m, anchor: menuPoint() }) },
+                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (phone.peek() && passFocusOn(), (pickerFor.value = { message: m, anchor: menuPoint() })) },
               ],
             },
         ],

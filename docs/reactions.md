@@ -88,7 +88,7 @@ not advertised when they are not.
 ## The flow
 
 - **Hover** (desktop): your four most-used emoji, plus the picker.
-- **Long-press** (phone): six most-used emoji, the picker as a bottom sheet, and the rest of the message's actions ([phone.md](phone.md)).
+- **Long-press** (phone): your most-used emoji, the picker as a bottom sheet, and the rest of the message's actions. With the keyboard up they go over it and it stays ([phone.md](phone.md) "The keyboard and sheets").
 - **A pill**: tap to join or leave; hover for who reacted and when. A right-click (a long press on a phone) opens the message's reactions in its history ([history.md](history.md) "A message's history"). Who reacted, in full, is View Reactions in the message's menu; the hub asks the network only if it has not named everyone yet.
 - **Picker**: laid out like Discord's. Search and skin tones across the top; a rail of categories down the side
   (your frequent emoji, each server's or pack's custom ones, then Unicode's), which follows the scroll and jumps it;
@@ -100,7 +100,8 @@ not advertised when they are not.
 an emoji into what you are writing, at the caret: Unicode emoji anywhere, and on Discord the custom emoji the
 context allows, as Discord's own `<:name:id>` markup (a Matrix pack's go only as reactions, as with `:` completion).
 None of the reaction parts show (on this message, super, one per person). A pick closes it; Shift keeps it open for
-another. On a phone it is the bottom sheet and the box stays unfocused, so the keyboard stays down.
+another. On a phone it is the panel in the keyboard's place ([uploads.md](uploads.md) "The panel"), which takes the focus off
+the box, so the keyboard stays down.
 
 **Stickers.** Discord stickers arrive as attachments of their own (dither-accounts, `extractors/discord/src/map.ts`):
 a PNG or APNG from `cdn.discordapp.com/stickers/{id}.png`, a GIF from the media proxy, and a Lottie animation

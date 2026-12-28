@@ -12,7 +12,7 @@ import { latestEditableMessage } from '../../composerDrafts.ts';
 import { captureFile } from '../../device.ts';
 import { loadEmoji } from '../../emoji.ts';
 import { attachmentLimitFor, composerSender, netName, plainBody, sendingAccounts } from '../../model.ts';
-import { coarsePointer, closePanel, layerCount, openPanel, panelOpen, panelShown, phone } from '../../phone.ts';
+import { coarsePointer, closePanel, layerCount, openPanel, panelOpen, panelThere, phone } from '../../phone.ts';
 import { pollMaker } from '../../polls.ts';
 import { accountsRev, canEdit, convRev, db, editing, editMessage, identitiesRev, savingEdits, deletingIds, send, spacesRev, timelineKey, timelines, toast } from '../../state.ts';
 import { composerDone, composerTyped } from '../../typing.ts';
@@ -91,7 +91,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const [panelTab, setPanelTab] = useState<PanelTab>('photos');
   const [panelMod, setPanelMod] = useState(panels.current());
   const [camMod, setCamMod] = useState(nativeCam.current());
-  const panelUp = onPhone && !!panelMod && (panelOpen.value || panelShown.value > 0);
+  const panelUp = onPhone && !!panelMod && panelThere.value;
   const useNativeCam = !!android?.hasCamera();
   const { life, surface, show } = useInteraction(place);
   const stickerAt = surface.kind === 'sticker' && surface.anchor;
@@ -283,15 +283,29 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         )}
       </Menu>
     ) : null;
-  // The box re-renders as each emoji goes in and, unfocused, loses its caret: the panel keeps it here.
-  const caret = useRef<number | null>(null);
+  // The box re-renders as each emoji goes in and, unfocused, loses its caret or selection: the panel keeps it here, and
+  // puts it back for whatever gives the box the focus next.
+  const caret = useRef<[number, number] | null>(null);
+  const placeCaret = () => {
+    const el = ta.current;
+    if (el && caret.current) el.setSelectionRange(...caret.current);
+  };
+  useLayoutEffect(() => void (caret.current = null), [place]);
+  useLayoutEffect(() => {
+    if (panelOpen.peek() && document.activeElement !== ta.current) placeCaret();
+  }, [curText]);
   const insertFromPanel = (t: string) => {
     const el = ta.current;
     if (!el) return;
-    const at = Math.min(caret.current ?? el.value.length, el.value.length);
-    el.setSelectionRange(at, at);
+    caret.current ??= [el.value.length, el.value.length];
+    placeCaret();
     insertAtCaret(el, t, false);
-    caret.current = at + t.length;
+    // Read back, not counted: a server's emoji can go in as a chip, shorter than its markup.
+    caret.current = [el.selectionStart, el.selectionEnd];
+  };
+  const backToKeyboard = () => {
+    ta.current?.focus();
+    placeCaret();
   };
   // + opens the panel in the keyboard's place on the last of its tabs (Photos first, or Stickers or Poll where files
   // can't go); the box's emoji button opens it on Emoji. The button whose tab is showing becomes the keyboard's.
@@ -301,7 +315,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const onEmojiTab = panelOpen.value && panelTab === 'emoji';
   const onPlusTab = panelOpen.value && !onEmojiTab;
   const togglePanel = (at: PanelTab) => {
-    if (panelOpen.value && at === panelTab) return ta.current?.focus();
+    if (panelOpen.value && at === panelTab) return backToKeyboard();
     setPanelTab(at);
     if (panelOpen.value) return;
     void panels.load().then(
@@ -356,8 +370,9 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       disabled={!!disabledReason}
       onInput={chips.onInput}
       onBlur={(e) => {
-        // Where the caret was: the panel's emoji go there while the box is not focused.
-        caret.current = (e.currentTarget as HTMLTextAreaElement).selectionEnd;
+        // Where the caret or selection was: the panel's emoji go there while the box is not focused.
+        const { selectionStart, selectionEnd } = e.currentTarget as HTMLTextAreaElement;
+        caret.current = [selectionStart, selectionEnd];
         flushDraft();
         composerDone();
       }}
