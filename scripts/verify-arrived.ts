@@ -109,7 +109,7 @@ try {
   } catch {
     check(false, 'offline: the chat shows the message from the push', await p.eval(`({ app: !!document.querySelector('.app'), msgs: document.querySelectorAll('.timeline-scroll .msg').length })`).catch(() => null));
   }
-  await p.until(`!!document.querySelector('.timeline-wrap > .arrived-sep')?.textContent.includes('until you reconnect')`, 20_000);
+  await p.until(`!!document.querySelector('.timeline-wrap > .arrived-sep')`, 20_000);
   check(await p.eval<boolean>(`!document.querySelector('.timeline-scroll .arrived-sep') && (${shown})`), 'the offline warning stays outside the messages');
   if (shots) await p.shot(join(shots, 'arrived-chat.png'));
   await p.eval(`history.back()`);
@@ -156,7 +156,6 @@ try {
   await until('the worker to keep the second push', async () => (await records()) === 1);
   await p.goto(`${url}/#/inbox/c/${conv.id}?nm=${pushed.id}`);
   await p.until(`document.getElementById('m-${like.id}') && document.getElementById('m-${pushed.id}')`, 20_000);
-  check(await p.eval<boolean>(`!!document.querySelector('.timeline-wrap > .arrived-sep[role="status"]') && !document.querySelector('.timeline-scroll .arrived-sep')`), 'a possible gap is marked outside the messages');
   // Sample synchronously at insertion so this also works when the driver is slower than the animation.
   await p.eval(`(() => {
     const old = document.getElementById('m-${like.id}'), tail = document.getElementById('m-${pushed.id}');
@@ -167,7 +166,6 @@ try {
       observer.disconnect();
       const animates = (el, prop) => el.getAnimations().some(a => a.effect.getKeyframes().some(k => prop in k));
       window.__filled = {
-        cleared: !document.querySelector('.arrived-sep'),
         slide: animates(old, 'transform'), fade: animates(row, 'opacity'),
         steady: tail === document.getElementById(tail.id) && tail.getBoundingClientRect().bottom === y &&
           !animates(tail.closest('.timeline-inner'), 'transform') && !animates(tail, 'transform') && !animates(tail, 'opacity'),
@@ -178,7 +176,7 @@ try {
   await hub.restart();
   await p.until('!!window.__filled', 45_000);
   const motion = await p.eval<Record<string, boolean>>('window.__filled');
-  check(motion.cleared && motion.slide && motion.fade && motion.steady, 'sync clears the status, slides earlier rows and fades in the gap while the pushed message stays put', motion);
+  check(motion.slide && motion.fade && motion.steady, 'sync slides earlier rows and fades in the gap while the pushed message stays put', motion);
 } catch (e) {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {

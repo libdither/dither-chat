@@ -355,7 +355,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
       pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
-    // On a phone, share one status above the reversed scroller so the pushed row keeps its place.
+    // Don't insert a temporary row on a phone. Show one warning outside the scroll area while offline.
     if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
       if (phone.value) incomplete = true;
       else {
@@ -437,11 +437,8 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
 
   return (
     <div class="timeline-wrap">
-      {incomplete && (
-        <div class="arrived-sep" role="status">
-          {!off && <Icon name="refresh" size={14} />}
-          {off ? 'Earlier messages may be missing until you reconnect' : 'Checking for missing messages…'}
-        </div>
+      {incomplete && off && (
+        <div class="arrived-sep" role="note">Earlier messages may be missing until you reconnect</div>
       )}
       <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>

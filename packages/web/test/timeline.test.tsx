@@ -118,33 +118,24 @@ test('Timeline renders empty state and requests loadTimeline on mount', async ()
   expect(dom.container.textContent).toContain('No messages yet');
 });
 
-test('a phone checks for gaps outside the messages until the page replaces the push', async () => {
+test('a phone shows the notification immediately and only warns about gaps once offline, outside the messages', async () => {
   const { phone } = phoneMock();
   phone.value = true;
   try {
     const m = makeMsg('pushed', 'idn_peer', 'From the push', Date.now());
     pushCopies.add(m);
-    const cached = makeMsg('cached', 'idn_alice', 'Saved here', m.ts - 2000);
-    const draw = async (messages: P.MessageView[], loading: boolean) => {
-      timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading });
-      await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
-    };
-    await draw([cached, m], true);
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m], hasMore: false, loading: true });
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
     const row = dom.container.querySelector('#m-pushed');
     expect(row?.textContent).toContain(m.body);
     const { linkPhase } = stateMock();
     for (const phase of ['quiet', 'connecting', 'slow', 'offline', 'quiet'] as const) {
       linkPhase.value = phase;
       await dom.flush();
-      const status = dom.container.querySelectorAll('.timeline-wrap > .arrived-sep[role="status"]');
-      expect(status).toHaveLength(1);
-      expect(status[0].textContent).toContain(phase === 'offline' ? 'Earlier messages may be missing' : 'Checking for missing messages');
+      expect(!!dom.container.querySelector('.timeline-wrap > .arrived-sep')).toBe(phase === 'offline');
       expect(dom.container.querySelector('.timeline-scroll .arrived-sep')).toBeNull();
       expect(dom.container.querySelector('#m-pushed')).toBe(row);
     }
-    await draw([cached, makeMsg('missed', 'idn_bob', 'Came earlier', m.ts - 1000), { ...m }], false);
-    expect(dom.container.querySelector('.arrived-sep')).toBeNull();
-    expect(dom.container.querySelector('#m-missed + .msg')).toBe(row);
   } finally {
     phone.value = false;
   }

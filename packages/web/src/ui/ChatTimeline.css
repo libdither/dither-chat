@@ -194,24 +194,10 @@
     color: var(--text);
     font-weight: 600;
   }
-  /* One status under the phone header. A fast sync can finish before the check fades in. */
+  /* Above a push's copy, before the hub has answered (arrived.ts). */
   .timeline-wrap > .arrived-sep {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    padding: 7px 12px;
+    padding: 6px 12px;
     font-size: 12px;
-  }
-  .arrived-sep:has(svg) {
-    background: var(--accent-soft);
-    color: var(--accent);
-    animation: fade-in 155ms 200ms backwards;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    .arrived-sep svg {
-      animation: spin 1.6s linear infinite;
-    }
   }
   .arrived-sep {
     color: var(--warn);
