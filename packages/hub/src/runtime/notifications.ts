@@ -278,7 +278,20 @@ export function createNotifications({ store, activity, attention, devices, deliv
     delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
     delivery.computerFirst = () => loud.prefs().computerFirst;
     push.browsers.liveDevice = (device) => server.hasDevice(device);
-    notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS, maxSoundAgeMs: STALE_SOUND_MS, onSound: (at) => { lastSoundAt = at; } });
+    notifier = new Notifier({
+      store,
+      activity,
+      devices,
+      push,
+      delivery,
+      server,
+      computerFirst: () => loud.prefs().computerFirst,
+      maxAgeMs: STALE_LIVE_MS,
+      maxSoundAgeMs: STALE_SOUND_MS,
+      onSound: (at) => {
+        lastSoundAt = lastSoundAt === null ? at : Math.max(lastSoundAt, at);
+      },
+    });
   }
 
   return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };

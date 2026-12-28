@@ -193,7 +193,7 @@ export class Delivery {
     }
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    const g = this.gather(conversationId, messageId, level, capTier);
+    const g = this.gather(conversationId, messageId, level);
     if (!g) return null;
     // The first directed ping still breaks through. Group successive pings from the same sender for 45 seconds.
     const previous = fresh?.addressed;
@@ -203,15 +203,16 @@ export class Delivery {
     const alert = rawAlert && !quietPhones;
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
-    // Always preserve an active fresh burst's `kept.top` so a late/downgraded message never resets burst suppression
-    // or demotes an active fresh alert row.
-    const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
+    // For a downgraded late message (`capTier`), preserve only an active 5-minute burst (`fresh`) so it neither
+    // resets burst suppression nor refreshes an older `keepTop` hour-window alert into muting the next real Sound.
+    const held = capTier ? fresh : kept;
+    const top = held && ORDER[held.top] > ORDER[level] ? held.top : level;
     const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
     if (addressed && rawAlert) next.addressed = { sender: g.sender.key, at: now };
     else if (previous) next.addressed = previous;
     this.showing.set(conversationId, next);
     this.persist(conversationId, next);
-    const rowTier = capTier ? top : this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
+    const rowTier = this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
     return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
   }
 
@@ -263,7 +264,7 @@ export class Delivery {
   }
 
   /** The conversation's unread lines from others, oldest first and ending with this message, within the push's budget. */
-  gather(conversationId: string, messageId: string, ownLevel?: Level, capTier = false): Omit<Grouped, 'alert'> | null {
+  gather(conversationId: string, messageId: string, ownLevel?: Level): Omit<Grouped, 'alert'> | null {
     const s = this.store;
     const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
     if (!c) return this.triage.inbox.gatherDelivery(conversationId, messageId);
@@ -297,10 +298,7 @@ export class Delivery {
       if (!own && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
       const rawDec = own && ownLevel ? ownLevel : r.decision;
       const dec = rawDec === 'push' && this.downgraded.has(r.id) ? 'quiet' : rawDec;
-      if (dec in ORDER) {
-        const eff = capTier && ownLevel && ORDER[dec as Level] > ORDER[ownLevel] ? ownLevel : (dec as Level);
-        if (!top || ORDER[eff] > ORDER[top]) top = eff;
-      }
+      if (dec in ORDER && (!top || ORDER[dec as Level] > ORDER[top])) top = dec as Level;
       if (lines.length >= LINES && !own) continue;
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';

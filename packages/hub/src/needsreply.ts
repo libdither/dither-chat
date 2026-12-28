@@ -503,10 +503,10 @@ export function* fitShapeSteps(exs: readonly NeedsExample[], _now?: number): Gen
   if (turns < MIN_TURNS || exs.every((e) => e.y) || exs.every((e) => !e.y)) return null;
   const calStart = uniqueTurns[Math.floor(turns * 0.6)].addressed;
   const evalStart = uniqueTurns[Math.floor(turns * 0.8)].addressed;
-  const settledAt = (t: OwedTurn) => (t.answeredAt !== null && t.answeredAt - t.addressed <= REPLY_WINDOW ? t.answeredAt : t.addressed + REPLY_WINDOW);
-  // Enforce strict settlement cutoffs across both boundaries so neither fit nor Platt peeks at outcomes from the next slice.
-  const fitEx = exs.filter((e) => e.turn.addressed < calStart && settledAt(e.turn) <= calStart);
-  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed < evalStart && settledAt(e.turn) <= evalStart);
+  // Enforce unbiased full-window cutoffs across both boundaries: drop every turn whose 3-day reply window straddles
+  // the next slice (regardless of whether it was answered quickly or went unanswered, avoiding positive selection bias).
+  const fitEx = exs.filter((e) => e.turn.addressed + REPLY_WINDOW <= calStart);
+  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed + REPLY_WINDOW <= evalStart);
   const evalEx = exs.filter((e) => e.turn.addressed >= evalStart);
   if (fitEx.length < 100 || calEx.length < 30 || evalEx.length < 30 || fitEx.every((e) => e.y) || fitEx.every((e) => !e.y)) return null;
 

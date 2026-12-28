@@ -81,6 +81,11 @@ function lookOf(extra: Record<string, unknown>, tier: Tier): ComposedLook {
 /** Room for the device id push.ts adds to each device's payload, when measuring what fits. */
 const DEVICE_ROOM = 'x'.repeat(40);
 
+/** Whether a delivered push actually sounded on at least one device (prefers per-device `to` results when present). */
+function soundedDelivery(r: { accepted: number; to?: { ok?: boolean; sounds?: boolean }[] }, didSound: boolean): boolean {
+  return r.to ? r.to.some((d) => d.ok && d.sounds) : r.accepted > 0 && didSound;
+}
+
 export class Notifier {
   /** Each push, once sent: for tests, which wait for it. */
   last: Promise<unknown> = Promise.resolve();
@@ -192,7 +197,7 @@ export class Notifier {
       .then(async (r) => {
         if (!r) return;
         if (nid) activity.sent(nid, r, sounds);
-        if (r.accepted > 0 && didSound) this.d.onSound?.(now);
+        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
         // If the chat was read while push.notify() was in flight, clearRead() may already have emptied delivery.showing
         // before browsers.shown() inserted the device's active_notification row: clear it right away.
         if (r.accepted > 0 && isReadNow() && typeof notifyTs === 'number') {
@@ -277,7 +282,7 @@ export class Notifier {
       .then(async (r) => {
         if (!r) return;
         if (nid) activity.sent(nid, r, sounds);
-        if (r.accepted > 0 && didSound) this.d.onSound?.(now);
+        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
         if (r.accepted > 0 && mailReadNow() && typeof mailTs === 'number') {
           await Promise.all([push.clear?.(n.threadId, mailTs), push.clearBrowsers?.([{ id: n.threadId, upTo: mailTs }])]);
         }
@@ -353,7 +358,7 @@ export class Notifier {
     this.last = (noticePushOpts ? push.notify(n.title, n.body, n.group, extra, skip, level, noticePushOpts) : push.notify(n.title, n.body, n.group, extra, skip, level))
       .then((r) => {
         if (nid) activity.sent(nid, r, sounds);
-        if (r.accepted > 0 && didSound) this.d.onSound?.(now);
+        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
       })
       .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
     return true;

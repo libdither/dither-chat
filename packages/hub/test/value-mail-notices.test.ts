@@ -252,8 +252,16 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
     // Positive learned word weight ('deploy') MUST still lift multiplier even when explicitLogMult is present.
     const lifted = decideNotice(base, { ...common, model: m, namer: { conversation: () => 'org/repo', space: () => 'acc', person: () => 'Alice', network: () => 'GitHub' } });
     expect(lifted.loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
-    // And Why reasons must not credit ignored entity weights when Hindsight is active.
-    expect(lifted.reasons.some((r) => /Alice|org\/repo/.test(r) && /marked|usually/i.test(r))).toBe(false);
+    // And when a word weight flips the band, Why reasons cite the word ('deploy') and NEVER the ignored entity weights
+    // (even though conv/author weights have larger magnitude and would otherwise take the top-2 slots).
+    const damped = emptyModel();
+    damped.w.important['w:deploy'] = -2.0;
+    damped.w.important['conv:ntg_1'] = -4.0;
+    damped.w.important['author:alice'] = -4.0;
+    const flipped = decideNotice(base, { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, useHindsight: true, model: damped, namer: { conversation: () => 'org/repo', space: () => 'acc', person: () => 'Alice', network: () => 'GitHub' } });
+    expect(flipped.decidedBy).toBe('learned');
+    expect(flipped.reasons.some((r) => r.includes('Less likely to matter') && r.includes('deploy'))).toBe(true);
+    expect(flipped.reasons.some((r) => r.includes('org/repo') || r.includes('Alice'))).toBe(false);
     // Negative learned word weight ('newsletter') MUST still damp multiplier.
     expect(decideNotice({ ...base, title: 'newsletter digest' }, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeLessThan(neutral);
   });
