@@ -195,9 +195,10 @@
     font-weight: 600;
   }
   /* Above a push's copy, before the hub has answered (arrived.ts). */
-  .timeline-wrap > .arrived-sep {
-    padding: 6px 12px;
-    font-size: 12px;
+  .phone .arrived-sep::before,
+  .phone .arrived-sep::after {
+    background: currentColor;
+    opacity: 0.32;
   }
   .arrived-sep {
     color: var(--warn);

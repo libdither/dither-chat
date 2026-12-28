@@ -345,7 +345,8 @@ anchoring scrolls by whole pixels. A message you send goes to the newest end fro
 
 On a phone following the newest messages, a live message or a local send slides the previous rows up as it fades in.
 When sync fills a gap in the cached chat, only the rows that changed position slide. The missing messages fade in
-as space opens, even when a notification already showed the newest one. The first load into an empty view, older
+as space opens, even when a notification already showed the newest one. If nothing was missing, the warning
+becomes **New** in place or the earlier rows slide down to close the space. The first load into an empty view, older
 history, jumps, send acknowledgements and reduced motion skip the animation.
 
 **Jump to latest** keeps the keyboard and the draft selection in place. When the newest messages are already drawn,

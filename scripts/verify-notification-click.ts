@@ -13,7 +13,7 @@
  *      skips /calendar/, routes { t: 'open' } to the existing app tab, leaves /calendar/ untouched, and opens no extra
  *      window.
  *   4. Open-page disconnect + push arrived copy: while the app stays open on #/inbox, the hub stops and a push carrying
- *      an `arrived` message copy is delivered and clicked; the already-open page shows the push copy without a divider
+ *      an `arrived` message copy is delivered and clicked; the already-open page shows the push copy under the inline divider
  *      without reloading, refuses to persist the synthetic overlay into the IndexedDB snapshot/pages on visibilitychange,
  *      and replaces the copy cleanly once the hub restarts and catches up.
  *   5. Open-page stalled WebSocket + reachable HTTP: with live WebSocket connections cut and stalled while HTTP still
@@ -647,9 +647,10 @@ try {
 
   const arrivedShownExpr = `[...document.querySelectorAll('.timeline-scroll .msg')].some((e) => e.textContent.includes(${JSON.stringify(ARRIVED_BODY)}))`;
   await until(
-    () => p.eval<boolean>(`location.hash === ${JSON.stringify(`#/inbox/c/${conv3.id}`)} && (${arrivedShownExpr}) && !document.querySelector('.timeline-scroll .arrived-sep')`),
+    () => p.eval<boolean>(`location.hash === ${JSON.stringify(`#/inbox/c/${conv3.id}`)} &&
+      !!document.querySelector('.timeline-scroll .arrived-sep + .msg')?.textContent.includes(${JSON.stringify(ARRIVED_BODY)})`),
     {
-      what: 'open disconnected page to render push copy without a divider',
+      what: 'open disconnected page to render push copy under a divider',
       timeoutMs: 15_000,
       describe: async () => ({
         page: await p.eval(`({
@@ -666,7 +667,7 @@ try {
       }),
     },
   );
-  check(true, 'tapping notification on open disconnected page renders push copy without reloading or inserting a divider');
+  check(true, 'tapping notification on open disconnected page renders the push below the divider without reloading');
 
   // Snapshot guard: triggering visibilitychange -> hidden while overlay is active must NOT write the synthetic message.
   await p.eval(`Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true }); document.dispatchEvent(new Event('visibilitychange')); 0`);

@@ -93,7 +93,10 @@ function captureInsertions(box: HTMLElement, previous: Map<string, number>, rows
     if (previous.has(id)) held = true;
     else if (held) added.add('m-' + id); // Ignore older history above the first shared row.
   }
-  if (!added.size) return;
+  // Even a complete page can close a gap. A standalone divider disappears, or the same
+  // element becomes New and moves up with the rows above the inserted messages.
+  const divider = box.querySelector('.arrived-sep');
+  if (!added.size && !divider) return;
   const before = new Map<Element, number>();
   const { top, height } = box.parentElement!.getBoundingClientRect();
   for (let row = box.lastElementChild; row; row = row.previousElementSibling) {
@@ -103,16 +106,19 @@ function captureInsertions(box: HTMLElement, previous: Map<string, number>, rows
   }
   return () => {
     // Read all positions before starting any transforms. Include separators that move with the messages.
+    const min = divider && divider.parentElement !== box ? -height : 0;
     let travel = 0;
     for (const [row, bottom] of before) {
-      const dy = row.parentElement === box ? Math.min(height, bottom - row.getBoundingClientRect().bottom) : 0;
+      const delta = row.parentElement === box ? bottom - row.getBoundingClientRect().bottom : 0;
+      const dy = Math.max(min, Math.min(height, delta));
       before.set(row, dy);
       travel = Math.max(travel, dy);
     }
     // When every visible row moved together, slide the whole batch in from the bottom.
     const together = travel > 0 && [...before.values()].every(dy => dy === travel);
     if (together) slide(box, travel);
-    else for (const [row, dy] of before) if (dy > 0) slide(row, dy);
+    else for (const [row, dy] of before) if (dy) slide(row, dy);
+    if (divider?.classList.contains('new-sep')) fade(divider);
     for (const id of added) {
       const row = document.getElementById(id);
       if (!row || !box.contains(row)) continue;
