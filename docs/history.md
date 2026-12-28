@@ -203,7 +203,8 @@ A [system message](system-messages.md) keeps the network's own words. When the h
 near a line, **Nearby changes** shows each change with its own time and attribution. A nearby update alone
 never establishes that the author of the message caused it. The timeline checks for candidates in a batch.
 Expanding loads the details through `GET /api/messages/:id/changes?account=…`. The account must have seen
-the line. The window runs from five seconds before to two minutes after, clipped halfway to the previous and
+the line and supplied the change. If that account is removed, the change can remain in the chat history
+without becoming evidence for a different account's notice. The window runs from five seconds before to two minutes after, clipped halfway to the previous and
 next system timestamps. Status, presence and voice changes are excluded. Deleted and imported lines have no
 window. If a closer line arrives or disappears, the hub refreshes affected lines quietly. A structured safety
 change, for example, only offers its own details.

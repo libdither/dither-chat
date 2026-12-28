@@ -261,6 +261,7 @@ interface Tables {
     actor_id: string | null;
     at: number;
     account_id: string | null;
+    reassigned: number;
   };
   chat_route: {
     chat_id: string;

@@ -760,7 +760,7 @@ export function changes(
   if (fields.length) args.push(fields.length === 1 ? fields[0] : JSON.stringify(fields));
   const not = pick.except?.length ? ` AND field NOT IN (SELECT value FROM json_each(?))` : '';
   if (pick.except?.length) args.push(JSON.stringify(pick.except));
-  const scope = pick.account ? ' AND (account_id = ? OR account_id IS NULL)' : '';
+  const scope = pick.account ? ' AND account_id = ? AND reassigned = 0' : '';
   if (pick.account) args.push(pick.account);
   const spanClause = `${pick.from !== undefined ? ' AND at >= ?' : ''}${pick.to !== undefined ? ' AND at <= ?' : ''}`;
   if (pick.from !== undefined) args.push(pick.from);
@@ -1304,7 +1304,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       AND s.mention IS NOT -1
       AND EXISTS (SELECT 1 FROM change_log c WHERE c.target_kind = 'conversation' AND c.target_id = m.conversation_id
         AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
-        AND (c.account_id = s.account_id OR c.account_id IS NULL)
+        AND c.account_id = s.account_id AND c.reassigned = 0
         -- Same nearest-line midpoint as messageChanges. Ties go to the earlier timestamp.
         AND NOT EXISTS (SELECT 1 FROM message n WHERE n.conversation_id = m.conversation_id AND n.kind = 'system' AND n.deleted = 0 AND n.imported = 0
           AND n.ts BETWEEN min(m.ts, 2*c.at - m.ts) AND max(m.ts, 2*c.at - m.ts - 1) AND n.ts <> m.ts)

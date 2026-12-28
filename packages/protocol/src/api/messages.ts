@@ -430,7 +430,7 @@ export function noticeOriginal(message: HubId | undefined, replyToId: HubId | un
 }
 
 /** Reply targets plus exact originals of typed notices. Never follow a disputed shortcut. */
-export function addOriginals(ids: Set<string>, m: MessageView): void {
+export function addOriginals(ids: Set<string>, m: MessageView, visible?: (id: HubId, account: HubId) => boolean): void {
   if (m.kind !== 'system') {
     if (m.replyToId) ids.add(m.replyToId);
     return;
@@ -445,8 +445,8 @@ export function addOriginals(ids: Set<string>, m: MessageView): void {
       if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
       independent = false;
       const original = noticeOriginal(item.message, replyToId);
-      if (original) ids.add(original);
+      if (original && (!visible || visible(original, account))) ids.add(original);
     }
-    if (independent && replyToId) ids.add(replyToId);
+    if (independent && replyToId && (!visible || visible(replyToId, account))) ids.add(replyToId);
   }
 }

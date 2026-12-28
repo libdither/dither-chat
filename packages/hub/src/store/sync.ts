@@ -232,10 +232,11 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
       const noticeQuotes: P.MessageView[] = [];
       if (m.kind === 'system' && originals.size) {
         const ids = new Set<string>();
-        addOriginals(ids, m);
+        // Only the observer that supplied this particular link can justify sending its target.
+        addOriginals(ids, m, (id, account) => !!originals.get(id)?.seenVia.includes(account));
         for (const id of ids) {
           const original = originals.get(id);
-          if (original && !original.deleted && original.seenVia.some(a => m.seenVia.includes(a))) noticeQuotes.push(original);
+          if (original && !original.deleted) noticeQuotes.push(original);
         }
       }
       out.push({ t: 'message', message: m, identities, live: d.messages.get(m.id) ?? false,

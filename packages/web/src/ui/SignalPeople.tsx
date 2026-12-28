@@ -57,12 +57,13 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const [about, setAbout] = useState<P.PersonAboutView>();
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  const unavailable = (reason: string) => {
+    setAbout(undefined);
+    setError(reason);
+  };
   const accept = (a: P.PersonAboutView, failure: string) => {
     if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setAbout(a);
-    else {
-      setAbout(undefined);
-      setError(failure);
-    }
+    else unavailable(failure);
   };
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -82,7 +83,7 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
     <div ref={ref} tabIndex={-1} class="pf-notice-focus">
       <Card title="Safety number" icon="lock" class="pf-safety">
         <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
-        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false}
+        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false} onUnavailable={unavailable}
           onChanged={a => accept(a, 'Signal accepted the change, but the current safety number could not be loaded.')} />
           : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
         {available && error && <button class="btn ghost small" onClick={() => setReload(n => n + 1)}>Reload safety number</button>}
@@ -91,7 +92,10 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   );
 }
 
-function SafetyNumber({ a, name, label, onChanged, scope }: { scope?: SafetyFocus; a: P.PersonAboutView; name: string; label: boolean; onChanged: (a: P.PersonAboutView) => void }) {
+function SafetyNumber({ a, name, label, onChanged, scope, onUnavailable }: {
+  scope?: SafetyFocus; a: P.PersonAboutView; name: string; label: boolean;
+  onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
+}) {
   const s = a.safety!;
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -108,7 +112,9 @@ function SafetyNumber({ a, name, label, onChanged, scope }: { scope?: SafetyFocu
       if (scope && (updated.stale || updated.safety?.digits !== s.digits || (updated.safety.trust === 'verified') !== ('safetyNumber' in body))) return;
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
-      toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });
+      // A rejection can mean that these digits changed. Only a fresh read can restore the controls.
+      if (onUnavailable) onUnavailable((e as Error).message || 'Unable to confirm the change.');
+      else toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });
     } finally {
       setBusy(false);
     }

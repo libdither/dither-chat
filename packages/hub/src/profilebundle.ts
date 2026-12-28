@@ -7,8 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import type * as P from '@dither-chat/protocol';
-import { hubId } from '@dither-chat/protocol/ids';
-import { pinnedSeen } from './about.ts';
+import { visiblePins } from './about.ts';
 import { ignoredOf } from './accountself.ts';
 import { clampDays, parseZone, type Zone } from './activitychart.ts';
 import { profileLinksOf } from './add.ts';
@@ -264,10 +263,7 @@ function placeEtag(
     try {
       const parsedAbout = JSON.parse(aboutRow.data as string) as P.About;
       if (parsedAbout.pinned) {
-        const pinIds = parsedAbout.pinned.messages.map((n) => hubId('msg', row.network as P.Network, n));
-        if (!parsedAbout.pinned.complete && parsed.kind === 'conversation') {
-          for (const m of pinnedSeen(s, parsed.id)) if (!pinIds.includes(m)) pinIds.push(m);
-        }
+        const { ids: pinIds } = visiblePins(s, parsed.kind, parsed.id, row.network, aboutRow.account_id, parsedAbout.pinned);
         if (pinIds.length) {
           const pph = pinIds.map(() => '?').join(',');
           const pinMsgs = db

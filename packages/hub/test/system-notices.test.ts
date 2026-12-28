@@ -420,3 +420,46 @@ for (const first of [one, two]) test('capture a sole legacy reply before enrichm
   expect(view().systemConflicts).toEqual([one]);
   expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
 });
+
+test('pinned lists require the original on the selected account, even for locally inferred pins', () => {
+  setup(two);
+  const original = { kind: 'text', nativeId: 'old', ts: at - 1 } as const;
+  observe(undefined, one, original);
+  store.ingest(store.account(one)!, { t: 'pin', conversation: 'chat', message: 'old', pinned: true, ts: at });
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], two);
+  const abouts = new Abouts({ store, online: () => true, pickAccount: () => one, command: async () => { throw new Error('no network'); } });
+  const pins = (account: string, complete: boolean) => abouts.view('conversation', chat, 'signal', account, {
+    fields: {}, pinned: { messages: complete ? ['old'] : [], complete, canEdit: false },
+  }, at, undefined, false).pinned!;
+  expect(pins(one, false).messages).toHaveLength(1);
+  expect(pins(two, false)).toMatchObject({ messages: [], missing: 0 });
+  expect(pins(two, true)).toMatchObject({ messages: [], missing: 1 });
+  observe(undefined, two, original);
+  expect(pins(two, false).messages).toHaveLength(1);
+  expect(pins(two, true).messages).toHaveLength(1);
+});
+
+test('retaining history after removal does not attribute the observation to the remaining account', () => {
+  setup(two);
+  observe();
+  observe(undefined, two);
+  store.logChange('conversation', chat, 'name', 'Before', 'After', one, at);
+  expect(view().nearbyChanges).toEqual([one]);
+  store.deleteAccount(one);
+  expect(store.messageChanges(id)).toHaveLength(1);
+  expect(store.messageChanges(id, two)).toEqual([]);
+  expect(view().nearbyChanges).toBeUndefined();
+  store.logChange('conversation', chat, 'topic', 'Before', 'After', two, at + 1);
+  expect(view().nearbyChanges).toEqual([two]);
+  expect(store.messageChanges(id, two)?.map(c => c.field)).toEqual(['topic']);
+});
+
+test('live quotes require the observer supplying the target to have seen the original', () => {
+  setup(two);
+  importNotices();
+  store.flush();
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], two, {}, true);
+  const event = store.flush().find(e => e.t === 'message' && e.message.id === id);
+  expect(event?.t).toBe('message');
+  expect(event?.t === 'message' && event.noticeQuotes).toBeUndefined();
+});

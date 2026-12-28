@@ -25,6 +25,7 @@ its current permissions and confirmations.
    observations. New and old clients can exchange the same message frame.
 4. The [web resolver](../packages/web/src/system.ts) uses the visible conversation, account, capabilities and
    available targets. It offers **Seen as** for multiple observations. It never combines their member lists.
+   The pinned list and its cache validator also require an original visible to the selected account.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the
    last known timer. A zero timer means off.
@@ -49,8 +50,8 @@ its current permissions and confirmations.
 a setting. Older messages still have their original body and usable references. In an older Signal direct chat
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that
-scope on the hub. The extractor compares the displayed digits again when asked to verify. If the subsequent
-profile refresh fails, **Reload safety number** reads the current number without repeating the change.
+scope on the hub. The extractor compares the displayed digits again when asked to verify. If verification fails or the
+subsequent profile refresh fails, **Reload safety number** reads the current number without repeating the change.
 
 ## Extending and testing
 

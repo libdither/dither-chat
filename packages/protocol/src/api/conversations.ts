@@ -166,7 +166,7 @@ export interface AboutView extends Omit<About, 'members' | 'pinned' | 'fields' |
   pinned?: {
     /** Pinned messages the hub has, newest pin first. */
     messages: MessageView[];
-    /** Pinned messages the hub has not stored. */
+    /** Reported pins with no visible original for this account. */
     missing: number;
     canEdit: boolean;
     reason?: string;

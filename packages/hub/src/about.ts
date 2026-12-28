@@ -361,11 +361,9 @@ export class Abouts {
     };
     let pinned: P.AboutView['pinned'];
     if (about.pinned) {
-      const ids = about.pinned.messages.map((n) => hubId('msg', network, n));
-      // Pins the hub saw that a network without a readable list could not name (polls.ts sits beside: docs/polls.md).
-      if (!about.pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
+      const { ids, missing } = visiblePins(s, kind, id, network, accountId, about.pinned);
       const found = ids.map((m) => s.messageView(m)).filter((m): m is P.MessageView => !!m && !m.deleted);
-      pinned = { messages: found, missing: ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
+      pinned = { messages: found, missing: missing + ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
     }
     const coverage = kind === 'space' && s.one<{ n: number }>(`SELECT 1 AS n FROM space WHERE id = ? AND kind = 'community'`, id) ? s.memberCoverage(id) : undefined;
     const adding = addingOf(s, kind, id, network, accountId, about.adding, stale);
@@ -507,6 +505,21 @@ export function recordAboutInvite(store: Store, kind: 'space' | 'conversation', 
     if (n) return store.maybeRecordInvite(kind, id, { url: n.url, source: 'existing', expiresAt: null });
   }
   return null;
+}
+
+// Use the same set for the list and its cache validator. Only the network's own list can
+// report missing pins. A pin inferred from local history requires a visible original.
+export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned) {
+  const reported = pinned.messages.map(n => hubId('msg', network, n));
+  const ids = [...reported];
+  if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
+  if (!accountId || !ids.length) return { ids, missing: 0 };
+  const visible = new Set(s.db.query<{ id: string }, [string, string]>(`SELECT m.id FROM message m
+    JOIN message_seen ms ON ms.message_id = m.id AND ms.mention IS NOT -1
+    JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = m.conversation_id AND v.account_id = ms.account_id
+    WHERE ms.account_id = ? AND m.id IN (SELECT value FROM json_each(?)) AND m.deleted = 0`)
+    .all(accountId, JSON.stringify(ids)).map(row => row.id));
+  return { ids: ids.filter(m => visible.has(m)), missing: reported.filter(m => !visible.has(m)).length };
 }
 
 /** Messages of a conversation the hub last saw pinned (their latest pin or unpin event is a pin), newest pin first. */

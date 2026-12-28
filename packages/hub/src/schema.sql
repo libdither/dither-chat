@@ -936,8 +936,15 @@ CREATE TABLE IF NOT EXISTS change_log (
   new         TEXT,                       -- JSON
   actor_id    TEXT,                       -- identity that made the change
   at          INTEGER NOT NULL,
-  account_id  TEXT                        -- the account that saw it
+  account_id  TEXT,                       -- the observing account or its successor for retained media
+  reassigned  INTEGER NOT NULL DEFAULT 0  -- the successor did not supply this observation
 );
+-- A retained change may outlive the account that saw it, including during a code rollback.
+CREATE TRIGGER IF NOT EXISTS change_log_reassigned AFTER UPDATE OF account_id ON change_log
+WHEN OLD.account_id IS NOT NEW.account_id
+BEGIN
+  UPDATE change_log SET reassigned = 1 WHERE id = NEW.id;
+END;
 CREATE INDEX IF NOT EXISTS change_log_field_at ON change_log(field, at);
 CREATE INDEX IF NOT EXISTS change_log_target_at ON change_log(target_kind, target_id, at);
 CREATE INDEX IF NOT EXISTS change_log_target ON change_log(target_kind, target_id, field, at);

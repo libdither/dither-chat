@@ -526,7 +526,7 @@ export function PinnedSection({ p, network, onOpen, onUnpin }: { p: NonNullable<
           )}
         </div>
       ))}
-      {p.missing > 0 && <p class="det-note">{p.missing === 1 ? 'One pinned message is' : `${p.missing} pinned messages are`} older than what the hub has.</p>}
+      {p.missing > 0 && <p class="det-note">{p.missing === 1 ? 'One pinned message is' : `${p.missing} pinned messages are`} unavailable on this account.</p>}
       {!p.canEdit && p.reason && total > 0 && <Locked s={{ value: null, canEdit: false, reason: p.reason }} />}
     </section>
   );
