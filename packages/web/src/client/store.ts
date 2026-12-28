@@ -107,6 +107,12 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     return systemObservers.length === via.length ? m : { ...m, systemObservers };
   }
 
+  // Kept previews can carry a restricted observer list across a restart.
+  needsNoticeRefresh(id: string, account: string) {
+    const m = this.peek(id);
+    return m ? !m.deleted && !noticeAccounts(m).includes(account) : !this.known(id);
+  }
+
   hideNotice(id: string, accounts: string[], seq: number) {
     const hidden = new Map(this.hidden.peek(id));
     for (const a of accounts) hidden.set(a, Math.max(seq, hidden.get(a) ?? -1));

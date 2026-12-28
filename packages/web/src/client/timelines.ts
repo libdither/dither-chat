@@ -1,7 +1,7 @@
 import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
-import { absorbQuotes, showKept } from './quotes.ts';
+import { absorbQuotes, noticeTargets, showKept } from './quotes.ts';
 import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
@@ -542,10 +542,26 @@ export async function catchUp(key: string, firstPage = false) {
   }
 }
 
+// A live join can make a moved target reachable without touching the message.
+// Use the cursor before the join and the page that actually observed the notice.
+export function refreshHiddenTargets(accounts: Set<string>) {
+  if (!db.sync) return;
+  for (const t of timelines.values()) {
+    for (const [id, via] of noticeTargets(t.messages)) {
+      if (!via || ![...via].some(a => accounts.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
+      t.from = { ...db.sync, seq: Math.min(db.sync.seq, t.from?.seq ?? db.sync.seq) };
+      void resumeAfterLoad(t);
+      break;
+    }
+  }
+}
+
 export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
   const refs = externalQuoteSources(t.messages, isArrivedCopy);
   let noticeQuoteAccounts: Record<string, string[]> | undefined;
-  for (const [id, accounts] of refs) if (accounts) (noticeQuoteAccounts ??= {})[id] = [...accounts];
+  if (refs.size) for (const id of noticeTargets(t.messages).keys()) {
+    if (refs.has(id)) (noticeQuoteAccounts ??= {})[id] = [...(refs.get(id) ?? [])];
+  }
   // A push's copy (arrived.ts) is not what the timeline holds: the hub is asked from the newest it sent.
   return {
     key: t.key,

@@ -687,12 +687,15 @@ test('moving an off-page original out of view invalidates only the requesting ob
   // A new vantage can restore access without a second change to the original.
   store.ingest(store.account(one)!, { t: 'conversation', conversation: { nativeId: 'destination', shape: 'direct', participants: [one, 'peer'] } });
   store.journal.recordFrame(store.flush());
-  const restored = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, {
-    v: pos.v, epoch: pos.epoch, timelines: [{
-      key: 'c:' + chat, seq: result.sync.seq, oldest: at, newest: at, quoteIds: [target], noticeQuoteAccounts: { [target]: [one] },
-    }],
-  });
-  if ('full' in restored) throw new Error('Unexpected reset');
-  expect(restored.quoted).toMatchObject([{ id: target, conversationId: hubId('cnv', 'signal', 'destination') }]);
-  expect(restored.hiddenNoticeQuotes).toBeUndefined();
+  const held = { key: 'c:' + chat, seq: result.sync.seq, oldest: at, newest: at, quoteIds: [target] };
+  const pin = { ...held, noticeQuoteAccounts: { [target]: [one] } };
+  const mixed = { ...held, noticeQuoteAccounts: { [target]: [] } };
+  const reply = { ...held, key: 'k:' + chat, conversationIds: [chat] };
+  for (const timelines of [[pin], [mixed], [reply, pin], [pin, reply], [reply]]) {
+    const restored = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, { v: pos.v, epoch: pos.epoch, timelines });
+    if ('full' in restored) throw new Error('Unexpected reset');
+    // Only a notice depends on gaining access to the destination. Ordinary replies on their own stay quiet.
+    expect(restored.quoted.map(m => m.conversationId)).toEqual(timelines.length === 1 && timelines[0] === reply ? [] : [hubId('cnv', 'signal', 'destination')]);
+    expect(restored.hiddenNoticeQuotes).toBeUndefined();
+  }
 });

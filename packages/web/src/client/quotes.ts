@@ -12,16 +12,21 @@ import type { readMessages } from './history.ts';
 type Answer = Extract<P.SyncResponse, { sync: unknown }>;
 type Read = Awaited<ReturnType<typeof readMessages>>;
 
+export function noticeTargets(messages: P.MessageView[]) {
+  return originalSources(messages, m => m.kind !== 'system' || isArrivedCopy(m));
+}
+
 // A notice can be on the same page as its original. Order that row against
 // other pages' quotes too, or an older preview can undo a deletion or move.
 function targetIds(messages: P.MessageView[], includeReplies: boolean) {
   const ids = includeReplies ? externalQuoteIds(messages, isArrivedCopy) : new Set<string>();
-  for (const id of originalSources(messages, m => m.kind !== 'system' || isArrivedCopy(m)).keys()) ids.add(id);
+  for (const id of noticeTargets(messages).keys()) ids.add(id);
   return ids;
 }
 
 /** The hub sends a target once, sometimes as an ordinary inbox or timeline row.
- * Collect dependencies across the whole reconnect before applying its first batch. */
+ * Collect dependencies across the whole reconnect before applying its first batch.
+ * Reconcile the incoming rows as well as the previews before they can be merged or saved. */
 export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
   requests?: P.SyncTimelineRequest[];
   read?: Read;
@@ -52,7 +57,15 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
     };
     for (const m of r.quoted ?? []) take(m.id, m);
     for (const page of 'sync' in r ? rows(r) : [r.messages]) {
-      for (const m of page) if (needed.has(m.id) || quoted.tracks(m.id)) take(m.id, m);
+      for (let i = page.length - 1; i >= 0; i--) {
+        const m = page[i]!;
+        if (needed.has(m.id) || quoted.tracks(m.id)) take(m.id, m);
+        const newer = read?.live.get(m.id)?.message;
+        if (!newer) continue;
+        // A live move belongs to its destination, never to the stale page's room.
+        if (newer.conversationId !== m.conversationId) page.splice(i, 1);
+        else page[i] = newer;
+      }
     }
     for (const id of r.removedQuotes ?? []) take(id);
     if (r.hiddenNoticeQuotes) for (const [id, accounts] of Object.entries(r.hiddenNoticeQuotes)) {

@@ -7,6 +7,7 @@ import { createClientStore } from '../src/client/store.ts';
 import { createTestClient } from './fixtures/client.ts';
 import { createDom } from './fixtures/dom.ts';
 import { defaultClient } from '../src/store.ts';
+import { pageText, type KeptPage } from '../src/keptpages.ts';
 import { noteDestination, readMessages } from '../src/client/history.ts';
 import { absorbQuotes, showKept } from '../src/client/quotes.ts';
 import * as state from '../src/state.ts';
@@ -225,10 +226,14 @@ test('a late saved page cannot restore a denied notice observer, even after the 
 
 for (const source of ['page', 'sync', 'saved', 'live']) test('an older saved quote cannot revive an inline deleted pin target from ' + source, async () => {
   const { quoted } = defaultClient;
-  const original = { id: 'inline', seenVia: ['one'], deleted: false } as P.MessageView;
-  const pin = { id: 'pin', kind: 'system', seenVia: ['one'],
+  const original: P.MessageView = {
+    id: 'inline', nativeId: 'inline', conversationId: 'chat', network: 'signal', kind: 'text', body: 'Original',
+    ts: 1, authorId: null, seenVia: ['one'], deleted: false, editedTs: null, replyToId: null, threadId: null,
+    mentionsSelf: false, triage: null, reactions: [], attachments: [], embeds: [],
+  };
+  const pin: P.MessageView = { ...original, id: 'pin', ts: 2, kind: 'system',
     system: [{ account: 'one', event: { v: 1, items: [{ kind: 'pin', event: 'pinned', message: original.id }] } }],
-  } as P.MessageView;
+  };
   const deleted = { ...original, deleted: true };
   const sync = { v: 1, epoch: 'e', seq: 12 };
   const page = { key: 'c:chat', messages: [deleted, pin], identities: [], hasMore: false, seq: sync.seq };
@@ -241,10 +246,18 @@ for (const source of ['page', 'sync', 'saved', 'live']) test('an older saved quo
     } else if (source === 'live') {
       const request = Promise.withResolvers<P.MessagePage>();
       const reading = readMessages(request.promise);
+      const other = { ...pin, id: 'other' };
       noteDestination(deleted, sync);
-      request.resolve({ ...page, seq: 11, messages: [original, pin] });
+      noteDestination({ ...other, deleted: true }, sync);
+      request.resolve({ ...page, seq: 11, messages: [original, pin, other] });
       const read = await reading;
       absorbQuotes([read.page], { read });
+      // A restart can receive an empty delta for the position we saved.
+      const text = pageText(page.key, { messages: read.page.messages, sync }, new Map(), quoted);
+      quoted.delete(original.id);
+      const kept: KeptPage = JSON.parse(text);
+      showKept(kept)(kept.messages);
+      expect(kept.messages.find(m => m.id === other.id)?.deleted).toBe(true);
     } else absorbQuotes([page]);
     const release = showKept({ key: 'p:person', messages: [pin], identities: [], quoted: [original], sync: { ...sync, seq: 10 } });
     expect(quoted.noticeTarget(original.id, () => deleted)?.deleted).toBe(true);

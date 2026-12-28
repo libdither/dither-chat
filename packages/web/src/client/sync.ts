@@ -15,7 +15,7 @@ import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, sharedTimeline, type FramePosition } from './history.ts';
 import { visibleTimelines } from './banners.ts';
-import { mailMoved, catchUp, loadTimeline, liveMessage, type timelineResume } from './timelines.ts';
+import { mailMoved, catchUp, loadTimeline, liveMessage, refreshHiddenTargets, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -152,6 +152,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
   const regrouped = new Map<string, boolean>();
   let delivered: Set<string> | undefined;
   let joined = false;
+  let gained: Set<string> | undefined;
   let list = false;
   let attention = false;
   let meta = false;
@@ -186,6 +187,10 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
           if (!prev) joined = true;
+          if (!c.frozen && db.sync && at.seq > db.sync.seq) {
+            for (const v of c.vantages) if (prev?.frozen || !prev?.vantages.some(p => p.accountId === v.accountId))
+              (gained ??= new Set()).add(v.accountId);
+          }
           // A newly joined room may first arrive empty, then get its history in a later frame.
           if (!prev?.lastMessage && c.lastMessage) {
             const t = sharedTimeline(c);
@@ -536,6 +541,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
     const id = key.slice(2);
     if (!timelines.has(key) && touchedConvs.has(id) && db.conversations.peekHas(id)) void loadTimeline(key);
   }
+  if (gained) refreshHiddenTargets(gained);
   for (const [key, last] of behind) {
     const t = timelines.get(key);
     if (t && !t.loading && !pageCovers(t, at.seq) && !regrouped.has(key) && !t.messages.some((m) => m.id === last)) void catchUp(key);

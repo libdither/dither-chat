@@ -117,7 +117,14 @@ async function seed(store: Store, mail: MailHub) {
   contacts.settle();
   mailPlaces(mail)!.ensureOwn();
   store.mergePersons(person, store.ensurePerson(hubId('idn', 'email', 'peer@example.org')));
-  return { id, person, dm, room, space };
+
+  const signal = store.createAccount({ network: 'signal', label: 'Signal', color: '#123', adapter: 'demo' });
+  store.ingest(signal, { t: 'hello', version: 'test', network: 'signal', capabilities: ['safetyNumbers'] });
+  store.ingest(signal, { t: 'status', status: 'online', self: { nativeId: 'me', isSelf: true } });
+  store.ingest(signal, { t: 'identity', identity: { nativeId: 'peer' } });
+  store.ingest(signal, { t: 'conversation', conversation: { nativeId: 'dm', shape: 'direct', participants: ['me', 'peer'] } });
+  const safety = `identities/${hubId('idn', 'signal', 'peer')}/safety?accountId=${signal.id}&conversationId=${hubId('cnv', 'signal', 'dm')}`;
+  return { id, person, dm, room, space, signal, safety };
 }
 
 test('profile and chat GETs use indexed reads', async () => {
@@ -129,7 +136,7 @@ test('profile and chat GETs use indexed reads', async () => {
   backend.put('acc_test', { mailboxId: 'Sent', messageId: '<note@example.org>', from: [me], to: [{ name: 'Peer', email: 'peer@example.org' }], subject: 'Note', receivedAt: Date.now() });
   const mail = new MailHub({ db, backend, log: () => {} });
   try {
-    const { id, person, dm, room, space } = await seed(store, mail);
+    const { id, person, dm, room, space, signal, safety } = await seed(store, mail);
     const router = new ReadRouter();
     buildApiRouter(router);
     const run = closeness(db);
@@ -138,7 +145,13 @@ test('profile and chat GETs use indexed reads', async () => {
       opts: { mail },
       triage: new Triage(store),
       clocks: new Clocks({ db }),
-      people: new People({ store, online: () => false, command: async () => { throw new Error('unexpected network'); } }),
+      people: new People({
+        store, online: account => account === signal.id,
+        command: async <T>(account: string, cmd: { t: string; who?: string }) => {
+          if (account !== signal.id || cmd.t !== 'profile' || cmd.who !== 'peer') throw new Error('unexpected network');
+          return { safety: { digits: '1'.repeat(60), trust: 'verified' } } as T;
+        },
+      }),
       abouts: new Abouts({ store, online: () => false, pickAccount: (_cid, req) => req ?? null, command: async () => { throw new Error('unexpected network'); } }),
       closeness: { get: async () => run, lastAt: 1 },
       matches: { stamp: '1:0:0', view: () => ({ suggestions: [], groups: [], faint: [], at: 1, running: false, picturesWaiting: 0, learned: { yes: 0, no: 0, fitted: false }, profiles: { kept: 0, collecting: false } }) },
@@ -146,6 +159,7 @@ test('profile and chat GETs use indexed reads', async () => {
       flush() {},
     } as unknown as HubRouteContext;
     const paths = [
+      safety,
       ...['profile', 'activity', 'close', 'voice', 'changes?fields=presence', 'changes?fields=status', 'changes?except=status,presence,voice'].flatMap((tail) =>
         [`persons/${person}/${tail}`, `identities/${id}/${tail}`]),
       `profiles/p:${person}?offset=0`,
@@ -174,6 +188,10 @@ test('profile and chat GETs use indexed reads', async () => {
       try {
         const response = await router.dispatch(new Request(url), url, ctx);
         expect(response?.status, path).toBe(200);
+        if (path === safety) {
+          expect(response!.headers.get('Cache-Control')).toBe('no-store');
+          expect(await response!.json()).toMatchObject({ accountId: signal.id, safety: { trust: 'verified' } });
+        }
         if (path === `persons/${person}/profile`) {
           const profile = (await response!.json()) as ProfileView;
           expect(profile.recent.filter((m) => m.kind === 'call')).toHaveLength(2);

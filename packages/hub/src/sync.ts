@@ -76,6 +76,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
 
   const held = new Map<string, number>();
   const sources: P.OriginalSources = new Map();
+  const noticeTargets = new Set<string>();
   for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_SYNC_TIMELINES)) {
     if (typeof t?.key !== 'string' || !/^[cpk]:[\w-]+$/.test(t.key)) continue;
     const tl = timeline(store, t);
@@ -86,7 +87,9 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
       if (typeof id !== 'string') continue;
       held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
       const accounts = t.noticeQuoteAccounts?.[id];
-      if (!Array.isArray(accounts)) addOriginal(sources, id);
+      // A shared preview is unscoped, but its notice still needs access changes.
+      if (Array.isArray(accounts)) noticeTargets.add(id);
+      if (!Array.isArray(accounts) || !accounts.length) addOriginal(sources, id);
       else for (const a of accounts) if (typeof a === 'string' && a) addOriginal(sources, id, a);
     }
   }
@@ -99,7 +102,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   if (held.size) {
     // Gaining access to a moved original changes its conversation, even if
     // the message itself is untouched. Only notice links depend on that access.
-    const targets = store.raw<{ id: string; changed: number }>(
+    const targets = store.raw<{ id: string; changed: number | null }>(
       `SELECT q.key AS id, (c.seq > q.value OR m.id IS NULL) AS changed FROM json_each(?) q
        LEFT JOIN sync_change c ON c.kind = 'message' AND c.id = q.key
        LEFT JOIN message m ON m.id = q.key
@@ -109,7 +112,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     // A new reference may share an unchanged original with an older reply or a different
     // observer's notice. Consider all those sources before invalidating the shared preview.
     const refresh = new Set(want.keys());
-    for (const { id, changed } of targets) if (changed || sources.get(id)) refresh.add(id);
+    for (const { id, changed } of targets) if (changed || noticeTargets.has(id)) refresh.add(id);
     for (const id of refresh) if (!have.has(id)) {
       const accounts = sources.get(id);
       if (accounts === null) addOriginal(want, id);

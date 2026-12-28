@@ -84,15 +84,17 @@ the journal, or changes still waiting for the journal. A successful response car
 - `selfPersonId`, `categoryProvider`, and `reactionUsage` (only when messages changed), the identities the messages
   name, and the messages their replies quote.
 - A held reply can quote a message outside the loaded window. The client sends each such target once per
-  window in `quoteIds`, at most 40 for a saved page. For targets used only by system notices, the
-  optional `noticeQuoteAccounts` map names the accounts that supplied each reference. The hub checks that at
+  window in `quoteIds`. For targets used by system notices, the optional `noticeQuoteAccounts` map names the
+  accounts that supplied each reference. An empty list marks a target also quoted by an ordinary reply.
+  Its preview remains available while its notice link still depends on access. For a notice alone the hub checks that at
   least one saw the original on the network and still sees its chat, as on first load and live delivery.
   For a delta the hub checks each target by ID against the
   oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
   change. An absent row comes back by ID in `removedQuotes`. If an original still exists but has moved
   out of view, `hiddenNoticeQuotes` names the affected observers. Their shortcuts disappear at that
   journal position. A different observer's link and ordinary reply previews stay independent.
-  The hub rechecks notice targets when their conversation changes, including a new account gaining access.
+  The hub rechecks notice targets when their conversation changes. A live join refreshes held notices
+  whose original was hidden from that account, even if only the conversation changed.
   The client orders originals on the same page as a notice against other saved and live copies by journal position.
   An unconfirmed saved page can be withdrawn, so it cannot erase an older visibility boundary.
   A replacement uses the replies in its new window.

@@ -4134,6 +4134,32 @@ for (const delta of [true, false]) {
   });
 }
 
+test('gaining a conversation refreshes a hidden pin even when an ordinary reply quotes the same original', async () => {
+  const { timelineRequest } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  const t = { key, messages: [pin, { ...head, replyToId: original.id }], loading: false, hasMore: false, fetchedAt: 1 };
+  // An earlier open page references the same original through a different observer.
+  const other = { ...pin, id: 'other-pin', conversationId: 'other', seenVia: ['two'] };
+  state.timelines.set('c:other', { ...t, key: 'c:other', messages: [other] });
+  state.timelines.set(key, t);
+  state.quoted.apply(original.id, { ...original, conversationId: 'cnv_1' }, { seq: 8 });
+  state.quoted.hideNotice(original.id, ['acc_1'], 9);
+  expect(timelineRequest(t, 10).noticeQuoteAccounts).toEqual({ [original.id]: [] });
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = (req) => {
+    requests.push(...req.timelines!);
+    return Response.json({ sync: { ...state.db.sync, seq: 11 }, events: [], timelines: [{ key: req.timelines![0]!.key, replace: false, messages: [] }], identities: [], quoted: [original] });
+  };
+  const room = makeConv('destination');
+  state.applyEvents([{ t: 'conversation', conversation: room }, { t: 'sync', seq: 11 }]);
+  await waitUntil(() => state.quoted.get(original.id)?.conversationId === room.id);
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);
+});
+
 test('a kept reply checks each external quote once, even when no reply changed', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
