@@ -292,11 +292,6 @@
     display: flex;
     margin: 10px 12px 4px;
   }
-  .search-side-bar .search-main {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-  }
   .search-sidebar .search-chip-pop {
     left: 8px;
     width: calc(100% - 16px);

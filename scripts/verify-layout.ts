@@ -99,6 +99,21 @@ try {
   await page.until(`!document.querySelector('.center').inert &&
     document.querySelector('.settings-nav-item.active')?.dataset.section === 'set-adversarial' &&
     document.getElementById('set-adversarial').getBoundingClientRect().top < innerHeight`);
+
+  // Hold the search open so both the spinner and Clear have to fit at the minimum sidebar width.
+  await page.size(640, 900);
+  await page.goto(`${hub.url}/#/search?q=`);
+  await click('.search-sidebar .search-main input');
+  await page.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/search?q=pizza*' }] });
+  await page.send('Input.insertText', { text: 'pizza' });
+  await page.until("!!document.querySelector('.search-sidebar .search-spin')");
+  assert(await page.eval(`(() => {
+    const box = document.querySelector('.search-main');
+    return box.scrollWidth <= box.clientWidth;
+  })()`), 'the busy search box fits its controls');
+  await click('.search-main .search-clear');
+  await page.until("document.querySelector('.search-main input')?.value === '' && !document.querySelector('.search-spin')");
+  await page.send('Fetch.disable');
   console.log('Desktop, single-pane desktop, phone rotation and wide touch layout passed');
 } finally {
   await close();

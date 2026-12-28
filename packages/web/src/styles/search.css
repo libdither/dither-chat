@@ -8,6 +8,7 @@
   }
   .search-main {
     flex: 1;
+    min-width: 0;
     margin: 0;
   }
   .search-place {
@@ -23,6 +24,11 @@
   /* The box's list of operators, values and recent searches (SearchBox.tsx). */
   .search-box {
     position: relative;
+  }
+  /* Leave room for the spinner and Clear even in a narrow sidebar. */
+  .search-box input {
+    min-width: 0;
+    text-overflow: ellipsis;
   }
   .search-suggest {
     position: absolute;
