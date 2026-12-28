@@ -65,7 +65,7 @@ export type AndroidCommand = { rid?: number } & (
 type Payload = { rid?: number | null; error?: string | null } & (
   | { t: 'resume' }
   | { t: 'network' }
-  | { t: 'ime'; h: number; done: boolean }
+  | { t: 'ime'; h: number; done: boolean; slide?: { at: number; ms: number; path: number[] } }
   | { t: 'info'; version: string; distributors?: (string | { pkg: string; label: string; batteryOk?: boolean })[]; current?: string | null; notifications?: boolean; opens?: string[]; linkHosts?: string[]; device?: { media: 'all' | 'partial' | 'none'; files: boolean; token: string } }
   | { t: 'share'; id: number; conversationId?: string; text: string; files: { name: string; mime: string }[] }
   | { t: 'upload'; state: 'none' | 'listing' | 'running' | 'paused' | 'error' | 'done' | 'failed'; accountId?: string; source?: string | null; name?: string | null; received?: number; size?: number; files?: number; error?: string | null }

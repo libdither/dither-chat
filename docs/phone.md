@@ -109,9 +109,19 @@ itself still reaches the bottom of the screen, its border standing in for the ke
 before the page has caught up uncovers the chat's own colour and never the list behind it. A browser gives its height
 back a moment after its keyboard goes: a panel opened in its place counts the two as one room until then, and waits
 below the page's end. While either slides, each frame sets the new size on the few elements that move and not on the
-root, whose properties every message and emoji inherits: those are set once, as it settles. On a touch keyboard
-Enter makes a new line (there is no Shift+Enter) and the send button sends, leaving the keyboard up for the next
-message. Tapping it keeps focus in the box. Ctrl+Enter also sends.
+root, whose properties every message and emoji inherits: those are set once, as it settles.
+
+In an open chat, Android can send the keyboard's timing and height samples when the slide starts. The page lays the
+chat out at full height once. The compositor then moves the history, typing indicator and message box together while
+the header stays fixed (`keyboardride.ts`). If the first report arrives late, the animation starts at the keyboard's
+current position. The page restores the usual layout when the slide ends.
+
+The page still handles each frame separately with older apps and WebViews, with a panel or sheet open, or with reduced
+motion enabled. It also does this if the box would overlap the header or if expanding the history to full height
+would shift the oldest messages out of place.
+
+On a touch keyboard Enter makes a new line (there is no Shift+Enter) and the send button sends, leaving the
+keyboard up for the next message. Tapping it keeps focus in the box. Ctrl+Enter also sends.
 
 **The keyboard and sheets.** On a phone the focus is the keyboard, so a sheet that takes the focus and gives it back
 sends the keyboard down and up. `sheetfocus.ts` decides who has it (`Sheet`'s `keepKeyboard`):

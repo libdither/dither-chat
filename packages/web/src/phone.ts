@@ -6,6 +6,7 @@ import { batch, computed, effect, signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { layoutMedia } from './layoutMedia.ts';
 import { appHeight, clampPanel, fitsOverKeyboard, followBrowser, slideProgress, type BrowserKeyboard } from './keyboardroom.ts';
+import { rideKeyboard, type KeyboardSlide } from './keyboardride.ts';
 import {
   blockingEntryCount,
   closeTopEntry,
@@ -112,7 +113,7 @@ function remember(h: number) {
   } catch {}
 }
 
-let relayout = () => {};
+let relayout: (resized?: boolean, slide?: KeyboardSlide) => void = () => {};
 const inPanel = () => !!(document.activeElement as HTMLElement | null)?.closest?.('.kp');
 /** Whether focus on it brings the on-screen keyboard up. */
 export function typesIn(el: Element | null): el is HTMLElement {
@@ -178,8 +179,11 @@ export function closePanel(forKeyboard = false) {
   slide(0, forKeyboard);
 }
 
-/** The app's keyboard report: its height now, and `done` once it stopped moving (android.ts). */
-export function onIme(h: number, done: boolean) {
+/**
+ * The app's keyboard report: its height now, and `done` once it stopped moving (android.ts). The first of a slide has
+ * all of it (`slide`), and one more if the slide turns out otherwise.
+ */
+export function onIme(h: number, done: boolean, slide?: KeyboardSlide) {
   if (!h && imeHeight.peek() > 0 && typing()) keyboardPutAway.value++;
   moving.keyboard = !done;
   imeHeight.value = h;
@@ -192,7 +196,7 @@ export function onIme(h: number, done: boolean) {
     if (panelOpen.value && typing() && !inPanel()) closePanel(true);
     revealFocused();
   }
-  relayout();
+  relayout(false, slide);
 }
 
 /** The page now keeps the keyboard's room itself. */
@@ -244,8 +248,24 @@ export function trackViewport() {
     for (const el of app.querySelectorAll<HTMLElement>('.composer')) hold(el, 'padding-bottom', `max(0px, 10px + env(safe-area-inset-bottom) - ${room}px)`);
     for (const el of document.querySelectorAll<HTMLElement>('.sheet-layer, .modal-backdrop')) hold(el, 'padding-bottom', `${cover}px`);
   };
-  const update = (resized = false) => {
+  /** Ends the ride under way (keyboardride.ts). */
+  let ride: (() => void) | undefined;
+  /** Whether the compositor has the keyboard's slide, so there is nothing to lay out until it ends. */
+  const riding = (resized: boolean, slide?: KeyboardSlide) => {
+    // Only while nothing but the keyboard has a say in the room: no panel, and no sheet that stands on the keyboard.
+    const on = moving.keyboard && !resized && !panelThere.value && !panelLift.value && !document.querySelector('.sheet-layer, .modal-backdrop');
+    if (ride && on && !slide) return true;
+    ride?.();
+    ride = undefined;
+    if (!slide || !on) return false;
+    const card = document.querySelector<HTMLElement>('.app.phone.narrow > .center');
+    // The full height once, for the whole slide; the frame that ends it, or the next report, sets the room again.
+    if (card && !reducedMotion() && !document.activeElement?.closest('.sidebar')) ride = rideKeyboard(card, slide, () => frame(card.parentElement!, innerHeight, 0, 0));
+    return !!ride;
+  };
+  const update = (resized = false, slide?: KeyboardSlide) => {
     const app = appKeyboard.value;
+    if (app && riding(resized, slide)) return;
     const field = typing();
     // Only a field's keyboard makes the visual viewport count, so pinch zoom does not.
     const h = field ? Math.min(vv?.height ?? innerHeight, innerHeight) : innerHeight;

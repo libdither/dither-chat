@@ -196,6 +196,7 @@ internal object BridgeField {
     const val SHARES = "shares"
     const val SINCE = "since"
     const val SIZE = "size"
+    const val SLIDE = "slide"
     const val SOURCE = "source"
     const val STABILIZE = "stabilize"
     const val STATE = "state"

@@ -32,7 +32,7 @@ const APP = `(() => {
   const listeners = [];
   const say = (d) => listeners.forEach((fn) => fn({ data: JSON.stringify(d) }));
   const types = (e) => !!e && (e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && !/^(checkbox|radio|button)$/.test(e.type))) && !e.readOnly;
-  const kb = window.__kb = { h: 0, log: [], ime: (h, done = true) => { if (done && h !== kb.h) { kb.h = h; kb.log.push(h ? 'up' : 'down'); } say({ t: 'ime', h, done }); } };
+  const kb = window.__kb = { h: 0, log: [], slide: (h, path, ms = 1e6, ago = 0) => say({ t: 'ime', h, done: false, slide: { at: Date.now() - ago, ms, path } }), ime: (h, done = true) => { if (done && h !== kb.h) { kb.h = h; kb.log.push(h ? 'up' : 'down'); } say({ t: 'ime', h, done }); } };
   window.DitherAndroid = {
     postMessage: (m) => { if (JSON.parse(m).t === 'hello') say({ t: 'info', version: '99.0.0', distributors: [], opens: ['keyboard'] }); },
     addEventListener: (_t, fn) => listeners.push(fn),
@@ -96,6 +96,55 @@ async function setDraft(p: Page, text: string) {
   await p.until(`document.querySelector('${BOX}').value === ${JSON.stringify(text)}`);
 }
 
+/**
+ * The slide the app describes once, which the compositor then moves by itself (keyboardride.ts). Held at one height, it
+ * has to look just as the page laid out for that height does.
+ */
+async function rides(p: Page, shut: number) {
+  const look = () => p.eval<Record<string, number>>(`(() => {
+    const y = (e, side) => Math.round(e.getBoundingClientRect()[side]);
+    const rows = document.querySelectorAll('.timeline-scroll .msg');
+    return { box: y(document.querySelector('.composer-box'), 'bottom'), typing: y(document.querySelector('.typing-bar'), 'top'), row: y(rows[rows.length - 1], 'bottom'), head: y(document.querySelector('.conv-head'), 'top'), history: y(document.querySelector('.timeline-wrap'), 'top') };
+  })()`);
+  const moving = () => p.eval<number>(`document.querySelector('.center').getAnimations({ subtree: true }).filter((a) => a.effect.getKeyframes().some((k) => k.translate)).length`);
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+  await p.eval(`__kb.ime(200)`);
+  const laidOut = await look();
+  for (const [from, name] of [[0, 'up from the bottom'], [KB, 'down from the top']] as const) {
+    await p.eval(`__kb.ime(${from}); __kb.slide(${from}, [200, 200])`);
+    const riding = await look();
+    check((await moving()) > 0 && same(riding, laidOut), `riding ${name}, the chat is where a layout for that height puts it`, { riding, laidOut });
+    const size = `document.querySelector('.timeline-scroll').clientHeight`;
+    const tall = await p.eval<number>(size);
+    await p.eval(`__kb.ime(90, false)`);
+    check((await p.eval<number>(size)) === tall && same(await look(), riding), 'the reports on the way lay nothing out');
+  }
+  // Turned round halfway: the new slide takes over, and the end leaves nothing of either.
+  await p.eval(`__kb.slide(200, [120, 120])`);
+  check((await bottom(p)) === H - 120, 'a slide turned round goes on from the new one', await bottom(p));
+  // A slide heard of late is where the keyboard is by then.
+  await p.eval(`__kb.slide(0, [0, ${KB}], 285, 1000)`);
+  check((await bottom(p)) === H - KB, 'a slide heard of after its end is at its end', await bottom(p));
+  await p.eval(`__kb.ime(${KB})`);
+  check((await moving()) === 0 && (await bottom(p)) === H - KB, 'settled, the page has the room itself', await bottom(p));
+  // Scrolled up, Jump to latest rides along, and keeps to the middle.
+  const pill = () => p.eval<number[] | null>(`(() => { const r = document.querySelector('.jump-latest')?.getBoundingClientRect(); return r ? [Math.round(r.left), Math.round(r.bottom)] : null; })()`);
+  await p.eval(`__kb.ime(200); document.querySelector('.timeline-scroll').scrollTop = -1200`);
+  await p.until(`!!document.querySelector('.jump-latest')`);
+  await p.eval(`Promise.all(document.querySelector('.jump-latest').getAnimations().map((a) => a.finished))`);
+  const pillLaidOut = await pill();
+  await p.eval(`__kb.ime(${KB}); __kb.slide(${KB}, [200, 200])`);
+  const pillRiding = await pill();
+  check((await moving()) > 0 && pillLaidOut && same(pillRiding, pillLaidOut), 'riding, Jump to latest is where a layout for that height puts it', { pillRiding, pillLaidOut });
+  await p.eval(`__kb.ime(${KB})`);
+  // Scrolled to the oldest message there is no more history to stand in for the room: back to the reports.
+  await p.eval(`(() => { const s = document.querySelector('.timeline-scroll'); s.scrollTop = -s.scrollHeight; __kb.slide(${KB}, [${KB}, 0]); })()`);
+  check((await moving()) === 0, 'at the oldest message the page follows the reports instead');
+  await p.eval(`__kb.ime(0); document.querySelector('.timeline-scroll').scrollTop = 0`);
+  await frames(p);
+  check((await moving()) === 0 && (await bottom(p)) === shut, 'and down again the box is where it was', await bottom(p));
+}
+
 async function app(p: Page) {
   await p.until(`__kb && document.documentElement && !!document.querySelector('.app.phone')`);
   await frames(p);
@@ -123,6 +172,8 @@ async function app(p: Page) {
   check((await bottom(p)) === shut && (await bottom(p, '.center')) === H, 'the first zero frame already restores the full card', await bottom(p));
   await p.eval(`__kb.ime(0)`);
   check((await bottom(p)) === shut, 'and the box is back over the home bar once it is gone');
+
+  await rides(p, shut);
 
   // The panel in the keyboard's place, both ways.
   await draft(p);
