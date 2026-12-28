@@ -683,4 +683,16 @@ test('moving an off-page original out of view invalidates only the requesting ob
     expect(page.removedQuotes ?? []).toEqual([]);
     expect(page.hiddenNoticeQuotes).toEqual({ [target]: [one] });
   }
+
+  // A new vantage can restore access without a second change to the original.
+  store.ingest(store.account(one)!, { t: 'conversation', conversation: { nativeId: 'destination', shape: 'direct', participants: [one, 'peer'] } });
+  store.journal.recordFrame(store.flush());
+  const restored = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, {
+    v: pos.v, epoch: pos.epoch, timelines: [{
+      key: 'c:' + chat, seq: result.sync.seq, oldest: at, newest: at, quoteIds: [target], noticeQuoteAccounts: { [target]: [one] },
+    }],
+  });
+  if ('full' in restored) throw new Error('Unexpected reset');
+  expect(restored.quoted).toMatchObject([{ id: target, conversationId: hubId('cnv', 'signal', 'destination') }]);
+  expect(restored.hiddenNoticeQuotes).toBeUndefined();
 });

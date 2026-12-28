@@ -7,6 +7,7 @@ import { createClientStore } from '../src/client/store.ts';
 import { createTestClient } from './fixtures/client.ts';
 import { createDom } from './fixtures/dom.ts';
 import { defaultClient } from '../src/store.ts';
+import { noteDestination, readMessages } from '../src/client/history.ts';
 import { absorbQuotes, showKept } from '../src/client/quotes.ts';
 import * as state from '../src/state.ts';
 
@@ -208,10 +209,66 @@ test('a late saved page cannot restore a denied notice observer, even after the 
     again();
     const fresh = showKept({ ...saved, sync: { ...saved.sync, seq: 6 } });
     expect(quoted.get(m.id)).toEqual(m);
-    hide(7);
     fresh();
+    expect(quoted.noticeTarget(m.id, () => m)?.systemObservers).toEqual(['two']);
+    const previous = showKept(saved);
+    expect(quoted.get(m.id)?.systemObservers).toEqual(['two']);
+    previous();
+    const latest = showKept({ ...saved, sync: { ...saved.sync, seq: 6 } });
+    hide(7);
+    latest();
     expect(quoted.get(m.id)).toBeUndefined();
   } finally {
+    quoted.delete(m.id);
+  }
+});
+
+for (const source of ['page', 'sync', 'saved', 'live']) test('an older saved quote cannot revive an inline deleted pin target from ' + source, async () => {
+  const { quoted } = defaultClient;
+  const original = { id: 'inline', seenVia: ['one'], deleted: false } as P.MessageView;
+  const pin = { id: 'pin', kind: 'system', seenVia: ['one'],
+    system: [{ account: 'one', event: { v: 1, items: [{ kind: 'pin', event: 'pinned', message: original.id }] } }],
+  } as P.MessageView;
+  const deleted = { ...original, deleted: true };
+  const sync = { v: 1, epoch: 'e', seq: 12 };
+  const page = { key: 'c:chat', messages: [deleted, pin], identities: [], hasMore: false, seq: sync.seq };
+  try {
+    if (source === 'sync') {
+      absorbQuotes([{ sync, boot: 'test', events: [], identities: [], quoted: [], timelines: [{ ...page, replace: true }] }]);
+    } else if (source === 'saved') {
+      const confirm = showKept({ ...page, sync, quoted: [] });
+      confirm(page.messages);
+    } else if (source === 'live') {
+      const request = Promise.withResolvers<P.MessagePage>();
+      const reading = readMessages(request.promise);
+      noteDestination(deleted, sync);
+      request.resolve({ ...page, seq: 11, messages: [original, pin] });
+      const read = await reading;
+      absorbQuotes([read.page], { read });
+    } else absorbQuotes([page]);
+    const release = showKept({ key: 'p:person', messages: [pin], identities: [], quoted: [original], sync: { ...sync, seq: 10 } });
+    expect(quoted.noticeTarget(original.id, () => deleted)?.deleted).toBe(true);
+    expect(quoted.sequence(original.id)).toBe(12);
+    release();
+    quoted.live(original.id, undefined, { seq: 13 });
+    absorbQuotes([page]);
+    expect(quoted.noticeTarget(original.id, () => original)).toBeUndefined();
+  } finally {
+    quoted.delete(original.id);
+  }
+});
+
+test('a quiet removal notifies readers using an original on the page', () => {
+  const { quoted } = defaultClient;
+  const m = { id: 'on-page', seenVia: ['one'] } as P.MessageView;
+  let visible: P.MessageView | undefined;
+  const stop = effect(() => { visible = quoted.noticeTarget(m.id, () => m); });
+  try {
+    expect(visible).toBe(m);
+    absorbQuotes([{ messages: [], identities: [], hasMore: false, seq: 5, removedQuotes: [m.id] }], { quiet: true });
+    expect(visible).toBeUndefined();
+  } finally {
+    stop();
     quoted.delete(m.id);
   }
 });

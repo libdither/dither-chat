@@ -1,5 +1,6 @@
 /** Replies on different pages share a target. A live edit or a later sync may
  * already cover it by the time another page's answer arrives. */
+import { originalSources } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { isArrivedCopy } from '../arrived.ts';
 import type { KeptPage } from '../keptpages.ts';
@@ -10,6 +11,14 @@ import type { readMessages } from './history.ts';
 
 type Answer = Extract<P.SyncResponse, { sync: unknown }>;
 type Read = Awaited<ReturnType<typeof readMessages>>;
+
+// A notice can be on the same page as its original. Order that row against
+// other pages' quotes too, or an older preview can undo a deletion or move.
+function targetIds(messages: P.MessageView[], includeReplies: boolean) {
+  const ids = includeReplies ? externalQuoteIds(messages, isArrivedCopy) : new Set<string>();
+  for (const id of originalSources(messages, m => m.kind !== 'system' || isArrivedCopy(m)).keys()) ids.add(id);
+  return ids;
+}
 
 /** The hub sends a target once, sometimes as an ordinary inbox or timeline row.
  * Collect dependencies across the whole reconnect before applying its first batch. */
@@ -22,8 +31,10 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
   const needed = new Set<string>();
   for (const req of options.requests ?? []) for (const id of req.quoteIds ?? []) needed.add(id);
   const rows = (r: Answer) => [r.inbox ?? [], ...r.timelines.map((tl) => tl.messages)];
-  for (const r of answers) if ('sync' in r) {
-    for (const page of rows(r)) for (const id of externalQuoteIds(page)) needed.add(id);
+  for (const r of answers) {
+    for (const page of 'sync' in r ? rows(r) : [r.messages]) {
+      for (const id of targetIds(page, 'sync' in r)) needed.add(id);
+    }
   }
 
   let redraw = false;
@@ -74,7 +85,9 @@ export function showKept(c: KeptPage) {
   const supplied: SavedQuote[] = [];
   const at = c.sync ?? { seq: -1 };
   let redraw = false;
-  for (const m of c.quoted ?? []) {
+  const targets = targetIds(c.messages, false);
+  const copies = c.quoted ?? [];
+  for (const m of targets.size ? copies.concat(c.messages.filter(row => targets.has(row.id))) : copies) {
     // An unchanged delta assumes we already have this copy, even if an
     // older page supplied the first one we saw.
     const current = quoted.peek(m.id);
@@ -98,7 +111,7 @@ export function showKept(c: KeptPage) {
   return (retained?: P.MessageView[]) => {
     // An ordinary page can replace only part of the saved window. Surviving
     // replies now own their targets independently of any other pending pages.
-    const keep = retained && supplied.length ? externalQuoteIds(retained, isArrivedCopy) : undefined;
+    const keep = retained && supplied.length ? targetIds(retained, true) : undefined;
     let removed = false;
     for (const entry of supplied.splice(0)) {
       const { copy, absentAt } = entry;

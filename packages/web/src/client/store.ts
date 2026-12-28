@@ -90,7 +90,7 @@ export function spaceConvIdsInto(target: Pick<Db, 'children' | 'threads'>, space
 /** Quote positions belong to the ID, so a local edit keeps its position. A
  * missing row keeps just its position until it reappears or the store resets. */
 class Quotes extends ObservableTable<string, P.MessageView> {
-  private positions = new Map<string, Pick<P.SyncPosition, 'seq'>>();
+  private positions = new ObservableTable<string, Pick<P.SyncPosition, 'seq'>>();
 
   // Losing a notice shortcut must not advance the shared reply's content position. Another
   // page can still supply a newer edit, even if it predates this observer's loss of access.
@@ -100,55 +100,51 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     return this.known(id) || this.hidden.peekHas(id);
   }
 
-  private restrict(m: P.MessageView, hidden?: Map<string, number>) {
+  private restrict(m: P.MessageView, hidden?: Map<string, number>, seq = -1) {
     if (!hidden?.size) return m;
     const via = noticeAccounts(m);
-    const systemObservers = via.filter(a => !hidden.has(a));
+    const systemObservers = via.filter(a => seq > (hidden.get(a) ?? -Infinity));
     return systemObservers.length === via.length ? m : { ...m, systemObservers };
   }
 
   hideNotice(id: string, accounts: string[], seq: number) {
-    if ((this.sequence(id) ?? -1) > seq) return;
     const hidden = new Map(this.hidden.peek(id));
     for (const a of accounts) hidden.set(a, Math.max(seq, hidden.get(a) ?? -1));
     this.hidden.set(id, hidden);
     const m = this.peek(id);
-    if (m) this.set(id, this.restrict(m, hidden));
+    if (m) this.set(id, this.restrict(m, hidden, this.sequence(id)));
   }
 
   noticeTarget(id: string, onPage?: (id: string) => P.MessageView | undefined) {
     const cached = this.get(id);
-    if (cached || this.known(id)) return cached;
+    if (cached || this.positions.has(id)) return cached;
     const m = onPage?.(id);
     return m && this.restrict(m, this.hidden.get(id));
   }
 
   known(id: string) {
-    return this.peekHas(id) || this.positions.has(id);
+    return this.peekHas(id) || this.positions.peekHas(id);
   }
 
   sequence(id: string) {
-    return this.positions.get(id)?.seq;
+    return this.positions.peek(id)?.seq;
   }
 
   apply(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
     // Even a first report of absence must outrank a page we have yet to open.
     if ((this.sequence(id) ?? -1) > at.seq) return false;
     this.positions.set(id, at);
-    const hidden = this.hidden.peek(id);
-    if (hidden) {
-      for (const [a, seq] of hidden) if (seq < at.seq) hidden.delete(a);
-      if (!hidden.size) this.hidden.delete(id);
-    }
     if (!m) return super.delete(id);
-    this.set(id, this.restrict(m, hidden));
+    // A newer saved page can be withdrawn. Keep each observer's boundary for
+    // any older copy that might then surface, even when this copy outranks it.
+    this.set(id, this.restrict(m, this.hidden.peek(id), at.seq));
     return true;
   }
 
   /** A page at this position already covers the entire commit. The live
    * frames in that commit share one object and still apply in order. */
   live(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
-    const previous = this.positions.get(id);
+    const previous = this.positions.peek(id);
     if (previous !== at && previous?.seq === at.seq) return false;
     return this.apply(id, m, at);
   }

@@ -97,16 +97,19 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   // The reply itself need not have changed. Probe the target and its journal row by ID,
   // including messages physically removed since the page was saved.
   if (held.size) {
-    const targets = store.raw<{ id: string }>(
-      `SELECT q.key AS id FROM json_each(?) q
+    // Gaining access to a moved original changes its conversation, even if
+    // the message itself is untouched. Only notice links depend on that access.
+    const targets = store.raw<{ id: string; changed: number }>(
+      `SELECT q.key AS id, (c.seq > q.value OR m.id IS NULL) AS changed FROM json_each(?) q
        LEFT JOIN sync_change c ON c.kind = 'message' AND c.id = q.key
        LEFT JOIN message m ON m.id = q.key
-       WHERE c.seq > q.value OR m.id IS NULL`, JSON.stringify(Object.fromEntries(held)),
+       LEFT JOIN sync_change v ON v.kind = 'conversation' AND v.id = m.conversation_id
+       WHERE changed OR v.seq > q.value`, JSON.stringify(Object.fromEntries(held)),
     );
     // A new reference may share an unchanged original with an older reply or a different
     // observer's notice. Consider all those sources before invalidating the shared preview.
     const refresh = new Set(want.keys());
-    for (const { id } of targets) refresh.add(id);
+    for (const { id, changed } of targets) if (changed || sources.get(id)) refresh.add(id);
     for (const id of refresh) if (!have.has(id)) {
       const accounts = sources.get(id);
       if (accounts === null) addOriginal(want, id);

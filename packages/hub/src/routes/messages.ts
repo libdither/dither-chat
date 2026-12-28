@@ -288,6 +288,8 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     const accountId = ctx.pickAccount(match[1]!);
     if (!conv || !accountId || isFeed(s.db, match[1]!)) return ok({ count: 0, done: true });
     const r = await ctx.sup.command(accountId, { t: 'history', conversation: conv.nativeId, beforeTs: b.beforeTs, limit: b.limit ?? 50 }, 60_000).catch((e) => ({ error: String(e.message) }));
+    // The next page must order any backfilled originals after earlier visibility decisions.
+    if (!s.dirty.empty) ctx.flush();
     return ok(r ?? { count: 0, done: true });
   });
 
