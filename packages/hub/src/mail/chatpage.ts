@@ -10,6 +10,7 @@ import * as P from '@dither-chat/protocol';
 import type * as M from '@dither-chat/protocol/mail-iface';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from '../store.ts';
+import { pageQuotes } from '../store/messages.ts';
 import { parseCursor } from '../chats.ts';
 import { scoreElsewhere } from '../elsewhere.ts';
 import { AWAITS_MS, excerptOf } from '../rungs.ts';
@@ -478,14 +479,12 @@ export function personPageContext(
 
   const quotedMap = new Map<string, P.MessageView>();
   for (const q of [...(prevChat.quoted ?? []), ...(nextChat.quoted ?? [])]) quotedMap.set(q.id, q);
-  if (anchorMsg.replyToId && !messages.some((m) => m.id === anchorMsg!.replyToId) && !quotedMap.has(anchorMsg.replyToId)) {
-    const q = chat.messageView(anchorMsg.replyToId);
-    if (q) {
-      quotedMap.set(q.id, q);
-      addIdents(chat.identitiesOf([q]));
-    }
+  const anchorQuotes = pageQuotes(chat, [anchorMsg], messages);
+  if (anchorQuotes) {
+    for (const q of anchorQuotes.quoted) quotedMap.set(q.id, q);
+    addIdents(chat.identitiesOf(anchorQuotes.quoted));
   }
-  const removedQuotes = [...new Set([...(prevChat.removedQuotes ?? []), ...(nextChat.removedQuotes ?? [])])];
+  const removedQuotes = [...new Set([...(prevChat.removedQuotes ?? []), ...(nextChat.removedQuotes ?? []), ...(anchorQuotes?.removedQuotes ?? [])])];
 
   const lo = hasMore && messages.length ? messages[0]!.ts : 0;
   const hi = hasNewer && messages.length ? messages[messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;

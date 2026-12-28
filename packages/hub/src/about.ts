@@ -515,7 +515,7 @@ export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network
   const ids = [...reported];
   if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
   if (!accountId || !ids.length) return { ids, missing: 0 };
-  const visible = visibleOriginals(s.db, ids, kind === 'conversation' ? id : undefined);
+  const visible = visibleOriginals(s.db, ids, { archive: kind === 'conversation' ? id : undefined });
   return { ids: ids.filter(m => visible(m, accountId)), missing: reported.filter(m => !visible(m, accountId)).length };
 }
 

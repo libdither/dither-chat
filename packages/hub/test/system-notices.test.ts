@@ -6,6 +6,7 @@ import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Abouts } from '../src/about.ts';
 import { People } from '../src/people.ts';
+import { personPageContext } from '../src/mail/chatpage.ts';
 import { Store } from '../src/store.ts';
 import { syncResponse } from '../src/sync.ts';
 import { UsageStore } from '../src/usage.ts';
@@ -546,11 +547,17 @@ test('pages, context and reconnect require the observer that named the target to
   store.journal.recordFrame(store.flush());
   const hidden = sync(true, held);
   expect(hidden.quoted).toEqual([]);
-  expect(hidden.removedQuotes).toEqual([target]);
+  // Another page or the inbox may still use the original. An observer mismatch is local.
+  expect(hidden.removedQuotes ?? []).toEqual([]);
   observe(undefined, two, original);
   store.journal.recordFrame(store.flush());
   check([target]);
   expect(sync(true, held).quoted.map(m => m.id)).toEqual([target]);
+  store.ingest(store.account(two)!, { t: 'delete', conversation: 'chat', nativeId: 'old' });
+  store.journal.recordFrame(store.flush());
+  expect(sync(true, held).quoted).toMatchObject([{ id: target, deleted: true }]);
+  store.db.query('DELETE FROM message WHERE id = ?').run(target);
+  expect(sync(true, held).removedQuotes).toEqual([target]);
 });
 
 test('losing the target chat removes the shortcut from a live notice in another chat', () => {
@@ -562,4 +569,45 @@ test('losing the target chat removes the shortcut from a live notice in another 
   expect(event?.t).toBe('message');
   expect(event?.t === 'message' && event.noticeQuotes).toBeUndefined();
   expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+});
+
+for (const notice of [false, true]) test('reconnect keeps the original of a held ' + (notice ? 'notice' : 'reply') + ' when another account pins it', () => {
+  setup(two);
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 2 });
+  const pin = [{ kind: 'pin', event: 'pinned', message: 'old' }];
+  observe(notice ? pin : undefined, one, { kind: notice ? 'system' : 'text', nativeId: 'held', ts: at - 1, replyTo: 'old' });
+  store.journal.recordFrame(store.flush());
+  const pos = store.journal.position();
+  const target = hubId('msg', 'signal', 'old');
+  observe(pin, two, {}, true);
+  store.journal.recordFrame(store.flush());
+  const result = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, {
+    v: pos.v, epoch: pos.epoch, timelines: [{
+      key: 'c:' + chat, seq: pos.seq, oldest: at - 1, newest: at - 1, quoteIds: [target],
+      ...(notice && { noticeQuoteAccounts: { [target]: [one] } }),
+    }],
+  });
+  if ('full' in result) throw new Error('Unexpected reset');
+  expect(result.timelines[0]?.messages.map(m => m.id)).toEqual([id]);
+  expect(result.removedQuotes ?? []).toEqual([]);
+  expect(result.quoted.map(m => m.id)).toEqual([target]);
+});
+
+test('unified mail and chat context uses the same off-page originals for its anchor as for adjacent notices', () => {
+  setup(two);
+  const person = store.identitiesByIds([peer])[0]!.personId!;
+  const hub = { store } as unknown as Parameters<typeof personPageContext>[0];
+  const places = { personPlaced: () => new Map() } as unknown as Parameters<typeof personPageContext>[1];
+  const originals = (anchor: string) => {
+    const page = personPageContext(hub, places, store, person, anchor, 0)!;
+    expect(page.messages.map(m => m.id)).toEqual([anchor]);
+    return (page.quoted ?? []).map(m => m.nativeId);
+  };
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe(undefined, two, { replyTo: 'old' });
+  expect(originals(id)).toEqual([]);
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], one, { nativeId: 'typed' });
+  const typed = hubId('msg', 'signal', 'typed');
+  expect(store.messageView(typed)?.replyToId).toBeNull();
+  expect(originals(typed)).toEqual(['old']);
 });

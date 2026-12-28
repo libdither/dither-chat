@@ -52,7 +52,8 @@ its current permissions and confirmations.
 a setting. Older messages still have their original body and usable references. In an older Signal direct chat
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that
-scope on the hub. The extractor compares the displayed digits again when asked to verify. If verification fails or the
+scope on the hub. A matching live safety change or a reconnect clears the old digits and any pending
+confirmation, then reads the current number again. The extractor compares the displayed digits again when asked to verify. If verification fails or the
 subsequent profile refresh fails, **Reload safety number** reads the current number without repeating the change.
 
 ## Extending and testing

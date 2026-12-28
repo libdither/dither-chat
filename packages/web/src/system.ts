@@ -30,8 +30,14 @@ type Context = {
 
 const groups = { info: 'Group info', members: 'Members', permissions: 'Permissions', invite: 'Group link' };
 const verbs = { joined: 'Joined', left: 'Left', added: 'Added', removed: 'Removed', invited: 'Invited', promoted: 'Made admin', demoted: 'Removed as admin' };
-const visible = (c: P.ConversationView | undefined, a: P.AccountView) =>
+const visible = (c: P.ConversationView | undefined, a: Pick<P.AccountView, 'id' | 'network'>) =>
   c && c.network === a.network && !c.frozen && c.vantages.some(v => v.accountId === a.id);
+
+/** Announcements are ordinary messages. Apply the same observer and chat checks as event notices. */
+export function announcementEvent(m: P.MessageView, chat: P.ConversationView | undefined, account: string | undefined) {
+  if (!account || !m.blast || m.deleted || (m.network !== 'luma' && m.network !== 'partiful')) return;
+  if (visible(chat, { id: account, network: m.network })) return noticeRefs(m, account).eventId;
+}
 
 // The timeline, chat profile and deep link must agree about which account can read this number.
 export function canReadSafety(c: P.ConversationView | undefined, a: P.AccountView | undefined) {

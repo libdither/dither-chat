@@ -13,7 +13,7 @@ import { renderSVG } from 'uqr';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
-import { callEndpoint, api, db, isSelfIdentity, metaRev, toast } from '../state.ts';
+import { callEndpoint, api, db, eventHooks, freshHooks, isSelfIdentity, metaRev, toast } from '../state.ts';
 import type { MenuEntry } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Card, Tag } from './ProfileShell.tsx';
@@ -54,15 +54,15 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const account = db.accounts.get(accountId);
   const chat = db.conversations.get(conversationId);
   const available = canReadSafety(chat, account) && !isSelfIdentity(peer) && chat?.participantIds.includes(peer);
-  const [about, setAbout] = useState<P.PersonAboutView>();
+  const [current, setCurrent] = useState<{ about: P.PersonAboutView; life: AbortSignal }>();
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const unavailable = (reason: string) => {
-    setAbout(undefined);
+    setCurrent(undefined);
     setError(reason);
   };
-  const accept = (a: P.PersonAboutView, failure: string) => {
-    if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setAbout(a);
+  const accept = (a: P.PersonAboutView, life: AbortSignal, failure: string) => {
+    if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setCurrent({ about: a, life });
     else unavailable(failure);
   };
   const ref = useRef<HTMLDivElement>(null);
@@ -71,20 +71,40 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
     ref.current?.scrollIntoView({ block: 'center' });
   }, []);
   useEffect(() => {
-    let active = true;
-    setAbout(undefined);
-    setError('');
-    if (available) void callEndpoint(http.readSafety, { params: { id: peer }, query: { accountId, conversationId } }).then(a => {
-      if (active) accept(a, 'No current safety number available.');
-    }, e => active && setError(e.message || 'Could not load the safety number.'));
-    return () => { active = false; };
+    if (!available) return unavailable('');
+    // Retire the displayed digits, their confirmation and any outstanding response together.
+    let request: AbortController;
+    const refresh = () => {
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      unavailable('');
+      void callEndpoint(http.readSafety, { params: { id: peer }, query: { accountId, conversationId } }).then(a => {
+        if (!signal.aborted) accept(a, signal, 'No current safety number available.');
+      }, e => !signal.aborted && setError(e.message || 'Could not load the safety number.'));
+    };
+    const onEvent = (ev: P.ClientEvent) => {
+      if (ev.t !== 'message' || !ev.live) return;
+      const m = ev.message;
+      if (m.conversationId === conversationId && m.system?.some(o => o.account === accountId &&
+        o.event.items.some(i => i.kind === 'safety' && i.peer === peer))) refresh();
+    };
+    eventHooks.add(onEvent);
+    freshHooks.add(refresh);
+    refresh();
+    return () => {
+      request.abort();
+      eventHooks.delete(onEvent);
+      freshHooks.delete(refresh);
+    };
   }, [available, peer, accountId, conversationId, reload]);
   return (
     <div ref={ref} tabIndex={-1} class="pf-notice-focus">
       <Card title="Safety number" icon="lock" class="pf-safety">
         <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
-        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false} onUnavailable={unavailable}
-          onChanged={a => accept(a, 'Signal accepted the change, but the current safety number could not be loaded.')} />
+        {available && current?.about.safety ? <SafetyNumber key={current.about.safety.digits} a={current.about} scope={scope}
+          life={current.life} name={name} label={false} onUnavailable={unavailable}
+          onChanged={a => accept(a, current.life, 'Signal accepted the change, but the current safety number could not be loaded.')} />
           : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
         {available && error && <button class="btn ghost small" onClick={() => setReload(n => n + 1)}>Reload safety number</button>}
       </Card>
@@ -92,8 +112,8 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   );
 }
 
-function SafetyNumber({ a, name, label, onChanged, scope, onUnavailable }: {
-  scope?: SafetyFocus; a: P.PersonAboutView; name: string; label: boolean;
+function SafetyNumber({ a, name, label, onChanged, scope, life, onUnavailable }: {
+  scope?: SafetyFocus; life?: AbortSignal; a: P.PersonAboutView; name: string; label: boolean;
   onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
 }) {
   const s = a.safety!;
@@ -101,17 +121,20 @@ function SafetyNumber({ a, name, label, onChanged, scope, onUnavailable }: {
   const [busy, setBusy] = useState(false);
   const net = netName(a.network);
   const act = async (body: { safetyNumber: string } | { clear: true }, done: string) => {
+    if (life?.aborted) return;
     setBusy(true);
     try {
       const params = { id: a.identityId };
       const updated = scope
         ? await callEndpoint(http.verifySafety, { params, body: { ...body, accountId: scope.accountId, conversationId: scope.conversationId } })
         : await callEndpoint(http.verifyIdentity, { params, body });
+      if (life?.aborted) return;
       if (scope && (updated.accountId !== scope.accountId || updated.identityId !== scope.peer)) throw new Error('Safety number unavailable');
       onChanged(updated);
       if (scope && (updated.stale || updated.safety?.digits !== s.digits || (updated.safety.trust === 'verified') !== ('safetyNumber' in body))) return;
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
+      if (life?.aborted) return;
       // A rejection can mean that these digits changed. Only a fresh read can restore the controls.
       if (onUnavailable) onUnavailable((e as Error).message || 'Unable to confirm the change.');
       else toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });
@@ -124,7 +147,7 @@ function SafetyNumber({ a, name, label, onChanged, scope, onUnavailable }: {
       title: 'Mark safety number verified?',
       body: `Mark your safety number with ${name} on ${net} verified?\n\nOnly after you compared these digits with the ones ${name} sees, in person or on a call you trust, or their phone scanned this code.`,
       confirmLabel: 'Mark verified',
-    }).then((ok) => ok && void act({ safetyNumber: s.digits }, 'Marked verified'));
+    }, life).then((ok) => ok && void act({ safetyNumber: s.digits }, 'Marked verified'));
   const showQr = async () => {
     if (qr) return setQr(null);
     try {

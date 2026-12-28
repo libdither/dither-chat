@@ -1393,7 +1393,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       isTrackableSelf(host, r, extra as Record<string, unknown>) &&
       !sentHere.has(r.id as string) &&
       !host.isPendingSend(r.id as string);
-    const eventId = !r.deleted && (r.kind === 'system' || extras.blast) && noticeEvent(r.network, extra.event);
+    const eventId = !r.deleted && observers.length > 0 && (r.kind === 'system' || extras.blast) && noticeEvent(r.network, extra.event);
     return {
       ...(encryptionWarning ? { encryptionWarning } : {}),
       ...(forward ? { forward } : {}),
@@ -1528,10 +1528,10 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
 
 export type MessageCursor = { ts: number; id: string | null };
 
-function pageQuotes(host: MessagesHost, msgs: P.MessageView[]) {
+export function pageQuotes(host: MessagesHost, msgs: P.MessageView[], onPage = msgs) {
   const refs = originalSources(msgs);
   if (!refs.size) return;
-  for (const m of msgs) refs.delete(m.id);
+  for (const m of onPage) refs.delete(m.id);
   const { ids } = resolveOriginals(host.db, refs);
   if (ids.size) return quoteTargets(host, ids);
 }

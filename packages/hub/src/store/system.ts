@@ -166,16 +166,16 @@ export function systemView(observers: TableRow<'message_seen'>[], copies: number
 
 /** One visibility check for a whole batch of notice targets or a pin list. A kept profile
  * can still show pins from its own frozen conversation after the live vantage is gone. */
-export function visibleOriginals(db: Database, ids: string[], archive?: string) {
+export function visibleOriginals(db: Database, ids: string[], { archive, includeDeleted }: { archive?: string; includeDeleted?: boolean } = {}) {
   const via = new Map<string, Set<string>>();
   if (ids.length) {
-    const rows = db.query<{ message_id: string; account_id: string }, [string, string | null]>(`
+    const rows = db.query<{ message_id: string; account_id: string }, [string, number, string | null]>(`
       SELECT ms.message_id, ms.account_id FROM message_seen ms JOIN message m ON m.id = ms.message_id
-      WHERE ms.message_id IN (SELECT value FROM json_each(?)) AND ms.mention IS NOT -1 AND m.imported = 0 AND m.deleted = 0
+      WHERE ms.message_id IN (SELECT value FROM json_each(?)) AND ms.mention IS NOT -1 AND m.imported = 0 AND (m.deleted = 0 OR ?)
         AND (EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation'
           AND v.target_id = m.conversation_id AND v.account_id = ms.account_id)
           OR (m.conversation_id = ? AND EXISTS (SELECT 1 FROM place_archive p
-            WHERE p.kind = 'conversation' AND p.id = m.conversation_id)))`).all(JSON.stringify(ids), archive ?? null);
+            WHERE p.kind = 'conversation' AND p.id = m.conversation_id)))`).all(JSON.stringify(ids), includeDeleted ? 1 : 0, archive ?? null);
     for (const row of rows) {
       const accounts = via.get(row.message_id) ?? new Set<string>();
       accounts.add(row.account_id);
@@ -186,10 +186,10 @@ export function visibleOriginals(db: Database, ids: string[], archive?: string) 
 }
 
 /** Ordinary replies remain unscoped, even when another line links to the same message. */
-export function resolveOriginals(db: Database, refs: OriginalSources) {
+export function resolveOriginals(db: Database, refs: OriginalSources, options?: { includeDeleted?: boolean }) {
   const scoped: string[] = [];
   for (const [id, accounts] of refs) if (accounts) scoped.push(id);
-  const visible = visibleOriginals(db, scoped);
+  const visible = visibleOriginals(db, scoped, options);
   const allowed = (id: string, accounts: Set<string> | null) => !accounts || [...accounts].some(a => visible(id, a));
   const ids = new Set<string>();
   for (const [id, accounts] of refs) if (allowed(id, accounts)) ids.add(id);

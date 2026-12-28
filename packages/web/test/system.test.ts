@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { href, parseHash, type Route } from '../src/routes.ts';
-import { canReadSafety, planNotice } from '../src/system.ts';
+import { announcementEvent, canReadSafety, planNotice } from '../src/system.ts';
 
 function scenario(network: P.Network, ...items: P.SystemItem[]) {
   const account = { id: 'one', status: 'online', network, selfIdentityId: 'self', capabilities: ['about', 'pin', 'safetyNumbers', 'resetSession'] } as P.AccountView;
@@ -253,4 +253,19 @@ test('a notice target needs a network observation on the selected account', () =
   expect(plan()).toMatchObject({ mode: 'open', link: { section: 'pins' } });
   target.systemObservers = ['one'];
   expect(plan()).toMatchObject({ mode: 'open', link: { message: 'original' } });
+});
+
+test('announcement links require a sole event account that saw the announcement in an active chat', () => {
+  for (const network of ['luma', 'partiful'] as const) {
+    const { chat, target } = scenario(network);
+    target.blast = true;
+    target.eventId = 'demo';
+    expect(announcementEvent(target, chat, 'one')).toBe('demo');
+    expect(announcementEvent(target, chat, undefined)).toBeUndefined();
+    expect(announcementEvent(target, chat, 'two')).toBeUndefined();
+    expect(announcementEvent({ ...target, systemObservers: [] }, chat, 'one')).toBeUndefined();
+    expect(announcementEvent({ ...target, deleted: true }, chat, 'one')).toBeUndefined();
+    expect(announcementEvent(target, { ...chat, vantages: [] }, 'one')).toBeUndefined();
+    expect(announcementEvent(target, { ...chat, frozen: { at: 1, accountId: 'one', reason: 'left' } }, 'one')).toBeUndefined();
+  }
 });

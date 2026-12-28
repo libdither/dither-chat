@@ -11,18 +11,23 @@ const { FocusedSafety } = await import('../src/ui/SignalPeople.tsx');
 
 afterEach(resetStateMock);
 
+function setup() {
+  const scope = { accountId: 'one', conversationId: 'chat', peer: 'peer' };
+  db.accounts.set('one', { id: 'one', network: 'signal', status: 'online', capabilities: ['safetyNumbers'] } as P.AccountView);
+  db.conversations.set('chat', {
+    id: 'chat', network: 'signal', shape: 'direct', participantIds: ['peer'], vantages: [{ accountId: 'one' }],
+  } as P.ConversationView);
+  const path = '/api/identities/peer/safety';
+  const read = path + '?accountId=one&conversationId=chat';
+  const view = { identityId: 'peer', accountId: 'one', network: 'signal' };
+  return { scope, path, read, view };
+}
+
 for (const rejected of [false, true]) test('a trust change offers a read-only reload after ' +
   (rejected ? 'the digits changed' : 'a missing profile'), async () => {
   const dom = createDom();
   try {
-    const scope = { accountId: 'one', conversationId: 'chat', peer: 'peer' };
-    db.accounts.set('one', { id: 'one', network: 'signal', status: 'online', capabilities: ['safetyNumbers'] } as P.AccountView);
-    db.conversations.set('chat', {
-      id: 'chat', network: 'signal', shape: 'direct', participantIds: ['peer'], vantages: [{ accountId: 'one' }],
-    } as P.ConversationView);
-    const path = '/api/identities/peer/safety';
-    const read = path + '?accountId=one&conversationId=chat';
-    const view = { identityId: 'peer', accountId: 'one', network: 'signal' };
+    const { scope, path, read, view } = setup();
     answers.set(read, () => ({ ...view, safety: { digits: '12345', trust: rejected ? 'unverified' : 'verified' } }));
     answers.set(path, opts => {
       expect(opts?.method).toBe('POST');
@@ -47,6 +52,86 @@ for (const rejected of [false, true]) test('a trust change offers a read-only re
     await dom.flush();
     expect(dom.container.textContent).toContain('Not verified');
     expect(dom.container.textContent).toContain('54321');
+    expect(asked).toEqual([read, path, read]);
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+function changed(account = 'one', conversationId = 'chat', peer = 'peer') {
+  const message = {
+    network: 'signal', kind: 'system', conversationId, seenVia: [account],
+    system: [{ account, event: { v: 1, items: [{ kind: 'safety', event: 'changed', peer }] } }],
+  } as P.MessageView;
+  for (const hook of stateMock().eventHooks) hook({ t: 'message', live: true, identities: [], message });
+}
+
+test('only a matching safety change retires the open number and confirmation, and catch-up also refreshes it', async () => {
+  const dom = createDom();
+  const { freshHooks } = stateMock();
+  const existing = new Set(freshHooks);
+  const { scope, read, view } = setup();
+  try {
+    answers.set(read, () => ({ ...view, safety: { digits: '12345', trust: 'verified' } }));
+    await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
+    changed('two');
+    changed('one', 'other');
+    changed('one', 'chat', 'other');
+    await dom.flush();
+    expect(dom.container.textContent).toContain('Verified');
+    expect(asked).toEqual([read]);
+    const next = Promise.withResolvers<unknown>();
+    answers.set(read, () => next.promise);
+    changed();
+    await dom.flush();
+    expect(dom.container.querySelector('.pf-safety-digits')).toBeNull();
+    expect(dom.container.textContent).not.toContain('Verified');
+    next.resolve({ ...view, safety: { digits: '54321', trust: 'unverified' } });
+    await dom.flush();
+    expect(dom.container.textContent).toContain('54321');
+    expect(dom.container.textContent).toContain('Not verified');
+    dom.container.querySelector('button')!.click();
+    expect(activeDialog.value?.kind).toBe('confirm');
+    const late = Promise.withResolvers<unknown>();
+    answers.set(read, () => late.promise);
+    changed();
+    await dom.flush();
+    expect(activeDialog.value).toBeNull();
+    answers.set(read, () => ({ ...view, safety: { digits: '67890', trust: 'unverified' } }));
+    for (const afterSync of freshHooks) if (!existing.has(afterSync)) afterSync();
+    await dom.flush();
+    late.resolve({ ...view, safety: { digits: '12345', trust: 'verified' } });
+    await dom.flush();
+    expect(dom.container.textContent).toContain('67890');
+    expect(asked).toEqual([read, read, read, read]);
+  } finally {
+    await dom.cleanup();
+  }
+  changed();
+  expect(asked).toHaveLength(4);
+  expect(freshHooks.size).toBe(existing.size);
+});
+
+test('a late verification response cannot restore an obsolete number or announce success', async () => {
+  const dom = createDom();
+  const { scope, path, read, view } = setup();
+  try {
+    const pending = Promise.withResolvers<unknown>();
+    answers.set(read, () => ({ ...view, safety: { digits: '12345', trust: 'unverified' } }));
+    answers.set(path, () => pending.promise);
+    await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
+    dom.container.querySelector('button')!.click();
+    settleDialog(true);
+    await dom.flush();
+    expect(asked).toEqual([read, path]);
+    answers.set(read, () => ({ ...view, safety: { digits: '54321', trust: 'unverified' } }));
+    changed();
+    await dom.flush();
+    pending.resolve({ ...view, safety: { digits: '12345', trust: 'verified' } });
+    await dom.flush();
+    expect(dom.container.textContent).toContain('54321');
+    expect(dom.container.textContent).toContain('Not verified');
+    expect(toasted).toEqual([]);
     expect(asked).toEqual([read, path, read]);
   } finally {
     await dom.cleanup();

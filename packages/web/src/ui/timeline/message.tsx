@@ -5,6 +5,7 @@ import { useState } from 'preact/hooks';
 import { callDisplay, clock, fullTime, gap, since } from '../../format.ts';
 import { postKey } from '../../feed.ts';
 import { singleEventAccount } from '../../eventAccount.ts';
+import { announcementEvent } from '../../system.ts';
 import { gifLinkOf } from '../../gifs.ts';
 import { convById, isMailPlace } from '../../mail/chats.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
@@ -42,6 +43,20 @@ import { MsgActionsSlot } from './actions.tsx';
 import { Attachments, Embeds, MediaFold, PlainGif } from './attachments.tsx';
 import { Body, Edited, Moved, PendingBody, SystemLine } from './body.tsx';
 import { ShiftWorthPill } from './header.tsx';
+
+function Announcement({ m }: { m: P.MessageView }) {
+  const nav = useNavigation();
+  const event = () => announcementEvent(m, db.conversations.get(m.conversationId), singleEventAccount(m.network));
+  return (
+    <span class="msg-blast">
+      <Icon name="announcement" size={12} /> Announcement to every guest
+      {event() && <button type="button" class="msg-event-link" onClick={() => {
+        const id = event();
+        if (id) nav.go({ view: 'feed', post: postKey(m.network, id) });
+      }}>View event</button>}
+    </span>
+  );
+}
 
 /**
  * A deleted or disappeared message the hub kept (docs/history.md): one short line in grey, so the eye passes over it.
@@ -359,15 +374,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
           </ForwardCardLazy>
         ) : (
           <>
-            {/* An event host's blast to every guest (docs/events.md): an announcement, marked as one. */}
-            {m.blast && (
-              <span class="msg-blast">
-                <Icon name="announcement" size={12} /> Announcement to every guest
-                {m.eventId && !m.deleted && m.seenVia.length === 1 && singleEventAccount(m.network) === m.seenVia[0] && <button type="button" class="msg-event-link" onClick={() => {
-                  if (singleEventAccount(m.network) === m.seenVia[0]) nav.go({ view: 'feed', post: postKey(m.network, m.eventId!) });
-                }}>View event</button>}
-              </span>
-            )}
+            {m.blast && <Announcement m={m} />}
             <RichHead m={m} />
             <StoryReplyLine m={m} />
             {m.poll ? <PollCardLazy m={m} fallback={<Body m={m} />} /> : gif ? null : <Body m={m.contacts ? withoutCardLines(m) : m} tail={ticks} />}
