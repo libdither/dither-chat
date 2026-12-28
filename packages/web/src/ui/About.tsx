@@ -154,7 +154,10 @@ export function useAbout(target: AboutTarget, account?: string) {
       api<P.AboutView>(`${path}${as ? `?account=${encodeURIComponent(as)}` : ''}`)
         .then((v) => {
           if (!live) return;
-          if (as && v.accountId !== as) return;
+          if (as && v.accountId !== as) {
+            if (!kept) setError('Settings are unavailable on this account.');
+            return;
+          }
           if (v.fetchedAt > latestAboutAt) latestAboutAt = v.fetchedAt;
           show(v, true, scope);
         })
@@ -181,7 +184,7 @@ export function useAbout(target: AboutTarget, account?: string) {
       setBundleLoading(false);
       if (typeof res === 'object' && res.kind === 'place') {
         applyBundle(res);
-        askLiveIfNeeded(res.about);
+        askLiveIfNeeded(as && res.accountId !== as ? null : res.about);
       } else {
         askLiveIfNeeded(null);
       }

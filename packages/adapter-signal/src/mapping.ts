@@ -242,10 +242,28 @@ export function describeTimer(seconds: number): string {
   return `${seconds} seconds`;
 }
 
+// A readback is the whole group, including other admins' work. For a local update,
+// describe only the fields sent in this operation and confirmed by the readback.
+function confirmedUpdate(before: SigGroup, after: SigGroup, sent: Record<string, unknown>): SigGroup {
+  const g = { ...before };
+  if (typeof sent.name === 'string' && sent.name === after.name) g.name = after.name;
+  if (typeof sent.description === 'string' && sent.description === (after.description ?? '')) g.description = after.description;
+  if (typeof sent.expiration === 'number' && sent.expiration === (after.messageExpirationTime ?? 0)) g.messageExpirationTime = sent.expiration;
+  const matches = (v: unknown, actual?: string) =>
+    (v === 'only-admins' && actual === 'ONLY_ADMINS') || (v === 'every-member' && actual === 'EVERY_MEMBER');
+  if (matches(sent.setPermissionSendMessages, after.permissionSendMessage)) g.permissionSendMessage = after.permissionSendMessage;
+  if (matches(sent.setPermissionEditDetails, after.permissionEditDetails)) g.permissionEditDetails = after.permissionEditDetails;
+  if (matches(sent.setPermissionAddMember, after.permissionAddMember)) g.permissionAddMember = after.permissionAddMember;
+  if ((sent.resetLink || (sent.link === 'enabled' && !before.groupInviteLink)) && after.groupInviteLink) g.groupInviteLink = after.groupInviteLink;
+  if (sent.link === 'disabled' && !after.groupInviteLink) g.groupInviteLink = null;
+  return g;
+}
+
 /** Human summary of a group change, from the group as it was and as it is now. */
-export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string, items: SystemItem[] = []): string {
+export function describeGroupChange(before: SigGroup | undefined, after: SigGroup, actor: string, self: string, nameOf: (aci: string) => string, items: SystemItem[] = [], submitted?: Record<string, unknown>): string {
   const who = actor === self ? 'You' : nameOf(actor);
   if (!before) return `${who} updated the group.`;
+  if (submitted) after = confirmedUpdate(before, after, submitted);
   const parts: string[] = [];
   const add = (item: SystemItem, text: string) => {
     items.push(item);
@@ -256,11 +274,11 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
   const added = [...now].filter((x) => !was.has(x));
   const removed = [...was].filter((x) => !now.has(x));
   const list = (xs: string[]) => xs.map((x) => (x === self ? 'you' : nameOf(x))).join(', ');
-  if (removed.length === 1 && removed[0] === actor && !added.length) {
+  if (removed.includes(actor)) {
     items.push({ kind: 'membership', event: 'left', subjects: [actor] });
     return `${who} left the group.`;
   }
-  if (added.length === 1 && added[0] === actor && !removed.length) {
+  if (added.includes(actor)) {
     items.push({ kind: 'membership', event: 'joined', subjects: [actor] });
     return `${who} joined the group.`;
   }
@@ -287,7 +305,7 @@ export function describeGroupChange(before: SigGroup | undefined, after: SigGrou
   return `${who} ${parts.join(', ')}.`;
 }
 
-const memberIds = (g: SigGroup) => new Set((g.members ?? []).map((m) => lc(m.uuid)).filter((x): x is string => !!x));
+export const memberIds = (g: SigGroup) => new Set((g.members ?? []).map((m) => lc(m.uuid)).filter((x): x is string => !!x));
 
 function adminIds(g: SigGroup): Set<string> {
   const members = g.members ?? [];

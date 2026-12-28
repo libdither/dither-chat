@@ -45,4 +45,4 @@ export * from './catchup.ts';
 export * from './jpegscans.ts';
 export * from './transform.ts';
 export * from './http/index.ts';
-export { addSystemIdentities, addOriginals } from './api/messages.ts';
+export { addSystemIdentities, addOriginals, noticeRefs } from './api/messages.ts';

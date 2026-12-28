@@ -202,8 +202,9 @@ export function registerConversationRoutes<C extends ConversationsRouteContext>(
   router.get(/^\/api\/(conversations|spaces)\/([\w-]+)\/about$/, async ({ match, url, ctx, ok, bad }) => {
     const kind = match[1] === 'spaces' ? 'space' : 'conversation';
     try {
-      if (url.searchParams.get('kept') === '1') return ok(ctx.abouts.keptView(kind, match[2]!, url.searchParams.get('account') ?? undefined));
-      const v = await ctx.abouts.get(kind, match[2]!, url.searchParams.get('account') ?? undefined, { swr: url.searchParams.get('fresh') !== '1' });
+      const account = url.searchParams.get('account') ?? undefined;
+      if (url.searchParams.get('kept') === '1') return ok(ctx.abouts.keptView(kind, match[2]!, account, { strictAccount: !!account }));
+      const v = await ctx.abouts.get(kind, match[2]!, account, { swr: url.searchParams.get('fresh') !== '1' });
       ctx.flush();
       return ok(v);
     } catch (e) {

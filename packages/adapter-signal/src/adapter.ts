@@ -22,6 +22,7 @@ import {
   adminChanges,
   contactIdentity,
   describeGroupChange,
+  memberIds,
   describeTimer,
   directConversation,
   displayNameOf,
@@ -451,6 +452,8 @@ export class SignalAdapter {
     this.timers.set(`group:${g.id}`, g.messageExpirationTime ?? 0);
     if (!before) return;
     const target: P.AboutTarget = { kind: 'conversation', nativeId: groupConvId(g.id) };
+    // A join or departure can expose older role changes made by other people.
+    if (cause && memberIds(before).has(cause.by) !== memberIds(g).has(cause.by)) cause = undefined;
     const { given, taken } = adminChanges(before, g);
     for (const member of given) this.host.emit({ t: 'role', target, member, role: 'Admin', given: true, ...cause });
     for (const member of taken) this.host.emit({ t: 'role', target, member, role: 'Admin', given: false, ...cause });
@@ -1036,7 +1039,7 @@ export class SignalAdapter {
       const res = await this.call<Partial<SigSendResult>>('updateGroup', updateGroupParams(t.groupId, params));
       const after = (await this.readGroup(t.groupId)) ?? g;
       const items: P.SystemItem[] = [];
-      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf, items), items);
+      this.systemMessage(target.nativeId, res?.timestamp ?? Date.now(), describeGroupChange(g, after, self, self, this.nameOf, items, params), items);
       this.emitMembers(after);
       return this.groupAbout(after);
     }

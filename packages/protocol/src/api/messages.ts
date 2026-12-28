@@ -185,7 +185,15 @@ export interface ReactionUsage {
   emoji?: CustomEmojiView;
 }
 
+export interface SystemRefs {
+  replyToId?: HubId;
+  threadId?: HubId;
+  eventId?: string;
+}
+
 export interface MessageView {
+  /** Per-observer references. An empty list explicitly disables the shared legacy shortcuts. */
+  systemRefs?: (SystemRefs & { account: HubId })[];
   /** Accounts with nearby chat history. Time alone does not attribute a change to this line. */
   nearbyChanges?: HubId[];
   /** Observations disabled by a conflicting replay, scoped to the observer. */
@@ -405,18 +413,30 @@ export function addSystemIdentities(ids: Set<string>, m: MessageView): void {
   }
 }
 
+// Old hubs did not record who supplied a shortcut. Only a sole observer is unambiguous.
+export function noticeRefs(m: MessageView, account: HubId): SystemRefs {
+  if (m.systemRefs) return m.systemRefs.find(r => r.account === account) ?? {};
+  if (m.seenVia.length !== 1 || m.seenVia[0] !== account || m.systemConflicts?.length) return {};
+  return { replyToId: m.replyToId ?? undefined, threadId: m.threadId ?? undefined, eventId: m.eventId };
+}
+
 /** Reply targets plus exact originals of typed notices. Never follow a disputed shortcut. */
 export function addOriginals(ids: Set<string>, m: MessageView): void {
-  if (m.kind === 'system') {
-    if (m.deleted) return;
-    for (const observation of m.system ?? []) for (const part of observation.event.items) {
-      if ((part.kind === 'pin' || part.kind === 'pollEnded') && part.message && (!m.replyToId || m.replyToId === part.message)) ids.add(part.message);
-    }
-    if (m.system || m.systemConflicts) {
-      const independent = m.seenVia.some(id => !m.systemConflicts?.includes(id)
-        && !m.system?.find(o => o.account === id)?.event.items.some(i => i.kind === 'pin' || i.kind === 'pollEnded'));
-      if (!independent) return;
-    }
+  if (m.kind !== 'system') {
+    if (m.replyToId) ids.add(m.replyToId);
+    return;
   }
-  if (m.replyToId) ids.add(m.replyToId);
+  if (m.deleted) return;
+  for (const account of m.seenVia) {
+    if (m.systemConflicts?.includes(account)) continue;
+    const { replyToId } = noticeRefs(m, account);
+    const items = m.system?.find(o => o.account === account)?.event.items ?? [];
+    let independent = true;
+    for (const item of items) {
+      if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
+      independent = false;
+      if (item.message && (!replyToId || replyToId === item.message)) ids.add(item.message);
+    }
+    if (independent && replyToId) ids.add(replyToId);
+  }
 }

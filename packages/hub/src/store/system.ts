@@ -1,5 +1,5 @@
 import type { Database } from 'bun:sqlite';
-import { ABOUT_KEYS, type HubId, type MessageFact, type MessageView, type Network, type SystemItem } from '@dither-chat/protocol';
+import { ABOUT_KEYS, type HubId, type MessageFact, type MessageView, type Network, type SystemRefs, type SystemItem } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { TableRow } from './rows.generated.ts';
 
@@ -84,8 +84,9 @@ function covers(a: Data, b: Data) {
   // A newer decoder can recognize items in gaps of a partial observation.
   // Keep the relative order and require every previously known field to agree.
   if (!b.partial && (a.partial || a.event.items.length !== b.event.items.length)) return false;
-  // A shorter replay cannot prove that all unknown items were recovered.
-  if (b.partial && !a.partial && a.event.items.length < (b.total ?? b.event.items.length + 1)) return false;
+  // The number of slots is invariant even when both decoders only understand a subset.
+  const total = a.total ?? a.event.items.length;
+  if (b.partial && (b.total !== undefined ? total !== b.total : total <= b.event.items.length)) return false;
   let i = 0;
   for (const part of b.event.items) {
     const matches = (other: SystemItem<HubId>) => Object.entries(part).every(
@@ -98,33 +99,58 @@ function covers(a: Data, b: Data) {
   return true;
 }
 
-export function observeSystem(db: Database, id: string, account: string, network: Network, fact: MessageFact, first: boolean): boolean {
-  const next = decode(network, fact);
-  if (!next) return false;
-  let value = JSON.stringify(next);
+type Stored = Partial<Data> & { refs?: SystemRefs };
+
+// A shared message can have different references on each account. Once shared, mark
+// previous observers without references too. Removing the source must not revive a shortcut.
+export function observeSystem(db: Database, id: string, account: string, network: Network, fact: MessageFact, first: boolean, shared: boolean): boolean {
+  if (shared) db.query(`UPDATE message_seen SET system_json = '{"refs":{}}'
+    WHERE message_id = ? AND account_id <> ? AND system_json IS NULL AND mention IS NOT -1`).run(id, account);
   const old = !first && db.query<{ system_json: string | null }, [string, string]>(
     'SELECT system_json FROM message_seen WHERE message_id = ? AND account_id = ?',
   ).get(id, account)?.system_json;
-  if (old) {
-    if (old === value || old === 'null') return false;
-    const prev: Data = JSON.parse(old);
-    if (covers(prev, next)) return false;
-    if (!covers(next, prev)) value = 'null';
+  if (old === 'null') return false;
+  const prev: Stored = old ? JSON.parse(old) : {};
+  const refs: SystemRefs = { ...prev.refs };
+  let conflict = false;
+  function record(key: keyof SystemRefs, value: string) {
+    if (refs[key] && refs[key] !== value) conflict = true;
+    refs[key] = value;
   }
+  if (ref(fact.replyTo)) record('replyToId', hubId('msg', network, fact.replyTo));
+  if (ref(fact.threadRoot)) record('threadId', hubId('cnv', network, fact.threadRoot));
+  const event = fact.extra?.event;
+  if ((network === 'luma' || network === 'partiful') && typeof event === 'string' && /^[A-Za-z0-9_.~:-]{1,120}$/.test(event)) record('eventId', event);
+
+  let next = decode(network, fact);
+  if (prev.event) {
+    const known = { ...prev, event: prev.event };
+    if (!next || covers(known, next)) next = known;
+    else if (!covers(next, known)) conflict = true;
+  }
+  const value = conflict ? 'null' : JSON.stringify({ ...next, refs });
+  if (value === old) return false;
   db.query('UPDATE message_seen SET system_json = ? WHERE message_id = ? AND account_id = ?').run(value, id, account);
   return true;
 }
 
-export function systemView(seen: TableRow<'message_seen'>[] | undefined): Pick<MessageView, 'system' | 'systemConflicts'> {
+export function systemView(seen: TableRow<'message_seen'>[] | undefined): Pick<MessageView, 'system' | 'systemConflicts' | 'systemRefs'> {
   const system: Observation[] = [];
   const conflicts: HubId[] = [];
+  const refs: NonNullable<MessageView['systemRefs']> = [];
+  let scoped = false;
   for (const row of seen ?? []) {
     if (!row.system_json) continue;
-    const data: Data | null = JSON.parse(row.system_json);
-    if (data) system.push({ account: row.account_id, event: data.event, ...(data.partial ? { partial: true } : {}) });
-    else conflicts.push(row.account_id);
+    const data: Stored | null = JSON.parse(row.system_json);
+    if (!data) { conflicts.push(row.account_id); continue; }
+    if (data.event) system.push({ account: row.account_id, event: data.event, ...(data.partial ? { partial: true } : {}) });
+    if (data.refs) {
+      scoped = true;
+      if (Object.keys(data.refs).length) refs.push({ account: row.account_id, ...data.refs });
+    }
   }
   return {
+    ...(scoped ? { systemRefs: refs.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(system.length ? { system: system.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(conflicts.length ? { systemConflicts: conflicts.sort() } : {}),
   };

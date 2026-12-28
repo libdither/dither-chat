@@ -9,7 +9,7 @@ import { loadChanges, retention } from '../history.ts';
 import { logoutHooks } from '../login.ts';
 import { identityName } from '../model.ts';
 import { onBootstrapReset } from '../versions.ts';
-import { db, eventHooks, metaRev, quoted } from '../state.ts';
+import { db, eventHooks, isSelfIdentity, metaRev, quoted } from '../state.ts';
 import { planNotice, type NoticeLink } from '../system.ts';
 import { useTimer } from './Disappearing.tsx';
 import { Change } from './HistoryCard.tsx';
@@ -58,6 +58,7 @@ export function SystemChanges({ m, onPage, children }: { m: P.MessageView; onPag
   const context = {
     chat: (cid: string) => db.conversations.get(cid),
     space: (id: string) => db.spaces.get(id),
+    isSelf: isSelfIdentity,
     eventAccount: singleEventAccount,
     account: (aid: string) => db.accounts.get(aid),
     person: (iid: string) => db.identities.get(iid) ? identityName(iid) : undefined,

@@ -71,13 +71,9 @@ export class Abouts {
     const live = this.asking.get(key);
     if (live) return live;
     const p = (async () => {
-      try {
-        const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
-        this.keep(id, accountId, about);
-        return this.view(kind, id, network, accountId, about, this.d.now?.() ?? Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
-      } catch (e) {
-        return this.fallback(kind, id, network, accountId, `Could not ask ${NETWORK_META[network].name}: ${(e as Error).message}`);
-      }
+      const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
+      this.keep(id, accountId, about);
+      return this.view(kind, id, network, accountId, about, this.d.now?.() ?? Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
     })().finally(() => this.asking.delete(key));
     this.asking.set(key, p);
     return p;
@@ -88,11 +84,12 @@ export class Abouts {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
     const accountId = this.account(kind, id, requested);
+    if (requested && accountId !== requested) throw new AboutError(`That account is no longer in this ${kind}.`, 409);
     const name = accountId ? this.d.store.account(accountId)?.label : null;
     // A conversation the hub made (a feed, logged posts, a followed post): the network has no settings for it to ask.
-    if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!);
+    if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!, !!requested);
     if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
-      const k = opts?.swr ? this.kept(id, accountId) : null;
+      const k = opts?.swr ? this.kept(id, accountId, true) : null;
       if (k && k.accountId === accountId) {
         const now = this.d.now?.() ?? Date.now();
         if (now - k.at >= ABOUT_FRESH_MS)
@@ -101,7 +98,9 @@ export class Abouts {
             .catch(() => {});
         return this.view(kind, id, t.network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
       }
-      return this.fetchLive(kind, id, t.network, accountId, t.nativeId);
+      // Only the live request is shared. A scoped caller must never inherit another account's cache.
+      return this.fetchLive(kind, id, t.network, accountId, t.nativeId).catch((e: Error) =>
+        this.fallback(kind, id, t.network, accountId, `Could not ask ${NETWORK_META[t.network].name}: ${e.message}`, !!requested));
     }
     const why = !accountId
       ? this.d.store.placeArchive(kind, id)
@@ -110,7 +109,7 @@ export class Abouts {
       : !this.d.online(accountId)
         ? `${NETWORK_META[t.network].name} · ${name} is not connected; this is what it said last.`
         : `This account's adapter cannot read settings yet.`;
-    return this.fallback(kind, id, t.network, accountId, why);
+    return this.fallback(kind, id, t.network, accountId, why, !!requested);
   }
 
   /** Resolve which of your accounts sees a conversation or space (pure, read-only). */
@@ -126,7 +125,8 @@ export class Abouts {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
     const strict = opts?.strictAccount === true && !!requested;
-    const accId = strict ? requested! : this.account(kind, id, requested);
+    const accId = this.account(kind, id, requested);
+    if (strict && accId !== requested) return null;
     const k = this.kept(id, accId, strict);
     if (!k) return null;
     const live = this.d.online(k.accountId) && caps(this.d.store, k.accountId).includes('configure');
@@ -322,8 +322,8 @@ export class Abouts {
   }
 
   /** Nothing editable: the last answer kept, else the name, topic, picture and members the hub stores. */
-  private fallback(kind: Kind, id: string, network: P.Network, accountId: string | null, stale: string): P.AboutView {
-    const k = this.kept(id, accountId);
+  private fallback(kind: Kind, id: string, network: P.Network, accountId: string | null, stale: string, strict: boolean): P.AboutView {
+    const k = this.kept(id, accountId, strict);
     if (k) return this.view(kind, id, network, k.accountId, readOnly(k.about, stale), k.at, stale, false);
     const s = this.d.store;
     const row =

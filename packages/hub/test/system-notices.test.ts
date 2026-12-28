@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { Abouts } from '../src/about.ts';
 import { People } from '../src/people.ts';
 import { Store } from '../src/store.ts';
 
@@ -94,7 +95,10 @@ test('conflicting targets stay inert even on replay, including the old reply sho
   expect(view().system).toBeUndefined();
   expect(view().systemConflicts).toEqual([one]);
   setup(two);
+  observe(undefined, two, { kind: 'text', nativeId: 'first', ts: at - 2 });
   observe(undefined, two);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
   expect(view().systemConflicts).toEqual([one]);
   observe([change], one, { conversation: 'elsewhere', body: 'Other room' });
   expect(view().conversationId).toBe(chat);
@@ -252,4 +256,70 @@ test('a truncated replay cannot turn partial evidence into a single shortcut', (
   observe([change]);
   expect(view().system).toBeUndefined();
   expect(view().systemConflicts).toEqual([one]);
+});
+
+test('each observer keeps its own reply and thread across replay and account removal', () => {
+  setup(two);
+  for (const account of [one, two]) {
+    observe(undefined, account, { kind: 'text', nativeId: account, ts: at - 1 });
+    observe(undefined, account, { replyTo: account, threadRoot: account });
+    observe(undefined, account);
+  }
+  const refs = (account: string) => ({ account, replyToId: hubId('msg', 'signal', account), threadId: hubId('cnv', 'signal', account) });
+  expect(view().systemRefs).toEqual([refs(one), refs(two)]);
+  expect(store.messages(chat, null, 1).quoted?.map(m => m.id).sort()).toEqual([refs(one).replyToId, refs(two).replyToId].sort());
+  observe(undefined, one, { replyTo: two });
+  expect(view().systemConflicts).toEqual([one]);
+  expect(view().systemRefs).toEqual([refs(two)]);
+  store.deleteAccount(two);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+});
+
+test('neither partial nor complete replays may change the original number of items', () => {
+  const unknown = { kind: 'future' };
+  const topic = { kind: 'setting', field: 'topic' };
+  observe([change, unknown, unknown, unknown]);
+  observe([change, topic, unknown]);
+  observe([change, topic, { kind: 'setting', field: 'name' }]);
+  expect(view().systemConflicts).toEqual([one]);
+  observe([change, unknown], one, { nativeId: 'larger' });
+  observe([change, topic, { kind: 'setting', field: 'name' }], one, { nativeId: 'larger' });
+  expect(store.messageView(hubId('msg', 'signal', 'larger'))?.systemConflicts).toEqual([one]);
+});
+
+test('an explicit account never falls back to another observer’s group settings', async () => {
+  setup(two);
+  let connected = false;
+  const abouts = new Abouts({
+    store, online: id => id === one || connected,
+    pickAccount: (id, requested) => requested && store.vantageAccounts('conversation', id).includes(requested) ? requested : one,
+    command: async <T>(id: string) => {
+      if (id !== one) throw new Error('read failed');
+      return { fields: { name: { value: 'First account', canEdit: true } } } as T;
+    },
+  });
+  expect((await abouts.get('conversation', chat, one)).fields.name?.value).toBe('First account');
+  expect(abouts.keptView('conversation', chat, two, { strictAccount: true })).toBeNull();
+  const offline = await abouts.get('conversation', chat, two);
+  expect(offline.accountId).toBe(two);
+  expect(offline.fields.name?.value).not.toBe('First account');
+  connected = true;
+  const failed = await abouts.get('conversation', chat, two, { swr: true });
+  expect(failed.accountId).toBe(two);
+  expect(failed.stale).toContain('read failed');
+  expect(failed.fields.name?.value).not.toBe('First account');
+  store.deleteAccount(two);
+  await expect(abouts.get('conversation', chat, two)).rejects.toThrow('no longer');
+});
+
+test('an earlier observer with no shortcuts cannot inherit the removed account’s reference', () => {
+  setup(two);
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe();
+  expect(store.one('SELECT system_json FROM message_seen WHERE message_id = ?', id)).toEqual({ system_json: null });
+  observe(undefined, two, { replyTo: 'old' });
+  expect(view().systemRefs).toEqual([{ account: two, replyToId: hubId('msg', 'signal', 'old') }]);
+  store.deleteAccount(two);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
 });

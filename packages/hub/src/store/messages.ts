@@ -229,7 +229,9 @@ export function ingestMessage(
   const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
 
   // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
-  const enriched = !importing && !moved && kind === 'system' && !!f.system && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
+  const shared = !!old && newForAccount;
+  const enriched = !importing && !moved && kind === 'system' && !!(shared || f.system || f.replyTo || f.threadRoot || f.extra?.event)
+    && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount, shared);
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
   if (conv.last_message_at == null || f.ts > conv.last_message_at || (f.ts === conv.last_message_at && id > (conv.last_message_id ?? ''))) {

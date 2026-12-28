@@ -1,6 +1,6 @@
 /** Resolve destinations against today's account and visible objects. A notice never performs a network action. */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, ABOUT_RULES, durationLabel } from '@dither-chat/protocol';
+import { ABOUT_LABEL, ABOUT_RULES, durationLabel, noticeRefs } from '@dither-chat/protocol';
 import type { AboutSection } from './routes.ts';
 
 type Destination =
@@ -23,6 +23,7 @@ type Context = {
   space: (id: string) => P.SpaceView | undefined;
   eventAccount: (network: P.Network) => string | undefined;
   account: (id: string) => P.AccountView | undefined;
+  isSelf: (id: string) => boolean;
   person: (id: string) => string | undefined;
   message: (id: string) => P.MessageView | undefined;
 };
@@ -33,6 +34,7 @@ const visible = (c: P.ConversationView | undefined, a: P.AccountView) =>
   c && c.network === a.network && !c.frozen && c.vantages.some(v => v.accountId === a.id);
 
 function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: Context, items: P.SystemItem[], partial: boolean): NoticePlan {
+  const { replyToId, threadId, eventId } = noticeRefs(m, a.id);
   const has = (cap: P.Capability) => a.capabilities.includes(cap);
   // Telegram sends forum-wide changes in a topic. That channel's own editor would rename the topic.
   const forum = c.network === 'telegram' && c.spaceIds?.length === 1 ? x.space(c.spaceIds[0]!) : undefined;
@@ -49,7 +51,7 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
     return label ? [{ to: 'profile', label, peer }] : [];
   };
   const target = (id: string | undefined, label: string): NoticeLink[] => {
-    if (!id || id === m.id || (m.replyToId && id !== m.replyToId)) return [];
+    if (!id || id === m.id || (replyToId && id !== replyToId)) return [];
     const t = x.message(id);
     if (!t || t.deleted || !t.seenVia.includes(a.id) || !visible(x.chat(t.conversationId), a)) return [];
     return [{ to: 'message', message: t.id, chat: t.conversationId, label }];
@@ -63,13 +65,13 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
     switch (item.kind) {
       case 'safety': {
         if (a.network !== 'signal' || c.shape !== 'direct' || c.nativeId?.startsWith('sms:') || item.peer === a.selfIdentityId || !c.participantIds.includes(item.peer)) break;
-        const links: NoticeLink[] = has('safetyNumbers') && a.status === 'online' && x.person(item.peer)
+        const links: NoticeLink[] = !x.isSelf(item.peer) && has('safetyNumbers') && a.status === 'online' && x.person(item.peer)
           ? [{ to: 'safety', peer: item.peer, label: 'Review safety number' }] : [];
         add(links, item.event === 'changed' ? 'Changing phones or reinstalling Signal can change a safety number. Compare the current number with your contact before marking it verified.' : undefined);
         break;
       }
       case 'session':
-        if (item.event === 'unreadable') add(c.shape === 'direct' && !c.nativeId?.startsWith('sms:') && has('resetSession') ? [about('session', 'Secure session')] : [],
+        if (item.event === 'unreadable') add(c.shape === 'direct' && !c.nativeId?.startsWith('sms:') && !c.participantIds.every(x.isSelf) && has('resetSession') ? [about('session', 'Secure session')] : [],
           'The original text is unavailable. Ask the sender to send it again.');
         break;
       case 'setting': {
@@ -111,7 +113,7 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
       case 'migration':
       case 'thread': {
         const chat = item.kind === 'thread' ? item.thread : item.conversation;
-        if (item.kind === 'thread' && m.threadId && chat !== m.threadId) break;
+        if (item.kind === 'thread' && threadId && chat !== threadId) break;
         if (!visible(x.chat(chat), a)) break;
         if (chat === c.id) add([about('info', 'Topic info')]);
         else add([{ to: 'chat', chat, label: item.kind === 'thread' ? 'Open thread' : item.direction === 'from' ? 'Previous group' : 'Current group' }]);
@@ -120,11 +122,11 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
       default: partial = true; // A newer hub knows more. Keep the whole sentence.
     }
   }
-  if (m.eventId && x.eventAccount(m.network) === a.id && (m.network === 'luma' || m.network === 'partiful')) add([{ to: 'event', event: m.eventId, label: 'View event' }]);
+  if (eventId && x.eventAccount(m.network) === a.id && (m.network === 'luma' || m.network === 'partiful')) add([{ to: 'event', event: eventId, label: 'View event' }]);
   // A service notice may independently reply to a message and start a thread.
-  if (!items.some(i => i.kind === 'pin' || i.kind === 'pollEnded')) add(target(m.replyToId ?? undefined, 'Jump to message'));
-  if (!items.some(i => i.kind === 'thread') && m.threadId && visible(x.chat(m.threadId), a) && m.threadId !== c.id)
-    add([{ to: 'chat', chat: m.threadId, label: 'Open thread' }]);
+  if (!items.some(i => i.kind === 'pin' || i.kind === 'pollEnded')) add(target(replyToId ?? undefined, 'Jump to message'));
+  if (!items.some(i => i.kind === 'thread') && threadId && visible(x.chat(threadId), a) && threadId !== c.id)
+    add([{ to: 'chat', chat: threadId, label: 'Open thread' }]);
   if (!parts.length && !nearby) return { mode: 'plain' };
   const one = parts[0];
   if (!partial && !nearby && items.length <= 1 && parts.length === 1 && one && !one.detail && one.links.length === 1)

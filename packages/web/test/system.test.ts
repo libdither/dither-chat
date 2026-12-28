@@ -16,7 +16,8 @@ function scenario(network: P.Network, ...items: P.SystemItem[]) {
     eventAccount: () => account.id,
     chat: (id: string) => id === chat.id || id === 'group' ? { ...chat, id } : undefined,
     account: (id: string) => id === 'one' || id === 'two' ? { ...account, id } : undefined,
-    person: (id: string) => id === 'peer' ? 'Robin' : id === 'self' ? 'Me' : undefined,
+    isSelf: (id: string) => id === 'self' || id === 'otherSelf',
+    person: (id: string) => id === 'peer' ? 'Robin' : id === 'self' || id === 'otherSelf' ? 'Me' : undefined,
     message: (id: string) => id === target.id ? target : undefined,
   };
   return { account, chat, notice, target, plan: (chosen?: string) => planNotice(notice, context, chosen) };
@@ -184,4 +185,27 @@ test('joining a group opens Members and a mixed list only links other people', (
   expect(mixed.plan()).toMatchObject({ parts: [{ links: [
     { to: 'profile', peer: 'peer' }, { to: 'about', section: 'members' },
   ] }] });
+});
+
+test('a disputed shared shortcut cannot be borrowed by a second observer', () => {
+  const { notice, chat, target, plan } = scenario('signal');
+  chat.vantages.push({ accountId: 'two' } as typeof chat.vantages[number]);
+  notice.seenVia.push('two');
+  target.seenVia.push('two');
+  notice.replyToId = 'original';
+  notice.threadId = 'group';
+  notice.systemConflicts = ['one'];
+  expect(plan().mode).toBe('plain');
+  notice.systemRefs = [];
+  expect(plan('two').mode).toBe('plain');
+  notice.systemRefs = [{ account: 'two', threadId: 'group' }];
+  expect(plan('two')).toMatchObject({ mode: 'open', link: { to: 'chat', chat: 'group' } });
+  notice.systemRefs = [{ account: 'two', replyToId: 'original' }];
+  expect(plan('two')).toMatchObject({ mode: 'open', link: { to: 'message', message: 'original' } });
+});
+
+test('a chat between two of my accounts has no unavailable safety or session destination', () => {
+  const own = scenario('signal', { kind: 'safety', event: 'changed', peer: 'otherSelf' }, { kind: 'session', event: 'unreadable' });
+  own.chat.participantIds = ['self', 'otherSelf'];
+  expect(own.plan()).toMatchObject({ mode: 'expand', parts: [{ links: [] }, { links: [] }] });
 });
