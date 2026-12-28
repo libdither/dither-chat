@@ -12,7 +12,7 @@
  * message the hub sent (`heldEnds`), not from a copy.
  *
  * Only what is newer than the snapshot is shown, and nothing kept longer than KEEP_MS. Only messages that notify
- * are pushed. The timeline uses `isArrivedCopy` to warn about possible gaps, on a phone only once offline.
+ * are pushed. The timeline uses `isArrivedCopy` to flag a possible gap until the hub supplies the page.
  */
 import type { ArrivedRecord, FromWorker } from './worker/messages.ts';
 import type * as P from '@dither-chat/protocol';

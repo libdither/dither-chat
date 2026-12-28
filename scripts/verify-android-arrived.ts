@@ -117,7 +117,7 @@ try {
     };
   })`;
   if (!check(await until(`!!navigator.serviceWorker?.controller && !!document.querySelector('.app')`, 60_000), 'online: the app opens on the hub')) throw new Error('the app never opened');
-  check(await until(kept, 30_000), 'online: the snapshot is kept');
+  check(await waitFor(async () => (await page<boolean>(kept)) === true, 30_000), 'online: the snapshot is kept');
   sh(`am force-stop ${PKG}`);
 
   // 2. The hub gone; a push about a new message, with its copy.
@@ -145,7 +145,7 @@ try {
   sh(`am start -W -n ${PKG}/org.libdither.chat.MainActivity --es hash /inbox/c/${conv.id} >/dev/null`);
   await attach();
   check(await until(shown(BODY), 60_000), 'offline: the chat shows the message from the push', await page(`({ app: !!document.querySelector('.app'), msgs: document.querySelectorAll('.timeline-scroll .msg').length, hash: location.hash })`).catch(() => null));
-  check(await until(`document.querySelector('.timeline-wrap > .arrived-sep') && !document.querySelector('.timeline-scroll .arrived-sep')`, 20_000), 'sustained disconnect warns outside the messages');
+  check(await until(`document.querySelector('.timeline-wrap > .arrived-sep')?.textContent.includes('until you reconnect') && !document.querySelector('.timeline-scroll .arrived-sep')`, 20_000), 'sustained disconnect warns outside the messages');
   if (shots) {
     sh('screencap -p /data/local/tmp/dither-arrived.png');
     adb('pull', '/data/local/tmp/dither-arrived.png', join(shots, 'android-arrived-chat.png'));
