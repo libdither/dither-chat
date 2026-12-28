@@ -15,10 +15,12 @@ its current permissions and confirmations.
    up to 8 KiB, 24 items and 64 named subjects in all. It maps IDs using the delivering network, drops unknown
    fields and marks a partly understood list. Bad extensions leave the message readable. Never store safety
    digits, invitation links, UI commands or copies of other messages here.
-3. The hub records a separate observation on each account's existing message_seen row. No observation on an
-   import. Reply, thread and event references belong to their source account too. A legacy shared reference
-   is usable only with a single observer. A matching replay can fill missing fields. Incompatible targets on one account disable that
-   observation, including legacy shortcuts. A metadata update quietly replaces the message, preserving a live
+3. The hub records a separate observation on each account's existing message_seen row. A backup alone never
+   supplies an account choice or a link. Reply, thread and event references belong to their source account.
+   A legacy reference is usable only with a single observer. Removing one account never transfers a shared
+   reference to another.
+   A matching replay can fill missing fields. Incompatible targets on one account disable that observation,
+   including legacy shortcuts. A metadata update quietly replaces the message, preserving a live
    arrival pending in the same batch. Removal, expiry, moves and changes away from the system kind clear the
    observations. New and old clients can exchange the same message frame.
 4. The [web resolver](../packages/web/src/system.ts) uses the visible conversation, account, capabilities and

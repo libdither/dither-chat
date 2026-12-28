@@ -192,6 +192,8 @@ export interface SystemRefs {
 }
 
 export interface MessageView {
+  /** When a backup supplied some copies, only these accounts observed the notice on the network. */
+  systemObservers?: HubId[];
   /** Per-observer references. An empty list explicitly disables the shared legacy shortcuts. */
   systemRefs?: (SystemRefs & { account: HubId })[];
   /** Accounts with nearby chat history. Time alone does not attribute a change to this line. */
@@ -415,6 +417,7 @@ export function addSystemIdentities(ids: Set<string>, m: MessageView): void {
 
 // Old hubs did not record who supplied a shortcut. Only a sole observer is unambiguous.
 export function noticeRefs(m: MessageView, account: HubId): SystemRefs {
+  if (m.systemObservers && !m.systemObservers.includes(account)) return {};
   if (m.systemRefs) return m.systemRefs.find(r => r.account === account) ?? {};
   if (m.seenVia.length !== 1 || m.seenVia[0] !== account || m.systemConflicts?.length) return {};
   return { replyToId: m.replyToId ?? undefined, threadId: m.threadId ?? undefined, eventId: m.eventId };
@@ -427,7 +430,7 @@ export function addOriginals(ids: Set<string>, m: MessageView): void {
     return;
   }
   if (m.deleted) return;
-  for (const account of m.seenVia) {
+  for (const account of m.systemObservers ?? m.seenVia) {
     if (m.systemConflicts?.includes(account)) continue;
     const { replyToId } = noticeRefs(m, account);
     const items = m.system?.find(o => o.account === account)?.event.items ?? [];

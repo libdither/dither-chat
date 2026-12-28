@@ -138,7 +138,7 @@ export function planNotice(m: P.MessageView, x: Context, selected?: string): Not
   const c = x.chat(m.conversationId);
   if (!c || m.kind !== 'system' || m.deleted || m.feed) return { mode: 'plain' };
   const options: { account: string; plan: NoticePlan }[] = [];
-  for (const account of m.seenVia) {
+  for (const account of m.systemObservers ?? m.seenVia) {
     if (selected && selected !== account) continue;
     const a = x.account(account);
     if (!a || !visible(c, a)) continue;

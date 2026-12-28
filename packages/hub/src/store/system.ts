@@ -101,11 +101,8 @@ function covers(a: Data, b: Data) {
 
 type Stored = Partial<Data> & { refs?: SystemRefs };
 
-// A shared message can have different references on each account. Once shared, mark
-// previous observers without references too. Removing the source must not revive a shortcut.
-export function observeSystem(db: Database, id: string, account: string, network: Network, fact: MessageFact, first: boolean, shared: boolean): boolean {
-  if (shared) db.query(`UPDATE message_seen SET system_json = '{"refs":{}}'
-    WHERE message_id = ? AND account_id <> ? AND system_json IS NULL AND mention IS NOT -1`).run(id, account);
+// Each observer supplies its own references, including on a replay after an upgrade.
+export function observeSystem(db: Database, id: string, account: string, network: Network, fact: MessageFact, first: boolean): boolean {
   const old = !first && db.query<{ system_json: string | null }, [string, string]>(
     'SELECT system_json FROM message_seen WHERE message_id = ? AND account_id = ?',
   ).get(id, account)?.system_json;
@@ -134,12 +131,14 @@ export function observeSystem(db: Database, id: string, account: string, network
   return true;
 }
 
-export function systemView(seen: TableRow<'message_seen'>[] | undefined): Pick<MessageView, 'system' | 'systemConflicts' | 'systemRefs'> {
+export function systemView(seen: TableRow<'message_seen'>[] = [], imported = false): Pick<MessageView, 'system' | 'systemConflicts' | 'systemRefs' | 'systemObservers'> {
+  // Keep seenVia intact for ordinary message history. Only live observations can authorize a notice link.
+  const observers = imported ? [] : seen.filter(row => row.mention !== -1);
   const system: Observation[] = [];
   const conflicts: HubId[] = [];
   const refs: NonNullable<MessageView['systemRefs']> = [];
-  let scoped = false;
-  for (const row of seen ?? []) {
+  let scoped = seen.length !== 1 || observers.length !== 1;
+  for (const row of observers) {
     if (!row.system_json) continue;
     const data: Stored | null = JSON.parse(row.system_json);
     if (!data) { conflicts.push(row.account_id); continue; }
@@ -150,6 +149,7 @@ export function systemView(seen: TableRow<'message_seen'>[] | undefined): Pick<M
     }
   }
   return {
+    ...(imported || observers.length !== seen.length ? { systemObservers: observers.map(r => r.account_id).sort() } : {}),
     ...(scoped ? { systemRefs: refs.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(system.length ? { system: system.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(conflicts.length ? { systemConflicts: conflicts.sort() } : {}),

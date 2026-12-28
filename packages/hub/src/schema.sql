@@ -294,7 +294,12 @@ CREATE INDEX IF NOT EXISTS message_seen_account ON message_seen(account_id);
 CREATE TRIGGER IF NOT EXISTS clear_seen_system AFTER UPDATE OF deleted, kind, conversation_id ON message
 WHEN OLD.kind = 'system' AND (NEW.deleted = 1 OR NEW.kind <> 'system' OR OLD.conversation_id <> NEW.conversation_id)
 BEGIN
-  UPDATE message_seen SET system_json = NULL WHERE message_id = NEW.id AND system_json IS NOT NULL;
+  -- Moving clears targets without allowing the old shared columns to become shortcuts.
+  UPDATE message_seen SET system_json = CASE
+    WHEN NEW.deleted = 1 OR NEW.kind <> 'system' THEN NULL
+    WHEN system_json = 'null' THEN 'null'
+    ELSE '{"refs":{}}' END
+  WHERE message_id = NEW.id;
 END;
 
 CREATE TABLE IF NOT EXISTS attachment (

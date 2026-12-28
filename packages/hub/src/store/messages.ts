@@ -229,9 +229,9 @@ export function ingestMessage(
   const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
 
   // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
-  const shared = !!old && newForAccount;
-  const enriched = !importing && !moved && kind === 'system' && !!(shared || f.system || f.replyTo || f.threadRoot || f.extra?.event)
-    && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount, shared);
+  const replacing = old && (old.imported || old.kind !== 'system');
+  const enriched = !importing && !moved && kind === 'system' && !!(replacing || f.system || f.replyTo || f.threadRoot || f.extra?.event)
+    && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
   if (conv.last_message_at == null || f.ts > conv.last_message_at || (f.ts === conv.last_message_at && id > (conv.last_message_id ?? ''))) {
@@ -1373,7 +1373,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
     const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
-    const facts = r.kind === 'system' && !r.deleted ? systemView(S.get(r.id)) : undefined;
+    const facts = r.kind === 'system' && !r.deleted ? systemView(S.get(r.id), !!r.imported) : undefined;
     const fi = extra.feed ? feedItemOf(extra) : null;
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;

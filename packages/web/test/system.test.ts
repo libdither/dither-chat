@@ -209,3 +209,17 @@ test('a chat between two of my accounts has no unavailable safety or session des
   own.chat.participantIds = ['self', 'otherSelf'];
   expect(own.plan()).toMatchObject({ mode: 'expand', parts: [{ links: [] }, { links: [] }] });
 });
+
+test('an imported copy cannot supply shortcuts or add an empty account choice', () => {
+  const { notice, chat, plan } = scenario('signal');
+  notice.replyToId = 'original';
+  notice.threadId = 'group';
+  notice.systemObservers = [];
+  expect(plan().mode).toBe('plain');
+  chat.vantages.push({ accountId: 'two' } as typeof chat.vantages[number]);
+  notice.seenVia.push('two');
+  notice.systemObservers = ['two'];
+  notice.systemRefs = [{ account: 'two', threadId: 'group' }];
+  expect(plan()).toMatchObject({ mode: 'open', account: 'two', link: { to: 'chat', chat: 'group' } });
+  expect(plan('one').mode).toBe('plain');
+});

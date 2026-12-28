@@ -323,3 +323,67 @@ test('an earlier observer with no shortcuts cannot inherit the removed accountâ€
   expect(view().systemRefs).toEqual([]);
   expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
 });
+
+for (const replay of [false, true]) test(`removal keeps legacy references unassigned after an upgrade (replay: ${replay})`, () => {
+  setup(two);
+  observe(undefined, two, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe(undefined, one, { replyTo: 'old', threadRoot: 'topic' });
+  observe(undefined, two);
+  // Before the upgrade only the shared message had a pointer.
+  store.db.query('UPDATE message_seen SET system_json = NULL WHERE message_id = ?').run(id);
+  if (replay) observe(undefined, one, { replyTo: 'old', threadRoot: 'topic' });
+  expect(view().systemRefs).toHaveLength(replay ? 1 : 0);
+  store.flush();
+  store.deleteAccount(one);
+  expect(view().seenVia).toEqual([two]);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.dirty.messages.get(id)).toBe(false);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+});
+
+function importNotices() {
+  store.importBatch(store.account(one)!, {
+    conversation: { nativeId: 'chat', shape: 'direct', participants: [one, 'peer'] }, identities: [],
+    messages: [
+      { ...fact, kind: 'text', nativeId: 'old', ts: at - 1 },
+      { ...fact, replyTo: 'old', threadRoot: 'topic' },
+    ],
+  }, { sourceSha: 'backup', runId: 'run', dryRun: false, archiveNew: false, first: true });
+}
+
+test('an imported copy never acquires a shortcut from another account, even after that account is removed', () => {
+  setup(two);
+  importNotices();
+  expect(view().seenVia).toEqual([one]);
+  expect(view().systemObservers).toEqual([]);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+  observe(undefined, two, { replyTo: 'old' });
+  expect(view().systemObservers).toEqual([two]);
+  expect(view().systemRefs).toEqual([{ account: two, replyToId: hubId('msg', 'signal', 'old') }]);
+  store.deleteAccount(two);
+  expect(view().systemObservers).toEqual([]);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+});
+
+test('a first network observation cannot adopt the reference from its own backup', () => {
+  importNotices();
+  observe();
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
+  observe(undefined, one, { replyTo: 'old' });
+  expect(view().systemRefs).toEqual([{ account: one, replyToId: hubId('msg', 'signal', 'old') }]);
+});
+
+for (const conflict of [false, true]) test(`moving a notice cannot revive old references (conflict: ${conflict})`, () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe([change], one, { replyTo: 'old', threadRoot: 'topic' });
+  if (conflict) observe([change], one, { replyTo: 'other' });
+  observe(undefined, one, { conversation: 'moved', moved: true });
+  expect(view().conversationId).toBe(hubId('cnv', 'signal', 'moved'));
+  expect(view().system).toBeUndefined();
+  if (conflict) expect(view().systemConflicts).toEqual([one]);
+  else expect(view().systemRefs).toEqual([]);
+  expect(store.messages(view().conversationId, null, 1).quoted ?? []).toEqual([]);
+});
