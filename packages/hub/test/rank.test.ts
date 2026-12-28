@@ -215,6 +215,25 @@ describe('the floor and ceiling: sign constraints on open weights', () => {
     expect(at(fitRank(moments, T0, { ...FIT, cov: false }).open, 'unread')).toBe(0);
     expect(at(fitRank(moments, T0, { ...FIT, cov: false, floor: [] }).open, 'unread')).toBeLessThan(-0.1);
   });
+
+  test('send head obeys the same sign constraints as open: positive signals stay >= 0 and chatter stays <= 0', () => {
+    const pingedDM = feats({ shape: 'direct', unread: 2, pinged: 'Urgent DM' });
+    const noisyGroup = feats({ shape: 'group', members: 80, unread: 10, state: { ...freshState(), at: T0, received: 1500 } });
+    // Even if every pinged DM was read-only (sent=false) and every noisy group open had a reply (sent=true), FIT keeps send monotonic.
+    const moments: Moment[] = Array.from({ length: 120 }, (_, i) => ({
+      at: T0 + i * HOUR,
+      rows: [
+        { x: pingedDM, weight: 1, open: { source: 'inbox', rank: 0, after: MIN }, chosen: i % 2 === 0, sent: i % 2 === 0 ? false : undefined, pos: 0 },
+        { x: noisyGroup, weight: 1, open: { source: 'inbox', rank: 1, after: MIN }, chosen: i % 2 === 1, sent: i % 2 === 1 ? true : undefined, pos: 1 },
+      ],
+    }));
+    const free = fitRank(moments, T0, { cov: false });
+    expect(at(free.send, 'pinged')).toBeLessThan(-0.05);
+    expect(at(free.send, 'chatter')).toBeGreaterThan(0.05);
+    const constrained = fitRank(moments, T0, { ...FIT, cov: false });
+    for (const f of FLOORED) expect(at(constrained.send, f)).toBeGreaterThanOrEqual(at(PRIOR.send, f));
+    for (const f of CEILED) expect(at(constrained.send, f)).toBeLessThanOrEqual(at(PRIOR.send, f));
+  });
 });
 
 describe('seeing a row because it is listed', () => {
@@ -332,8 +351,8 @@ describe('what triage knows, as features', () => {
       lastMessageAt: T0 - 10 * MIN,
       lastOwn: T0 - 2 * HOUR,
       incoming: [
-        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', score: null, vote: null, votedAt: null },
-        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', score: null, vote: 'digest', votedAt: T0 + HOUR },
+        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', score: null, valueEndorsed: 6.4, vote: null, votedAt: null },
+        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', score: null, valueEndorsed: 2.5, vote: 'digest', votedAt: T0 + HOUR },
         { ts: T0 - 10 * MIN, mention: false, pushed: false, level: null, score: null, vote: null, votedAt: null },
       ],
       turnFacts: [],
@@ -342,12 +361,14 @@ describe('what triage knows, as features', () => {
     const now = seenAt(world, T0)[0].input;
     // Not decided (the newest) is passed over; the vote comes an hour later, so it is still Active and no vote yet.
     expect(now.level).toBe('quiet');
+    expect(now.valueEndorsed).toBe(2.5);
     expect(now.votes).toBeNull();
     const later = seenAt(world, T0 + 2 * HOUR)[0].input;
     expect(later.level).toBe('digest');
     expect(later.votes!.down).toBeCloseTo(1, 2);
     const f = rankFeatures(later, scoreConversation(later));
     expect([f.important, f.active, f.digest, f.notInteresting, f.votedUp]).toEqual([0, 0, 1, 0, 0]);
+    expect(f.valueEndorsed).toBeCloseTo(Math.log1p(2.5) / 3, 4);
     expect(f.votedDown).toBeCloseTo(Math.log(2), 2);
   });
 

@@ -114,6 +114,8 @@ export interface MailNotice {
   addressed: boolean;
   /** The mail message's received_at timestamp (ms), so delivery can skip if the thread was already read past it. */
   ts?: number;
+  /** True when an Always-alert rule or sign-in code forced the alert, bypassing watched/stale-sound suppression. */
+  rule?: boolean;
   look: { network: 'email'; icon?: string };
 }
 
@@ -730,7 +732,10 @@ class MailTriage {
     }
     const post = d.triage.hindsight?.posteriorFor(m.thread_id, authorKey, now);
     const learnedImpDelta = logit(p.probs.important) - logit(p0.important);
-    const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+    // Avoid double-counting mail marks/behavior when Hindsight already carries a posterior; still let negative
+    // word/mark damping reduce a neutral/positive posterior.
+    const impAdj = Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+    const combinedExplicitLog = post && post.n > 0 ? (impAdj < 0 ? Math.min(post.mean, post.mean + impAdj * 0.4) : post.mean) : impAdj;
     const rule = starred || code ? ('always' as const) : listOnly ? ('list' as const) : undefined;
     const valInput = {
       facts,
@@ -904,6 +909,7 @@ class MailTriage {
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
       ...(typeof m.received_at === 'number' ? { ts: m.received_at } : {}),
+      ...(x.loud?.rule && (x.loud.rule.startsWith('From ') || x.loud.rule.startsWith('A sign-in code')) ? { rule: true } : {}),
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
     };
   }

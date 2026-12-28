@@ -262,10 +262,12 @@ model per shape (DMs, and everything else) over:
 (`Attention.fitNeeds`, slices.ts): the 20,000 most recent turns that are over, each at the ages it was still open
 (15 and 30 minutes, 1, 2, 3, 6 and 12 hours, 1, 1.5 and 2 days), with the tallies as they stood at that moment and
 the turn's first 60 messages from others over two days (one read on `message_conv_ts` per turn). Older turns count
-less (half after a year). Then a Platt step fitted on the last 90 days, pulled toward leaving the chances as they are,
-keeps "70%" meaning about 70 in 100. It is kept in `meta` (`needs_model`); a fit that fails is tried again an hour later. A shape with fewer than 300 turns keeps the
-table's chance. While scoring, an open turn younger than 3 days reads its messages once (again when a message
-arrives). "Reply needed" holds the chance at 1, "No reply needed" settles the turn (below); mail uses the table alone.
+less (half after 90 days). Each shape is split chronologically (earliest 75% fit, newest 25% held-out validation) to
+fit an out-of-sample Platt calibration step and verify that the calibrated model beats the owed table's Brier score on
+the held-out turns; shapes that do not improve over the table, or have fewer than 300 turns, keep the table's chance.
+It is kept in `meta` (`needs_model`); a fit that fails is tried again an hour later. While scoring, an open turn younger
+than 3 days reads its messages once (again when a message arrives). "Reply needed" holds the chance at 1, "No reply
+needed" settles the turn (below); mail uses the table alone.
 
 **Shown.** Each inbox row that owes a reply shows its clean ↩ and age inline, and carries the chance (`needsReply`, to
 5 points) in the ↩'s tooltip and `aria-label` ("Likely needs a reply: 70%" from 50%, or "May need a reply: 30%"), as well

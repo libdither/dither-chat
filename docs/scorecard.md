@@ -35,7 +35,7 @@ Opens are visits to the chat of 5 s or more in use (`labels.ts` `OPEN_DWELL`), o
 | `alert.opened`, `conversation.opened`, `list.opened` | the share of notifications after which you opened that chat within 3 hours | notifications that day that a push server took (`accepted`), by the tier of their message (push = Alert, quiet = Conversation, digest = List) |
 | `importance.auc` / `_start` / `_candidate` | for each chat with messages that day outside the Conversation tier, its highest importance against whether you opened it within a day of one of them: the chance an opened chat outranks one not opened (AUC) | chats |
 | `importance.ap` / `_start` / `_candidate` | the same chats sorted by importance: average precision, how near the top the opened ones are | chats |
-| `alert.auc` / `_start` / `_candidate` | Conversation messages the local model read (and not kept to the list): the alert chance against whether you wrote in that chat within 3 hours | messages |
+| `alert.auc` / `_start` / `_candidate` | Messages the local model read (and not kept to the list): the alert chance against whether you wrote in that chat within 3 hours | messages |
 | `marks.alert_wrong` | "Alert was wrong" marks on the day's alerts | alerts decided |
 | `marks.should_alert` | "Should have alerted" marks on the day's messages | Conversation messages and alerts decided |
 | `unprompted.list` | of the chats you opened that day with no notification about them in the day before, the share with a message at the list or above in that day | those chats |

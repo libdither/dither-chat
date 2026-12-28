@@ -123,9 +123,9 @@ describe('scoring a day', () => {
     say('z', at(14), 'drop', { live: 0.2, start: 0.5, cand: 0.3 });
     visit('x', at(30), 12);
 
-    // The alert chance, on Conversation messages the local model read: you answered q1 within the hour, not q2.
-    say('q1', at(8), 'quiet', { conv: true, judged: true, alert: 0.8, startAlert: 0.3 });
-    say('q2', at(8.5), 'quiet', { conv: true, judged: true, alert: 0.2, startAlert: 0.4 });
+    // The alert chance, on messages the local model read (without legacy facts.conv): you answered q1 within the hour, not q2.
+    say('q1', at(8), 'quiet', { judged: true, alert: 0.8, startAlert: 0.3 });
+    say('q2', at(8.5), 'quiet', { judged: true, alert: 0.2, startAlert: 0.4 });
     store.ingest(sg, { t: 'message', message: { nativeId: 'mine', conversation: 'q1', author: 'me', ts: at(8.75), body: 'invented' }, live: true });
 
     // Unprompted: w opened with no notification about it; a message there was on the list two hours before.

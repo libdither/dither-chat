@@ -71,10 +71,13 @@ delay in endorsed attention minutes against 100% inferred attention pricing (`la
 desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
 Active chat use comes from a fresh foreground device heartbeat. A recent visit alone cannot set it. For silent
-notifications the model estimates minutes until a tap, message exposure or reply separately during app use and
-away. It takes the median of up to 100 displayed silent notifications sent between two hours and four weeks ago.
-Unseen messages count as 120 minutes. The estimate stays between 5 and 120 minutes, falling back to 5 during use
-and 20 away until there are eight observations for that state.
+notifications the model estimates minutes until a tap, message exposure, reply or dismissal separately during app use
+and away. It takes the median of up to 100 silent notifications sent between two hours and four weeks ago (falling back
+to `sent_at` for in-app rows without Android `shown_at`). Unlogged clears count as 45 minutes, and the estimate stays
+between 3 and 15 minutes during use and 5 and 30 minutes away, falling back to 5 during use and 20 away until there are
+eight observations for that state. Non-rule Sound alerts for messages older than 30 minutes (`STALE_SOUND_MS`, e.g.
+delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
+(`STALE_LIVE_MS`).
 Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a

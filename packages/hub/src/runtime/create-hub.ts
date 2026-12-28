@@ -183,7 +183,10 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     if (name === 'keyword') return async (text) => (URGENT.test(text) ? 0.6 : 0.01);
     try {
       const jev = new Jev(config.jevUrl, 10_000);
-      return async (text) => (await jev.judge(STOP_QUESTION, [text]))[0] ?? null;
+      return async (text, signal) => {
+        embeddings?.defer(15_000);
+        return (await jev.judge(STOP_QUESTION, [text], undefined, signal))[0] ?? null;
+      };
     } catch (e) {
       console.error(`alerts: ${(e as Error).message}; only your rules alert`);
       jobFailed('alerts: model', e);

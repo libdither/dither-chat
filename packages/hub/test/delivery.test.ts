@@ -386,3 +386,89 @@ test('a clear push goes only to devices that said they take it', async () => {
   store.db.close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+test('Notifier enforces STALE_SOUND_MS downgrade and mail/notice read, stale and watched guards', async () => {
+  const { Notifier } = await import('../src/notify.ts');
+  const { STALE_LIVE_MS, STALE_SOUND_MS } = await import('../src/latenews.ts');
+  const now = Date.UTC(2026, 11, 10, 12, 0);
+  const pushed: { level: string; tier: unknown; conv: string }[] = [];
+  const skipped: { conversationId: string; why: string }[] = [];
+  const watchedSet = new Set<string>();
+  const readMap = new Map<string, number>();
+  const msgTsMap = new Map<string, number>();
+  const noticeUnreadMap = new Map<string, number>();
+
+  const notifier = new Notifier({
+    store: {
+      notifyLook: () => ({ network: 'signal' }),
+      one: (sql: string, id: string) => {
+        if (sql.includes('FROM notice')) return noticeUnreadMap.has(id) ? { unread: noticeUnreadMap.get(id)! } : null;
+        return msgTsMap.has(id) ? { ts: msgTsMap.get(id)! } : null;
+      },
+    } as any,
+    activity: {
+      notification: () => 'nid_1',
+      sent: () => {},
+      skipped: (s: { conversationId: string; why: string }) => skipped.push(s),
+    } as any,
+    devices: { addressed: () => false, quietOn: () => [] } as any,
+    push: {
+      desktops: () => ['desk1'],
+      notify: async (_t: string, _b: string, conv: string, extra: Record<string, unknown>, _skip: string[], level: string) => {
+        pushed.push({ level, tier: extra.tier, conv });
+        return { accepted: 1, failed: 0 };
+      },
+    } as any,
+    delivery: {
+      listDue: () => true,
+      conversationDue: () => true,
+      plan: () => null,
+      readTs: (id: string) => readMap.get(id) ?? 0,
+    } as any,
+    server: {
+      notify: () => {},
+      warm: async () => {},
+      watched: (id: string) => watchedSet.has(id),
+    } as any,
+    maxAgeMs: STALE_LIVE_MS,
+    maxSoundAgeMs: STALE_SOUND_MS,
+    now: () => now,
+  });
+
+  // 1. Reconnect message older than 30m (but < 24h): non-rule Sound downgrades to silent Show; forced rule stays Sound.
+  msgTsMap.set('m_old', now - 2 * 3_600_000);
+  expect(notifier.message('Ann', 'reconnect msg', 'c1', 'm_old', [], {}, 'message', 'push')).toBe(true);
+  await notifier.last;
+  expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'c1' });
+  expect(notifier.message('Ann', 'forced rule', 'c1', 'm_old', [], {}, 'message', 'push', null, { rule: true })).toBe(true);
+  await notifier.last;
+  expect(pushed.at(-1)).toEqual({ level: 'push', tier: 'push', conv: 'c1' });
+
+  // 2. Mail push skips when watchedHere (unless forced rule), and downgrades stale non-rule push to quiet.
+  watchedSet.add('mth_1');
+  expect(notifier.mail({ messageId: 'mm1', threadId: 'mth_1', accountId: 'a1', title: 'Sam', body: 'hi', reasons: [], level: 'push', importance: 0.9, addressed: true, ts: now - 1000, look: { network: 'email' } })).toBe(false);
+  expect(skipped.at(-1)).toMatchObject({ conversationId: 'mth_1', why: 'watched' });
+  expect(notifier.mail({ messageId: 'mm2', threadId: 'mth_1', accountId: 'a1', title: 'Sam', body: 'code', reasons: [], level: 'push', importance: 0.9, addressed: true, ts: now - 1000, rule: true, look: { network: 'email' } })).toBe(true);
+  await notifier.last;
+  expect(pushed.at(-1)).toEqual({ level: 'push', tier: 'push', conv: 'mth_1' });
+  watchedSet.delete('mth_1');
+  expect(notifier.mail({ messageId: 'mm3', threadId: 'mth_1', accountId: 'a1', title: 'Sam', body: 'old', reasons: [], level: 'push', importance: 0.9, addressed: true, ts: now - 2 * 3_600_000, look: { network: 'email' } })).toBe(true);
+  await notifier.last;
+  expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'mth_1' });
+
+  // 3. Notice guards: alreadyRead, stale (>24h), watchedHere, and stale-sound downgrade (>30m).
+  const baseNotice = { id: 'ntc_1', group: 'ntg_1', title: 'GH', body: 'PR', reasons: [], level: 'push' as const, importance: 0.9, addressed: true, ts: now - 1000, look: { network: 'notice' as const } };
+  noticeUnreadMap.set('ntc_1', 0);
+  expect(notifier.notice(baseNotice)).toBe(false);
+  expect(skipped.at(-1)).toMatchObject({ conversationId: 'ntg_1', why: 'read' });
+  noticeUnreadMap.set('ntc_1', 1);
+  expect(notifier.notice({ ...baseNotice, ts: now - STALE_LIVE_MS - 1000 })).toBe(false);
+  expect(skipped.at(-1)).toMatchObject({ conversationId: 'ntg_1', why: 'stale' });
+  watchedSet.add('ntg_1');
+  expect(notifier.notice(baseNotice)).toBe(false);
+  expect(skipped.at(-1)).toMatchObject({ conversationId: 'ntg_1', why: 'watched' });
+  watchedSet.delete('ntg_1');
+  expect(notifier.notice({ ...baseNotice, ts: now - 2 * 3_600_000 })).toBe(true);
+  await notifier.last;
+  expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'ntg_1' });
+});

@@ -6,7 +6,7 @@ import { capped, type Delivery } from '../delivery.ts';
 import type { Devices } from '../devices.ts';
 import type { Embeddings } from '../embeddings.ts';
 import { jobFailed } from '../errors.ts';
-import { isFreshLive, STALE_LIVE_MS } from '../latenews.ts';
+import { isFreshLive, STALE_LIVE_MS, STALE_SOUND_MS } from '../latenews.ts';
 import type { LoudLearner } from '../loudlearn.ts';
 import type { MailNotice } from '../mail/triage.ts';
 import type { NoticeDelivery } from '../notices/index.ts';
@@ -69,13 +69,9 @@ export function createNotifications({ store, activity, attention, devices, deliv
   async function triageNow(ids: string[]) {
     await store.callSetup.wait();
     if (!running) return;
-    // The new messages' content features, if jev answers quickly; else triage goes on without them (embeddings.ts
-    // stops waiting for a minute after jev was slow, so a hung jev cannot hold notifications up).
-    if (embeddings) {
-      // Work can become ineligible while queued or across a restart. Still visit each id below to retire it.
-      const ready = ids.filter((id) => lookup(id)?.eligible);
-      if (ready.length) await embeddings.prepare(ready, 800).catch(() => {});
-    }
+    // Never block live triage on /v1/embed: live loudness/value decisions don't read content features, and queueing
+    // /v1/embed ahead of jev.judge() starves single-threaded jev. Defer background embeddings while live triage runs.
+    if (embeddings && ids.some((id) => lookup(id)?.eligible)) embeddings.defer?.(10_000);
     for (const id of ids) {
       // Give pending socket events a turn even when a whole batch hits warm caches.
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -295,7 +291,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
     delivery.computerFirst = () => loud.prefs().computerFirst;
     push.browsers.liveDevice = (device) => server.hasDevice(device);
-    notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS });
+    notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS, maxSoundAgeMs: STALE_SOUND_MS });
   }
 
   return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };

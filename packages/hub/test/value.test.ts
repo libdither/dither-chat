@@ -6,6 +6,9 @@ import { buildGraphPriors } from '../src/graph-priors.ts';
 import type { AttentionTimeRun } from '../src/attention-time.ts';
 import type { Facts } from '../src/learn.ts';
 import type { Participation } from '../src/loudness.ts';
+import { ActivityStore } from '../src/activity.ts';
+import { Hindsight } from '../src/hindsight.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { loudViewOf, Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { endorsedMultiplier, inferAttentionPrice, scoreValue, valueReasons } from '../src/value.ts';
@@ -207,6 +210,87 @@ describe('value.ts physical interruption engine', () => {
       const clientView = loudViewOf(raw) as unknown as Record<string, unknown>;
       expect(clientView.shadowVal).toBeUndefined();
       expect((clientView.value as { estMin?: number })?.estMin).toBeGreaterThan(0);
+    } finally {
+      store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('silentDelay counts dismissals, falls back to sent_at for in-app rows, and bounds away/active medians', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dither-silent-delay-'));
+    const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const activity = new ActivityStore(store);
+      activity.setSettings({ enabled: true, retentionDays: 365 });
+      const triage = new Triage(store, activity);
+      const MIN = 60_000;
+      const now = 1_760_000_000_000;
+      const ins = store.db.query(
+        `INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, shown_at, visible_at, dismissed_at, alert, app_active, devices, accepted)
+         VALUES (?, 'message', ?, 'c1', ?, ?, ?, ?, 0, ?, 1, 1)`,
+      );
+      // 10 away silent notifications: 6 dismissed at 12m, 4 unseen (would be 120m before; now capped and dismissals count).
+      for (let i = 0; i < 10; i++) {
+        const sent = now - (300 + i * 10) * MIN;
+        ins.run(`a${i}`, `ma${i}`, sent, sent + 1000, null, i < 6 ? sent + 12 * MIN : null, 0);
+      }
+      // 10 active in-app notifications without Android shown_at, visible 2m after sent_at.
+      for (let i = 0; i < 10; i++) {
+        const sent = now - (300 + i * 10) * MIN;
+        ins.run(`in${i}`, `mi${i}`, sent, null, sent + 2 * MIN, null, 1);
+      }
+      const away = triage.silentDelay(now, false)!;
+      expect(away).toBeGreaterThanOrEqual(11);
+      expect(away).toBeLessThanOrEqual(13);
+      const active = triage.silentDelay(now, true)!;
+      expect(active).toBe(3); // clamped to [3, 15]
+
+      // Even if all away notifications go unseen (unlogged clears), silentDelay stays capped at 30m (never 120m).
+      store.db.exec(`DELETE FROM notification`);
+      for (let i = 0; i < 10; i++) {
+        const sent = now - (300 + i * 10) * MIN;
+        ins.run(`u${i}`, `mu${i}`, sent, sent, null, null, 0);
+      }
+      expect(triage.silentDelay(now + 10 * MIN, false)).toBe(30);
+    } finally {
+      store.db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('triage with Hindsight does not double-count chat/person attn_model.want weights while keeping topic/ambient residuals', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dither-no-dblcount-'));
+    const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
+    try {
+      const acc = store.createAccount({ network: 'signal', label: 's', color: '#000', adapter: 'signal' });
+      store.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+      const liveAcc = store.account(acc.id)!;
+      store.ingest(liveAcc, { t: 'identity', identity: { nativeId: 'sam', displayName: 'Sam', contact: true } });
+      store.ingest(liveAcc, { t: 'conversation', conversation: { nativeId: 'dm1', shape: 'direct', participants: ['me', 'sam'] } });
+      const now = 1_760_000_000_000;
+      store.ingest(liveAcc, { t: 'message', message: { nativeId: 'm1', conversation: 'dm1', author: 'sam', ts: now, kind: 'text', body: 'hey deploy news' } });
+      const cid = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', 'dm1')!.id;
+      const mid = store.one<{ id: string }>('SELECT id FROM message LIMIT 1')!.id;
+      const triage = new Triage(store);
+      const loud = new LoudLearner(store);
+      const hindsight = new Hindsight(store.db);
+      triage.loud = loud;
+      triage.hindsight = hindsight;
+
+      // Baseline with Hindsight + empty attn_model
+      const base = await triage.decide(mid, now + 1000);
+      const baseMult = base!.loud!.shadowVal!.multiplier;
+
+      // Setting a positive conv weight in attn_model.want should NOT inflate multiplier again when Hindsight is active.
+      loud.model.want[`conv:${cid}`] = 1.5;
+      const withConvWeight = await triage.decide(mid, now + 1000);
+      expect(withConvWeight!.loud!.shadowVal!.multiplier).toBe(baseMult);
+
+      // A topic word weight (`w:deploy`) excluded by Hindsight SHOULD still adjust multiplier via residualWantDelta.
+      loud.model.want['w:deploy'] = -2.0;
+      const withTopicPenalty = await triage.decide(mid, now + 1000);
+      expect(withTopicPenalty!.loud!.shadowVal!.multiplier).toBeLessThan(baseMult);
+      loud.stop();
     } finally {
       store.db.close();
       rmSync(dir, { recursive: true, force: true });

@@ -11,6 +11,8 @@ import { LATE_NEWS_MS } from '@dither-chat/protocol';
 const EPOCH_MS_FLOOR = 1_000_000_000_000;
 /** A live message older than this by its own timestamp (e.g. a Discord MESSAGE_UPDATE on an archived thread) is not fresh news. */
 export const STALE_LIVE_MS = 24 * 3_600_000;
+/** A live message older than this (e.g. delivered after an adapter reconnect) may show silently but never sounds. */
+export const STALE_SOUND_MS = 30 * 60_000;
 
 export function lateNews(ev: Extract<P.AdapterEvent, { t: 'message' }>, now = Date.now()): boolean {
   if (ev.live || ev.late !== true) return false;

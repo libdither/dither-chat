@@ -406,6 +406,26 @@ describe('the embedder on a hub', () => {
     await new Promise((r) => setImmediate(r));
     expect(jev.embedded - before).toBe(1);
   });
+
+  test('defer yields background ticks to live judging and resumes without skipping rows', async () => {
+    let clock = now + 20_000;
+    const emb2 = new Embeddings(store.db, join(dir, 'embeddings.sqlite'), { jev, now: () => clock, batch: 8, meanSample: 50 });
+    try {
+      store.ingest(acc, { t: 'message', message: { nativeId: 'n5', conversation: 'grp', author: 'friend2', ts: clock - 100, body: 'urgent dinner?' } });
+      const id = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'n5')!.id;
+      const before = jev.embedded;
+      emb2.defer(15_000);
+      expect(await emb2.tick()).toBe('idle');
+      expect(jev.embedded).toBe(before);
+      expect(emb2.store.has(id)).toBe(false);
+      // Once deferral expires, the skipped cursor resumes and embeds n5 cleanly.
+      clock += 16_000;
+      expect(await emb2.tick()).toBe('new');
+      expect(emb2.store.has(id)).toBe(true);
+    } finally {
+      emb2.close();
+    }
+  });
 });
 
 test('the probe picks its own strength from the grid, by its out-of-fold loss', async () => {

@@ -19,6 +19,7 @@ import {
   needsChance,
   needsExamplesSteps,
   NEEDS_FEATURES,
+  NEEDS_MODEL_VERSION,
   needsFeatures,
   platt,
   predict,
@@ -194,6 +195,28 @@ describe('fitting on turns', () => {
     // Too few turns: none, and the table stands.
     expect(whole(fitShapeSteps(exs.filter((e) => e.turn.addressed < T0 + 50 * 6 * HOUR), now))).toBeNull();
   });
+
+  test('held-out Brier gate rejects a noisy shape that does not beat owed_table out of sample', () => {
+    const r = rng(99);
+    // Pure coin-flip answers (all answered at 2.5d, past every training age) whose tableChance is the exact true 0.5:
+    // no logistic fit can beat the Bayes-optimal table out of sample.
+    const turns: OwedTurn[] = [];
+    for (let i = 0; i < 500; i++) {
+      const addressed = T0 + i * 6 * HOUR;
+      const answered = r() < 0.5;
+      turns.push({ conversationId: `c${i % 8}`, shape: 'group', authorKey: `p${i % 8}`, addressed, answeredAt: answered ? addressed + 2.5 * DAY : null, timed: true });
+    }
+    const now = T0 + 500 * 6 * HOUR + 10 * DAY;
+    const exs = whole(
+      needsExamplesSteps(turns, {
+        now,
+        table: DEFAULT_OWED_TABLE,
+        pick: () => true,
+        messages: (t) => ({ kind: 'mention', messages: [{ ts: t.addressed, ...messageFeatures({ body: r() < 0.5 ? 'ping?' : 'ok', kind: 'text', atMe: true, authorKey: t.authorKey }) }] }),
+      }),
+    ).map((e) => ({ ...e, table: 0.5 }));
+    expect(whole(fitShapeSteps(exs, now))).toBeNull();
+  });
 });
 
 describe('in the hub', () => {
@@ -253,6 +276,8 @@ describe('in the hub', () => {
     expect(att.needsModel).toBe(m);
     const again = new Attention(store, new Triage(store), () => clock);
     expect(validNeedsModel(again.needsModel)).toBe(true);
+    expect(again.needsModel?.v).toBe(NEEDS_MODEL_VERSION);
+    expect(validNeedsModel({ ...again.needsModel, v: NEEDS_MODEL_VERSION - 1 })).toBe(false);
     expect(again.needsModel?.fittedAt).toBe(clock);
   });
 

@@ -451,7 +451,7 @@ export function* fitRankSteps(moments: readonly Moment[], at: number, o: FitOpti
       open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor, o.ceil);
     }
   }
-  const sendW = send.length ? yield* fitSteps(send, PRIOR.send, o.lambda) : { ...PRIOR.send };
+  const sendW = send.length ? yield* fitSteps(send, PRIOR.send, o.lambda, 25, o.floor, o.ceil) : { ...PRIOR.send };
   const lambda = o.lambda ?? LAMBDA;
   // An open is a row of every moment in the horizon before it, so the rows say it several times over: the open
   // chance is as sure as that many fewer rows make it (the send chance has one row per open).
