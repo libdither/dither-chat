@@ -156,6 +156,14 @@ test('Signal safety reads and verification bind the peer, account and direct cha
   expect(sent).toEqual([one + '/profile']);
   await people.verify(peer, { safetyNumber: '1'.repeat(60) }, scope);
   expect(sent).toEqual([one + '/profile', one + '/verify']);
+  store.ingest(store.account(one)!, { t: 'conversation', conversation: {
+    nativeId: 'own', shape: 'direct', participants: [one, two],
+  } });
+  const own = { ...scope, conversationId: hubId('cnv', 'signal', 'own') };
+  const otherSelf = hubId('idn', 'signal', two);
+  await expect(people.readSafety(otherSelf, own)).rejects.toThrow();
+  await expect(people.verify(otherSelf, { clear: true }, own)).rejects.toThrow();
+  expect(sent).toEqual([one + '/profile', one + '/verify']);
 });
 
 test('a slow group refresh reprojects its notice quietly, including coalesced reversals', () => {
@@ -386,4 +394,29 @@ for (const conflict of [false, true]) test(`moving a notice cannot revive old re
   if (conflict) expect(view().systemConflicts).toEqual([one]);
   else expect(view().systemRefs).toEqual([]);
   expect(store.messages(view().conversationId, null, 1).quoted ?? []).toEqual([]);
+});
+
+for (const moved of [false, true]) test('a new observer cannot inherit a removed account’s shortcuts, move = ' + moved, () => {
+  setup(two);
+  observe(undefined, two, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe(undefined, one, { replyTo: 'old', threadRoot: 'topic' });
+  store.deleteAccount(one);
+  observe(undefined, two, moved ? { moved, conversation: 'new' } : {});
+  expect(view().seenVia).toEqual([two]);
+  expect(view().systemRefs).toEqual([]);
+  expect(store.messages(view().conversationId, null, 1).quoted ?? []).toEqual([]);
+});
+
+for (const first of [one, two]) test('capture a sole legacy reply before enrichment by ' + first, () => {
+  setup(two);
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  observe(undefined, one, { replyTo: 'old', threadRoot: 'topic' });
+  store.db.query('UPDATE message_seen SET system_json = NULL WHERE message_id = ?').run(id);
+  observe([{ kind: 'pin', event: 'pinned' }], first);
+  const original = hubId('msg', 'signal', 'old');
+  expect(view().systemRefs).toEqual([{ account: one, replyToId: original, threadId: hubId('cnv', 'signal', 'topic') }]);
+  expect(store.messages(chat, null, 1).quoted?.map(m => m.id)).toEqual([original]);
+  observe(undefined, one, { replyTo: 'other' });
+  expect(view().systemConflicts).toEqual([one]);
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
 });

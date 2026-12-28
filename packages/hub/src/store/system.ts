@@ -101,6 +101,20 @@ function covers(a: Data, b: Data) {
 
 type Stored = Partial<Data> & { refs?: SystemRefs };
 
+export function noticeEvent(network: string, value: unknown) {
+  if ((network === 'luma' || network === 'partiful') && typeof value === 'string' && /^[A-Za-z0-9_.~:-]{1,120}$/.test(value)) return value;
+}
+
+// Scope a sole legacy observer's evidence before a replay can add another observer or overwrite
+// the shared pointers. Multiple observers, backups, conflicts and already scoped rows stay untouched.
+export function preserveNoticeRefs(db: Database, m: TableRow<'message'>, eventId?: string) {
+  if (!m.reply_to_id && !m.thread_id && !eventId) return;
+  const refs: SystemRefs = { replyToId: m.reply_to_id ?? undefined, threadId: m.thread_id ?? undefined, eventId };
+  db.query(`UPDATE message_seen SET system_json = ?
+    WHERE message_id = ? AND mention IS NOT -1 AND system_json IS NULL
+      AND (SELECT count(*) FROM message_seen WHERE message_id = ?) = 1`).run(JSON.stringify({ refs }), m.id, m.id);
+}
+
 // Each observer supplies its own references, including on a replay after an upgrade.
 export function observeSystem(db: Database, id: string, account: string, network: Network, fact: MessageFact, first: boolean): boolean {
   const old = !first && db.query<{ system_json: string | null }, [string, string]>(
@@ -116,8 +130,8 @@ export function observeSystem(db: Database, id: string, account: string, network
   }
   if (ref(fact.replyTo)) record('replyToId', hubId('msg', network, fact.replyTo));
   if (ref(fact.threadRoot)) record('threadId', hubId('cnv', network, fact.threadRoot));
-  const event = fact.extra?.event;
-  if ((network === 'luma' || network === 'partiful') && typeof event === 'string' && /^[A-Za-z0-9_.~:-]{1,120}$/.test(event)) record('eventId', event);
+  const event = noticeEvent(network, fact.extra?.event);
+  if (event) record('eventId', event);
 
   let next = decode(network, fact);
   if (prev.event) {

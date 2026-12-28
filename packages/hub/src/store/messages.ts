@@ -14,7 +14,7 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
-import { observeSystem, systemView } from './system.ts';
+import { noticeEvent, observeSystem, preserveNoticeRefs, systemView } from './system.ts';
 import { applyRead } from './reads.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
@@ -58,10 +58,13 @@ function forgotten(host: MessagesHost, id: string): boolean {
 }
 
 // Only the first network delivery to an account can add to its unread count.
-function recordSeen(host: MessagesHost, id: string, accountId: string, mention: number): boolean {
-  return host.db.query(`INSERT INTO message_seen (message_id, account_id, mention) VALUES (?, ?, ?)
-    ON CONFLICT (message_id, account_id) DO UPDATE SET mention = excluded.mention WHERE message_seen.mention = -1`)
-    .run(id, accountId, mention).changes > 0;
+function recordSeen(host: MessagesHost, id: string, accountId: string, mention: number, existingNotice = false): boolean {
+  // After an account is removed, the shared message may outlive every previous observer.
+  // Give each new observer its own empty references, even if the delivery is a move.
+  return host.db.query(`INSERT INTO message_seen (message_id, account_id, mention, system_json) VALUES (?, ?, ?, ?)
+    ON CONFLICT (message_id, account_id) DO UPDATE SET mention = excluded.mention, system_json = excluded.system_json
+    WHERE message_seen.mention = -1`)
+    .run(id, accountId, mention, existingNotice ? '{"refs":{}}' : null).changes > 0;
 }
 
 export function ingestMessage(
@@ -225,11 +228,14 @@ export function ingestMessage(
     pollChanged = rowChanged;
   }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
+  if (!moved && !old?.imported && old?.kind === 'system' && kind === 'system') {
+    preserveNoticeRefs(host.db, old, noticeEvent(old.network, json<{ event?: unknown }>(old.extra, {}).event));
+  }
   // The shared message combines all accounts' mentions. Keep the original contribution for each account.
-  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
+  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll, !!old && kind === 'system');
 
   // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
-  const replacing = old && (old.imported || old.kind !== 'system');
+  const replacing = old && !newForAccount && (old.imported || old.kind !== 'system');
   const enriched = !importing && !moved && kind === 'system' && !!(replacing || f.system || f.replyTo || f.threadRoot || f.extra?.event)
     && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
   let convChanged = !existed || moved;
@@ -1384,6 +1390,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       isTrackableSelf(host, r, extra as Record<string, unknown>) &&
       !sentHere.has(r.id as string) &&
       !host.isPendingSend(r.id as string);
+    const eventId = !r.deleted && (r.kind === 'system' || extras.blast) && noticeEvent(r.network, extra.event);
     return {
       ...(encryptionWarning ? { encryptionWarning } : {}),
       ...(forward ? { forward } : {}),
@@ -1402,8 +1409,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       editedTs: r.edited_ts,
       kind: r.kind,
       ...facts,
-      ...(!r.deleted && (r.kind === 'system' || extras.blast) && (r.network === 'luma' || r.network === 'partiful')
-        && typeof extra.event === 'string' && /^[A-Za-z0-9_.~:-]{1,120}$/.test(extra.event) ? { eventId: extra.event } : {}),
+      ...(eventId ? { eventId } : {}),
       ...(nearby.has(r.id) ? { nearbyChanges: nearby.get(r.id) } : {}),
       body: sealed ? '' : r.body,
       replyToId: r.reply_to_id,

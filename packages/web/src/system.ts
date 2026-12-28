@@ -1,6 +1,6 @@
 /** Resolve destinations against today's account and visible objects. A notice never performs a network action. */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, ABOUT_RULES, durationLabel, noticeRefs } from '@dither-chat/protocol';
+import { ABOUT_LABEL, ABOUT_RULES, durationLabel, noticeOriginal, noticeRefs } from '@dither-chat/protocol';
 import type { AboutSection } from './routes.ts';
 
 type Destination =
@@ -33,6 +33,12 @@ const verbs = { joined: 'Joined', left: 'Left', added: 'Added', removed: 'Remove
 const visible = (c: P.ConversationView | undefined, a: P.AccountView) =>
   c && c.network === a.network && !c.frozen && c.vantages.some(v => v.accountId === a.id);
 
+// The timeline, chat profile and deep link must agree about which account can read this number.
+export function canReadSafety(c: P.ConversationView | undefined, a: P.AccountView | undefined) {
+  return !!(a && c && visible(c, a) && c.network === 'signal' && c.shape === 'direct' && !c.nativeId?.startsWith('sms:')
+    && a.status === 'online' && a.capabilities.includes('safetyNumbers'));
+}
+
 function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: Context, items: P.SystemItem[], partial: boolean): NoticePlan {
   const { replyToId, threadId, eventId } = noticeRefs(m, a.id);
   const has = (cap: P.Capability) => a.capabilities.includes(cap);
@@ -51,7 +57,7 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
     return label ? [{ to: 'profile', label, peer }] : [];
   };
   const target = (id: string | undefined, label: string): NoticeLink[] => {
-    if (!id || id === m.id || (replyToId && id !== replyToId)) return [];
+    if (!id || id === m.id) return [];
     const t = x.message(id);
     if (!t || t.deleted || !t.seenVia.includes(a.id) || !visible(x.chat(t.conversationId), a)) return [];
     return [{ to: 'message', message: t.id, chat: t.conversationId, label }];
@@ -65,7 +71,7 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
     switch (item.kind) {
       case 'safety': {
         if (a.network !== 'signal' || c.shape !== 'direct' || c.nativeId?.startsWith('sms:') || item.peer === a.selfIdentityId || !c.participantIds.includes(item.peer)) break;
-        const links: NoticeLink[] = !x.isSelf(item.peer) && has('safetyNumbers') && a.status === 'online' && x.person(item.peer)
+        const links: NoticeLink[] = !x.isSelf(item.peer) && canReadSafety(c, a) && x.person(item.peer)
           ? [{ to: 'safety', peer: item.peer, label: 'Review safety number' }] : [];
         add(links, item.event === 'changed' ? 'Changing phones or reinstalling Signal can change a safety number. Compare the current number with your contact before marking it verified.' : undefined);
         break;
@@ -104,12 +110,12 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
         break;
       case 'contact': add(profile(item.person)); break;
       case 'pin': {
-        const links = target(item.message, 'Jump to message');
+        const links = target(noticeOriginal(item.message, replyToId), 'Jump to message');
         if (!links.length && !inForum && has('about') && has('pin')) links.push(about('pins', 'Pinned messages'));
         add(links);
         break;
       }
-      case 'pollEnded': add(target(item.message, 'View poll results')); break;
+      case 'pollEnded': add(target(noticeOriginal(item.message, replyToId), 'View poll results')); break;
       case 'migration':
       case 'thread': {
         const chat = item.kind === 'thread' ? item.thread : item.conversation;

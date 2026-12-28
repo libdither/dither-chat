@@ -423,6 +423,12 @@ export function noticeRefs(m: MessageView, account: HubId): SystemRefs {
   return { replyToId: m.replyToId ?? undefined, threadId: m.threadId ?? undefined, eventId: m.eventId };
 }
 
+// A pin or poll may identify its original by a reply, an explicit target or both.
+export function noticeOriginal(message: HubId | undefined, replyToId: HubId | undefined) {
+  if (message && replyToId && message !== replyToId) return;
+  return message ?? replyToId;
+}
+
 /** Reply targets plus exact originals of typed notices. Never follow a disputed shortcut. */
 export function addOriginals(ids: Set<string>, m: MessageView): void {
   if (m.kind !== 'system') {
@@ -438,7 +444,8 @@ export function addOriginals(ids: Set<string>, m: MessageView): void {
     for (const item of items) {
       if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
       independent = false;
-      if (item.message && (!replyToId || replyToId === item.message)) ids.add(item.message);
+      const original = noticeOriginal(item.message, replyToId);
+      if (original) ids.add(original);
     }
     if (independent && replyToId) ids.add(replyToId);
   }

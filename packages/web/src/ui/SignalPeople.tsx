@@ -6,13 +6,14 @@
 import { http } from '@dither-chat/protocol';
 import './Profile.css';
 import type * as P from '@dither-chat/protocol';
+import { canReadSafety } from '../system.ts';
 import type { SafetyFocus } from '../routes.ts';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { renderSVG } from 'uqr';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
-import { callEndpoint, api, db, metaRev, toast } from '../state.ts';
+import { callEndpoint, api, db, isSelfIdentity, metaRev, toast } from '../state.ts';
 import type { MenuEntry } from './menuState.tsx';
 import { Icon } from './icons.tsx';
 import { Card, Tag } from './ProfileShell.tsx';
@@ -52,11 +53,17 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const { accountId, conversationId, peer } = scope;
   const account = db.accounts.get(accountId);
   const chat = db.conversations.get(conversationId);
-  const available = account?.status === 'online' && account.capabilities.includes('safetyNumbers')
-    && chat?.network === 'signal' && chat.shape === 'direct' && !chat.nativeId?.startsWith('sms:')
-    && chat.participantIds.includes(peer) && chat.vantages.some(v => v.accountId === accountId);
+  const available = canReadSafety(chat, account) && !isSelfIdentity(peer) && chat?.participantIds.includes(peer);
   const [about, setAbout] = useState<P.PersonAboutView>();
   const [error, setError] = useState('');
+  const [reload, setReload] = useState(0);
+  const accept = (a: P.PersonAboutView, failure: string) => {
+    if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setAbout(a);
+    else {
+      setAbout(undefined);
+      setError(failure);
+    }
+  };
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.focus({ preventScroll: true });
@@ -67,18 +74,18 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
     setAbout(undefined);
     setError('');
     if (available) void callEndpoint(http.readSafety, { params: { id: peer }, query: { accountId, conversationId } }).then(a => {
-      if (!active) return;
-      if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setAbout(a);
-      else setError('No current safety number available.');
-    }, e => active && setError(e.message));
+      if (active) accept(a, 'No current safety number available.');
+    }, e => active && setError(e.message || 'Could not load the safety number.'));
     return () => { active = false; };
-  }, [available, peer, accountId, conversationId]);
+  }, [available, peer, accountId, conversationId, reload]);
   return (
     <div ref={ref} tabIndex={-1} class="pf-notice-focus">
       <Card title="Safety number" icon="lock" class="pf-safety">
         <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
-        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false} onChanged={setAbout} />
+        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false}
+          onChanged={a => accept(a, 'Signal accepted the change, but the current safety number could not be loaded.')} />
           : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
+        {available && error && <button class="btn ghost small" onClick={() => setReload(n => n + 1)}>Reload safety number</button>}
       </Card>
     </div>
   );
@@ -98,6 +105,7 @@ function SafetyNumber({ a, name, label, onChanged, scope }: { scope?: SafetyFocu
         : await callEndpoint(http.verifyIdentity, { params, body });
       if (scope && (updated.accountId !== scope.accountId || updated.identityId !== scope.peer)) throw new Error('Safety number unavailable');
       onChanged(updated);
+      if (scope && (updated.stale || updated.safety?.digits !== s.digits || (updated.safety.trust === 'verified') !== ('safetyNumber' in body))) return;
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
       toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
 import { href, parseHash, type Route } from '../src/routes.ts';
-import { planNotice } from '../src/system.ts';
+import { canReadSafety, planNotice } from '../src/system.ts';
 
 function scenario(network: P.Network, ...items: P.SystemItem[]) {
   const account = { id: 'one', status: 'online', network, selfIdentityId: 'self', capabilities: ['about', 'pin', 'safetyNumbers', 'resetSession'] } as P.AccountView;
@@ -222,4 +222,24 @@ test('an imported copy cannot supply shortcuts or add an empty account choice', 
   notice.systemRefs = [{ account: 'two', threadId: 'group' }];
   expect(plan()).toMatchObject({ mode: 'open', account: 'two', link: { to: 'chat', chat: 'group' } });
   expect(plan('one').mode).toBe('plain');
+});
+
+test('a pin or closed poll can use a reply supplied by the same account', () => {
+  for (const item of [{ kind: 'pin', event: 'pinned' }, { kind: 'pollEnded' }] as const) {
+    const { notice, plan } = scenario('telegram', item);
+    notice.replyToId = 'other';
+    notice.systemRefs = [{ account: 'one', replyToId: 'original' }];
+    expect(plan()).toMatchObject({ mode: 'open', link: { to: 'message', message: 'original' } });
+    notice.systemRefs = [{ account: 'two', replyToId: 'original' }];
+    expect(plan()).not.toMatchObject({ mode: 'open', link: { to: 'message' } });
+  }
+});
+
+test('safety links require a current, online vantage on this direct chat', () => {
+  const { account, chat } = scenario('signal');
+  expect(canReadSafety(chat, account)).toBe(true);
+  expect(canReadSafety(chat, { ...account, id: 'missing' })).toBe(false);
+  expect(canReadSafety(chat, { ...account, status: 'offline' })).toBe(false);
+  expect(canReadSafety({ ...chat, frozen: {} } as P.ConversationView, account)).toBe(false);
+  expect(canReadSafety({ ...chat, nativeId: 'sms:chat' }, account)).toBe(false);
 });

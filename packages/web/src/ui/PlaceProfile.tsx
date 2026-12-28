@@ -6,6 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
+import { canReadSafety } from '../system.ts';
 import type { AboutSection } from '../routes.ts';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
@@ -119,9 +120,9 @@ export function PlaceProfile({ kind, id, onBack, section, account }: { section?:
   editing.current = picturing ? (picTarget ?? editing.current) : null;
 
   const safetyAccount = as ?? (accountIds.length === 1 ? accountIds[0] : undefined);
-  const peers = conv?.participantIds.filter(i => !isSelfIdentity(i));
-  const safetyPeer = conv?.network === 'signal' && conv.shape === 'direct' && !conv.nativeId?.startsWith('sms:') && safetyAccount &&
-    db.accounts.get(safetyAccount)?.capabilities.includes('safetyNumbers') && peers?.length === 1 && peers[0];
+  const peers = safetyAccount && canReadSafety(conv, db.accounts.get(safetyAccount))
+    ? conv?.participantIds.filter(i => !isSelfIdentity(i)) : undefined;
+  const safetyPeer = peers?.length === 1 && peers[0];
   const hero = (
     <Hero
       id={id}
