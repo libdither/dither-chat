@@ -264,7 +264,7 @@ function jumpContext(key: string, url: string, messageId: string, opts: { convId
       }
       stripRooms(page, gone);
       absorbIdentities(page.identities);
-      absorbQuotes([page], { read: result, quiet: true });
+      absorbQuotes([page], { key, read: result, quiet: true });
       discardTimeline(key, {
         key,
         messages: page.messages,

@@ -4,8 +4,8 @@ import { originalSources } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { isArrivedCopy } from '../arrived.ts';
 import type { KeptPage } from '../keptpages.ts';
-import { absorbIdentities, quoted } from '../store.ts';
-import { externalQuoteIds } from '../syncmodel.ts';
+import { absorbIdentities, db, quoted } from '../store.ts';
+import { externalQuoteIds, streamChannelOf } from '../syncmodel.ts';
 import { timelineChanged } from '../versions.ts';
 import type { readMessages } from './history.ts';
 
@@ -30,14 +30,17 @@ function targetIds(messages: P.MessageView[], includeReplies: boolean) {
 export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
   requests?: P.SyncTimelineRequest[];
   read?: Read;
+  key?: string;
   quiet?: boolean;
 } = {}) {
   const { read, quiet } = options;
   const needed = new Set<string>();
   for (const req of options.requests ?? []) for (const id of req.quoteIds ?? []) needed.add(id);
-  const rows = (r: Answer) => [r.inbox ?? [], ...r.timelines.map((tl) => tl.messages)];
+  const rows = (r: Answer | P.MessagePage) => 'sync' in r
+    ? [{ messages: r.inbox ?? [], key: undefined }, ...r.timelines]
+    : [{ messages: r.messages, key: options.key }];
   for (const r of answers) {
-    for (const page of 'sync' in r ? rows(r) : [r.messages]) {
+    for (const { messages: page } of rows(r)) {
       for (const id of targetIds(page, 'sync' in r)) needed.add(id);
     }
   }
@@ -56,16 +59,24 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
       if (quoted.apply(id, live?.message ?? m, live?.at ?? at) && notify) redraw = true;
     };
     for (const m of r.quoted ?? []) take(m.id, m);
-    for (const page of 'sync' in r ? rows(r) : [r.messages]) {
+    for (const { key, messages: page } of rows(r)) {
       for (let i = page.length - 1; i >= 0; i--) {
         const m = page[i]!;
         if (needed.has(m.id) || quoted.tracks(m.id)) take(m.id, m);
         const newer = read?.live.get(m.id)?.message;
         if (!newer) continue;
-        // A live move belongs to its destination, never to the stale page's room.
-        if (newer.conversationId !== m.conversationId) page.splice(i, 1);
+        // Sibling topics share a stream. Its detached window might not
+        // have held the row when the live move arrived.
+        const dest = newer.conversationId;
+        if (key && dest !== m.conversationId && key !== 'c:' + dest && key !== 'k:' + streamChannelOf(db, dest)
+          && key !== 'p:' + db.conversations.peek(dest)?.peerPersonId) page.splice(i, 1);
         else page[i] = newer;
       }
+    }
+    // The page is installed synchronously. Recheck unresolved notices after
+    // that, including targets that were absent before a live rejoin.
+    if (read && (r.hiddenNoticeQuotes || r.removedQuotes?.length)) {
+      for (const refresh of read.joins) queueMicrotask(refresh);
     }
     for (const id of r.removedQuotes ?? []) take(id);
     if (r.hiddenNoticeQuotes) for (const [id, accounts] of Object.entries(r.hiddenNoticeQuotes)) {

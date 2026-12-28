@@ -94,7 +94,9 @@ the journal, or changes still waiting for the journal. A successful response car
   out of view, `hiddenNoticeQuotes` names the affected observers. Their shortcuts disappear at that
   journal position. A different observer's link and ordinary reply previews stay independent.
   The hub rechecks notice targets when their conversation changes. A live join refreshes held notices
-  whose original was hidden from that account, even if only the conversation changed.
+  whose original was hidden from that account, even if only the conversation changed. An in-flight page
+  that reports the old restriction checks from the position before the join once its rows are installed.
+  Live moves stay on a delayed channel page when both topics belong to that channel.
   The client orders originals on the same page as a notice against other saved and live copies by journal position.
   An unconfirmed saved page can be withdrawn, so it cannot erase an older visibility boundary.
   A replacement uses the replies in its new window.

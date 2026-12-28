@@ -110,7 +110,9 @@ class Quotes extends ObservableTable<string, P.MessageView> {
   // Kept previews can carry a restricted observer list across a restart.
   needsNoticeRefresh(id: string, account: string) {
     const m = this.peek(id);
-    return m ? !m.deleted && !noticeAccounts(m).includes(account) : !this.known(id);
+    // A purge records absence to block older copies. A fresh read after a
+    // rejoin can still restore a backfilled original at a newer position.
+    return !m || (!m.deleted && !noticeAccounts(m).includes(account));
   }
 
   hideNotice(id: string, accounts: string[], seq: number) {

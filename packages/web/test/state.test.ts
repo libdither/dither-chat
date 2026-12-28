@@ -4134,7 +4134,56 @@ for (const delta of [true, false]) {
   });
 }
 
-test('gaining a conversation refreshes a hidden pin even when an ordinary reply quotes the same original', async () => {
+for (const sibling of [true, false]) test('a detached stream page preserves a live move ' + (sibling ? 'between sibling topics' : 'out of the stream'), async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const topic = (id: string, parentId: string) => ({ ...makeConv(id), shape: 'thread' as const, parentId, peerPersonId: null });
+  state.db.conversations.set('old', topic('old', 'channel'));
+  state.db.conversations.set('next', topic('next', sibling ? 'channel' : 'elsewhere'));
+  const key = 'k:channel';
+  const row = (id: string, ts: number) => makeMsg(id, 'old', 'peer', id, ts);
+  const page = { key, messages: [row('first', 1)], loading: false, hasMore: true, detached: true, fetchedAt: 1 };
+  state.timelines.set(key, page);
+  const deferred = Promise.withResolvers<Response>();
+  const path = '/api/conversations/channel/stream';
+  hub!.routeHandler = (_, url) => url === path ? deferred.promise : null;
+  const paging = state.loadNewer(key);
+  await hub!.waitReq(r => r.path.startsWith(path + '?after='));
+  const original = row('moved', 3);
+  const moved = { ...original, conversationId: 'next' };
+  state.applyEvents([messageEvent(moved), { t: 'sync', seq: 11 }]);
+  const a = row('a', 2);
+  const b = row('b', 4);
+  deferred.resolve(Response.json({ seq: 10, messages: [a, original, b], identities: [], hasMore: true }));
+  await paging;
+  expect(page.messages.slice(1)).toEqual(sibling ? [a, moved, b] : [a, b]);
+});
+
+for (const missing of [false, true]) test('a live join refreshes a delayed pin whose original was ' + (missing ? 'missing' : 'hidden'), async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  const answer = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === messagePath ? answer.promise : null;
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = (req) => {
+    requests.push(...req.timelines!);
+    return Response.json({ sync: { ...state.db.sync, seq: 11 }, events: [], timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [original] });
+  };
+  const opening = state.loadTimeline(key, false, { glance: true });
+  await hub!.waitReq(r => r.path.startsWith(messagePath + '?'));
+  state.applyEvents([{ t: 'conversation', conversation: makeConv('destination') }, { t: 'sync', seq: 11 }]);
+  state.db.sync = { ...state.db.sync!, seq: 11 };
+  const before = missing ? { removedQuotes: [original.id] } : { hiddenNoticeQuotes: { [original.id]: ['acc_1'] } };
+  answer.resolve(Response.json({ messages: [pin], identities: [], hasMore: false, seq: 10, ...before }));
+  await opening;
+  await waitUntil(() => state.quoted.get(original.id)?.conversationId === original.conversationId);
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);
+});
+
+for (const missing of [false, true]) test('a live join refreshes a pin and reply sharing a ' + (missing ? 'purged' : 'hidden') + ' target', async () => {
   const { timelineRequest } = await import('../src/client/timelines.ts');
   state.applyBootstrap(makeBootstrap(10));
   const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
@@ -4146,7 +4195,8 @@ test('gaining a conversation refreshes a hidden pin even when an ordinary reply 
   state.timelines.set('c:other', { ...t, key: 'c:other', messages: [other] });
   state.timelines.set(key, t);
   state.quoted.apply(original.id, { ...original, conversationId: 'cnv_1' }, { seq: 8 });
-  state.quoted.hideNotice(original.id, ['acc_1'], 9);
+  if (missing) state.quoted.live(original.id, undefined, { seq: 9 });
+  else state.quoted.hideNotice(original.id, ['acc_1'], 9);
   expect(timelineRequest(t, 10).noticeQuoteAccounts).toEqual({ [original.id]: [] });
   const requests: P.SyncTimelineRequest[] = [];
   hub!.syncHandler = (req) => {

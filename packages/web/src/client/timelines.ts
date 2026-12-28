@@ -2,7 +2,7 @@ import type * as P from '@dither-chat/protocol';
 import { SYNC_VERSION } from '@dither-chat/protocol';
 import { pageGeneration, persistSoon, touchTimeline } from '../snapshot.ts';
 import { absorbQuotes, noticeTargets, showKept } from './quotes.ts';
-import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
+import { discardTimeline, noteJoin, pageRead, readKept, readMessages, reconcileRooms, stripRooms, type FramePosition } from './history.ts';
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
@@ -202,7 +202,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       // Until the replacement arrives, the saved replies and their quotes still
       // belong together. A failed or superseded fetch may leave both in use.
       if (delta) t.withdrawQuotes?.();
-      absorbQuotes([page], { read: result, quiet: true });
+      absorbQuotes([page], { key: t.key, read: result, quiet: true });
       reconcileRooms(t, page, result);
       const first = page.messages[0];
       if (stale) {
@@ -321,7 +321,7 @@ async function fromNetwork(t: Timeline, id: string, before?: P.MessageView): Pro
     const { page, gone } = result;
     stripRooms(page, gone);
     absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
-    absorbQuotes([page], { read: result, quiet: true });
+    absorbQuotes([page], { key: t.key, read: result, quiet: true });
     mergeMessages(t.messages, page.messages);
   }
   return !r.done || !!result?.page.hasMore;
@@ -341,7 +341,7 @@ export async function loadNewer(key: string) {
     if (timelines.get(key) !== t) return;
     stripRooms(page, gone);
     absorbIdentities(page.identities);
-    absorbQuotes([page], { read: result, quiet: true });
+    absorbQuotes([page], { key: t.key, read: result, quiet: true });
     mergeMessages(t.messages, page.messages);
     if (page.elsewhere) t.elsewhere = mergeElsewhere(t.elsewhere, page.elsewhere);
     if (page.conversationIds) t.conversationIds = page.conversationIds;
@@ -391,7 +391,7 @@ async function refreshMail(t: Timeline) {
   const page = result?.page;
   if (!page || timelines.get(key) !== t) return;
   absorbIdentities(page.identities);
-  absorbQuotes([page], { read: result, quiet: true });
+  absorbQuotes([page], { key: t.key, read: result, quiet: true });
   reconcileRooms(t, page, result);
   if (page.conversationIds) t.conversationIds = page.conversationIds;
   for (const m of page.messages) upsertInto(t.messages, m);
@@ -545,11 +545,19 @@ export async function catchUp(key: string, firstPage = false) {
 // A live join can make a moved target reachable without touching the message.
 // Use the cursor before the join and the page that actually observed the notice.
 export function refreshHiddenTargets(accounts: Set<string>) {
-  if (!db.sync) return;
+  const from = db.sync;
+  if (!from) return;
+  const refresh = () => refreshNotices(accounts, from);
+  noteJoin(refresh);
+  refresh();
+}
+
+function refreshNotices(accounts: Set<string>, from: P.SyncPosition) {
+  if (db.sync?.epoch !== from.epoch) return;
   for (const t of timelines.values()) {
     for (const [id, via] of noticeTargets(t.messages)) {
       if (!via || ![...via].some(a => accounts.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
-      t.from = { ...db.sync, seq: Math.min(db.sync.seq, t.from?.seq ?? db.sync.seq) };
+      t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
       void resumeAfterLoad(t);
       break;
     }
