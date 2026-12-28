@@ -563,8 +563,8 @@ try {
   check('…in its place, not on top', (await page.eval<number>('history.length')) === entries);
 
   // Requests is a row in the inbox, and goes back to it.
-  if (await has('.sidebar .requests-row')) {
-    await tap(await at('.sidebar .requests-row'));
+  if (await has('.sidebar [data-row="requests"]')) {
+    await tap(await at('.sidebar [data-row="requests"]'));
     s = await settle('#/requests');
     check('the inbox\'s Requests row opens Requests as a page', s.hash === '#/requests' && s.cls.includes('rest-open'), s);
     sent = await swipeBack();
