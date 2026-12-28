@@ -168,30 +168,40 @@ export function systemView(observers: TableRow<'message_seen'>[], copies: number
  * can still show pins from its own frozen conversation after the live vantage is gone. */
 export function visibleOriginals(db: Database, ids: string[], { archive, includeDeleted }: { archive?: string; includeDeleted?: boolean } = {}) {
   const via = new Map<string, Set<string>>();
+  const missing = new Set<string>();
   if (ids.length) {
-    const rows = db.query<{ message_id: string; account_id: string }, [string, number, string | null]>(`
-      SELECT ms.message_id, ms.account_id FROM message_seen ms JOIN message m ON m.id = ms.message_id
-      WHERE ms.message_id IN (SELECT value FROM json_each(?)) AND ms.mention IS NOT -1 AND m.imported = 0 AND (m.deleted = 0 OR ?)
+    // Keep missing rows separate from existing originals that this observer cannot see.
+    const rows = db.query<{ message_id: string; account_id: string | null }, [string, number, string | null]>(`
+      SELECT q.value AS message_id, ms.account_id FROM json_each(?) q
+      LEFT JOIN message m ON m.id = q.value
+      LEFT JOIN message_seen ms ON ms.message_id = m.id
+      WHERE m.id IS NULL OR (ms.account_id IS NOT NULL AND ms.mention IS NOT -1 AND m.imported = 0 AND (m.deleted = 0 OR ?)
         AND (EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation'
           AND v.target_id = m.conversation_id AND v.account_id = ms.account_id)
           OR (m.conversation_id = ? AND EXISTS (SELECT 1 FROM place_archive p
-            WHERE p.kind = 'conversation' AND p.id = m.conversation_id)))`).all(JSON.stringify(ids), includeDeleted ? 1 : 0, archive ?? null);
+            WHERE p.kind = 'conversation' AND p.id = m.conversation_id))))`).all(JSON.stringify(ids), includeDeleted ? 1 : 0, archive ?? null);
     for (const row of rows) {
+      if (row.account_id === null) {
+        missing.add(row.message_id);
+        continue;
+      }
       const accounts = via.get(row.message_id) ?? new Set<string>();
       accounts.add(row.account_id);
       via.set(row.message_id, accounts);
     }
   }
-  return (id: string, account: string) => !!via.get(id)?.has(account);
+  return { visible: (id: string, account: string) => !!via.get(id)?.has(account), missing };
 }
 
 /** Ordinary replies remain unscoped, even when another line links to the same message. */
-export function resolveOriginals(db: Database, refs: OriginalSources, options?: { includeDeleted?: boolean }) {
+export function resolveOriginals(db: Database, refs: OriginalSources, { refresh = false } = {}) {
   const scoped: string[] = [];
   for (const [id, accounts] of refs) if (accounts) scoped.push(id);
-  const visible = visibleOriginals(db, scoped, options);
+  const { visible, missing } = visibleOriginals(db, scoped, { includeDeleted: refresh });
   const allowed = (id: string, accounts: Set<string> | null) => !accounts || [...accounts].some(a => visible(id, a));
-  const ids = new Set<string>();
+  // A page or reconnect replaces cached originals. quoteTargets will report physical
+  // removals, and return observed tombstones for soft deletions. A live link needs neither.
+  const ids = refresh ? missing : new Set<string>();
   for (const [id, accounts] of refs) if (allowed(id, accounts)) ids.add(id);
   return { ids, allowed };
 }

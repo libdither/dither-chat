@@ -1528,12 +1528,15 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
 
 export type MessageCursor = { ts: number; id: string | null };
 
-export function pageQuotes(host: MessagesHost, msgs: P.MessageView[], onPage = msgs) {
+// Resolve against the final window. Merging another source (mail) can push a target
+// off the page, or trim the referring line itself.
+export function pageReferences(host: MessagesHost, msgs: P.MessageView[]) {
   const refs = originalSources(msgs);
-  if (!refs.size) return;
-  for (const m of onPage) refs.delete(m.id);
-  const { ids } = resolveOriginals(host.db, refs);
-  if (ids.size) return quoteTargets(host, ids);
+  for (const m of msgs) refs.delete(m.id);
+  const { ids } = resolveOriginals(host.db, refs, { refresh: true });
+  const targets = ids.size ? quoteTargets(host, ids) : undefined;
+  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
+  return { identities, ...targets };
 }
 
 /** Read the targets once and report any that disappeared, including undone imports. */
@@ -1545,18 +1548,20 @@ export function quoteTargets(host: MessagesHost, ids: ReadonlySet<string>) {
   return { quoted, removedQuotes: [...ids].filter((id) => !found.has(id)) };
 }
 
-export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
-  if (!convs.length) return { messages: [], identities: [], hasMore: false };
+export function windowBefore(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number) {
+  if (!convs.length) return { messages: [], hasMore: false };
   const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
   const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
   const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
   const rows = newestMessages(convs, limit + 1, (id) => q.all(id, ts, ...(before?.id ? [before.id] : []), limit + 1) as Row[]);
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
-  const msgs = messageViews(host, page);
-  const targets = pageQuotes(host, msgs);
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
-  return { messages: msgs, identities, hasMore, seq: host.journal?.seq, ...targets };
+  return { messages: messageViews(host, page), hasMore, seq: host.journal?.seq };
+}
+
+export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
+  const page = windowBefore(host, convs, before, limit);
+  return { ...page, ...pageReferences(host, page.messages) };
 }
 
 export function postActivity(host: MessagesHost, network: P.Network, postId: string, limit = 1000): P.MessagePage {
@@ -1632,27 +1637,26 @@ export function messageContext(host: MessagesHost, messageId: string, around: nu
   const newer = oldestMessages(scope, around + 1, (id) => newerQ.all(id, t.ts, t.id, around + 1) as Row[]);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
-  const targets = pageQuotes(host, msgs);
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return {
     messages: msgs,
-    identities,
+    ...pageReferences(host, msgs),
     hasMore: older.length > around,
     hasNewer: newer.length > around,
     seq: host.journal?.seq,
-    ...targets,
     ...(convs ? { conversationIds: convs } : {}),
   };
 }
 
-export function messagesAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number): P.MessagePage {
-  if (!convs.length) return { messages: [], identities: [], hasMore: false };
+export function windowAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number) {
+  if (!convs.length) return { messages: [], hasMore: false };
   const range = after.id ? '(ts, id) > (?, ?)' : 'ts > ?';
   const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts, id LIMIT ?`);
   const rows = oldestMessages(convs, limit + 1, (id) => q.all(id, after.ts, ...(after.id ? [after.id] : []), limit + 1) as Row[]);
   const page = rows.slice(0, limit);
-  const msgs = messageViews(host, page);
-  const targets = pageQuotes(host, msgs);
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
-  return { messages: msgs, identities, hasMore: rows.length > limit, seq: host.journal?.seq, ...targets };
+  return { messages: messageViews(host, page), hasMore: rows.length > limit, seq: host.journal?.seq };
+}
+
+export function messagesAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number): P.MessagePage {
+  const page = windowAfter(host, convs, after, limit);
+  return { ...page, ...pageReferences(host, page.messages) };
 }

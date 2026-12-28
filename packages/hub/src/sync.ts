@@ -97,8 +97,8 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   // The reply itself need not have changed. Probe the target and its journal row by ID,
   // including messages physically removed since the page was saved.
   if (held.size) {
-    const targets = store.raw<{ id: string; missing: number }>(
-      `SELECT q.key AS id, m.id IS NULL AS missing FROM json_each(?) q
+    const targets = store.raw<{ id: string }>(
+      `SELECT q.key AS id FROM json_each(?) q
        LEFT JOIN sync_change c ON c.kind = 'message' AND c.id = q.key
        LEFT JOIN message m ON m.id = q.key
        WHERE c.seq > q.value OR m.id IS NULL`, JSON.stringify(Object.fromEntries(held)),
@@ -106,11 +106,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     // A new reference may share an unchanged original with an older reply or a different
     // observer's notice. Consider all those sources before invalidating the shared preview.
     const refresh = new Set(want.keys());
-    for (const { id, missing } of targets) {
-      // A physical removal affects every page. An observer mismatch only affects that notice.
-      if (missing) addOriginal(want, id);
-      else refresh.add(id);
-    }
+    for (const { id } of targets) refresh.add(id);
     for (const id of refresh) if (!have.has(id)) {
       const accounts = sources.get(id);
       if (accounts === null) addOriginal(want, id);
@@ -118,9 +114,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     }
   }
   if (want.size) {
-    // Send an observed tombstone so a held notice drops its jump and ordinary replies can
-    // still show the deletion. Only quoteTargets reports IDs that no longer exist.
-    const { ids } = resolveOriginals(store.db, want, { includeDeleted: true });
+    const { ids } = resolveOriginals(store.db, want, { refresh: true });
     if (ids.size) Object.assign(out, store.quoteTargets(ids));
   }
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);

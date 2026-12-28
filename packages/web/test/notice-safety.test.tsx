@@ -32,6 +32,7 @@ for (const rejected of [false, true]) test('a trust change offers a read-only re
     answers.set(path, opts => {
       expect(opts?.method).toBe('POST');
       if (rejected) throw new Error('These digits changed.');
+      safetyEvent('cleared');
       return view;
     });
     await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
@@ -58,10 +59,10 @@ for (const rejected of [false, true]) test('a trust change offers a read-only re
   }
 });
 
-function changed(account = 'one', conversationId = 'chat', peer = 'peer') {
+function safetyEvent(event: 'changed' | 'verified' | 'cleared', account = 'one', conversationId = 'chat', peer = 'peer') {
   const message = {
     network: 'signal', kind: 'system', conversationId, seenVia: [account],
-    system: [{ account, event: { v: 1, items: [{ kind: 'safety', event: 'changed', peer }] } }],
+    system: [{ account, event: { v: 1, items: [{ kind: 'safety', event, peer }] } }],
   } as P.MessageView;
   for (const hook of stateMock().eventHooks) hook({ t: 'message', live: true, identities: [], message });
 }
@@ -74,15 +75,15 @@ test('only a matching safety change retires the open number and confirmation, an
   try {
     answers.set(read, () => ({ ...view, safety: { digits: '12345', trust: 'verified' } }));
     await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
-    changed('two');
-    changed('one', 'other');
-    changed('one', 'chat', 'other');
+    safetyEvent('changed', 'two');
+    safetyEvent('changed', 'one', 'other');
+    safetyEvent('changed', 'one', 'chat', 'other');
     await dom.flush();
     expect(dom.container.textContent).toContain('Verified');
     expect(asked).toEqual([read]);
     const next = Promise.withResolvers<unknown>();
     answers.set(read, () => next.promise);
-    changed();
+    safetyEvent('changed');
     await dom.flush();
     expect(dom.container.querySelector('.pf-safety-digits')).toBeNull();
     expect(dom.container.textContent).not.toContain('Verified');
@@ -94,7 +95,7 @@ test('only a matching safety change retires the open number and confirmation, an
     expect(activeDialog.value?.kind).toBe('confirm');
     const late = Promise.withResolvers<unknown>();
     answers.set(read, () => late.promise);
-    changed();
+    safetyEvent('changed');
     await dom.flush();
     expect(activeDialog.value).toBeNull();
     answers.set(read, () => ({ ...view, safety: { digits: '67890', trust: 'unverified' } }));
@@ -107,7 +108,7 @@ test('only a matching safety change retires the open number and confirmation, an
   } finally {
     await dom.cleanup();
   }
-  changed();
+  safetyEvent('changed');
   expect(asked).toHaveLength(4);
   expect(freshHooks.size).toBe(existing.size);
 });
@@ -125,13 +126,47 @@ test('a late verification response cannot restore an obsolete number or announce
     await dom.flush();
     expect(asked).toEqual([read, path]);
     answers.set(read, () => ({ ...view, safety: { digits: '54321', trust: 'unverified' } }));
-    changed();
+    safetyEvent('changed');
     await dom.flush();
     pending.resolve({ ...view, safety: { digits: '12345', trust: 'verified' } });
     await dom.flush();
     expect(dom.container.textContent).toContain('54321');
     expect(dom.container.textContent).toContain('Not verified');
     expect(toasted).toEqual([]);
+    expect(asked).toEqual([read, path, read]);
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+for (const action of ['verified', 'cleared'] as const) test('a live ' + action + ' echo respects the pending action and the returned profile', async () => {
+  const dom = createDom();
+  const { scope, path, read, view } = setup();
+  const verify = action === 'verified';
+  const profile = (verified: boolean) => ({ ...view, safety: { digits: '12345', trust: verified ? 'verified' : 'unverified' } });
+  try {
+    const response = Promise.withResolvers<unknown>();
+    answers.set(read, () => profile(!verify));
+    answers.set(path, () => response.promise);
+    await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
+    dom.container.querySelector('button')!.click();
+    if (verify) settleDialog(true);
+    await dom.flush();
+    safetyEvent(action);
+    await dom.flush();
+    expect(dom.container.textContent).toContain('12345');
+    expect(asked).toEqual([read, path]);
+    response.resolve(profile(verify));
+    await dom.flush();
+    safetyEvent(action);
+    await dom.flush();
+    expect(dom.container.textContent).toContain(verify ? 'Verified' : 'Not verified');
+    expect(toasted.map(t => t.title)).toEqual([verify ? 'Marked verified' : 'Verification cleared']);
+    expect(asked).toEqual([read, path]);
+    // A subsequent change from another tab should still refresh the displayed trust.
+    safetyEvent(verify ? 'cleared' : 'verified');
+    await dom.flush();
+    expect(dom.container.textContent).toContain(verify ? 'Not verified' : 'Verified');
     expect(asked).toEqual([read, path, read]);
   } finally {
     await dom.cleanup();

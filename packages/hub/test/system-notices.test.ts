@@ -6,7 +6,11 @@ import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Abouts } from '../src/about.ts';
 import { People } from '../src/people.ts';
-import { personPageContext } from '../src/mail/chatpage.ts';
+import { personPage, personPageAfter, personPageContext } from '../src/mail/chatpage.ts';
+import { FakeMailBackend } from '../src/mail/fake.ts';
+import { MailHub } from '../src/mail/index.ts';
+import { mailPeople } from '../src/mail/people.ts';
+import { mailPlaces } from '../src/mail/places.ts';
 import { Store } from '../src/store.ts';
 import { syncResponse } from '../src/sync.ts';
 import { UsageStore } from '../src/usage.ts';
@@ -556,8 +560,11 @@ test('pages, context and reconnect require the observer that named the target to
   store.ingest(store.account(two)!, { t: 'delete', conversation: 'chat', nativeId: 'old' });
   store.journal.recordFrame(store.flush());
   expect(sync(true, held).quoted).toMatchObject([{ id: target, deleted: true }]);
+  for (const page of [store.messages(chat, null, 1), store.messagesAfter(chat, at - 1, 1), store.messageContext(id, 0)!])
+    expect(page.quoted).toMatchObject([{ id: target, deleted: true }]);
   store.db.query('DELETE FROM message WHERE id = ?').run(target);
   expect(sync(true, held).removedQuotes).toEqual([target]);
+  expect(store.messages(chat, null, 1).removedQuotes).toEqual([target]);
 });
 
 test('losing the target chat removes the shortcut from a live notice in another chat', () => {
@@ -610,4 +617,46 @@ test('unified mail and chat context uses the same off-page originals for its anc
   const typed = hubId('msg', 'signal', 'typed');
   expect(store.messageView(typed)?.replyToId).toBeNull();
   expect(originals(typed)).toEqual(['old']);
+});
+
+test('mail can move a pin target outside the final page in either direction or around a jump', async () => {
+  const time = Date.UTC(2026, 0, 5);
+  const me = { email: 'me@example.com', name: 'Me' };
+  const other = { email: 'peer@example.org', name: 'Robin' };
+  const backend = new FakeMailBackend();
+  backend.addAccount('mail', me);
+  for (const offset of [-1, 1]) backend.put('mail', {
+    mailboxId: 'Sent', from: [me], to: [other], subject: 'Note', receivedAt: time + offset,
+  });
+  const hub = new MailHub({ db: store.db, backend, log: () => {} });
+  const people = mailPeople(hub)!;
+  const places = mailPlaces(hub)!;
+  people.connect(store);
+  try {
+    hub.start();
+    await hub.sync('mail')!.whenSynced();
+    people.settle();
+    hub.flush();
+    const person = store.identitiesByIds([peer])[0]!.personId!;
+    store.mergePersons(person, store.identitiesByIds([hubId('idn', 'email', other.email)])[0]!.personId!);
+    people.settle();
+    hub.flush();
+    observe(undefined, one, { kind: 'text', nativeId: 'old', ts: time });
+    const pin = [{ kind: 'pin', event: 'pinned', message: 'old' }];
+    observe(pin, one, { nativeId: 'earlier', ts: time - 2 });
+    observe(pin, one, { nativeId: 'later', ts: time + 2 });
+    observe(undefined, one, { kind: 'text', ts: time + 3 });
+    const before = () => personPage(hub, places, store, person, { ts: time + 3, id: null }, 2);
+    for (const page of [before(), personPageAfter(hub, places, store, person, { ts: time - 3, id: null }, 2),
+      personPageContext(hub, places, store, person, id, 2)!]) {
+      expect(page.messages.some(m => m.mail)).toBe(true);
+      expect(page.messages.some(m => m.nativeId === 'old')).toBe(false);
+      expect(page.quoted?.map(m => m.nativeId)).toEqual(['old']);
+    }
+    store.ingest(store.account(one)!, { t: 'delete', conversation: 'chat', nativeId: 'old' });
+    expect(before().quoted).toMatchObject([{ nativeId: 'old', deleted: true }]);
+  } finally {
+    people.stop();
+    hub.stop();
+  }
 });

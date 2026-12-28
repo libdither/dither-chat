@@ -57,13 +57,17 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const [current, setCurrent] = useState<{ about: P.PersonAboutView; life: AbortSignal }>();
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  // The live trust acknowledgement may arrive on either side of the verification response.
+  const trust = useRef<'reading' | 'saving' | 'verified' | 'cleared' | 'unavailable'>('reading');
   const unavailable = (reason: string) => {
+    trust.current = reason ? 'unavailable' : 'reading';
     setCurrent(undefined);
     setError(reason);
   };
   const accept = (a: P.PersonAboutView, life: AbortSignal, failure: string) => {
-    if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setCurrent({ about: a, life });
-    else unavailable(failure);
+    if (a.accountId !== accountId || a.identityId !== peer || !a.safety || a.stale) return unavailable(failure);
+    trust.current = a.safety.trust === 'verified' ? 'verified' : 'cleared';
+    setCurrent({ about: a, life });
   };
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -81,13 +85,19 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
       unavailable('');
       void callEndpoint(http.readSafety, { params: { id: peer }, query: { accountId, conversationId } }).then(a => {
         if (!signal.aborted) accept(a, signal, 'No current safety number available.');
-      }, e => !signal.aborted && setError(e.message || 'Could not load the safety number.'));
+      }, e => !signal.aborted && unavailable(e.message || 'Could not load the safety number.'));
     };
     const onEvent = (ev: P.ClientEvent) => {
       if (ev.t !== 'message' || !ev.live) return;
       const m = ev.message;
-      if (m.conversationId === conversationId && m.system?.some(o => o.account === accountId &&
-        o.event.items.some(i => i.kind === 'safety' && i.peer === peer))) refresh();
+      if (m.conversationId !== conversationId) return;
+      const items = m.system?.find(o => o.account === accountId)?.event.items;
+      if (items?.some(i => {
+        if (i.kind !== 'safety' || i.peer !== peer) return false;
+        if (i.event === 'changed') return true;
+        // Let our own POST settle. Refresh a trust change from elsewhere only if it differs.
+        return trust.current !== 'saving' && trust.current !== 'unavailable' && trust.current !== i.event;
+      })) refresh();
     };
     eventHooks.add(onEvent);
     freshHooks.add(refresh);
@@ -103,7 +113,7 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
       <Card title="Safety number" icon="lock" class="pf-safety">
         <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
         {available && current?.about.safety ? <SafetyNumber key={current.about.safety.digits} a={current.about} scope={scope}
-          life={current.life} name={name} label={false} onUnavailable={unavailable}
+          life={current.life} name={name} label={false} onSaving={() => { trust.current = 'saving'; }} onUnavailable={unavailable}
           onChanged={a => accept(a, current.life, 'Signal accepted the change, but the current safety number could not be loaded.')} />
           : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
         {available && error && <button class="btn ghost small" onClick={() => setReload(n => n + 1)}>Reload safety number</button>}
@@ -112,9 +122,9 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   );
 }
 
-function SafetyNumber({ a, name, label, onChanged, scope, life, onUnavailable }: {
+function SafetyNumber({ a, name, label, onChanged, scope, life, onSaving, onUnavailable }: {
   scope?: SafetyFocus; life?: AbortSignal; a: P.PersonAboutView; name: string; label: boolean;
-  onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
+  onSaving?: () => void; onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
 }) {
   const s = a.safety!;
   const [qr, setQr] = useState<string | null>(null);
@@ -122,6 +132,7 @@ function SafetyNumber({ a, name, label, onChanged, scope, life, onUnavailable }:
   const net = netName(a.network);
   const act = async (body: { safetyNumber: string } | { clear: true }, done: string) => {
     if (life?.aborted) return;
+    onSaving?.();
     setBusy(true);
     try {
       const params = { id: a.identityId };
