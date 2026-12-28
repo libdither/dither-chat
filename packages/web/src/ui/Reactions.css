@@ -189,9 +189,10 @@
     overflow-y: auto;
     padding: 0 6px 8px 8px;
     overscroll-behavior: contain;
+    /* Rows coming and going are laid out in here alone, and as wide with a scrollbar as without. */
+    contain: layout paint;
+    scrollbar-gutter: stable;
   }
-  /* Every section is laid out from the start: drawing them only as they scroll in (content-visibility) made emoji
-     flash in late and the scrollbar jump. */
   .ep-section h4 {
     position: sticky;
     top: 0;
@@ -230,6 +231,10 @@
   .ep-grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(42px, 1fr));
+  }
+  /* Its columns and row height are set in ui/Reactions.tsx (EmojiGrid), which draws only the rows near view. */
+  .ep-grid.windowed .ep-emoji {
+    aspect-ratio: auto;
   }
   .ep-emoji .emoji-text {
     max-width: none;

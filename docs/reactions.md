@@ -119,11 +119,19 @@ selection box animates when clicking another quick reaction to change it and can
 (the hover bar stays open while dragging, and Escape cancels). On Discord, Matrix and other multi-reaction networks
 the quick row stays plain independent buttons and the add button keeps its plus.
 
-**Drawn whole, without flicker.** Colour emoji fonts draw a glyph about 1.17em tall, so nothing that holds an emoji
-clips it vertically (`.emoji-text` clips only sideways, for long Matrix text). The picker lays out every section at
-once (sections drawn only as they scrolled in made emoji flash in late), builds its 1,900 buttons once per change of
-what it shows, so hovering and scrolling touch only the bottom line and the rail, and the catalog loads when the app
-is idle and again as the pointer nears an add button, so even the first picker opens whole.
+**Drawn without flicker.** Colour emoji fonts draw a glyph about 1.17em tall, so nothing that holds an emoji
+clips it vertically (`.emoji-text` clips only sideways, for long Matrix text). Hovering touches
+only the bottom line, and the catalog loads when the app is idle and again as the pointer nears an add button, so even
+the first picker opens filled in.
+
+**Only the rows near view.** The picker offers about 1,900 emoji, and drawing them all stalled the panel as it slid
+in. It draws the rows in view and 400 px either side, four rows at a time (`emojiGrid.ts`, `EmojiGrid` in
+`ui/Reactions.tsx`): 80 to 300 buttons. Every heading is always there and an empty box spans the rows left out, all
+rows being one height, so the scrollbar, the rail's jumps and the sticky headings are as if it were whole. New rows
+are drawn at the scroll event, in the frame that shows the scroll, and at once on a jump, so none flashes in late. A
+row with the keyboard's focus stays drawn with its neighbours however far it is scrolled away, and so does the last
+row, so Tab and Shift+Tab go through every emoji in order. A search finds at most a hundred and draws them all.
+`scripts/verify-emoji.ts` checks this in headless Chromium.
 
 Reactions show immediately and are rolled back with the network's own error if refused ("Missing
 Permissions", "User cannot use burst reactions"). Tapping a super pill you can't match adds a normal
