@@ -6,11 +6,6 @@
     height: 100%;
     min-height: 0;
   }
-  .search-main {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-  }
   .search-place {
     display: inline-flex;
     align-items: center;
@@ -21,14 +16,21 @@
     border-radius: var(--radius-sm);
     color: inherit;
   }
-  /* The box's list of operators, values and recent searches (SearchBox.tsx). */
+  /* Let the box and its input shrink so the spinner and Clear fit in a narrow sidebar. */
   .search-box {
     position: relative;
+    flex: 1;
+    min-width: 0;
+    margin: 0;
   }
-  /* Leave room for the spinner and Clear even in a narrow sidebar. */
   .search-box input {
     min-width: 0;
     text-overflow: ellipsis;
+  }
+  .search-box .search-clear {
+    flex: none;
+    margin-right: -4px;
+    color: var(--text-faint);
   }
   .search-suggest {
     position: absolute;

@@ -1,7 +1,7 @@
 /* Search's page (Search.tsx), loaded with its chunk: tabs, a row of filter chips, Jump to, top matches. */
 
 @layer components {
-  .search-pane.searching .search-results {
+  .searching .search-results {
     opacity: 0.6;
     transition: opacity 0.15s 0.1s;
   }
@@ -247,10 +247,6 @@
   }
 
   /* Full search results rendered directly inside the Inbox list (Search.tsx InboxSearch). */
-  .search-inline.searching .search-results {
-    opacity: 0.6;
-    transition: opacity 0.15s 0.1s;
-  }
   .search-inline-results {
     overflow: visible;
   }

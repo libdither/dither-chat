@@ -6,11 +6,6 @@
     gap: 6px;
     margin: 10px 12px 4px;
   }
-  .inbox-search .search {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-  }
   /* Three classes: over .icon-btn.small, which comes later. */
   .inbox-search .icon-btn.inbox-filter-btn {
     position: relative;
@@ -343,11 +338,6 @@
     display: block;
     margin: 4px 10px 2px;
     font-size: 12.5px;
-  }
-  .search-box .search-clear {
-    flex: none;
-    margin-right: -4px;
-    color: var(--text-faint);
   }
   .row-nets {
     display: flex;
