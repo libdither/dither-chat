@@ -246,9 +246,9 @@ export class People {
     const peer = s.one<Row>(`SELECT 1 FROM conversation c JOIN participant p ON p.conversation_id = c.id
       JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = c.id
       JOIN account a ON a.id = v.account_id AND a.network = c.network
-      WHERE c.id = ? AND c.shape = 'direct' AND c.network = 'signal' AND a.id = ?
+      WHERE c.id = ? AND c.shape = 'direct' AND c.network = 'signal' AND c.native_id NOT LIKE 'sms:%' AND a.id = ? AND a.enabled = 1
         AND p.identity_id = ? AND p.identity_id <> a.self_identity`, conversationId, accountId, identityId);
-    if (!peer || n?.network !== 'signal') throw fail('This account and contact do not share that Signal chat', 404);
+    if (!peer || n?.network !== 'signal' || /^(tel|mailto):/.test(n.nativeId)) throw fail('This account and contact do not share that Signal chat', 404);
     if (!this.d.online(accountId) || !caps(s, accountId).includes('safetyNumbers')) throw fail('Safety numbers are unavailable on this account', 409);
     return { id: accountId, native: n.nativeId, network: n.network };
   }

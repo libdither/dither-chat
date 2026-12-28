@@ -4,7 +4,7 @@ import { hubId } from '@dither-chat/protocol/ids';
 import type { TableRow } from './rows.generated.ts';
 
 type Observation = NonNullable<MessageView['system']>[number];
-type Data = Omit<Observation, 'account'>;
+type Data = Omit<Observation, 'account'> & { total?: number };
 const ref = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024 && !id.includes('\0');
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 const oneOf = <T extends string>(x: unknown, ...values: T[]): x is T => values.some(v => x === v);
@@ -75,7 +75,7 @@ function decode(network: Network, fact: MessageFact): Data | undefined {
     if (ref(x.actor)) part.actor = hubId('idn', network, x.actor);
     items.push(part);
   }
-  if (items.length) return { event: { v: 1, items }, ...(items.length < data.items.length ? { partial: true } : {}) };
+  if (items.length) return { event: { v: 1, items }, ...(items.length < data.items.length ? { partial: true, total: data.items.length } : {}) };
 }
 
 // An incomplete replay may fill absent fields, never replace a known target. Conflicts stay
@@ -84,6 +84,8 @@ function covers(a: Data, b: Data) {
   // A newer decoder can recognize items in gaps of a partial observation.
   // Keep the relative order and require every previously known field to agree.
   if (!b.partial && (a.partial || a.event.items.length !== b.event.items.length)) return false;
+  // A shorter replay cannot prove that all unknown items were recovered.
+  if (b.partial && !a.partial && a.event.items.length < (b.total ?? b.event.items.length + 1)) return false;
   let i = 0;
   for (const part of b.event.items) {
     const matches = (other: SystemItem<HubId>) => Object.entries(part).every(
@@ -119,7 +121,7 @@ export function systemView(seen: TableRow<'message_seen'>[] | undefined): Pick<M
   for (const row of seen ?? []) {
     if (!row.system_json) continue;
     const data: Data | null = JSON.parse(row.system_json);
-    if (data) system.push({ account: row.account_id, ...data });
+    if (data) system.push({ account: row.account_id, event: data.event, ...(data.partial ? { partial: true } : {}) });
     else conflicts.push(row.account_id);
   }
   return {

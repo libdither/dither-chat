@@ -57,6 +57,7 @@ export function SystemChanges({ m, onPage, children }: { m: P.MessageView; onPag
   const [selected, select] = useState<string>();
   const context = {
     chat: (cid: string) => db.conversations.get(cid),
+    space: (id: string) => db.spaces.get(id),
     eventAccount: singleEventAccount,
     account: (aid: string) => db.accounts.get(aid),
     person: (iid: string) => db.identities.get(iid) ? identityName(iid) : undefined,
@@ -86,7 +87,7 @@ export function SystemChanges({ m, onPage, children }: { m: P.MessageView; onPag
           if (singleEventAccount(m.network) === account) nav.go({ view: 'feed', post: postKey(m.network, l.event) });
           return;
         case 'account': return nav.go({ view: 'accounts', account });
-        case 'about': return nav.go({ view: 'profile', conv: m.conversationId, section: l.section, account });
+        case 'about': return nav.go({ view: 'profile', ...(l.space ? { space: l.space } : { conv: m.conversationId }), section: l.section, account });
       }
     };
     return <button key={JSON.stringify([account, index, l])} type="button" class="sys-link" onClick={visit}>{l.label}</button>;

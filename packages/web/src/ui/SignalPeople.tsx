@@ -53,7 +53,8 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const account = db.accounts.get(accountId);
   const chat = db.conversations.get(conversationId);
   const available = account?.status === 'online' && account.capabilities.includes('safetyNumbers')
-    && chat?.shape === 'direct' && chat.participantIds.includes(peer) && chat.vantages.some(v => v.accountId === accountId);
+    && chat?.network === 'signal' && chat.shape === 'direct' && !chat.nativeId?.startsWith('sms:')
+    && chat.participantIds.includes(peer) && chat.vantages.some(v => v.accountId === accountId);
   const [about, setAbout] = useState<P.PersonAboutView>();
   const [error, setError] = useState('');
   const ref = useRef<HTMLDivElement>(null);

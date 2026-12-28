@@ -197,3 +197,59 @@ test('a second account backfilling the same line cannot cancel a pending arrival
   observe([change], two);
   expect(store.dirty.messages.get(id)).toBe(true);
 });
+
+test('a later notice shifts history to the nearest line and removal restores it', () => {
+  observe(undefined, one, {}, true);
+  store.logChange('conversation', chat, 'name', 'Old', 'New', one, at + 10_000);
+  store.flush();
+  expect(view().nearbyChanges).toEqual([one]);
+  const other = hubId('msg', 'signal', 'nearer');
+  observe(undefined, one, { nativeId: 'nearer', ts: at + 9000 }, true);
+  expect(store.dirty.messages.get(id)).toBe(false);
+  expect(view().nearbyChanges).toBeUndefined();
+  expect(store.messageView(other)?.nearbyChanges).toEqual([one]);
+  store.flush();
+  store.ingest(store.account(one)!, { t: 'delete', conversation: 'chat', nativeId: 'nearer' });
+  expect(store.dirty.messages.get(id)).toBe(false);
+  expect(view().nearbyChanges).toEqual([one]);
+});
+
+test('even a direct link cannot start a Signal safety read on imported SMS', async () => {
+  const nativeId = 'sms:me:peer';
+  store.ingest(store.account(one)!, { t: 'conversation', conversation: { nativeId, shape: 'direct', participants: [one, 'peer'] } });
+  let commands = 0;
+  const people = new People({ store, online: () => true, command: async <T>() => { commands++; return {} as T; } });
+  const scope = { accountId: one, conversationId: hubId('cnv', 'signal', nativeId) };
+  await expect(people.readSafety(peer, scope)).rejects.toThrow();
+  await expect(people.verify(peer, { clear: true }, scope)).rejects.toThrow();
+  expect(commands).toBe(0);
+});
+
+test('a closer timestamp can clip the old line even outside the new line’s five-second lead', () => {
+  observe();
+  store.logChange('conversation', chat, 'name', 'First', 'Second', one, at + 100_000);
+  store.flush();
+  expect(view().nearbyChanges).toEqual([one]);
+  observe(undefined, one, { nativeId: 'next', ts: at + 160_000 });
+  expect(store.dirty.messages.get(id)).toBe(false);
+  expect(view().nearbyChanges).toBeUndefined();
+  expect(store.messageChanges(id, one)).toEqual([]);
+});
+
+test('an independent reply on a structured notice is available in a live batch and on a page', () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'original', ts: at - 1 });
+  store.flush();
+  observe([change], one, { replyTo: 'original' }, true);
+  const event = store.flush().find(e => e.t === 'message' && e.message.id === id);
+  const original = hubId('msg', 'signal', 'original');
+  expect(event?.t === 'message' && event.noticeQuotes?.[0].id).toBe(original);
+  expect(store.messages(chat, null, 1).quoted?.[0].id).toBe(original);
+});
+
+test('a truncated replay cannot turn partial evidence into a single shortcut', () => {
+  observe([change, { kind: 'future' }]);
+  expect(view().system?.[0].partial).toBe(true);
+  observe([change]);
+  expect(view().system).toBeUndefined();
+  expect(view().systemConflicts).toEqual([one]);
+});

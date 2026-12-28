@@ -67,7 +67,7 @@ export function parseHash(h = location.hash): Route {
     case 'i':
       return { view: 'profile', identity: p[1], ...safety };
     case 'about':
-      return p[1] === 's' ? { view: 'profile', space: p[2] } : { view: 'profile', conv: p[2],
+      return { view: 'profile', ...(p[1] === 's' ? { space: p[2] } : { conv: p[2] }),
         ...(section && /^[A-Za-z]+$/.test(section) ? { section: section as AboutSection } : {}), ...(accountId ? { account: accountId } : {}) };
     // The Groups list joined the inbox; its links still open the same conversation there.
     case 'groups':
@@ -131,10 +131,9 @@ export function href(r: Route): string {
     case 'people':
       return r.person ? `#/people/${e(r.person)}` : r.graph ? '#/people/graph' : r.same ? '#/people/same' : '#/people';
     case 'profile': {
-      if (r.space) return `#/about/s/${e(r.space)}`;
-      const path = r.conv ? `#/about/c/${e(r.conv)}` : r.person ? `#/p/${e(r.person)}` : `#/i/${e(r.identity ?? '')}`;
+      const path = r.space ? `#/about/s/${e(r.space)}` : r.conv ? `#/about/c/${e(r.conv)}` : r.person ? `#/p/${e(r.person)}` : `#/i/${e(r.identity ?? '')}`;
       const q = new URLSearchParams();
-      if (r.conv) {
+      if (r.conv || r.space) {
         if (r.section) q.set('section', r.section);
         if (r.account) q.set('as', r.account);
       } else if (r.safety) {

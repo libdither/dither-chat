@@ -120,7 +120,7 @@ export function PlaceProfile({ kind, id, onBack, section, account }: { section?:
 
   const safetyAccount = as ?? (accountIds.length === 1 ? accountIds[0] : undefined);
   const peers = conv?.participantIds.filter(i => !isSelfIdentity(i));
-  const safetyPeer = conv?.network === 'signal' && conv.shape === 'direct' && safetyAccount &&
+  const safetyPeer = conv?.network === 'signal' && conv.shape === 'direct' && !conv.nativeId?.startsWith('sms:') && safetyAccount &&
     db.accounts.get(safetyAccount)?.capabilities.includes('safetyNumbers') && peers?.length === 1 && peers[0];
   const hero = (
     <Hero

@@ -413,8 +413,9 @@ export function addOriginals(ids: Set<string>, m: MessageView): void {
       if ((part.kind === 'pin' || part.kind === 'pollEnded') && part.message && (!m.replyToId || m.replyToId === part.message)) ids.add(part.message);
     }
     if (m.system || m.systemConflicts) {
-      const legacy = m.seenVia.some(id => !m.systemConflicts?.includes(id) && !m.system?.some(o => o.account === id));
-      if (!legacy) return;
+      const independent = m.seenVia.some(id => !m.systemConflicts?.includes(id)
+        && !m.system?.find(o => o.account === id)?.event.items.some(i => i.kind === 'pin' || i.kind === 'pollEnded'));
+      if (!independent) return;
     }
   }
   if (m.replyToId) ids.add(m.replyToId);

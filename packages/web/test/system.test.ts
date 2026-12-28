@@ -12,10 +12,11 @@ function scenario(network: P.Network, ...items: P.SystemItem[]) {
   } as P.MessageView;
   const target = { id: 'original', network, conversationId: chat.id, seenVia: [account.id], deleted: false } as P.MessageView;
   const context = {
+    space: (id: string) => id === 'forum' ? { network, id, accountIds: [account.id] } as P.SpaceView : undefined,
     eventAccount: () => account.id,
     chat: (id: string) => id === chat.id || id === 'group' ? { ...chat, id } : undefined,
     account: (id: string) => id === 'one' || id === 'two' ? { ...account, id } : undefined,
-    person: (id: string) => id === 'peer' ? 'Robin' : undefined,
+    person: (id: string) => id === 'peer' ? 'Robin' : id === 'self' ? 'Me' : undefined,
     message: (id: string) => id === target.id ? target : undefined,
   };
   return { account, chat, notice, target, plan: (chosen?: string) => planNotice(notice, context, chosen) };
@@ -140,4 +141,47 @@ test('a phone-only invite link explains where to go without a dead settings link
     const { plan } = scenario(network, { kind: 'group', section: 'invite' });
     expect(plan()).toMatchObject({ mode: 'expand', parts: [{ links: [] }] });
   }
+});
+
+test('Telegram group settings use the parent forum, while a topic edit stays on its own channel', () => {
+  const forum = scenario('telegram', { kind: 'setting', field: 'name' });
+  forum.chat.spaceIds = ['forum'];
+  expect(forum.plan()).toMatchObject({ link: { to: 'about', section: 'name', space: 'forum' } });
+  const members = scenario('telegram', { kind: 'membership', event: 'added', subjects: 3 });
+  members.chat.spaceIds = ['forum'];
+  expect(members.plan()).toMatchObject({ parts: [{ links: [{ section: 'members', space: 'forum' }] }] });
+  const topic = scenario('telegram', { kind: 'thread', thread: 'chat' });
+  topic.chat.spaceIds = ['forum'];
+  expect(topic.plan()).toMatchObject({ link: { to: 'about', section: 'info' } });
+  expect(topic.plan()).not.toHaveProperty('link.space');
+  forum.chat.spaceIds = ['unknown'];
+  expect(forum.plan().mode).toBe('plain');
+  const route: Route = { view: 'profile', space: 'forum', account: 'one', section: 'name' };
+  expect(parseHash(href(route))).toEqual(route);
+});
+
+test('a server notice can have independent reply and thread links', () => {
+  const { notice, plan } = scenario('matrix', { kind: 'serverNotice' });
+  notice.replyToId = 'original';
+  notice.threadId = 'group';
+  expect(plan()).toMatchObject({ mode: 'expand', parts: [
+    { links: [{ to: 'account' }] }, { links: [{ to: 'message', message: 'original' }] }, { links: [{ to: 'chat', chat: 'group' }] },
+  ] });
+});
+
+test('imported SMS history cannot offer Signal safety review', () => {
+  const { chat, plan } = scenario('signal', { kind: 'safety', event: 'changed', peer: 'peer' });
+  chat.nativeId = 'sms:me:peer';
+  expect(plan().mode).toBe('plain');
+});
+
+test('joining a group opens Members and a mixed list only links other people', () => {
+  const own = scenario('signal', { kind: 'membership', event: 'joined', subjects: ['self'] });
+  expect(own.plan()).toMatchObject({ mode: 'open', link: { to: 'about', section: 'members' } });
+  own.account.capabilities = [];
+  expect(own.plan()).toEqual({ mode: 'plain' });
+  const mixed = scenario('discord', { kind: 'membership', event: 'added', subjects: ['self', 'peer'] });
+  expect(mixed.plan()).toMatchObject({ parts: [{ links: [
+    { to: 'profile', peer: 'peer' }, { to: 'about', section: 'members' },
+  ] }] });
 });

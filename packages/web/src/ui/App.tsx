@@ -249,7 +249,7 @@ function centerFor(r: Route, back: () => void, preview: boolean, splitSearch = f
       if (r.same) return { pane: <SamePane onBack={back} /> };
       return r.person ? { pane: <PersonPane personId={r.person} onBack={back} />, detail: { kind: 'person', id: r.person } } : { pane: <WelcomePane view="people" /> };
     case 'profile':
-      if (r.conv || r.space) return { pane: <PlaceProfile account={r.account} section={r.section} key={r.conv ? `conv:${r.conv}:${r.account ?? ''}:${r.section ?? ''}` : `space:${r.space}`} kind={r.conv ? 'conversation' : 'space'} id={(r.conv ?? r.space)!} onBack={back} /> };
+      if (r.conv || r.space) return { pane: <PlaceProfile account={r.account} section={r.section} key={JSON.stringify([r.conv, r.space, r.account, r.section])} kind={r.conv ? 'conversation' : 'space'} id={(r.conv ?? r.space)!} onBack={back} /> };
       return { pane: <ProfilePane safety={r.safety} key={r.person ? `person:${r.person}` : `identity:${r.identity}`} personId={r.person} identityId={r.identity} onBack={back} /> };
     case 'space':
       return r.conv ? { pane: <ConversationPane convId={r.conv} onBack={back} />, detail: convDetail(r.conv) } : { pane: <WelcomePane view="space" id={r.space} /> };

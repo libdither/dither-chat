@@ -12,7 +12,7 @@ import { Card } from './ProfileShell.tsx';
 export function ResetSessionCard({ conv, accountId }: { conv: P.ConversationView; accountId?: string }) {
   metaRev.value; // its accounts' capabilities and whether they are online
   const [busy, setBusy] = useState(false);
-  if (conv.shape !== 'direct') return null;
+  if (conv.shape !== 'direct' || (conv.network === 'signal' && conv.nativeId?.startsWith('sms:'))) return null;
   const account = conv.vantages.filter(v => !accountId || v.accountId === accountId).map((v) => db.accounts.get(v.accountId)).find((a) => a?.capabilities.includes('resetSession'));
   if (!account) return null;
   const reset = async () => {

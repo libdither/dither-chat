@@ -33,7 +33,7 @@ its current permissions and confirmations.
 | Signal | Review a changed safety number, open Secure session for an unreadable message, jump to a pin or poll, review a timer, group change or invitation. A completed reset stays quiet. |
 | WhatsApp | Members and roles, group name, picture, description and disappearing messages where reported. State-only pins stay in history. |
 | Discord | Referenced message, thread, group or channel settings, member and contact profiles. |
-| Telegram | Referenced message, member, topic, earlier or replacement group, timer details even without an editor. |
+| Telegram | Referenced message, member, topic, earlier or replacement group, timer details even without an editor. Forum-wide settings open the parent group. Topic changes open the topic. |
 | X | Known participants, group settings and timer details from structured chat notices. |
 | Google Messages | Group or member info where supported. For phone-managed invite links, explain where to manage them. |
 | Matrix | An explicit server notice identifies the receiving account. Room state, pins, calls and decryption updates keep their existing surfaces. |
@@ -44,7 +44,7 @@ its current permissions and confirmations.
 
 [Nearby changes](history.md#what-a-line-changed) keep their own evidence. Timing alone cannot tell us who changed
 a setting. Older messages still have their original body and usable references. In an older Signal direct chat
-with a known peer, the chat profile also offers **Review safety number**. The dedicated profile route binds the
+with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that
 scope on the hub. The extractor compares the displayed digits again when asked to verify.
 

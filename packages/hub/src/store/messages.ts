@@ -163,6 +163,8 @@ export function ingestMessage(
     host.dirty.conversations.add(old.conversation_id as string);
     host.journal.movedOut(old.conversation_id as string);
   }
+  if (old?.kind === 'system' && (moved || kind !== 'system')) refreshNeighbours(host, old.conversation_id, old.ts, id);
+  if (!importing && kind === 'system' && (moved || old?.kind !== 'system' || old.imported)) refreshNeighbours(host, cid, old?.ts ?? f.ts, id);
   let attsChanged = false;
   if (f.attachments) {
     const incoming = f.attachments.map((a, i) => ({
@@ -523,6 +525,21 @@ export function undoImport(host: MessagesHost, sourceSha: string): { removed: nu
 
 // ------------------------------------------------------------ history, receipts, status, presence, members
 
+// Inserting a nearer line or losing the previous one changes which notice can display a
+// retained change. The window is asymmetric. A closer line can cut off a change even
+// when the change falls just outside that line's own window.
+function refreshNeighbours(host: MessagesHost, chat: string, ts: number, except: string) {
+  const span = 2 * Math.max(SYSTEM_LEAD, SYSTEM_TAIL);
+  const rows = query<{ id: string }>(host.db, `SELECT m.id FROM message m
+    WHERE m.conversation_id = ? AND m.ts BETWEEN ? AND ? AND m.id <> ?
+      AND m.kind = 'system' AND m.deleted = 0 AND m.imported = 0
+      AND EXISTS (SELECT 1 FROM change_log c WHERE c.target_kind = 'conversation' AND c.target_id = m.conversation_id
+        AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
+        AND abs(c.at - ?) <= abs(c.at - m.ts))`)
+    .all(chat, ts - span, ts + span, except, SYSTEM_LEAD, SYSTEM_TAIL, ts);
+  for (const row of rows) if (!host.dirty.messages.has(row.id)) host.dirty.messages.set(row.id, false);
+}
+
 export function logChange(
   host: MessagesHost,
   kind: P.ChangeView['target']['kind'],
@@ -701,8 +718,9 @@ function clearMessageCopies(host: MessagesHost, idsJson: string) {
 }
 
 export function goneMessage(host: MessagesHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
-  const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id);
+  const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts' | 'kind'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts, kind FROM message WHERE id = ?').get(id);
   if (!m || m.deleted) return;
+  if (m.kind === 'system') refreshNeighbours(host, m.conversation_id, m.ts, id);
   invalidateRemovedMessage(host, m.conversation_id, id);
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
   if (keep) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(how, Date.now(), id);
@@ -782,7 +800,7 @@ export function messageChanges(host: MessagesHost, id: string, account?: string)
   if (m.kind !== 'system' || m.deleted || m.imported) return [];
   if (account && !host.db.query('SELECT 1 FROM message_seen WHERE message_id = ? AND account_id = ? AND mention IS NOT -1').get(id, account)) return [];
   const near = (op: '<' | '>') =>
-    (host.db.query(`SELECT ${op === '<' ? 'MAX' : 'MIN'}(ts) AS ts FROM message WHERE conversation_id = ? AND kind = 'system' AND ts ${op} ?`).get(m.conversation_id, m.ts) as Row | null)?.ts as number | null;
+    (host.db.query(`SELECT ${op === '<' ? 'MAX' : 'MIN'}(ts) AS ts FROM message WHERE conversation_id = ? AND kind = 'system' AND deleted = 0 AND imported = 0 AND ts ${op} ?`).get(m.conversation_id, m.ts) as Row | null)?.ts as number | null;
   const prev = near('<');
   const next = near('>');
   const from = Math.max(m.ts - SYSTEM_LEAD, prev !== null ? Math.floor((prev + m.ts) / 2) + 1 : -Infinity);
@@ -1280,7 +1298,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
         AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
         AND (c.account_id = s.account_id OR c.account_id IS NULL)
         -- Same nearest-line midpoint as messageChanges. Ties go to the earlier timestamp.
-        AND NOT EXISTS (SELECT 1 FROM message n WHERE n.conversation_id = m.conversation_id AND n.kind = 'system'
+        AND NOT EXISTS (SELECT 1 FROM message n WHERE n.conversation_id = m.conversation_id AND n.kind = 'system' AND n.deleted = 0 AND n.imported = 0
           AND n.ts BETWEEN min(m.ts, 2*c.at - m.ts) AND max(m.ts, 2*c.at - m.ts - 1) AND n.ts <> m.ts)
       ) ORDER BY s.account_id`)
       .all(JSON.stringify(eligible.map(r => r.id)), SYSTEM_LEAD, SYSTEM_TAIL);
