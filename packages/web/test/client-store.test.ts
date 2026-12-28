@@ -7,6 +7,7 @@ import { createClientStore } from '../src/client/store.ts';
 import { createTestClient } from './fixtures/client.ts';
 import { createDom } from './fixtures/dom.ts';
 import { defaultClient } from '../src/store.ts';
+import { absorbQuotes, showKept } from '../src/client/quotes.ts';
 import * as state from '../src/state.ts';
 
 test('clients own their data, collections, drafts, connection status and preferences', () => {
@@ -162,5 +163,55 @@ test('useClient follows the nearest provider and falls back to the browser store
     expect(dom.container.textContent).toBe('defaultaccountsdirectory');
   } finally {
     await dom.cleanup();
+  }
+});
+
+test('a notice losing sight of an original preserves ordinary replies, other observers and newer data', () => {
+  const { quoted } = defaultClient;
+  const m = { id: 'moved', body: 'Old', seenVia: ['one', 'two'] } as P.MessageView;
+  const page = { messages: [], identities: [], hasMore: false };
+  const hide = (seq: number) => absorbQuotes([{ ...page, seq, hiddenNoticeQuotes: { [m.id]: ['one'] } }]);
+  try {
+    quoted.apply(m.id, m, { seq: 1 });
+    hide(4);
+    expect(quoted.get(m.id)).toMatchObject({ body: 'Old', systemObservers: ['two'] });
+    // An intermediate update from another page still refreshes the shared reply.
+    absorbQuotes([{ ...page, seq: 3, quoted: [{ ...m, body: 'Edited' }] }]);
+    expect(quoted.get(m.id)).toMatchObject({ body: 'Edited', systemObservers: ['two'] });
+    quoted.live(m.id, m, { seq: 5 });
+    hide(4);
+    expect(quoted.get(m.id)).toEqual(m);
+    absorbQuotes([{ ...page, seq: 6, removedQuotes: [m.id] }]);
+    hide(7);
+    expect(quoted.get(m.id)).toBeUndefined();
+    expect(quoted.known(m.id)).toBe(true);
+  } finally {
+    quoted.delete(m.id);
+  }
+});
+
+test('a late saved page cannot restore a denied notice observer, even after the provisional copy is withdrawn', () => {
+  const { quoted } = defaultClient;
+  const m = { id: 'late', seenVia: ['one', 'two'] } as P.MessageView;
+  const hide = (seq: number) => absorbQuotes([{ messages: [], identities: [], hasMore: false, seq, hiddenNoticeQuotes: { [m.id]: ['one'] } }]);
+  const saved = { key: 'c:old', messages: [], identities: [], quoted: [m], sync: { v: 1, epoch: 'e', seq: 3 } };
+  try {
+    hide(4);
+    expect(quoted.noticeTarget(m.id, () => m)?.systemObservers).toEqual(['two']);
+    const withdraw = showKept(saved);
+    expect(quoted.get(m.id)?.systemObservers).toEqual(['two']);
+    hide(5);
+    withdraw();
+    expect(quoted.get(m.id)).toBeUndefined();
+    const again = showKept(saved);
+    expect(quoted.get(m.id)?.systemObservers).toEqual(['two']);
+    again();
+    const fresh = showKept({ ...saved, sync: { ...saved.sync, seq: 6 } });
+    expect(quoted.get(m.id)).toEqual(m);
+    hide(7);
+    fresh();
+    expect(quoted.get(m.id)).toBeUndefined();
+  } finally {
+    quoted.delete(m.id);
   }
 });

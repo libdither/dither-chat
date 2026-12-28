@@ -62,7 +62,7 @@ export function SystemChanges({ m, onPage, children }: { m: P.MessageView; onPag
     eventAccount: singleEventAccount,
     account: (aid: string) => db.accounts.get(aid),
     person: (iid: string) => db.identities.get(iid) ? identityName(iid) : undefined,
-    message: (mid: string) => quoted.known(mid) ? quoted.get(mid) : onPage?.(mid),
+    message: (mid: string) => quoted.noticeTarget(mid, onPage),
   };
   const plan = planNotice(m, context);
   const key = JSON.stringify([m.conversationId, m.id, plan.mode === 'choose' ? plan.accounts : plan.mode === 'plain' ? null : plan.account]);

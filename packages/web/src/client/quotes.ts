@@ -41,9 +41,17 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
     };
     for (const m of r.quoted ?? []) take(m.id, m);
     for (const page of 'sync' in r ? rows(r) : [r.messages]) {
-      for (const m of page) if (needed.has(m.id) || quoted.known(m.id)) take(m.id, m);
+      for (const m of page) if (needed.has(m.id) || quoted.tracks(m.id)) take(m.id, m);
     }
     for (const id of r.removedQuotes ?? []) take(id);
+    if (r.hiddenNoticeQuotes) for (const [id, accounts] of Object.entries(r.hiddenNoticeQuotes)) {
+      if (read?.live.has(id)) take(id);
+      else {
+        const current = quoted.peek(id);
+        quoted.hideNotice(id, accounts, at.seq);
+        if (current) trackCopy(id, saved.get(current));
+      }
+    }
   }
   if (redraw) timelineChanged();
 }
@@ -53,6 +61,13 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
 // withdrawn, even if the refusal arrives after the update.
 type SavedQuote = { copy: P.MessageView; pages: number; absentAt?: number };
 const saved = new WeakMap<P.MessageView, SavedQuote>();
+
+// Updating just the notice observers can make a copy without changing who supplied it.
+function trackCopy(id: string, entry?: SavedQuote) {
+  if (!entry) return;
+  entry.copy = quoted.peek(id)!;
+  saved.set(entry.copy, entry);
+}
 
 export function showKept(c: KeptPage) {
   absorbIdentities(c.identities ?? [], { overwrite: false, quiet: true });
@@ -69,11 +84,8 @@ export function showKept(c: KeptPage) {
       // A quote already held by the inbox or a network page stays independent
       // of saved pages. If the last copy was withdrawn, keep that boundary.
       if (!current) entry = { copy: m, pages: 0, absentAt: quoted.sequence(m.id) };
-      if (entry) {
-        entry.copy = m;
-        saved.set(m, entry);
-      }
       quoted.apply(m.id, m, at);
+      trackCopy(m.id, entry);
       redraw ||= known;
     }
     // An older page cannot keep a copy alive across a known withdrawal.
@@ -92,7 +104,7 @@ export function showKept(c: KeptPage) {
       const { copy, absentAt } = entry;
       if (keep?.has(copy.id)) saved.delete(copy);
       if (--entry.pages || saved.get(copy) !== entry || quoted.peek(copy.id) !== copy) continue;
-      quoted.delete(copy.id);
+      quoted.withdrawSaved(copy.id);
       if (absentAt !== undefined) quoted.apply(copy.id, undefined, { seq: absentAt });
       removed = true;
     }

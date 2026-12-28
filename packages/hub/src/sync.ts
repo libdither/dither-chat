@@ -114,7 +114,8 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     }
   }
   if (want.size) {
-    const { ids } = resolveOriginals(store.db, want, { refresh: true });
+    const { ids, hiddenNoticeQuotes } = resolveOriginals(store.db, want, { refresh: true });
+    if (hiddenNoticeQuotes) out.hiddenNoticeQuotes = hiddenNoticeQuotes;
     if (ids.size) Object.assign(out, store.quoteTargets(ids));
   }
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);

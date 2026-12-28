@@ -1533,10 +1533,10 @@ export type MessageCursor = { ts: number; id: string | null };
 export function pageReferences(host: MessagesHost, msgs: P.MessageView[]) {
   const refs = originalSources(msgs);
   for (const m of msgs) refs.delete(m.id);
-  const { ids } = resolveOriginals(host.db, refs, { refresh: true });
+  const { ids, hiddenNoticeQuotes } = resolveOriginals(host.db, refs, { refresh: true });
   const targets = ids.size ? quoteTargets(host, ids) : undefined;
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
-  return { identities, ...targets };
+  return { identities, ...targets, ...(hiddenNoticeQuotes && { hiddenNoticeQuotes }) };
 }
 
 /** Read the targets once and report any that disappeared, including undone imports. */

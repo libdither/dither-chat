@@ -58,11 +58,24 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   // The live trust acknowledgement may arrive on either side of the verification response.
-  const trust = useRef<'reading' | 'saving' | 'verified' | 'cleared' | 'unavailable'>('reading');
+  type Save = { expected: 'verified' | 'cleared'; recheck: boolean };
+  const trust = useRef<'reading' | 'verified' | 'cleared' | 'unavailable' | Save>('reading');
   const unavailable = (reason: string) => {
     trust.current = reason ? 'unavailable' : 'reading';
     setCurrent(undefined);
     setError(reason);
+  };
+  const beginSave = (verify: boolean) => {
+    const pending: Save = { expected: verify ? 'verified' : 'cleared', recheck: false };
+    trust.current = pending;
+    // Another tab may have reversed this action before its response arrived. In that
+    // case a fresh read replaces both the response and its success announcement.
+    return () => {
+      if (!pending.recheck) return true;
+      unavailable('');
+      setReload(n => n + 1);
+      return false;
+    };
   };
   const accept = (a: P.PersonAboutView, life: AbortSignal, failure: string) => {
     if (a.accountId !== accountId || a.identityId !== peer || !a.safety || a.stale) return unavailable(failure);
@@ -95,8 +108,11 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
       if (items?.some(i => {
         if (i.kind !== 'safety' || i.peer !== peer) return false;
         if (i.event === 'changed') return true;
-        // Let our own POST settle. Refresh a trust change from elsewhere only if it differs.
-        return trust.current !== 'saving' && trust.current !== 'unavailable' && trust.current !== i.event;
+        if (typeof trust.current === 'object') {
+          if (i.event !== trust.current.expected) trust.current.recheck = true;
+          return false;
+        }
+        return trust.current !== 'unavailable' && trust.current !== i.event;
       })) refresh();
     };
     eventHooks.add(onEvent);
@@ -113,7 +129,7 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
       <Card title="Safety number" icon="lock" class="pf-safety">
         <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
         {available && current?.about.safety ? <SafetyNumber key={current.about.safety.digits} a={current.about} scope={scope}
-          life={current.life} name={name} label={false} onSaving={() => { trust.current = 'saving'; }} onUnavailable={unavailable}
+          life={current.life} name={name} label={false} beginSave={beginSave} onUnavailable={unavailable}
           onChanged={a => accept(a, current.life, 'Signal accepted the change, but the current safety number could not be loaded.')} />
           : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
         {available && error && <button class="btn ghost small" onClick={() => setReload(n => n + 1)}>Reload safety number</button>}
@@ -122,9 +138,9 @@ export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: strin
   );
 }
 
-function SafetyNumber({ a, name, label, onChanged, scope, life, onSaving, onUnavailable }: {
+function SafetyNumber({ a, name, label, onChanged, scope, life, beginSave, onUnavailable }: {
   scope?: SafetyFocus; life?: AbortSignal; a: P.PersonAboutView; name: string; label: boolean;
-  onSaving?: () => void; onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
+  beginSave?: (verify: boolean) => () => boolean; onChanged: (a: P.PersonAboutView) => void; onUnavailable?: (reason: string) => void;
 }) {
   const s = a.safety!;
   const [qr, setQr] = useState<string | null>(null);
@@ -132,20 +148,20 @@ function SafetyNumber({ a, name, label, onChanged, scope, life, onSaving, onUnav
   const net = netName(a.network);
   const act = async (body: { safetyNumber: string } | { clear: true }, done: string) => {
     if (life?.aborted) return;
-    onSaving?.();
+    const acceptResult = beginSave?.('safetyNumber' in body);
     setBusy(true);
     try {
       const params = { id: a.identityId };
       const updated = scope
         ? await callEndpoint(http.verifySafety, { params, body: { ...body, accountId: scope.accountId, conversationId: scope.conversationId } })
         : await callEndpoint(http.verifyIdentity, { params, body });
-      if (life?.aborted) return;
+      if (life?.aborted || acceptResult?.() === false) return;
       if (scope && (updated.accountId !== scope.accountId || updated.identityId !== scope.peer)) throw new Error('Safety number unavailable');
       onChanged(updated);
       if (scope && (updated.stale || updated.safety?.digits !== s.digits || (updated.safety.trust === 'verified') !== ('safetyNumber' in body))) return;
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
-      if (life?.aborted) return;
+      if (life?.aborted || acceptResult?.() === false) return;
       // A rejection can mean that these digits changed. Only a fresh read can restore the controls.
       if (onUnavailable) onUnavailable((e as Error).message || 'Unable to confirm the change.');
       else toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });

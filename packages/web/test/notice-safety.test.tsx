@@ -172,3 +172,35 @@ for (const action of ['verified', 'cleared'] as const) test('a live ' + action +
     await dom.cleanup();
   }
 });
+
+for (const verify of [true, false]) test('a concurrent ' + (verify ? 'clear' : 'verification') + ' overrides an older pending response', async () => {
+  const dom = createDom();
+  const { scope, path, read, view } = setup();
+  const profile = (verified: boolean) => ({ ...view, safety: { digits: '12345', trust: verified ? 'verified' : 'unverified' } });
+  try {
+    const response = Promise.withResolvers<unknown>();
+    answers.set(read, () => profile(!verify));
+    answers.set(path, () => response.promise);
+    await dom.mount(<FocusedSafety scope={scope} name="Robin" />);
+    dom.container.querySelector('button')!.click();
+    if (verify) settleDialog(true);
+    await dom.flush();
+    safetyEvent(verify ? 'verified' : 'cleared');
+    safetyEvent(verify ? 'cleared' : 'verified');
+    await dom.flush();
+    expect(asked).toEqual([read, path]);
+    const latest = Promise.withResolvers<unknown>();
+    answers.set(read, () => latest.promise);
+    response.resolve(profile(verify));
+    await dom.flush();
+    expect(asked).toEqual([read, path, read]);
+    expect(dom.container.querySelector('.pf-safety-digits')).toBeNull();
+    expect(toasted).toEqual([]);
+    latest.resolve(profile(!verify));
+    await dom.flush();
+    expect(dom.container.textContent).toContain(verify ? 'Not verified' : 'Verified');
+    expect(asked).toEqual([read, path, read]);
+  } finally {
+    await dom.cleanup();
+  }
+});

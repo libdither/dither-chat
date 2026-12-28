@@ -1199,6 +1199,37 @@ test('opening the second chat during a refused prefetch keeps the new page and f
   await waitUntil(() => !waits.value.has(key));
 });
 
+for (const older of [true, false]) test('network history restores a notice target ' + (older ? 'backfilled after a miss' : 'outside the new page'), async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const original = makeMsg('original', 'cnv_1', 'peer', 'Original', 100, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 3000, {
+    kind: 'system', seenVia: ['acc_1'],
+    system: [{ account: 'acc_1', event: { v: 1, items: [{ kind: 'pin', event: 'pinned', message: original.id }] } }],
+  });
+  if (older) {
+    state.timelines.set(key, { key, messages: [pin], hasMore: true, loading: false, fetchedAt: 1 });
+    state.quoted.apply(original.id, undefined, { seq: 10 });
+  }
+  let fetched = false;
+  hub!.routeHandler = (_method, path, body) => {
+    if (path === '/api/conversations/cnv_1/history' && (body as { beforeTs?: number }).beforeTs === (older ? pin.ts : undefined)) {
+      fetched = true;
+      return Response.json({ count: 1, done: true });
+    }
+    if (path !== messagePath) return null;
+    if (!fetched) return Response.json({ seq: 10, messages: older ? [] : [head], identities: [], hasMore: false });
+    return Response.json({ seq: 11, messages: older ? [original] : [head, pin], quoted: older ? [] : [original], identities: [], hasMore: false });
+  };
+  await state.loadTimeline(key, older);
+  if (!older) await waitUntil(() => !waits.value.has(key));
+  expect(fetched).toBe(true);
+  expect(state.timelines.get(key)?.messages.map(m => m.id)).toEqual(older ? ['original', 'pin'] : ['head', 'pin']);
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(state.quoted.sequence(original.id)).toBe(11);
+});
+
 test('jumping to a message retires the loading bar for the page it replaced', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);

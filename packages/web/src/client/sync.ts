@@ -467,7 +467,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.known(m.id) && quoted.live(m.id, m, at)) timelineChanged();
+        if (quoted.tracks(m.id) && quoted.live(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':

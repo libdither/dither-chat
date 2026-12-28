@@ -202,6 +202,11 @@ export function resolveOriginals(db: Database, refs: OriginalSources, { refresh 
   // A page or reconnect replaces cached originals. quoteTargets will report physical
   // removals, and return observed tombstones for soft deletions. A live link needs neither.
   const ids = refresh ? missing : new Set<string>();
-  for (const [id, accounts] of refs) if (allowed(id, accounts)) ids.add(id);
-  return { ids, allowed };
+  let hiddenNoticeQuotes: Record<HubId, HubId[]> | undefined;
+  for (const [id, accounts] of refs) {
+    if (allowed(id, accounts)) ids.add(id);
+    // When a full view travels, it already replaces any stale location and observers.
+    else if (refresh && accounts && !missing.has(id)) (hiddenNoticeQuotes ??= {})[id] = [...accounts];
+  }
+  return { ids, allowed, hiddenNoticeQuotes };
 }

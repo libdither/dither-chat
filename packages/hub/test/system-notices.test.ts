@@ -660,3 +660,27 @@ test('mail can move a pin target outside the final page in either direction or a
     hub.stop();
   }
 });
+
+test('moving an off-page original out of view invalidates only the requesting observer on a page and reconnect', () => {
+  setup(two, 'destination');
+  const target = hubId('msg', 'signal', 'old');
+  const original = { kind: 'text', nativeId: 'old', ts: at - 1 } as const;
+  observe(undefined, one, original);
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }]);
+  store.journal.recordFrame(store.flush());
+  const pos = store.journal.position();
+  expect(store.messages(chat, null, 1).quoted?.map(m => m.id)).toEqual([target]);
+  observe(undefined, two, { ...original, moved: true, conversation: 'destination' });
+  store.journal.recordFrame(store.flush());
+  const result = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, {
+    v: pos.v, epoch: pos.epoch, timelines: [{
+      key: 'c:' + chat, seq: pos.seq, oldest: at, newest: at, quoteIds: [target], noticeQuoteAccounts: { [target]: [one] },
+    }],
+  });
+  if ('full' in result) throw new Error('Unexpected reset');
+  for (const page of [result, store.messages(chat, null, 1), store.messageContext(id, 0)!]) {
+    expect(page.quoted ?? []).toEqual([]);
+    expect(page.removedQuotes ?? []).toEqual([]);
+    expect(page.hiddenNoticeQuotes).toEqual({ [target]: [one] });
+  }
+});

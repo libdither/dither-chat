@@ -189,4 +189,6 @@ export type SyncResponse =
       quoted: MessageView[];
       /** Quoted IDs for which no message row remains. */
       removedQuotes?: HubId[];
+      /** Existing originals unavailable to the listed notice observers, as on a message page. */
+      hiddenNoticeQuotes?: Record<HubId, HubId[]>;
     };

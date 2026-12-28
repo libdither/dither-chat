@@ -316,13 +316,15 @@ async function fromNetwork(t: Timeline, id: string, before?: P.MessageView): Pro
   const r = await api<{ count?: number; done?: boolean }>(`/api/conversations/${id}/history`, { body: { beforeTs: before?.ts, limit: 50 } }).catch(() => null);
   if (!r?.count || timelines.get(t.key) !== t) return false;
   const path = t.key.startsWith('k:') ? 'stream' : 'messages';
-  const { page, gone } = await pageRead(api<P.MessagePage>(`/api/conversations/${id}/${path}?limit=60${before ? `&before=${messageCursor(before)}` : ''}`).catch(() => null));
-  if (page && timelines.get(t.key) === t) {
-    absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
+  const result = await readMessages(api<P.MessagePage>(`/api/conversations/${id}/${path}?limit=60${before ? `&before=${messageCursor(before)}` : ''}`)).catch(() => null);
+  if (result && timelines.get(t.key) === t) {
+    const { page, gone } = result;
     stripRooms(page, gone);
+    absorbIdentities(page.identities, before ? { quietUnasked: true } : undefined);
+    absorbQuotes([page], { read: result, quiet: true });
     mergeMessages(t.messages, page.messages);
   }
-  return !r.done || !!page?.hasMore;
+  return !r.done || !!result?.page.hasMore;
 }
 
 export async function loadNewer(key: string) {

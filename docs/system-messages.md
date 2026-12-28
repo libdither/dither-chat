@@ -53,7 +53,9 @@ a setting. Older messages still have their original body and usable references. 
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that
 scope on the hub. A matching live safety change or a reconnect clears the old digits and any pending
-confirmation, then reads the current number again. The extractor compares the displayed digits again when asked to verify. If verification fails or the
+confirmation, then reads the current number again. If another tab reverses a verification while the request
+is in flight, the card reads the current state before reporting a result. The extractor compares the displayed
+digits again when asked to verify. If verification fails or the
 subsequent profile refresh fails, **Reload safety number** reads the current number without repeating the change.
 
 ## Extending and testing

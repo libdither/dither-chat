@@ -89,10 +89,13 @@ the journal, or changes still waiting for the journal. A successful response car
   least one saw the original on the network and still sees its chat, as on first load and live delivery.
   For a delta the hub checks each target by ID against the
   oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
-  change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
+  change. An absent row comes back by ID in `removedQuotes`. If an original still exists but has moved
+  out of view, `hiddenNoticeQuotes` names the affected observers. Their shortcuts disappear at that
+  journal position. A different observer's link and ordinary reply previews stay independent.
+  If the inbox or another page already carries
   the message, the client uses that copy. A replacement uses the replies in its new window.
   Each batch keeps its own position. Ordinary chat pages also return the journal `seq` at the read, with
-  `quoted` and `removedQuotes` for targets outside the page. This lets a fresh page update a preview saved
+  `quoted`, `removedQuotes` and `hiddenNoticeQuotes` for targets outside the page. This lets a fresh page update a preview saved
   ahead of the bootstrap without advancing the inbox cursor or undoing a newer change to the same quote.
   A room purge withdraws the old copy at the purge position. A later message can fill that quote again,
   and replaying the purge leaves any newer copy from a reconnect batch intact.

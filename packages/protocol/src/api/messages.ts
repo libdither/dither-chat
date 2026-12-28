@@ -378,6 +378,8 @@ export interface MessagePage {
   /** Targets outside the page, and IDs with no remaining message row. */
   quoted?: MessageView[];
   removedQuotes?: HubId[];
+  /** Original ID to observers that can no longer use it for a notice. Other previews stay valid. */
+  hiddenNoticeQuotes?: Record<HubId, HubId[]>;
   messages: MessageView[];
   identities: IdentityView[];
   hasMore: boolean;
