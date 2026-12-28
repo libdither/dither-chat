@@ -79,7 +79,7 @@ export const commands = {
 export const events = {
   resume: {},
   network: {},
-  ime: { h: 'number', done: 'boolean' },
+  ime: { h: 'number', done: 'boolean', 'slide?': { at: 'number', ms: 'number', path: 'number[]' } },
   info: {
     version: 'string', 'distributors?': '(string | { pkg: string; label: string; batteryOk?: boolean })[]',
     'current?': 'string | null', 'notifications?': 'boolean', 'opens?': 'string[]', 'linkHosts?': 'string[]',

@@ -242,7 +242,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         onWakeLink('network');
         break;
       case 'ime':
-        onIme(Number(d.h) || 0, !!d.done);
+        onIme(Number(d.h) || 0, !!d.done, d.slide);
         break;
       case 'info':
         // This app leaves the keyboard's room to the page, which says it will keep it (phone.ts).

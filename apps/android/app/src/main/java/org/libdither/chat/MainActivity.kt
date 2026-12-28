@@ -1,6 +1,7 @@
 package org.libdither.chat
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ActivityNotFoundException
@@ -16,6 +17,7 @@ import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.provider.Settings
 import android.text.InputType
 import android.util.Log
 import android.util.TypedValue
@@ -25,6 +27,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowInsetsAnimation
 import android.view.WindowInsetsController
+import android.view.animation.AnimationUtils
 import android.view.inputmethod.EditorInfo
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -217,7 +220,10 @@ class MainActivity : Activity() {
         }
         root.setWindowInsetsAnimationCallback(object : WindowInsetsAnimation.Callback(DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
             override fun onPrepare(animation: WindowInsetsAnimation) {
-                if (animation.typeMask and WindowInsets.Type.ime() != 0) imeSlide = animation
+                if (animation.typeMask and WindowInsets.Type.ime() != 0) {
+                    imeSlide = animation
+                    imeTold = null
+                }
             }
 
             override fun onProgress(insets: WindowInsets, running: MutableList<WindowInsetsAnimation>): WindowInsets {
@@ -246,6 +252,8 @@ class MainActivity : Activity() {
     /** The keyboard's slide under way, and the height it ends at (px over the navigation bar). */
     private var imeSlide: WindowInsetsAnimation? = null
     private var imeEnd = 0
+    /** The slide as the page last heard it; null before it has. */
+    private var imeTold: ImeSlide.Told? = null
 
     @androidx.annotation.RequiresApi(30)
     private fun imeHeight(insets: WindowInsets) =
@@ -253,17 +261,38 @@ class MainActivity : Activity() {
 
     /**
      * The keyboard's height over the navigation bar, in the page's pixels; `done` once it stopped moving. During a
-     * [slide], the height it will have by the time the page has drawn it (ImeSlide.kt).
+     * [slide], the height it will have by the time the page has drawn it (ImeSlide.kt); the first report has the rest
+     * of the slide as well, which the page can then move with by itself.
      */
     private fun sendIme(insets: WindowInsets, done: Boolean, slide: WindowInsetsAnimation? = null) {
         val now = imeHeight(insets)
-        val px = if (slide == null) now else {
-            val lead = ImeSlide.leadMs(imeEnd > now, 1000f / (display?.refreshRate ?: 60f))
-            ImeSlide.ahead(now, imeEnd, slide.fraction, slide.durationMillis, lead) { slide.interpolator?.getInterpolation(it) ?: it }
+        val css = { px: Int -> Math.round(px / resources.displayMetrics.density * 10) / 10.0 }
+        val m = BridgeEvent.IME.message().put(BridgeField.DONE, done)
+        if (slide == null) m.put(BridgeField.H, css(now)) else {
+            val frame = 1000f / (display?.refreshRate ?: 60f)
+            val scale = animatorScale()
+            val ms = Math.round(slide.durationMillis * scale).toLong()
+            val ease = { t: Float -> slide.interpolator?.getInterpolation(t) ?: t }
+            m.put(BridgeField.H, css(ImeSlide.ahead(now, imeEnd, slide.fraction, ms, ImeSlide.leadMs(imeEnd > now, frame), ease)))
+            // The frame's own time, which the fraction was worked out for.
+            val at = AnimationUtils.currentAnimationTimeMillis()
+            val told = ImeSlide.Told(at - Math.round(slide.fraction * ms), imeEnd)
+            val path = if (ImeSlide.changed(imeTold, told, frame)) ImeSlide.path(now, imeEnd, slide.fraction, ms, ease) else null
+            if (path != null) {
+                imeTold = told
+                m.put(BridgeField.SLIDE, JSONObject()
+                    .put(BridgeField.AT, System.currentTimeMillis() - (SystemClock.uptimeMillis() - at))
+                    .put(BridgeField.MS, Math.round((1f - slide.fraction) * ms))
+                    .put(BridgeField.PATH, JSONArray(path.map(css))))
+            }
         }
-        val css = px / resources.displayMetrics.density
-        bridge?.sendLive(BridgeEvent.IME.message().put(BridgeField.H, Math.round(css * 10) / 10.0).put(BridgeField.DONE, done))
+        bridge?.sendLive(m)
     }
+
+    /** How much slower or faster than they say the phone runs animations (a developer setting, battery saver). */
+    private fun animatorScale(): Float =
+        if (Build.VERSION.SDK_INT >= 33) ValueAnimator.getDurationScale()
+        else Settings.Global.getFloat(contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
 
     private fun lightBars(light: Boolean) {
         if (Build.VERSION.SDK_INT < 30) return
