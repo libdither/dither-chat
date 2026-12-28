@@ -357,17 +357,21 @@ export interface ShapeModel {
   turns: number;
 }
 
+/** Bump when training features, regularization, or calibration change so hubs refit cleanly. */
+export const NEEDS_MODEL_VERSION = 2;
+
 /** What the hub keeps (meta `needs_model`): a model per shape, or none where there were too few turns. */
 export interface NeedsModel {
   /** NEEDS_FEATURES as it was fitted: a model of other features is not used. */
   features: string[];
   shapes: Partial<Record<OwedShape, ShapeModel>>;
   fittedAt: number;
+  v?: number;
 }
 
 export function validNeedsModel(m: unknown): m is NeedsModel {
   const x = m as NeedsModel;
-  return !!x && typeof x === 'object' && Array.isArray(x.features) && x.features.join() === NEEDS_FEATURES.join() && !!x.shapes && typeof x.fittedAt === 'number';
+  return !!x && typeof x === 'object' && x.v === NEEDS_MODEL_VERSION && Array.isArray(x.features) && x.features.join() === NEEDS_FEATURES.join() && !!x.shapes && typeof x.fittedAt === 'number';
 }
 
 /**
@@ -388,9 +392,9 @@ const NEEDS_TURNS = 20_000;
 /** Fewer turns of a shape than this, and that shape keeps the owed table. */
 const MIN_TURNS = 300;
 /** Older turns count less: half after this long. */
-export const NEEDS_HALF_LIFE = 365 * DAY;
+export const NEEDS_HALF_LIFE = 90 * DAY;
 /** The calibration step is fitted on the turns of this last stretch. */
-export const CALIBRATE_FOR = 90 * DAY;
+export const CALIBRATE_FOR = 45 * DAY;
 
 const answeredWithin = (t: OwedTurn, w: number) => t.answeredAt !== null && t.answeredAt - t.addressed <= w;
 const openAt = (t: OwedTurn, age: number) => t.answeredAt === null || t.answeredAt - t.addressed > age;
@@ -474,8 +478,9 @@ export function* needsExamplesSteps(
     const vis = ms.messages.filter((m) => m.ts <= e.at);
     const nbrLate = o.priors && personObsByAge && t.authorKey ? smoothOverNeighbors(o.priors, t.authorKey, personObsByAge[e.ageIdx], table, 1.5).value : null;
     const cAns = o.priors && t.shape !== 'direct' ? clusterAnswered(o.priors, t.authorKey, vis.slice(1).map((m) => m.authorKey)) : 0;
-    const meMin = o.priors && t.authorKey ? (o.priors.meMin.get(t.authorKey) ?? 0) : 0;
-    const x = needsFeatures({ shape: t.shape, kind: ms.kind, age: effAge, tableChance: table, conv: ct, person: pt, messages: vis, authorKey: t.authorKey, nbrLate, clusterAnswered: cAns, meMin });
+    // Omit lifetime `priors.meMin` during training: it aggregates future attention-time beyond `e.at` (future leakage)
+    // and creates a sharp cold-start drop whenever priors are absent at serve time.
+    const x = needsFeatures({ shape: t.shape, kind: ms.kind, age: effAge, tableChance: table, conv: ct, person: pt, messages: vis, authorKey: t.authorKey, nbrLate, clusterAnswered: cAns, meMin: 0 });
     out.push({ turn: t, age: effAge, at: e.at, x, y: answeredWithin(t, REPLY_WINDOW), table });
     if (++n >= 512) {
       yield n;
@@ -485,19 +490,49 @@ export function* needsExamplesSteps(
   return out;
 }
 
-/** Fit one shape's model on its examples: recent turns count more, L2 scales for sparse shapes, then Platt-calibrated. */
-export function* fitShapeSteps(exs: readonly NeedsExample[], now: number): Generator<number, ShapeModel | null> {
-  const turns = new Set(exs.map((e) => e.turn)).size;
+/**
+ * Fit one shape's model on its examples using a strict 3-way chronological turn split:
+ *   - earliest 60% (outcomes settled before calibration begins): fit evaluation logistic model
+ *   - middle 20%: fit out-of-sample Platt calibration
+ *   - newest 20%: strictly held-out Brier gate against `owed_table` (evaluated regardless of class balance)
+ * Falls back to `owed_table` (`null`) whenever validation cannot run or does not strictly beat the table.
+ */
+export function* fitShapeSteps(exs: readonly NeedsExample[], _now?: number): Generator<number, ShapeModel | null> {
+  const uniqueTurns = [...new Set(exs.map((e) => e.turn))].sort((a, b) => a.addressed - b.addressed);
+  const turns = uniqueTurns.length;
   if (turns < MIN_TURNS || exs.every((e) => e.y) || exs.every((e) => !e.y)) return null;
-  const end = Math.max(...exs.map((e) => e.turn.addressed));
-  const l2 = turns < 2500 ? 4 : 1;
+  const calStart = uniqueTurns[Math.floor(turns * 0.6)].addressed;
+  const evalStart = uniqueTurns[Math.floor(turns * 0.8)].addressed;
+  // Enforce unbiased full-window cutoffs across both boundaries: drop every turn whose 3-day reply window straddles
+  // the next slice (regardless of whether it was answered quickly or went unanswered, avoiding positive selection bias).
+  const fitEx = exs.filter((e) => e.turn.addressed + REPLY_WINDOW <= calStart);
+  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed + REPLY_WINDOW <= evalStart);
+  const evalEx = exs.filter((e) => e.turn.addressed >= evalStart);
+  if (fitEx.length < 100 || calEx.length < 30 || evalEx.length < 30 || fitEx.every((e) => e.y) || fitEx.every((e) => !e.y)) return null;
+
+  const l2 = turns < 2500 ? 15 : 10;
+  const fitEnd = Math.max(...fitEx.map((e) => e.turn.addressed));
+  const evalModel = yield* fitLogisticSteps(
+    fitEx.map((e) => e.x),
+    fitEx.map((e) => e.y),
+    { l2, weights: fitEx.map((e) => 2 ** (-(fitEnd - e.turn.addressed) / NEEDS_HALF_LIFE)) },
+  );
+  const calPlatt = platt(
+    calEx.map((e) => predict(evalModel, e.x)),
+    calEx.map((e) => e.y),
+  );
+  const evalBrier = brier(evalEx.map((e) => ({ p: applyPlatt(calPlatt, predict(evalModel, e.x)), y: e.y })));
+  const tableBrier = brier(evalEx.map((e) => ({ p: e.table, y: e.y })));
+  if (evalBrier >= tableBrier) return null;
+
+  // Once the 60/20/20 gate passes, refit final logistic weights on all turns while keeping the out-of-sample Platt calibration.
+  const end = uniqueTurns[turns - 1].addressed;
   const model = yield* fitLogisticSteps(
     exs.map((e) => e.x),
     exs.map((e) => e.y),
     { l2, weights: exs.map((e) => 2 ** (-(end - e.turn.addressed) / NEEDS_HALF_LIFE)) },
   );
-  const recent = exs.filter((e) => e.turn.addressed >= Math.min(end, now) - CALIBRATE_FOR);
-  return { model, platt: platt(recent.map((e) => predict(model, e.x)), recent.map((e) => e.y)), examples: exs.length, turns };
+  return { model, platt: calPlatt, examples: exs.length, turns };
 }
 
 // ------------------------------------------------------------------ in the hub: reading a turn's messages
@@ -549,7 +584,7 @@ export function* fitNeedsModelSteps(
     priors: o.priors ?? null,
     gaps: o.gaps,
   });
-  const out: NeedsModel = { features: [...NEEDS_FEATURES], shapes: {}, fittedAt: o.now };
+  const out: NeedsModel = { features: [...NEEDS_FEATURES], shapes: {}, fittedAt: o.now, v: NEEDS_MODEL_VERSION };
   for (const shape of ['direct', 'group'] as OwedShape[]) {
     const m = yield* fitShapeSteps(
       exs.filter((e) => owedShape(e.turn.shape) === shape),

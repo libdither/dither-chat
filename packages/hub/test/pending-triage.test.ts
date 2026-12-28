@@ -35,7 +35,6 @@ function fixture() {
   const errors: ErrorRecord[] = [];
   const later: (() => Promise<void>)[] = [];
   const judged: string[] = [];
-  const prepared: string[] = [];
   const attempts: Attrs[] = [];
   setTraceSink((rec) => {
     if (rec.name === 'triage') attempts.push(rec.attrs);
@@ -48,7 +47,6 @@ function fixture() {
   function worker(decide: (id: string) => Promise<Decision | null> = async () => alert, triaged = (_id: string) => {}) {
     const notifications = createNotifications({
       store, activity: {}, attention: { triaged }, devices: {}, delivery: {}, loud: {},
-      embeddings: { async prepare(ids: string[]) { prepared.push(...ids); } },
       triage: { decide(id: string) { judged.push(id); return decide(id); } },
       timers: { every() {}, after(fn: () => Promise<void>) { later.push(fn); } },
     } as unknown as Parameters<typeof createNotifications>[0]);
@@ -56,7 +54,7 @@ function fixture() {
     return notifications;
   }
   return {
-    get store() { return store; }, message, worker, send, sent, judged, prepared, attempts, errors, later,
+    get store() { return store; }, message, worker, send, sent, judged, attempts, errors, later,
     get outcomes() { return attempts.map((a) => a.outcome); },
     pending: () => store.takePendingTriage(0),
     decision: (id: string) => store.one<{ decision: string }>('SELECT decision FROM triage WHERE message_id = ?', id)?.decision,
@@ -97,7 +95,6 @@ test('eligible messages and their pending work commit together before any callba
   await w.pending();
   expect(f.sent).toEqual([a, b, c]);
   expect(f.judged).toEqual(f.sent);
-  expect(f.prepared).not.toContain(stale[0]);
   expect(f.attempts[0]).toMatchObject({ decision: 'push', unjudged: false, outcome: 'decided' });
   expect(f.pending()).toEqual([]);
 });
@@ -173,7 +170,6 @@ test('skipped, deleted and previously decided messages leave the queue without a
   await w.pending();
   expect(f.pending()).toEqual([]);
   expect(f.outcomes).toEqual(['ignored', 'deleted', 'already decided', 'expired']);
-  expect(f.prepared).toEqual([skip]);
   expect(f.judged).toEqual([skip]);
   expect(f.sent).toEqual([]);
   expect(f.decision(decided)).toBe('silent');
@@ -277,3 +273,20 @@ for (const fail of [false, true]) {
     expect(f.errors.map((e) => e.where)).toEqual(fail ? ['late alert check'] : []);
   });
 }
+
+test('conversation forced Always-alert rule sets hold.rule=true in delivery', async () => {
+  using f = fixture();
+  const holds: unknown[] = [];
+  f.send.mockImplementation((_t, _b, _c, id, _r, _e, _k, _tier, _imp, hold) => {
+    holds.push(hold);
+    f.sent.push(id);
+    return true;
+  });
+  const [id] = f.message('forced-room');
+  const w = f.worker(async () => ({ ...alert, forced: true, alwaysNotify: false }));
+  w.start();
+  await w.pending();
+  expect(f.sent).toEqual([id]);
+  expect(holds).toHaveLength(1);
+  expect(holds[0]).toMatchObject({ rule: true });
+});

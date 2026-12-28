@@ -4,9 +4,8 @@ import { onRing, ringGate, ringWords, sweepCalls } from '../callstate.ts';
 import { clearRead } from '../clears.ts';
 import { capped, type Delivery } from '../delivery.ts';
 import type { Devices } from '../devices.ts';
-import type { Embeddings } from '../embeddings.ts';
 import { jobFailed } from '../errors.ts';
-import { isFreshLive, STALE_LIVE_MS } from '../latenews.ts';
+import { isFreshLive, STALE_LIVE_MS, STALE_SOUND_MS } from '../latenews.ts';
 import type { LoudLearner } from '../loudlearn.ts';
 import type { MailNotice } from '../mail/triage.ts';
 import type { NoticeDelivery } from '../notices/index.ts';
@@ -28,12 +27,11 @@ interface Dependencies {
   devices: Devices;
   delivery: Delivery;
   loud: LoudLearner;
-  embeddings: Embeddings | null;
   triage: Triage;
   timers: HubTimers;
 }
 
-export function createNotifications({ store, activity, attention, devices, delivery, loud, embeddings, triage, timers }: Dependencies) {
+export function createNotifications({ store, activity, attention, devices, delivery, loud, triage, timers }: Dependencies) {
   // The server needs the delivery callbacks at construction. Connect it before starting any adapter.
   let server: HubServer;
   let push: PushService;
@@ -69,13 +67,8 @@ export function createNotifications({ store, activity, attention, devices, deliv
   async function triageNow(ids: string[]) {
     await store.callSetup.wait();
     if (!running) return;
-    // The new messages' content features, if jev answers quickly; else triage goes on without them (embeddings.ts
-    // stops waiting for a minute after jev was slow, so a hung jev cannot hold notifications up).
-    if (embeddings) {
-      // Work can become ineligible while queued or across a restart. Still visit each id below to retire it.
-      const ready = ids.filter((id) => lookup(id)?.eligible);
-      if (ready.length) await embeddings.prepare(ready, 800).catch(() => {});
-    }
+    // Live loudness/value decisions do not read embedding content features, so never block triage on /v1/embed.
+    // GPU deferral happens only when jev.judge() is actually invoked (create-hub.ts alertJudge).
     for (const id of ids) {
       // Give pending socket events a turn even when a whole batch hits warm caches.
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -147,11 +140,9 @@ export function createNotifications({ store, activity, attention, devices, deliv
       sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.unjudged });
       store.dirty.messages.set(id, true);
       // Sound and Show reach the devices; Inbox and Unread stay in the app.
-      const sent =
-        d.decision === 'push' || d.decision === 'quiet'
-          ? deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!d.alwaysNotify, capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) })
-          : false;
-      if (d.decision === 'push' && sent) lastSoundAt = Date.now();
+      if (d.decision === 'push' || d.decision === 'quiet') {
+        deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!(d.alwaysNotify || d.forced), capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) });
+      }
       // Only a silent first pass can escalate. A desktop toast is already an alert.
       if (d.unjudged && !d.deskToast && d.decision !== 'push') scheduleLate(id, work.at);
     } catch (e) {
@@ -210,16 +201,8 @@ export function createNotifications({ store, activity, attention, devices, deliv
   /** Chat's, mail's and notices' notifications (notify.ts). Made once push and server are. */
   let notifier: Notifier | null = null;
   const deliver: (...a: Parameters<Notifier['message']>) => boolean = (...a) => notifier?.message(...a) ?? false;
-  const deliverMail = (n: MailNotice) => {
-    const ok = notifier?.mail(n) ?? false;
-    if (ok && n.level === 'push') lastSoundAt = Date.now();
-    return ok;
-  };
-  const deliverNotice = (n: NoticeDelivery) => {
-    const ok = notifier?.notice(n) ?? false;
-    if (ok && n.level === 'push') lastSoundAt = Date.now();
-    return ok;
-  };
+  const deliverMail = (n: MailNotice) => notifier?.mail(n) ?? false;
+  const deliverNotice = (n: NoticeDelivery) => notifier?.notice(n) ?? false;
 
   /** A request's row on the list sorts as something the network would have notified you about. */
   const REQUEST_IMPORTANCE = 0.8;
@@ -295,7 +278,20 @@ export function createNotifications({ store, activity, attention, devices, deliv
     delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
     delivery.computerFirst = () => loud.prefs().computerFirst;
     push.browsers.liveDevice = (device) => server.hasDevice(device);
-    notifier = new Notifier({ store, activity, devices, push, delivery, server, computerFirst: () => loud.prefs().computerFirst, maxAgeMs: STALE_LIVE_MS });
+    notifier = new Notifier({
+      store,
+      activity,
+      devices,
+      push,
+      delivery,
+      server,
+      computerFirst: () => loud.prefs().computerFirst,
+      maxAgeMs: STALE_LIVE_MS,
+      maxSoundAgeMs: STALE_SOUND_MS,
+      onSound: (at) => {
+        lastSoundAt = lastSoundAt === null ? at : Math.max(lastSoundAt, at);
+      },
+    });
   }
 
   return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };

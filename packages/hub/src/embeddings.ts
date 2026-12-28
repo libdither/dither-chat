@@ -688,7 +688,7 @@ export class EmbeddingStore {
 
 export interface JevClient {
   embed(texts: string[]): Promise<(number[] | null)[]>;
-  judge(question: string, texts: string[], instruct?: string): Promise<(number | null)[]>;
+  judge(question: string, texts: string[], instruct?: string, signal?: AbortSignal): Promise<(number | null)[]>;
 }
 
 /** jev's HTTP API (~/Projects/jev): `/v1/embed` and `/v1/judge`, both cached on its side. */
@@ -703,14 +703,16 @@ export class Jev implements JevClient {
     return r.embeddings as (number[] | null)[];
   }
 
-  async judge(question: string, texts: string[], instruct = JEV_INSTRUCT) {
-    const r = await this.post('/v1/judge', { question, texts, instruct });
+  async judge(question: string, texts: string[], instruct = JEV_INSTRUCT, signal?: AbortSignal) {
+    const r = await this.post('/v1/judge', { question, texts, instruct }, signal);
     if (!Array.isArray(r.p) || r.p.length !== texts.length) throw new Error('jev gave no answers');
     return r.p as (number | null)[];
   }
 
-  private async post(path: string, body: unknown): Promise<any> {
-    const res = await fetch(`${this.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(this.timeoutMs) });
+  private async post(path: string, body: unknown, signal?: AbortSignal): Promise<any> {
+    const timeout = AbortSignal.timeout(this.timeoutMs);
+    const sig = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const res = await fetch(`${this.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: sig });
     if (!res.ok) throw new Error(`jev answered ${res.status}`);
     return res.json();
   }
@@ -861,22 +863,39 @@ export class Embeddings {
   private lastRefit = 0;
   private parts = new Map<string, { at: number; yes: boolean }>();
   private caughtUp = false;
+  private pausedUntil = 0;
+  private deferWindowStart = 0;
+  private meanPending: { texts: string[]; idx: number; raws: number[][] } | null = null;
 
   constructor(private hub: Database, path: string, private opts: EmbeddingsOptions = {}) {
     this.store = new EmbeddingStore(path);
     this.jev = opts.jev ?? new Jev();
     this.now = opts.now ?? Date.now;
-    this.batch = opts.batch ?? 64;
+    this.batch = opts.batch ?? 16;
     // A backfill that finished before this start has nothing more to give the start's own refit.
     const low = this.store.get('backfill');
     this.caughtUp = low !== null && Number(low) <= 1;
   }
 
   /**
+   * Yield jev's GPU to live urgency judging for `ms` milliseconds, capped at 60 s of continuous deferral until a step
+   * runs so steady live traffic cannot indefinitely starve background embeddings or daily refits.
+   */
+  defer(ms = 4_000) {
+    const t = this.now();
+    if (!this.deferWindowStart) this.deferWindowStart = t;
+    const cap = this.deferWindowStart + 60_000;
+    if (t >= cap) return;
+    const target = Math.min(cap, t + ms);
+    if (target > this.pausedUntil) this.pausedUntil = target;
+  }
+
+  /**
    * After a step: refit daily (a start's first step, since the models live in memory), and once more when the backfill
    * first runs out, as most labelled messages only have vectors from then.
    */
-  refitDue(did: 'mean' | 'new' | 'backfill' | 'idle'): boolean {
+  refitDue(did: 'mean' | 'new' | 'backfill' | 'idle' | 'paused'): boolean {
+    if (did === 'paused') return false;
     const caughtUp = did === 'idle' && !this.caughtUp;
     if (caughtUp) this.caughtUp = true;
     return caughtUp || this.now() - this.lastRefit > DAY;
@@ -890,9 +909,14 @@ export class Embeddings {
         await this.loadHeads().catch((e) => console.error(`embeddings: the saved models did not load (${(e as Error).message}); refitting`));
       }
       try {
-        const did = await this.tick();
-        next = did === 'new' ? 1_000 : did === 'backfill' ? 4_000 : 20_000;
-        if (this.refitDue(did)) await this.refitSoftly();
+        const waitMs = this.pausedUntil - this.now();
+        if (waitMs > 0) {
+          next = Math.max(1_000, waitMs);
+        } else {
+          const did = await this.tick();
+          next = did === 'new' ? 1_000 : did === 'backfill' ? 4_000 : did === 'paused' ? Math.max(1_000, this.pausedUntil - this.now()) : 20_000;
+          if (this.refitDue(did)) await this.refitSoftly();
+        }
       } catch (e) {
         // jev down or busy: the features are missing meanwhile, and triage goes on without them.
         console.error(`embeddings: ${(e as Error).message}; trying again in 5 min`);
@@ -910,19 +934,21 @@ export class Embeddings {
   }
 
   /** One step: set the mean if there is none, embed new messages, else a batch of older ones. */
-  async tick(): Promise<'mean' | 'new' | 'backfill' | 'idle'> {
+  async tick(): Promise<'mean' | 'new' | 'backfill' | 'idle' | 'paused'> {
     const run = this.busy.then(() => this.step());
     this.busy = run.catch(() => {});
     return run;
   }
 
-  private async step(): Promise<'mean' | 'new' | 'backfill' | 'idle'> {
+  private async step(): Promise<'mean' | 'new' | 'backfill' | 'idle' | 'paused'> {
     noteWork('embeddings step');
+    if (this.now() < this.pausedUntil) return 'paused';
+    this.deferWindowStart = 0;
     const self = selfIdentities(this.hub);
     const since = this.now() - RETENTION_DAYS * DAY;
     if (!this.store.mean()) {
-      await this.setMean(self, since);
-      return 'mean';
+      const ok = await this.setMean(self, since);
+      return ok ? 'mean' : 'paused';
     }
     const top = (this.hub.query('SELECT max(rowid) AS r FROM message').get() as { r: number | null }).r ?? 0;
     if (this.store.get('cursor') === null) {
@@ -930,41 +956,55 @@ export class Embeddings {
       this.store.set('cursor', String(top));
       this.store.set('backfill', String(top + 1));
     }
+    // Keep SQL scan pages wide (256 rows) independent of jev inference batch size (16) so large-hub backfills stay fast.
+    const scanPage = Math.max(256, this.batch * 4);
     const cursor = Number(this.store.get('cursor'));
     if (top > cursor) {
-      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(cursor, this.batch * 4) as MessageRow[];
-      await this.embedRows(rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? '')), self, true);
-      this.store.set('cursor', String(rows.at(-1)!.rid));
+      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(cursor, scanPage) as MessageRow[];
+      const eligible = rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? ''));
+      const done = await this.embedRows(eligible, self, true);
+      if (done === null) return 'paused';
+      this.store.set('cursor', String(done === 'all' ? rows.at(-1)!.rid : done));
       return 'new';
     }
     const low = Number(this.store.get('backfill') ?? 0);
     if (low > 1) {
-      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid < ? ORDER BY m.rowid DESC LIMIT ?`).all(low, this.batch * 4) as MessageRow[];
-      await this.embedRows(rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? '')), self, false);
-      this.store.set('backfill', String(rows.length ? rows.at(-1)!.rid : 0));
+      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid < ? ORDER BY m.rowid DESC LIMIT ?`).all(low, scanPage) as MessageRow[];
+      const eligible = rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? ''));
+      const done = await this.embedRows(eligible, self, false);
+      if (done === null) return 'paused';
+      this.store.set('backfill', String(done === 'all' ? (rows.length ? rows.at(-1)!.rid : 0) : done));
       return 'backfill';
     }
     return 'idle';
   }
 
-  /** The mean of a random sample of the last 30 days: what chatter looks like here, taken away from every vector. */
-  private async setMean(self: ReadonlySet<string>, since: number) {
-    const rows = this.hub
-      .query(`${MESSAGE_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND length(m.body) > 0 AND c.variant NOT IN ${QUIET_VARIANTS_SQL} ORDER BY random() LIMIT ?`)
-      .all(since, this.opts.meanSample ?? 512) as MessageRow[];
-    const mine = rows.filter((r) => !r.author_id || !self.has(r.author_id));
-    const texts = mine.map((r) => inputFor(this.hub, r, self));
-    const raws: number[][] = [];
-    for (let i = 0; i < texts.length; i += this.batch) {
-      const chunk = texts.slice(i, i + this.batch).filter((t): t is string => !!t);
-      if (chunk.length) for (const v of await this.jev.embed(chunk)) if (v) raws.push(v);
+  /** The mean of a random sample of the last 30 days: what chatter looks like here, taken away from every vector. Retains partial progress across deferrals. */
+  private async setMean(self: ReadonlySet<string>, since: number): Promise<boolean> {
+    if (!this.meanPending) {
+      const rows = this.hub
+        .query(`${MESSAGE_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND length(m.body) > 0 AND c.variant NOT IN ${QUIET_VARIANTS_SQL} ORDER BY random() LIMIT ?`)
+        .all(since, this.opts.meanSample ?? 512) as MessageRow[];
+      const mine = rows.filter((r) => !r.author_id || !self.has(r.author_id));
+      const texts = mine.map((r) => inputFor(this.hub, r, self)).filter((t): t is string => !!t);
+      if (texts.length < 10) throw new Error('too few messages to set the background mean yet');
+      this.meanPending = { texts, idx: 0, raws: [] };
     }
-    if (raws.length < 10) throw new Error('too few messages to set the background mean yet');
-    this.store.setMean(meanOf(raws));
+    const p = this.meanPending;
+    while (p.idx < p.texts.length) {
+      if (this.now() < this.pausedUntil) return false;
+      const chunk = p.texts.slice(p.idx, p.idx + this.batch);
+      for (const v of await this.jev.embed(chunk)) if (v) p.raws.push(v);
+      p.idx += chunk.length;
+    }
+    this.meanPending = null;
+    if (p.raws.length < 10) throw new Error('too few messages to set the background mean yet');
+    this.store.setMean(meanOf(p.raws));
+    return true;
   }
 
-  /** Embed the messages from others that have something to embed and are not embedded yet. */
-  private async embedRows(rows: MessageRow[], self: ReadonlySet<string>, fresh: boolean) {
+  /** Embed the messages from others that have something to embed and are not embedded yet. Yields between chunks if deferred. */
+  private async embedRows(rows: MessageRow[], self: ReadonlySet<string>, fresh: boolean, respectPause = true): Promise<'all' | number | null> {
     const todo: { row: MessageRow; text: string }[] = [];
     for (const r of rows) {
       if (r.author_id && self.has(r.author_id)) continue;
@@ -972,13 +1012,19 @@ export class Embeddings {
       const text = inputFor(this.hub, r, self);
       if (text) todo.push({ row: r, text });
     }
+    let lastRid: number | null = null;
+    let embeddedIds: string[] = [];
     for (let i = 0; i < todo.length; i += this.batch) {
+      if (respectPause && this.now() < this.pausedUntil) return lastRid;
       const chunk = todo.slice(i, i + this.batch);
       const vs = await this.jev.embed(chunk.map((c) => c.text));
       this.store.put(chunk.flatMap((c, j) => (vs[j] ? [{ id: c.row.id, conversation: c.row.conversation_id, author: c.row.person_id ?? c.row.author_id, ts: c.row.ts, raw: vs[j]! }] : [])));
+      lastRid = chunk.at(-1)!.row.rid;
+      embeddedIds.push(...chunk.map((c) => c.row.id));
     }
     // Older ones too, so training has answers to learn from, but only with the first half of the day's budget.
-    if (fresh || this.asked.n < (this.opts.jevPerDay ?? 2000) / 2) await this.askJev(todo.map((t) => t.row.id));
+    if (fresh || this.asked.n < (this.opts.jevPerDay ?? 2000) / 2) await this.askJev(embeddedIds);
+    return 'all';
   }
 
   /**
@@ -1043,7 +1089,7 @@ export class Embeddings {
     const self = selfIdentities(this.hub);
     const rows = ids.map((id) => this.hub.query(`${MESSAGE_SQL} WHERE m.id = ?`).get(id) as MessageRow | null).filter((r): r is MessageRow => !!r);
     if (!rows.length) return;
-    const work: Promise<void> = this.embedRows(rows, self, true)
+    const work: Promise<void> = this.embedRows(rows, self, true, false)
       .then(() => {}, () => {})
       .finally(() => {
         if (this.preparing === work) this.preparing = null;

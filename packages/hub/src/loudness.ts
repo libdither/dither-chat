@@ -304,15 +304,35 @@ function attnLambda(k: string): number {
   }
 }
 
+/** Policy version for `waitLambda` / `attnLambda`; bumping forces LoudLearner to refit stored v2 models on startup. */
+export const WAIT_POLICY_VERSION = 2;
+
 /**
  * Can-wait cuts are normalized by the number of labelled cuts (1/3 each for Sound) and urgZ starts deep in the tail
  * (UNJUDGED = 0.02, logit -3.89), so chat/person/word need gentler L2 shrinkage than want for one Sound or
- * Should-have-alerted mark to move urgency meaningfully (while space and global features stay firmly regularised).
+ * Should-have-alerted mark to move urgency meaningfully. Because `wait` has no implicit negative labels, global and
+ * generic/negated flags (`!mention`, `!reply`, `notify`, `part:*`, `bond:*`, etc.) are pinned at 0 (`Infinity`) so
+ * selection-biased explicit marks cannot inflate urgency across unrelated messages.
  */
 function waitLambda(k: string): number {
   const kind = kindOf(k);
+  if (kind !== 'conv' && kind !== 'author' && kind !== 'w' && kind !== 'space') return Infinity;
   const base = attnLambda(k);
   return kind === 'conv' || kind === 'author' ? base * 0.75 : base;
+}
+
+/**
+ * Learned `want` logit delta solely from targets that `Hindsight` intentionally excludes (`w:*` topic words and
+ * non-DM `conv:*&!you` ambient group/channel quieting), so `value.ts` never double-counts chat/person answers or
+ * passive behavior (including ordinary DM feedback, where `learn.ts` also emits `conv:*&!you`).
+ */
+export function residualWantDelta(f: Facts, ws: readonly string[], part: Participation, m: AttnModel): number {
+  const p = partOf(f, part);
+  let sum = 0;
+  for (const [k, x] of attnFeatures(f, ws, p)) {
+    if (k.startsWith('w:') || (f.shape !== 'direct' && k.startsWith('conv:') && k.endsWith('&!you'))) sum += (m.want[k] ?? 0) * x;
+  }
+  return sum;
 }
 
 /** A person, not a channel, a bot or a mail list: owed is about people only (group intimacy scales it smoothly). */
@@ -647,6 +667,7 @@ function fit(rows: Row[], lam: (k: string) => number, sweeps = 12): Record<strin
   for (let s = 0; s < sweeps; s++) {
     let moved = 0;
     for (let f = 0; f < names.length; f++) {
+      if (!Number.isFinite(L[f])) continue;
       let g = L[f] * w[f];
       let H = L[f];
       for (const { i, x } of at[f]) {
