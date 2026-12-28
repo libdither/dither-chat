@@ -16,16 +16,18 @@ its current permissions and confirmations.
    fields and marks a partly understood list. Bad extensions leave the message readable. Never store safety
    digits, invitation links, UI commands or copies of other messages here.
 3. The hub records a separate observation on each account's existing message_seen row. A backup alone never
-   supplies an account choice or a link. Reply, thread and event references belong to their source account.
+   supplies an account choice, a link or its target. Reply, thread and event references belong to their source account.
    A legacy reference is usable only with a single observer. Removing one account never transfers a shared
    reference to another.
-   A matching replay can fill missing fields. Incompatible targets on one account disable that observation,
+   A matching replay can fill missing fields or previously unknown items in their original positions.
+   Incompatible targets on one account disable that observation,
    including legacy shortcuts. A metadata update quietly replaces the message, preserving a live
    arrival pending in the same batch. Removal, expiry, moves and changes away from the system kind clear the
    observations. New and old clients can exchange the same message frame.
 4. The [web resolver](../packages/web/src/system.ts) uses the visible conversation, account, capabilities and
    available targets. It offers **Seen as** for multiple observations. It never combines their member lists.
    The pinned list and its cache validator also require an original visible to the selected account.
+   A frozen chat retains its own saved pins even after its live connection is gone.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the
    last known timer. A zero timer means off.

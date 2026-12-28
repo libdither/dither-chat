@@ -124,6 +124,8 @@ export interface SyncTimelineRequest {
   seq: number;
   /** Distinct targets quoted by held replies but outside this window. */
   quoteIds?: HubId[];
+  /** Observers for external targets referenced only by system notices, keyed by target. */
+  noticeQuoteAccounts?: Record<HubId, HubId[]>;
   /** The newest and oldest message held. */
   newest: number;
   oldest: number;

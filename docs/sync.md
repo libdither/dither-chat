@@ -57,7 +57,7 @@ client from before it gets the whole list once.
 ## `POST /api/sync` (`packages/hub/src/sync.ts`)
 
 ```
-{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds?, quoteIds? }] }
+{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds?, quoteIds?, noticeQuoteAccounts? }] }
 ```
 
 The hub returns `{ full: true, reason }` for another version or epoch, a position older than the floor or ahead of
@@ -84,7 +84,10 @@ the journal, or changes still waiting for the journal. A successful response car
 - `selfPersonId`, `categoryProvider`, and `reactionUsage` (only when messages changed), the identities the messages
   name, and the messages their replies quote.
 - A held reply can quote a message outside the loaded window. The client sends each such target once per
-  window in `quoteIds`, at most 40 for a saved page. For a delta the hub checks each target by ID against the
+  window in `quoteIds`, at most 40 for a saved page. For targets used only by system notices, the
+  optional `noticeQuoteAccounts` map names the accounts that supplied each reference. The hub checks that at
+  least one saw the original on the network and still sees its chat, as on first load and live delivery.
+  For a delta the hub checks each target by ID against the
   oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
   change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
   the message, the client uses that copy. A replacement uses the replies in its new window.

@@ -1,10 +1,10 @@
 import type { Database } from 'bun:sqlite';
-import { ABOUT_KEYS, type HubId, type MessageFact, type MessageView, type Network, type SystemRefs, type SystemItem } from '@dither-chat/protocol';
+import { ABOUT_KEYS, type HubId, type MessageFact, type MessageView, type Network, type OriginalSources, type SystemRefs, type SystemItem } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { TableRow } from './rows.generated.ts';
 
 type Observation = NonNullable<MessageView['system']>[number];
-type Data = Omit<Observation, 'account'> & { total?: number };
+type Data = Omit<Observation, 'account'> & { total?: number; slots?: number[] };
 const ref = (id: unknown): id is string => typeof id === 'string' && id.length > 0 && id.length <= 1024 && !id.includes('\0');
 const count = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0;
 const oneOf = <T extends string>(x: unknown, ...values: T[]): x is T => values.some(v => x === v);
@@ -65,38 +65,35 @@ function decode(network: Network, fact: MessageFact): Data | undefined {
     return; // A malformed extension must never take the message down with it.
   }
   const items: SystemItem<HubId>[] = [];
+  const slots: number[] = [];
   let named = 0;
-  for (const x of data.items) {
+  for (const [slot, x] of data.items.entries()) {
     if (!x || typeof x !== 'object') continue;
     const part = item(network, x);
     if (!part) continue;
     if (part.kind === 'membership' && Array.isArray(part.subjects)) named += part.subjects.length;
     if (named > 64) return;
     if (ref(x.actor)) part.actor = hubId('idn', network, x.actor);
+    slots.push(slot);
     items.push(part);
   }
-  if (items.length) return { event: { v: 1, items }, ...(items.length < data.items.length ? { partial: true, total: data.items.length } : {}) };
+  if (items.length) return { event: { v: 1, items }, ...(items.length < data.items.length ? { partial: true, total: data.items.length, slots } : {}) };
 }
 
 // An incomplete replay may fill absent fields, never replace a known target. Conflicts stay
 // inert across replays, including the legacy reply and thread shortcuts.
 function covers(a: Data, b: Data) {
-  // A newer decoder can recognize items in gaps of a partial observation.
-  // Keep the relative order and require every previously known field to agree.
-  if (!b.partial && (a.partial || a.event.items.length !== b.event.items.length)) return false;
-  // The number of slots is invariant even when both decoders only understand a subset.
-  const total = a.total ?? a.event.items.length;
-  if (b.partial && (b.total !== undefined ? total !== b.total : total <= b.event.items.length)) return false;
-  let i = 0;
-  for (const part of b.event.items) {
-    const matches = (other: SystemItem<HubId>) => Object.entries(part).every(
+  // Preserve positions as well as the total. A decoder may fill gaps, but it must never
+  // move an existing target into a gap and put a different one in the original slot.
+  if ((a.total ?? a.event.items.length) !== (b.total ?? b.event.items.length)) return false;
+  if ((a.partial && !a.slots) || (b.partial && !b.slots)) return false;
+  return b.event.items.every((part, i) => {
+    const slot = b.slots?.[i] ?? i;
+    const other = a.event.items[a.slots?.indexOf(slot) ?? slot];
+    return !!other && Object.entries(part).every(
       ([key, value]) => JSON.stringify(Reflect.get(other, key)) === JSON.stringify(value),
     );
-    while (i < a.event.items.length && !matches(a.event.items[i]!)) i++;
-    if (i === a.event.items.length) return false;
-    i++;
-  }
-  return true;
+  });
 }
 
 type Stored = Partial<Data> & { refs?: SystemRefs };
@@ -145,13 +142,11 @@ export function observeSystem(db: Database, id: string, account: string, network
   return true;
 }
 
-export function systemView(seen: TableRow<'message_seen'>[] = [], imported = false): Pick<MessageView, 'system' | 'systemConflicts' | 'systemRefs' | 'systemObservers'> {
-  // Keep seenVia intact for ordinary message history. Only live observations can authorize a notice link.
-  const observers = imported ? [] : seen.filter(row => row.mention !== -1);
+export function systemView(observers: TableRow<'message_seen'>[], copies: number): Pick<MessageView, 'system' | 'systemConflicts' | 'systemRefs'> {
   const system: Observation[] = [];
   const conflicts: HubId[] = [];
   const refs: NonNullable<MessageView['systemRefs']> = [];
-  let scoped = seen.length !== 1 || observers.length !== 1;
+  let scoped = copies !== 1 || observers.length !== 1;
   for (const row of observers) {
     if (!row.system_json) continue;
     const data: Stored | null = JSON.parse(row.system_json);
@@ -163,9 +158,40 @@ export function systemView(seen: TableRow<'message_seen'>[] = [], imported = fal
     }
   }
   return {
-    ...(imported || observers.length !== seen.length ? { systemObservers: observers.map(r => r.account_id).sort() } : {}),
     ...(scoped ? { systemRefs: refs.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(system.length ? { system: system.sort((a, b) => a.account.localeCompare(b.account)) } : {}),
     ...(conflicts.length ? { systemConflicts: conflicts.sort() } : {}),
   };
+}
+
+/** One visibility check for a whole batch of notice targets or a pin list. A kept profile
+ * can still show pins from its own frozen conversation after the live vantage is gone. */
+export function visibleOriginals(db: Database, ids: string[], archive?: string) {
+  const via = new Map<string, Set<string>>();
+  if (ids.length) {
+    const rows = db.query<{ message_id: string; account_id: string }, [string, string | null]>(`
+      SELECT ms.message_id, ms.account_id FROM message_seen ms JOIN message m ON m.id = ms.message_id
+      WHERE ms.message_id IN (SELECT value FROM json_each(?)) AND ms.mention IS NOT -1 AND m.imported = 0 AND m.deleted = 0
+        AND (EXISTS (SELECT 1 FROM vantage v WHERE v.target_kind = 'conversation'
+          AND v.target_id = m.conversation_id AND v.account_id = ms.account_id)
+          OR (m.conversation_id = ? AND EXISTS (SELECT 1 FROM place_archive p
+            WHERE p.kind = 'conversation' AND p.id = m.conversation_id)))`).all(JSON.stringify(ids), archive ?? null);
+    for (const row of rows) {
+      const accounts = via.get(row.message_id) ?? new Set<string>();
+      accounts.add(row.account_id);
+      via.set(row.message_id, accounts);
+    }
+  }
+  return (id: string, account: string) => !!via.get(id)?.has(account);
+}
+
+/** Ordinary replies remain unscoped, even when another line links to the same message. */
+export function resolveOriginals(db: Database, refs: OriginalSources) {
+  const scoped: string[] = [];
+  for (const [id, accounts] of refs) if (accounts) scoped.push(id);
+  const visible = visibleOriginals(db, scoped);
+  const allowed = (id: string, accounts: Set<string> | null) => !accounts || [...accounts].some(a => visible(id, a));
+  const ids = new Set<string>();
+  for (const [id, accounts] of refs) if (allowed(id, accounts)) ids.add(id);
+  return { ids, allowed };
 }

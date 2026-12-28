@@ -3,7 +3,7 @@
  * domain module extracted from `Store`.
  */
 import type * as P from '@dither-chat/protocol';
-import { addSystemIdentities, addOriginals } from '@dither-chat/protocol';
+import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
 import { BELOW_DAYS, canonicalReactionKey, inboxGroup, INBOX_LIMITS, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { eraseVoice, voiceKept } from '../callstate.ts';
@@ -14,7 +14,7 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
-import { noticeEvent, observeSystem, preserveNoticeRefs, systemView } from './system.ts';
+import { noticeEvent, observeSystem, preserveNoticeRefs, resolveOriginals, systemView } from './system.ts';
 import { applyRead } from './reads.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
@@ -1365,7 +1365,10 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
 
   return rows.map((r) => {
     const sealed = !!r.deleted && !unseal;
-    const seenVia = (S.get(r.id) ?? []).map((s) => s.account_id as string);
+    const copies = S.get(r.id) ?? [];
+    const seenVia = copies.map(s => s.account_id);
+    // Backup copies are part of history, but cannot authorize either end of a notice link.
+    const observers = r.imported ? [] : copies.some(s => s.mention === -1) ? copies.filter(s => s.mention !== -1) : copies;
     const rx = new Map<string, { ids: string[]; at?: Record<string, number>; seenAt?: Record<string, number> }>();
     for (const x of R.get(r.id) ?? []) {
       const k = `${x.style}|${x.key}`;
@@ -1379,7 +1382,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
     const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
-    const facts = r.kind === 'system' && !r.deleted ? systemView(S.get(r.id), !!r.imported) : undefined;
+    const facts = r.kind === 'system' && !r.deleted ? systemView(observers, copies.length) : undefined;
     const fi = extra.feed ? feedItemOf(extra) : null;
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;
@@ -1462,6 +1465,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
         })
         .filter((x) => x.count > 0),
       seenVia,
+      ...(r.imported || observers.length !== copies.length ? { systemObservers: observers.map(s => s.account_id).sort() } : {}),
       triage: t ? triageView(t) : null,
       ...(marks.has(r.id) ? { replyMark: marks.get(r.id) } : {}),
     };
@@ -1524,6 +1528,14 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
 
 export type MessageCursor = { ts: number; id: string | null };
 
+function pageQuotes(host: MessagesHost, msgs: P.MessageView[]) {
+  const refs = originalSources(msgs);
+  if (!refs.size) return;
+  for (const m of msgs) refs.delete(m.id);
+  const { ids } = resolveOriginals(host.db, refs);
+  if (ids.size) return quoteTargets(host, ids);
+}
+
 /** Read the targets once and report any that disappeared, including undone imports. */
 export function quoteTargets(host: MessagesHost, ids: ReadonlySet<string>) {
   const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...ids]));
@@ -1542,11 +1554,7 @@ export function messages(host: MessagesHost, convs: string[], before: MessageCur
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
   const msgs = messageViews(host, page);
-  const inPage = new Set(page.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) addOriginals(want, m);
-  for (const id of inPage) want.delete(id);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const targets = pageQuotes(host, msgs);
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return { messages: msgs, identities, hasMore, seq: host.journal?.seq, ...targets };
 }
@@ -1624,11 +1632,7 @@ export function messageContext(host: MessagesHost, messageId: string, around: nu
   const newer = oldestMessages(scope, around + 1, (id) => newerQ.all(id, t.ts, t.id, around + 1) as Row[]);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
-  const inPage = new Set(rows.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) addOriginals(want, m);
-  for (const id of inPage) want.delete(id);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const targets = pageQuotes(host, msgs);
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return {
     messages: msgs,
@@ -1648,11 +1652,7 @@ export function messagesAfter(host: MessagesHost, convs: string[], after: Messag
   const rows = oldestMessages(convs, limit + 1, (id) => q.all(id, after.ts, ...(after.id ? [after.id] : []), limit + 1) as Row[]);
   const page = rows.slice(0, limit);
   const msgs = messageViews(host, page);
-  const inPage = new Set(page.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) addOriginals(want, m);
-  for (const id of inPage) want.delete(id);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
+  const targets = pageQuotes(host, msgs);
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return { messages: msgs, identities, hasMore: rows.length > limit, seq: host.journal?.seq, ...targets };
 }

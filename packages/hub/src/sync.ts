@@ -6,7 +6,8 @@
  * after the newest it has, and the ones it has that changed (edits, deletions, reactions, triage). A timeline too far
  * behind (more new messages than a page, or older than the journal) gets the newest page to replace what it holds.
  */
-import { addOriginals } from '@dither-chat/protocol';
+import { addOriginal, originalSources } from '@dither-chat/protocol';
+import { resolveOriginals } from './store/system.ts';
 import type * as P from '@dither-chat/protocol';
 import { INBOX_DAYS, INBOX_LIMITS, MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import type { Attention } from './attention.ts';
@@ -74,6 +75,7 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   }
 
   const held = new Map<string, number>();
+  const sources: P.OriginalSources = new Map();
   for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_SYNC_TIMELINES)) {
     if (typeof t?.key !== 'string' || !/^[cpk]:[\w-]+$/.test(t.key)) continue;
     const tl = timeline(store, t);
@@ -81,13 +83,16 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     msgs.push(...tl.messages);
     // A replacement supplies its own replies below. Shared targets need just the oldest cursor.
     if (!tl.replace && Array.isArray(t.quoteIds)) for (const id of t.quoteIds) {
-      if (typeof id === 'string') held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
+      if (typeof id !== 'string') continue;
+      held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
+      const accounts = t.noticeQuoteAccounts?.[id];
+      if (!Array.isArray(accounts)) addOriginal(sources, id);
+      else for (const a of accounts) if (typeof a === 'string' && a) addOriginal(sources, id, a);
     }
   }
 
   const have = new Set(msgs.map((m) => m.id));
-  const want = new Set<string>();
-  for (const m of msgs) addOriginals(want, m);
+  const want = originalSources(msgs);
   for (const id of have) want.delete(id);
   // The reply itself need not have changed. Probe the target and its journal row by ID,
   // including messages physically removed since the page was saved.
@@ -98,9 +103,18 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
        LEFT JOIN message m ON m.id = q.key
        WHERE c.seq > q.value OR m.id IS NULL`, JSON.stringify(Object.fromEntries(held)),
     );
-    for (const { id } of targets) if (!have.has(id)) want.add(id);
+    for (const { id } of targets) if (!have.has(id)) {
+      const accounts = sources.get(id);
+      if (accounts === null) addOriginal(want, id);
+      else if (accounts) for (const a of accounts) addOriginal(want, id, a);
+    }
   }
-  if (want.size) Object.assign(out, store.quoteTargets(want));
+  if (want.size) {
+    const { ids } = resolveOriginals(store.db, want);
+    if (ids.size) Object.assign(out, store.quoteTargets(ids));
+    // Discard stale previews when a previously held notice target is no longer available.
+    for (const id of want.keys()) if (!ids.has(id) && held.has(id)) (out.removedQuotes ??= []).push(id);
+  }
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);
   return out;
 }

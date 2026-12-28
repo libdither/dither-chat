@@ -7,6 +7,8 @@ import { hubId } from '@dither-chat/protocol/ids';
 import { Abouts } from '../src/about.ts';
 import { People } from '../src/people.ts';
 import { Store } from '../src/store.ts';
+import { syncResponse } from '../src/sync.ts';
+import { UsageStore } from '../src/usage.ts';
 
 let dir: string;
 let store: Store;
@@ -462,4 +464,102 @@ test('live quotes require the observer supplying the target to have seen the ori
   const event = store.flush().find(e => e.t === 'message' && e.message.id === id);
   expect(event?.t).toBe('message');
   expect(event?.t === 'message' && event.noticeQuotes).toBeUndefined();
+});
+
+test('a partial replay cannot shift an existing target into a previously unknown slot', () => {
+  const pin = (message: string) => ({ kind: 'pin', event: 'pinned', message });
+  observe([pin('first'), { kind: 'future' }]);
+  observe([pin('second'), pin('first')]);
+  expect(view().systemConflicts).toEqual([one]);
+  expect(view().system).toBeUndefined();
+  observe([pin('first'), pin('second')]);
+  expect(view().systemConflicts).toEqual([one]);
+});
+
+test('live pins cannot use a backup-only original, even on the same account', () => {
+  setup(two);
+  importNotices();
+  store.flush();
+  const original = hubId('msg', 'signal', 'old');
+  const livePin = (nativeId: string) => {
+    observe([{ kind: 'pin', event: 'pinned', message: 'old' }], one, { nativeId }, true);
+    const e = store.flush().find(e => e.t === 'message' && e.message.nativeId === nativeId);
+    expect(e?.t).toBe('message');
+    return e?.t === 'message' ? e.noticeQuotes : undefined;
+  };
+  expect(store.messageView(original)?.systemObservers).toEqual([]);
+  expect(livePin('first')).toBeUndefined();
+  const replay = { kind: 'text', nativeId: 'old', ts: at - 1 } as const;
+  observe(undefined, two, replay);
+  expect(store.messageView(original)?.systemObservers).toEqual([two]);
+  expect(livePin('second')).toBeUndefined();
+  observe(undefined, one, replay);
+  expect(livePin('third')?.map(m => m.id)).toEqual([original]);
+});
+
+test('a kept archive still shows its own pinned originals without a live chat', () => {
+  const original = { kind: 'text', nativeId: 'old', ts: at - 1 } as const;
+  observe(undefined, one, original);
+  store.ingest(store.account(one)!, { t: 'pin', conversation: 'chat', message: 'old', pinned: true, ts: at });
+  store.ingest(store.account(one)!, { t: 'leave', kind: 'conversation', nativeId: 'chat' });
+  expect(store.vantageAccounts('conversation', chat)).toEqual([]);
+  const abouts = new Abouts({ store, online: () => false, pickAccount: () => null, command: async () => { throw new Error('no network'); } });
+  for (const complete of [false, true]) {
+    const kept = abouts.view('conversation', chat, 'signal', one, {
+      fields: {}, pinned: { messages: complete ? ['old'] : [], complete, canEdit: false },
+    }, at, 'Archived', false);
+    expect(kept.pinned?.messages.map(m => m.nativeId)).toEqual(['old']);
+  }
+});
+
+test('pages, context and reconnect require the observer that named the target to have seen it', () => {
+  setup(two);
+  const original = { kind: 'text', nativeId: 'old', ts: at - 1 } as const;
+  observe(undefined, one, original);
+  store.journal.recordFrame(store.flush());
+  const pos = store.journal.position();
+  const target = hubId('msg', 'signal', 'old');
+  const sync = (held: boolean, seq: number) => {
+    const result = syncResponse({ store, usage: new UsageStore(store.db), boot: 'test' }, {
+      v: pos.v, epoch: pos.epoch, timelines: [{
+        key: 'c:' + chat, seq, oldest: held ? at : at - 1, newest: held ? at : at - 1,
+        ...(held ? { quoteIds: [target], noticeQuoteAccounts: { [target]: [two] } } : {}),
+      }],
+    });
+    if ('full' in result) throw new Error('Unexpected reset');
+    return result;
+  };
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], two, {}, true);
+  store.journal.recordFrame(store.flush());
+  const check = (ids: string[]) => {
+    for (const page of [store.messages(chat, null, 1), store.messagesAfter(chat, at - 1, 1), store.messageContext(id, 0)!]) {
+      expect(page.messages.map(m => m.id)).toEqual([id]);
+      expect((page.quoted ?? []).map(m => m.id)).toEqual(ids);
+    }
+  };
+  check([]);
+  const fresh = sync(false, pos.seq);
+  expect(fresh.timelines[0]?.messages.map(m => m.id)).toEqual([id]);
+  expect(fresh.quoted).toEqual([]);
+  const held = store.journal.seq;
+  observe(undefined, one, { ...original, body: 'Edited' });
+  store.journal.recordFrame(store.flush());
+  const hidden = sync(true, held);
+  expect(hidden.quoted).toEqual([]);
+  expect(hidden.removedQuotes).toEqual([target]);
+  observe(undefined, two, original);
+  store.journal.recordFrame(store.flush());
+  check([target]);
+  expect(sync(true, held).quoted.map(m => m.id)).toEqual([target]);
+});
+
+test('losing the target chat removes the shortcut from a live notice in another chat', () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'old', conversation: 'other', ts: at - 1 });
+  store.flush();
+  store.ingest(store.account(one)!, { t: 'leave', kind: 'conversation', nativeId: 'other' });
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], one, {}, true);
+  const event = store.flush().find(e => e.t === 'message' && e.message.id === id);
+  expect(event?.t).toBe('message');
+  expect(event?.t === 'message' && event.noticeQuotes).toBeUndefined();
+  expect(store.messages(chat, null, 1).quoted ?? []).toEqual([]);
 });

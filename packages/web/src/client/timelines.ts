@@ -6,7 +6,7 @@ import { discardTimeline, pageRead, readKept, readMessages, reconcileRooms, stri
 import { waitDone, waitOn } from '../waits.ts';
 import { LoadsUnderWay } from '../underway.ts';
 import { arrivedInto, carryArrived, heldEnds, isArrivedCopy, stripArrived } from '../arrived.ts';
-import { applyTimelineDelta, externalQuoteIds, receiveMessage, firstHeld, leaveOtherTimelines, pageCovers, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
+import { applyTimelineDelta, externalQuoteSources, receiveMessage, firstHeld, leaveOtherTimelines, pageCovers, mergeMessages, messageCursor, messageOrder, streamChannelOf, upsertInto } from '../syncmodel.ts';
 import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
@@ -541,13 +541,16 @@ export async function catchUp(key: string, firstPage = false) {
 }
 
 export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
-  const ids = externalQuoteIds(t.messages, isArrivedCopy);
+  const refs = externalQuoteSources(t.messages, isArrivedCopy);
+  let noticeQuoteAccounts: Record<string, string[]> | undefined;
+  for (const [id, accounts] of refs) if (accounts) (noticeQuoteAccounts ??= {})[id] = [...accounts];
   // A push's copy (arrived.ts) is not what the timeline holds: the hub is asked from the newest it sent.
   return {
     key: t.key,
     seq,
     ...heldEnds(t.messages),
-    ...(ids.size ? { quoteIds: [...ids] } : {}),
+    ...(refs.size ? { quoteIds: [...refs.keys()] } : {}),
+    ...(noticeQuoteAccounts ? { noticeQuoteAccounts } : {}),
     ...(t.detached ? { newer: false } : {}),
     ...(t.key.startsWith('p:') || t.key.startsWith('k:') ? { conversationIds: t.conversationIds ?? [] } : {}),
   };

@@ -11,6 +11,7 @@ import type { Attempt } from './attempts.ts';
 import { lockedModeration, moderationView } from './moderation.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
 import type { Store } from './store.ts';
+import { visibleOriginals } from './store/system.ts';
 
 interface AboutDeps {
   store: Store;
@@ -514,12 +515,8 @@ export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network
   const ids = [...reported];
   if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
   if (!accountId || !ids.length) return { ids, missing: 0 };
-  const visible = new Set(s.db.query<{ id: string }, [string, string]>(`SELECT m.id FROM message m
-    JOIN message_seen ms ON ms.message_id = m.id AND ms.mention IS NOT -1
-    JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = m.conversation_id AND v.account_id = ms.account_id
-    WHERE ms.account_id = ? AND m.id IN (SELECT value FROM json_each(?)) AND m.deleted = 0`)
-    .all(accountId, JSON.stringify(ids)).map(row => row.id));
-  return { ids: ids.filter(m => visible.has(m)), missing: reported.filter(m => !visible.has(m)).length };
+  const visible = visibleOriginals(s.db, ids, kind === 'conversation' ? id : undefined);
+  return { ids: ids.filter(m => visible(m, accountId)), missing: reported.filter(m => !visible(m, accountId)).length };
 }
 
 /** Messages of a conversation the hub last saw pinned (their latest pin or unpin event is a pin), newest pin first. */

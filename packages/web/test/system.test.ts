@@ -243,3 +243,14 @@ test('safety links require a current, online vantage on this direct chat', () =>
   expect(canReadSafety({ ...chat, frozen: {} } as P.ConversationView, account)).toBe(false);
   expect(canReadSafety({ ...chat, nativeId: 'sms:chat' }, account)).toBe(false);
 });
+
+test('a notice target needs a network observation on the selected account', () => {
+  const { target, plan } = scenario('signal', { kind: 'pin', event: 'pinned', message: 'original' });
+  target.seenVia = ['one', 'two'];
+  target.systemObservers = [];
+  expect(plan()).toMatchObject({ mode: 'open', link: { section: 'pins' } });
+  target.systemObservers = ['two'];
+  expect(plan()).toMatchObject({ mode: 'open', link: { section: 'pins' } });
+  target.systemObservers = ['one'];
+  expect(plan()).toMatchObject({ mode: 'open', link: { message: 'original' } });
+});

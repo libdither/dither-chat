@@ -1,6 +1,6 @@
 /** Resolve destinations against today's account and visible objects. A notice never performs a network action. */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, ABOUT_RULES, durationLabel, noticeOriginal, noticeRefs } from '@dither-chat/protocol';
+import { ABOUT_LABEL, ABOUT_RULES, durationLabel, noticeAccounts, noticeOriginal, noticeRefs } from '@dither-chat/protocol';
 import type { AboutSection } from './routes.ts';
 
 type Destination =
@@ -59,7 +59,7 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
   const target = (id: string | undefined, label: string): NoticeLink[] => {
     if (!id || id === m.id) return [];
     const t = x.message(id);
-    if (!t || t.deleted || !t.seenVia.includes(a.id) || !visible(x.chat(t.conversationId), a)) return [];
+    if (!t || t.deleted || !noticeAccounts(t).includes(a.id) || !visible(x.chat(t.conversationId), a)) return [];
     return [{ to: 'message', message: t.id, chat: t.conversationId, label }];
   };
   const parts: Part[] = [];
@@ -144,7 +144,7 @@ export function planNotice(m: P.MessageView, x: Context, selected?: string): Not
   const c = x.chat(m.conversationId);
   if (!c || m.kind !== 'system' || m.deleted || m.feed) return { mode: 'plain' };
   const options: { account: string; plan: NoticePlan }[] = [];
-  for (const account of m.systemObservers ?? m.seenVia) {
+  for (const account of noticeAccounts(m)) {
     if (selected && selected !== account) continue;
     const a = x.account(account);
     if (!a || !visible(c, a)) continue;

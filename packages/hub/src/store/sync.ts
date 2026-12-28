@@ -1,10 +1,11 @@
 /** Triage pending/pruning queue, bootstrap assembly and dirty flush. */
 import type * as P from '@dither-chat/protocol';
-import { addSystemIdentities, addOriginals } from '@dither-chat/protocol';
+import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { pendingLinks, requestViews } from '../add.ts';
 import { postAuthors } from '../feed.ts';
 import type { TableRow } from './rows.generated.ts';
+import { resolveOriginals } from './system.ts';
 import { query, edgeView } from './shared.ts';
 import type { Store } from '../store.ts';
 
@@ -225,18 +226,15 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     const views = host.messageViews(rows);
     // Pages and resume already include these originals. A live pin or poll can point
     // outside every timeline on this device. Use one batched read for the whole flush.
-    const targets = new Set<string>();
-    for (const m of views) if (m.kind === 'system') addOriginals(targets, m);
+    const refs = originalSources(views, m => m.kind !== 'system');
+    const { ids: targets, allowed } = resolveOriginals(host.db, refs);
     const originals = new Map(targets.size ? host.quoteTargets(targets).quoted.map(q => [q.id, q]) : []);
     function emit(m: P.MessageView, identities: P.IdentityView[]) {
       const noticeQuotes: P.MessageView[] = [];
       if (m.kind === 'system' && originals.size) {
-        const ids = new Set<string>();
-        // Only the observer that supplied this particular link can justify sending its target.
-        addOriginals(ids, m, (id, account) => !!originals.get(id)?.seenVia.includes(account));
-        for (const id of ids) {
+        for (const [id, accounts] of originalSources([m])) {
           const original = originals.get(id);
-          if (original && !original.deleted) noticeQuotes.push(original);
+          if (original && allowed(id, accounts)) noticeQuotes.push(original);
         }
       }
       out.push({ t: 'message', message: m, identities, live: d.messages.get(m.id) ?? false,

@@ -192,7 +192,7 @@ export interface SystemRefs {
 }
 
 export interface MessageView {
-  /** When a backup supplied some copies, only these accounts observed the notice on the network. */
+  /** When backups supplied copies, only these accounts can link to or from this message in a notice. */
   systemObservers?: HubId[];
   /** Per-observer references. An empty list explicitly disables the shared legacy shortcuts. */
   systemRefs?: (SystemRefs & { account: HubId })[];
@@ -415,9 +415,13 @@ export function addSystemIdentities(ids: Set<string>, m: MessageView): void {
   }
 }
 
+export function noticeAccounts(m: MessageView): HubId[] {
+  return m.systemObservers ?? m.seenVia;
+}
+
 // Old hubs did not record who supplied a shortcut. Only a sole observer is unambiguous.
 export function noticeRefs(m: MessageView, account: HubId): SystemRefs {
-  if (m.systemObservers && !m.systemObservers.includes(account)) return {};
+  if (!noticeAccounts(m).includes(account)) return {};
   if (m.systemRefs) return m.systemRefs.find(r => r.account === account) ?? {};
   if (m.seenVia.length !== 1 || m.seenVia[0] !== account || m.systemConflicts?.length) return {};
   return { replyToId: m.replyToId ?? undefined, threadId: m.threadId ?? undefined, eventId: m.eventId };
@@ -429,24 +433,37 @@ export function noticeOriginal(message: HubId | undefined, replyToId: HubId | un
   return message ?? replyToId;
 }
 
-/** Reply targets plus exact originals of typed notices. Never follow a disputed shortcut. */
-export function addOriginals(ids: Set<string>, m: MessageView, visible?: (id: HubId, account: HubId) => boolean): void {
-  if (m.kind !== 'system') {
-    if (m.replyToId) ids.add(m.replyToId);
-    return;
-  }
-  if (m.deleted) return;
-  for (const account of m.systemObservers ?? m.seenVia) {
-    if (m.systemConflicts?.includes(account)) continue;
-    const { replyToId } = noticeRefs(m, account);
-    const items = m.system?.find(o => o.account === account)?.event.items ?? [];
-    let independent = true;
-    for (const item of items) {
-      if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
-      independent = false;
-      const original = noticeOriginal(item.message, replyToId);
-      if (original && (!visible || visible(original, account))) ids.add(original);
+// Ordinary replies use the unified inbox. Notice-only targets require a matching observer.
+export type OriginalSources = Map<HubId, Set<HubId> | null>;
+
+export function addOriginal(refs: OriginalSources, id: HubId, account?: HubId) {
+  if (!account) refs.set(id, null);
+  else if (!refs.has(id)) refs.set(id, new Set([account]));
+  else refs.get(id)?.add(account);
+}
+
+export function originalSources(messages: MessageView[], skip?: (m: MessageView) => boolean): OriginalSources {
+  const refs: OriginalSources = new Map();
+  for (const m of messages) {
+    if (skip?.(m)) continue;
+    if (m.kind !== 'system') {
+      if (m.replyToId) addOriginal(refs, m.replyToId);
+      continue;
     }
-    if (independent && replyToId && (!visible || visible(replyToId, account))) ids.add(replyToId);
+    if (m.deleted) continue;
+    for (const account of noticeAccounts(m)) {
+      if (m.systemConflicts?.includes(account)) continue;
+      const { replyToId } = noticeRefs(m, account);
+      const items = m.system?.find(o => o.account === account)?.event.items ?? [];
+      let independent = true;
+      for (const item of items) {
+        if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
+        independent = false;
+        const original = noticeOriginal(item.message, replyToId);
+        if (original) addOriginal(refs, original, account);
+      }
+      if (independent && replyToId) addOriginal(refs, replyToId, account);
+    }
   }
+  return refs;
 }
