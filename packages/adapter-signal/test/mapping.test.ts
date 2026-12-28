@@ -187,6 +187,8 @@ describe('incoming data messages', () => {
   });
 
   test('pin, poll', () => {
+    const pin = message(map('pin').events);
+    expect(pin.system?.items).toEqual([{ kind: 'pin', event: 'pinned', message: pin.replyTo }]);
     expect(message(map('pin').events)).toMatchObject({ kind: 'system', body: 'Alice Chen pinned a message.', replyTo: `${SAM}:${T + 14000}` });
     expect(message(map('poll').events)).toMatchObject({ kind: 'text', body: '📊 **Thursday or Friday?**\n• Thursday\n• Friday' });
   });
@@ -557,4 +559,13 @@ describe('ids', () => {
     expect(parseConversation(`dm:${SAM}:${ALICE}`, SELF)).toBeNull(); // another account's 1:1
     expect(parseConversation('!room:matrix.org', SELF)).toBeNull();
   });
+});
+
+test('the member limit spans the whole update and keeps a count for a large second list', async () => {
+  const { systemFact } = await import('@dither-chat/protocol');
+  const members = Array.from({ length: 40 }, (_, i) => String(i));
+  const fact = systemFact([{ kind: 'membership', event: 'added', subjects: members },
+    { kind: 'membership', event: 'promoted', subjects: members.slice(0, 30) }]);
+  expect(fact.items[0]).toMatchObject({ subjects: members });
+  expect(fact.items[1]).toMatchObject({ subjects: 30 });
 });

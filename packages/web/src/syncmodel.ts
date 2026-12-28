@@ -5,6 +5,7 @@
  *
  * Timelines, the inbox, notifications and pending sends are state.ts's: they react to events but are not this.
  */
+import { addOriginals } from '@dither-chat/protocol';
 import { batch } from '@preact/signals';
 import { ObservableTable } from './client/observable-table.ts';
 import type * as P from '@dither-chat/protocol';
@@ -531,7 +532,7 @@ export function streamChannelOf(db: Pick<Db, 'conversations'>, convId: string): 
 /** One dependency per target, except where the page already carries the message. */
 export function externalQuoteIds(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
   const ids = new Set<string>();
-  for (const m of messages) if (m.replyToId && !skip?.(m)) ids.add(m.replyToId);
+  for (const m of messages) if (!skip?.(m)) addOriginals(ids, m);
   if (ids.size) for (const m of messages) if (!skip?.(m)) ids.delete(m.id);
   return ids;
 }

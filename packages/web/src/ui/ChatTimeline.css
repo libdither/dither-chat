@@ -308,6 +308,17 @@
     border-radius: 4px;
     letter-spacing: 0.03em;
   }
+  .msg .msg-moved,
+  .msg .msg-event-link {
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+    color: var(--link);
+    padding: 0 2px;
+    font: inherit;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
   .msg-edited {
     font-size: 10px;
     color: var(--text-faint);

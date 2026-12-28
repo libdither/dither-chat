@@ -958,8 +958,8 @@ export class Store {
   changes(targets: { kind: P.ChangeView['target']['kind']; id: string }[], limit = 100, pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; from?: number; to?: number } = {}): P.ChangeView[] {
     return msgsMod.changes(this, targets, limit, pick);
   }
-  messageChanges(id: string): P.ChangeView[] | null {
-    return msgsMod.messageChanges(this, id);
+  messageChanges(id: string, account?: string): P.ChangeView[] | null {
+    return msgsMod.messageChanges(this, id, account);
   }
   messageHistory(id: string): P.MessageHistoryView | null {
     return msgsMod.messageHistory(this, id);

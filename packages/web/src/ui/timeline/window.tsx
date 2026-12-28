@@ -404,6 +404,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
         referenced={!!refShaded?.has(m.id)}
         onUnshade={refShaded?.has(m.id) ? onUnshade : undefined}
         target={target}
+        onPage={m.kind === 'system' ? msgById : undefined}
         thread={thread}
         who={head?.name}
         whoIdent={head?.ident}

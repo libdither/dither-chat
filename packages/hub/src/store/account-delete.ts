@@ -341,6 +341,7 @@ export function deleteAccountImpl(host: AccountDeleteHost, id: string): void {
   const db = host.db;
   const prevSelf = new Set(host.selfIdentities);
   const seen: Row[] = [];
+  const notices: { message_id: string }[] = [];
   const thawedHint: Row[] = [];
   const removedConvs: string[] = [];
   const removedSpaces: string[] = [];
@@ -351,6 +352,10 @@ export function deleteAccountImpl(host: AccountDeleteHost, id: string): void {
     db.transaction(() => {
       // Places another account still sees lose this one's vantage: they change rather than go.
       seen.push(...(query<TableRow<'vantage', 'target_kind' | 'target_id'>>(db, 'SELECT target_kind, target_id FROM vantage WHERE account_id = ?').all(id)));
+
+      // Refresh clients holding a shared notice, including one with a private member list.
+      notices.push(...query<{ message_id: string }>(db, `SELECT message_id FROM message_seen
+        WHERE account_id = ? AND system_json IS NOT NULL`).all(id));
 
       // Delete account row first (cascades all 22 FK-cascading account_id tables under PRAGMA foreign_keys = ON).
       db.query('DELETE FROM account WHERE id = ?').run(id);
@@ -400,6 +405,7 @@ export function deleteAccountImpl(host: AccountDeleteHost, id: string): void {
 
   // Only mutate in-memory presence/dirty caches after the transaction commits.
   host.presenceNow.forgetAccount(id);
+  for (const { message_id } of notices) host.dirty.messages.set(message_id, false);
   for (const h of thawedHint) (h.kind === 'space' ? host.dirty.spaces : host.dirty.conversations).add(h.id as string);
   for (const cid of removedConvs) host.dirty.removed.push({ t: 'conversation.removed', id: cid });
   for (const sid of removedSpaces) host.dirty.removed.push({ t: 'space.removed', id: sid });

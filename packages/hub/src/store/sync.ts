@@ -1,5 +1,6 @@
 /** Triage pending/pruning queue, bootstrap assembly and dirty flush. */
 import type * as P from '@dither-chat/protocol';
+import { addSystemIdentities, addOriginals } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { pendingLinks, requestViews } from '../add.ts';
 import { postAuthors } from '../feed.ts';
@@ -12,7 +13,7 @@ type SyncHost = Pick<Store,
   | 'bumpGraph' | 'categories' | 'categoryProvider' | 'conversationView' | 'conversationViews' | 'db'
   | 'dirty' | 'edgesOfSpace' | 'folders' | 'identitiesByIds' | 'identitiesOf' | 'identityView'
   | 'isSelf' | 'messageViews' | 'personView' | 'placeCategories' | 'placePrefs' | 'presenceNow'
-  | 'reactionUsage' | 'rules' | 'selfIdentities' | 'spaceView' | 'threadPartsOf'
+  | 'quoteTargets' | 'reactionUsage' | 'rules' | 'selfIdentities' | 'spaceView' | 'threadPartsOf'
 >;
 
 // ------------------------------------------------------------ triage queue & pruning
@@ -163,6 +164,7 @@ export function bootstrap(host: SyncHost, opts: { edgesInConversations?: boolean
 function identityIdsInMessage(m: P.MessageView): Set<string> {
   const ids = new Set<string>();
   if (m.authorId) ids.add(m.authorId);
+  addSystemIdentities(ids, m);
   for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
   for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
   if (m.body.includes('<@')) {
@@ -221,10 +223,28 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     const ids = [...d.messages.keys()];
     const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
     const views = host.messageViews(rows);
+    // Pages and resume already include these originals. A live pin or poll can point
+    // outside every timeline on this device. Use one batched read for the whole flush.
+    const targets = new Set<string>();
+    for (const m of views) if (m.kind === 'system') addOriginals(targets, m);
+    const originals = new Map(targets.size ? host.quoteTargets(targets).quoted.map(q => [q.id, q]) : []);
+    function emit(m: P.MessageView, identities: P.IdentityView[]) {
+      const noticeQuotes: P.MessageView[] = [];
+      if (m.kind === 'system' && originals.size) {
+        const ids = new Set<string>();
+        addOriginals(ids, m);
+        for (const id of ids) {
+          const original = originals.get(id);
+          if (original && !original.deleted && original.seenVia.some(a => m.seenVia.includes(a))) noticeQuotes.push(original);
+        }
+      }
+      out.push({ t: 'message', message: m, identities, live: d.messages.get(m.id) ?? false,
+        ...(noticeQuotes.length ? { noticeQuotes } : {}) });
+    }
     // Fetch all identities referenced across the flushed message batch in one SQL query instead of 1 query per message.
     if (views.length === 1) {
       const m = views[0]!;
-      out.push({ t: 'message', message: m, identities: host.identitiesOf([m]), live: d.messages.get(m.id) ?? false });
+      emit(m, host.identitiesOf([m]));
     } else if (views.length > 1) {
       const allIdns = new Map(host.identitiesOf(views).map((i) => [i.id, i]));
       for (const m of views) {
@@ -234,7 +254,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
           const v = allIdns.get(iid);
           if (v) idns.push(v);
         }
-        out.push({ t: 'message', message: m, identities: idns, live: d.messages.get(m.id) ?? false });
+        emit(m, idns);
       }
     }
   }

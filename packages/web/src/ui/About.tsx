@@ -91,9 +91,9 @@ const PLACE_ABOUT_FRESH_MS = 5 * 60_000;
  * A place's About, served immediately from the local profile cache (RAM/IndexedDB) and revalidated in the background
  * through one of your accounts (`as` picks which), plus a way to change one setting through it.
  */
-export function useAbout(target: AboutTarget) {
+export function useAbout(target: AboutTarget, account?: string) {
   const key = `${target.kind === 'space' ? 's' : 'c'}:${target.id}` as P.ProfileBundleKey;
-  const [as, setAs] = useState<string | undefined>(undefined);
+  const [as, setAs] = useState<string | undefined>(account);
   const cKey = profileCacheKey(key, as);
   const syncHit = (() => {
     const b = getProfileSync(cKey);

@@ -6,7 +6,8 @@
 import { http } from '@dither-chat/protocol';
 import './Profile.css';
 import type * as P from '@dither-chat/protocol';
-import { useState } from 'preact/hooks';
+import type { SafetyFocus } from '../routes.ts';
+import { useEffect, useRef, useState } from 'preact/hooks';
 import { renderSVG } from 'uqr';
 import { ago } from '../format.ts';
 import { netName } from '../model.ts';
@@ -45,7 +46,44 @@ export function SafetyCard({ abouts, name, onChanged }: { abouts: P.PersonAboutV
   );
 }
 
-function SafetyNumber({ a, name, label, onChanged }: { a: P.PersonAboutView; name: string; label: boolean; onChanged: (a: P.PersonAboutView) => void }) {
+/** A deep link may point to one of several Signal identities on this person's profile. */
+export function FocusedSafety({ scope, name }: { scope: SafetyFocus; name: string }) {
+  metaRev.value;
+  const { accountId, conversationId, peer } = scope;
+  const account = db.accounts.get(accountId);
+  const chat = db.conversations.get(conversationId);
+  const available = account?.status === 'online' && account.capabilities.includes('safetyNumbers')
+    && chat?.shape === 'direct' && chat.participantIds.includes(peer) && chat.vantages.some(v => v.accountId === accountId);
+  const [about, setAbout] = useState<P.PersonAboutView>();
+  const [error, setError] = useState('');
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    ref.current?.focus({ preventScroll: true });
+    ref.current?.scrollIntoView({ block: 'center' });
+  }, []);
+  useEffect(() => {
+    let active = true;
+    setAbout(undefined);
+    setError('');
+    if (available) void callEndpoint(http.readSafety, { params: { id: peer }, query: { accountId, conversationId } }).then(a => {
+      if (!active) return;
+      if (a.accountId === accountId && a.identityId === peer && a.safety && !a.stale) setAbout(a);
+      else setError('No current safety number available.');
+    }, e => active && setError(e.message));
+    return () => { active = false; };
+  }, [available, peer, accountId, conversationId]);
+  return (
+    <div ref={ref} tabIndex={-1} class="pf-notice-focus">
+      <Card title="Safety number" icon="lock" class="pf-safety">
+        <p class="pf-hint">{name} · {account?.label ?? 'Account unavailable'}</p>
+        {available && about?.safety ? <SafetyNumber key={about.safety.digits} a={about} scope={scope} name={name} label={false} onChanged={setAbout} />
+          : <p role="status">{!available ? 'Unavailable on this account.' : error || 'Getting the current safety number…'}</p>}
+      </Card>
+    </div>
+  );
+}
+
+function SafetyNumber({ a, name, label, onChanged, scope }: { scope?: SafetyFocus; a: P.PersonAboutView; name: string; label: boolean; onChanged: (a: P.PersonAboutView) => void }) {
   const s = a.safety!;
   const [qr, setQr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -53,7 +91,12 @@ function SafetyNumber({ a, name, label, onChanged }: { a: P.PersonAboutView; nam
   const act = async (body: { safetyNumber: string } | { clear: true }, done: string) => {
     setBusy(true);
     try {
-      onChanged(await callEndpoint(http.verifyIdentity, { params: { id: a.identityId }, body }));
+      const params = { id: a.identityId };
+      const updated = scope
+        ? await callEndpoint(http.verifySafety, { params, body: { ...body, accountId: scope.accountId, conversationId: scope.conversationId } })
+        : await callEndpoint(http.verifyIdentity, { params, body });
+      if (scope && (updated.accountId !== scope.accountId || updated.identityId !== scope.peer)) throw new Error('Safety number unavailable');
+      onChanged(updated);
       toast({ kind: 'info', title: done, body: '' }, 2500);
     } catch (e) {
       toast({ kind: 'error', title: 'That did not work', body: (e as Error).message });

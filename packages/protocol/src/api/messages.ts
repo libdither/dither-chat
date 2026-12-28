@@ -186,6 +186,12 @@ export interface ReactionUsage {
 }
 
 export interface MessageView {
+  /** Accounts with nearby chat history. Time alone does not attribute a change to this line. */
+  nearbyChanges?: HubId[];
+  /** Observations disabled by a conflicting replay, scoped to the observer. */
+  systemConflicts?: HubId[];
+  /** An account's view of the same system message can differ from another's. */
+  system?: { account: HubId; event: import('../system.ts').SystemFact<HubId>; partial?: true }[];
   id: HubId;
   conversationId: HubId;
   network: Network;
@@ -216,6 +222,8 @@ export interface MessageView {
   movedAt?: number;
   /** An event host's announcement to every guest (extra.ts blast; docs/events.md "Conversations"). */
   blast?: true;
+  /** Native event for a host announcement or service message, on event networks only. */
+  eventId?: string;
   /** Other things that happened to it the hub kept: reactions taken back, pins (docs/history.md). Reaction times are on `reactions`. */
   events?: number;
   /** Pinned, as the last pin or unpin the hub saw says. */
@@ -385,4 +393,29 @@ export function inboxGroup(d: TriageView['decision'] | null | undefined): keyof 
 export interface InboxPage {
   items: InboxItem[];
   identities: IdentityView[];
+}
+
+/** Same identity dependencies for pages, individual events in a batch, and saved timelines. */
+export function addSystemIdentities(ids: Set<string>, m: MessageView): void {
+  for (const observation of m.system ?? []) for (const part of observation.event.items) {
+    if (part.actor) ids.add(part.actor);
+    if (part.kind === 'safety') ids.add(part.peer);
+    if (part.kind === 'contact') ids.add(part.person);
+    if (part.kind === 'membership' && Array.isArray(part.subjects)) for (const who of part.subjects) ids.add(who);
+  }
+}
+
+/** Reply targets plus exact originals of typed notices. Never follow a disputed shortcut. */
+export function addOriginals(ids: Set<string>, m: MessageView): void {
+  if (m.kind === 'system') {
+    if (m.deleted) return;
+    for (const observation of m.system ?? []) for (const part of observation.event.items) {
+      if ((part.kind === 'pin' || part.kind === 'pollEnded') && part.message && (!m.replyToId || m.replyToId === part.message)) ids.add(part.message);
+    }
+    if (m.system || m.systemConflicts) {
+      const legacy = m.seenVia.some(id => !m.systemConflicts?.includes(id) && !m.system?.some(o => o.account === id));
+      if (!legacy) return;
+    }
+  }
+  if (m.replyToId) ids.add(m.replyToId);
 }

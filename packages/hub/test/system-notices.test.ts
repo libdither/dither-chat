@@ -1,0 +1,199 @@
+import { afterEach, beforeEach, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type * as P from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
+import { People } from '../src/people.ts';
+import { Store } from '../src/store.ts';
+
+let dir: string;
+let store: Store;
+const one = 'acc_one';
+const two = 'acc_two';
+const chat = hubId('cnv', 'signal', 'chat');
+const peer = hubId('idn', 'signal', 'peer');
+const id = hubId('msg', 'signal', 'notice');
+const at = 1_000_000;
+const fact: P.MessageFact = { nativeId: 'notice', kind: 'system', conversation: 'chat', author: 'peer', ts: at, body: 'Updated the group.' };
+const change = { kind: 'setting', field: 'disappearing', seconds: 0 } as const;
+const observe = (items?: unknown[], account = one, patch: Partial<P.MessageFact> = {}, live = false) =>
+  store.ingest(store.account(account)!, { t: 'message', live, message: {
+    ...fact, ...(items && { system: { v: 1, items: items as P.SystemItem[] } }), ...patch,
+  } });
+const view = () => store.messageView(id)!;
+function setup(account: string, conversation = 'chat') {
+  store.createAccount({ id: account, network: 'signal', label: account, color: '#abc', adapter: 'signal' });
+  const ingest = (ev: P.AdapterEvent) => store.ingest(store.account(account)!, ev);
+  ingest({ t: 'hello', version: 'test', network: 'signal', capabilities: ['safetyNumbers', 'profile', 'about'] });
+  ingest({ t: 'status', status: 'online', self: { nativeId: account, isSelf: true } });
+  ingest({ t: 'identity', identity: { nativeId: 'peer', displayName: 'Robin' } });
+  ingest({ t: 'conversation', conversation: { nativeId: conversation, shape: 'direct', participants: [account, 'peer'] } });
+  store.flush();
+}
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'notices-'));
+  store = new Store(join(dir, 'hub.sqlite'), raw => raw ?? null);
+  setup(one);
+});
+afterEach(() => {
+  store.db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('a live arrival survives enrichment in its batch, later enrichments replace quietly and never duplicate', () => {
+  observe(undefined, one, {}, true);
+  observe([{ kind: 'setting', field: 'disappearing' }]);
+  expect(store.dirty.messages.get(id)).toBe(true);
+  store.flush();
+  const unread = () => store.one('SELECT unread FROM vantage WHERE target_id = ?', chat);
+  const before = unread();
+  observe([change]);
+  expect(store.dirty.messages.get(id)).toBe(false);
+  store.flush();
+  observe(undefined);
+  observe([change]);
+  observe([{ kind: 'setting', field: 'disappearing' }]);
+  expect(store.dirty.messages.has(id)).toBe(false);
+  expect(view().system).toEqual([{ account: one, event: { v: 1, items: [change] } }]);
+  expect(unread()).toEqual(before);
+  expect(view().body).toBe(fact.body);
+  expect(store.one('SELECT count(*) AS n FROM message')).toEqual({ n: 1 });
+});
+
+test('a partially understood observation copies only permitted fields and resolves native IDs', () => {
+  observe([{ kind: 'safety', event: 'changed', peer: 'peer', actor: 'peer', digits: 'do not retain' },
+    { kind: 'future', label: 'do not retain' }, { kind: 'membership', event: 'invited', subjects: 3 }]);
+  expect(view().system).toEqual([{ account: one, partial: true, event: { v: 1, items: [
+    { kind: 'safety', event: 'changed', peer, actor: peer }, { kind: 'membership', event: 'invited', subjects: 3 },
+  ] } }]);
+  expect(JSON.stringify(store.one('SELECT system_json FROM message_seen'))).not.toContain('do not retain');
+});
+
+test('invalid extensions leave the original sentence readable', () => {
+  for (const items of [[{ ...change, seconds: -1 }], [{ kind: 'pin', message: {}, event: 'pinned' }],
+    [{ kind: 'membership', event: 'left', subjects: Array(65).fill('peer') }],
+    [null, 3, { kind: 'serverNotice' }], Array(25).fill(change), [{ ...change, ignored: 'x'.repeat(8192) }]]) {
+    observe(items);
+    expect(view().system).toBeUndefined();
+  }
+  observe(undefined, one, { system: { v: 2, items: [change] } as unknown as P.SystemFact });
+  expect(view().system).toBeUndefined();
+  expect(view().body).toBe(fact.body);
+});
+
+test('a typed original without a legacy reply is resolved by the usual page batch', () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'original', ts: at - 1 });
+  observe([{ kind: 'pin', event: 'pinned', message: 'original' }]);
+  expect(view().replyToId).toBeNull();
+  expect(store.messages(chat, null, 1).quoted?.[0].id).toBe(hubId('msg', 'signal', 'original'));
+});
+
+test('conflicting targets stay inert even on replay, including the old reply shortcut', () => {
+  for (const message of ['first', 'second', 'first']) observe([{ kind: 'pin', event: 'pinned', message }], one, { replyTo: message });
+  expect(view().system).toBeUndefined();
+  expect(view().systemConflicts).toEqual([one]);
+  setup(two);
+  observe(undefined, two);
+  expect(view().systemConflicts).toEqual([one]);
+  observe([change], one, { conversation: 'elsewhere', body: 'Other room' });
+  expect(view().conversationId).toBe(chat);
+  expect(view().body).toBe(fact.body);
+});
+
+test('account observations stay separate and removal refreshes shared lines', () => {
+  setup(two);
+  observe([{ kind: 'membership', event: 'invited', subjects: 1 }], two);
+  observe([{ kind: 'membership', event: 'invited', subjects: ['peer'] }]);
+  store.flush();
+  expect(view().system?.map(o => o.account)).toEqual([one, two]);
+  expect(view().system?.[0].event.items[0]).toMatchObject({ subjects: [peer] });
+  store.deleteAccount(one);
+  expect(view().system).toEqual([{ account: two, event: { v: 1, items: [{ kind: 'membership', event: 'invited', subjects: 1 }] } }]);
+  expect(store.dirty.messages.get(id)).toBe(false);
+});
+
+test('history has its own account and nearest timestamp, removed messages stay inactive on replay', () => {
+  setup(two);
+  observe([change]); observe([change], two);
+  observe(undefined, one, { nativeId: 'later', ts: at + 100 });
+  const log = (ts: number, account: string) => store.db.query(
+    "INSERT INTO change_log(target_kind,target_id,field,at,account_id) VALUES ('conversation',?,'name',?,?)",
+  ).run(chat, ts, account);
+  log(at + 51, two);
+  log(at + 50, one);
+  expect(view().nearbyChanges).toEqual([one]);
+  expect(store.messageChanges(id, one)).toHaveLength(1);
+  expect(store.messageChanges(id, two)).toEqual([]);
+  store.ingest(store.account(one)!, { t: 'delete', conversation: 'chat', nativeId: 'notice', reason: 'expired' });
+  observe([change]);
+  expect(view().system).toBeUndefined();
+  expect(view().nearbyChanges).toBeUndefined();
+  expect(store.messageChanges(id)).toEqual([]);
+  expect(store.one('SELECT count(*) AS n FROM message_seen WHERE system_json IS NOT NULL')).toEqual({ n: 0 });
+});
+
+test('Signal safety reads and verification bind the peer, account and direct chat on every request', async () => {
+  setup(two, 'other');
+  const sent: string[] = [];
+  const people = new People({
+    store, online: () => true,
+    command: async <T>(account: string, cmd: { t: string }) => {
+      sent.push(account + '/' + cmd.t);
+      return { safety: { digits: '1'.repeat(60), trust: 'verified' } } as T;
+    },
+  });
+  const scope = { accountId: one, conversationId: chat };
+  const wrong = { ...scope, accountId: two };
+  await people.readSafety(peer, scope);
+  await expect(people.readSafety(peer, wrong)).rejects.toThrow();
+  await expect(people.readSafety(hubId('idn', 'signal', one), scope)).rejects.toThrow();
+  await expect(people.verify(peer, { clear: true }, wrong)).rejects.toThrow();
+  expect(sent).toEqual([one + '/profile']);
+  await people.verify(peer, { safetyNumber: '1'.repeat(60) }, scope);
+  expect(sent).toEqual([one + '/profile', one + '/verify']);
+});
+
+test('a slow group refresh reprojects its notice quietly, including coalesced reversals', () => {
+  observe(undefined, one, {}, true);
+  store.flush();
+  expect(view().nearbyChanges).toBeUndefined();
+  store.logChange('conversation', chat, 'name', 'Old', 'New', one, at + 1500);
+  expect(store.flush()).toContainEqual(expect.objectContaining({
+    t: 'message', live: false, message: expect.objectContaining({ id, nearbyChanges: [one] }),
+  }));
+  store.logChange('conversation', chat, 'name', 'New', 'Old', one, at + 1800);
+  expect(store.dirty.messages.get(id)).toBe(false);
+  expect(view().nearbyChanges).toBeUndefined();
+});
+
+test('a batch includes system subjects and an off-page original on the correct live message', () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'older', ts: at - 1 });
+  store.flush();
+  observe([{ kind: 'pin', event: 'pinned', message: 'older' }, change], one, {}, true);
+  observe([{ kind: 'membership', event: 'added', subjects: ['peer'] }], one, { author: one, nativeId: 'members' }, true);
+  const batch = store.flush().filter(e => e.t === 'message');
+  const pin = batch.find(e => e.message.id === id);
+  expect(pin?.noticeQuotes?.[0].id).toBe(hubId('msg', 'signal', 'older'));
+  const member = batch.find(e => e.message.id === hubId('msg', 'signal', 'members'));
+  expect(member?.identities.map(i => i.id)).toContain(peer);
+  expect(member?.noticeQuotes).toBeUndefined();
+});
+
+test('an upgrade fills gaps in a partial observation without allowing reordered evidence', () => {
+  const person = { kind: 'contact', person: 'peer' };
+  observe([change, { kind: 'future' }, person]);
+  expect(view().system?.[0].partial).toBe(true);
+  observe([change, { kind: 'group', section: 'members' }, person]);
+  expect(view().system?.[0].event.items).toHaveLength(3);
+  expect(view().system?.[0].partial).toBeUndefined();
+  observe([person, { kind: 'group', section: 'members' }, change]);
+  expect(view().systemConflicts).toEqual([one]);
+});
+
+test('a second account backfilling the same line cannot cancel a pending arrival', () => {
+  setup(two);
+  observe([change], one, {}, true);
+  observe([change], two);
+  expect(store.dirty.messages.get(id)).toBe(true);
+});

@@ -449,6 +449,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
         break;
       case 'message': {
         const m = ev.message;
+        for (const q of ev.noticeQuotes ?? []) if (quoted.live(q.id, q, at)) timelineChanged();
         noteDestination(m, at);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);

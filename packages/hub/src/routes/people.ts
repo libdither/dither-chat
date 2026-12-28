@@ -378,6 +378,25 @@ export function registerPeopleRoutes<C extends PeopleRouteContext>(router: Route
     }
   });
 
+  route(router, http.readSafety, async ({ params, ctx, query, ok, bad }) => {
+    try {
+      return ok(await ctx.people.readSafety(params.id, query), 200, { 'Cache-Control': 'no-store' });
+    } catch (e) {
+      return bad((e as Error).message, (e as { status?: number }).status ?? 500);
+    }
+  });
+
+  route(router, http.verifySafety, async ({ params, ctx, json, ok, bad }) => {
+    try {
+      const body = await json();
+      const v = await ctx.people.verify(params.id, body, body);
+      ctx.flush();
+      return ok(v);
+    } catch (e) {
+      return bad((e as Error).message, (e as { status?: number }).status ?? 500);
+    }
+  });
+
   route(router, http.verifyIdentity, async ({ params, ctx, json, ok, bad }) => {
     try {
       const v = await ctx.people.verify(params.id, await json());

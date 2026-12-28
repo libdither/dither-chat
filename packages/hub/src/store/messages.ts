@@ -3,6 +3,7 @@
  * domain module extracted from `Store`.
  */
 import type * as P from '@dither-chat/protocol';
+import { addSystemIdentities, addOriginals } from '@dither-chat/protocol';
 import { BELOW_DAYS, canonicalReactionKey, inboxGroup, INBOX_LIMITS, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { eraseVoice, voiceKept } from '../callstate.ts';
@@ -13,6 +14,7 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
+import { observeSystem, systemView } from './system.ts';
 import { applyRead } from './reads.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
@@ -75,6 +77,8 @@ export function ingestMessage(
     for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
   }
   if (erased) return null;
+  if (old && !f.moved && (old.kind === 'system' || f.kind === 'system')
+    && old.conversation_id !== hubId('cnv', acc.network, f.conversation)) return null;
   const cid = host.ensureConversation(acc, f.conversation);
   // Upgrade old backup copies lazily, before the first network delivery clears the shared imported
   // flag. This also covers imports made during a code rollback, without a scan at every startup.
@@ -222,6 +226,8 @@ export function ingestMessage(
   // The shared message combines all accounts' mentions. Keep the original contribution for each account.
   const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
 
+  // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
+  const enriched = !importing && !moved && kind === 'system' && !!f.system && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
   if (conv.last_message_at == null || f.ts > conv.last_message_at || (f.ts === conv.last_message_at && id > (conv.last_message_id ?? ''))) {
@@ -249,7 +255,11 @@ export function ingestMessage(
   const changed = !existed || rowChanged || editsAdded || moved || attsChanged || rxnChanged || pollChanged || newForAccount;
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
-  if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
+  if (live || late || (existed && (changed || enriched))) {
+    const replay = existed && kind === 'system' && !newForAccount;
+    const notify = (live && !replay) || (late && !existed);
+    host.dirty.messages.set(id, notify || !!host.dirty.messages.get(id));
+  }
   else if (!existed) host.dirty.backfilled.add(cid);
   if (arrival) host.onLiveMessage?.(id, cid, f.ts, recovered);
   return !existed && (live || late) && !fromSelf ? id : null;
@@ -529,11 +539,23 @@ export function logChange(
   const n = now === undefined || now === null ? null : JSON.stringify(now);
   if (o === n) return;
   writeTx(host.db, () => {
+    const refresh = (time: number) => {
+      if (kind !== 'conversation' || ['status', 'presence', 'voice'].includes(field)) return;
+      // A group refresh can follow its notice. Reproject nearby lines without changing live arrivals.
+      const rows = query<{ id: string }>(host.db, `SELECT id FROM message WHERE conversation_id = ?
+        AND ts BETWEEN ? AND ? AND kind = 'system' AND deleted = 0 AND imported = 0`).all(id, time - SYSTEM_TAIL, time + SYSTEM_LEAD);
+      for (const row of rows) if (!host.dirty.messages.has(row.id)) host.dirty.messages.set(row.id, false);
+    };
     const recent = (oo: string | null, nn: string | null, within: number) =>
-      query<TableRow<'change_log', 'id'>>(host.db, 'SELECT id FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within);
+      query<TableRow<'change_log', 'id' | 'at'>>(host.db, 'SELECT id, at FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within);
     if (recent(o, n, 10 * 60_000)) return;
     const back = field === 'status' || field === 'member' || field === 'role' ? null : recent(n, o, 86_400_000);
-    if (back) return void host.db.query('DELETE FROM change_log WHERE id = ?').run(back.id);
+    if (back) {
+      host.db.query('DELETE FROM change_log WHERE id = ?').run(back.id);
+      refresh(back.at);
+      return;
+    }
+    refresh(at);
     host.db.query('INSERT INTO change_log (target_kind, target_id, field, old, new, actor_id, at, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(kind, id, field, o, n, actorId ?? null, at, accountId);
     let cap: number | null = null;
     if (kind === 'identity') cap = field === 'status' ? 100 : query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(id)?.person_id ? null : 20;
@@ -702,7 +724,7 @@ export function changes(
   host: MessagesHost,
   targets: { kind: P.ChangeView['target']['kind']; id: string }[],
   limit = 100,
-  pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; from?: number; to?: number } = {},
+  pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; account?: string; from?: number; to?: number } = {},
 ): P.ChangeView[] {
   if (!targets.length) return [];
   const args: (string | number)[] = [];
@@ -712,12 +734,14 @@ export function changes(
   if (fields.length) args.push(fields.length === 1 ? fields[0] : JSON.stringify(fields));
   const not = pick.except?.length ? ` AND field NOT IN (SELECT value FROM json_each(?))` : '';
   if (pick.except?.length) args.push(JSON.stringify(pick.except));
+  const scope = pick.account ? ' AND (account_id = ? OR account_id IS NULL)' : '';
+  if (pick.account) args.push(pick.account);
   const spanClause = `${pick.from !== undefined ? ' AND at >= ?' : ''}${pick.to !== undefined ? ' AND at <= ?' : ''}`;
   if (pick.from !== undefined) args.push(pick.from);
   if (pick.to !== undefined) args.push(pick.to);
   args.push(limit);
   // One ordered range per target, plus the roles they were given in groups if requested.
-  const tail = `${watched}${only}${not}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`;
+  const tail = `${watched}${only}${not}${scope}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`;
   const byTarget = host.db.query(`SELECT * FROM change_log WHERE target_kind = ? AND target_id = ?${tail}`);
   const found = new Map<number, Row>();
   for (const t of targets) {
@@ -752,17 +776,18 @@ export function changes(
   });
 }
 
-export function messageChanges(host: MessagesHost, id: string): P.ChangeView[] | null {
-  const m = query<TableRow<'message', 'conversation_id' | 'ts' | 'kind'>>(host.db, 'SELECT conversation_id, ts, kind FROM message WHERE id = ?').get(id);
+export function messageChanges(host: MessagesHost, id: string, account?: string): P.ChangeView[] | null {
+  const m = query<TableRow<'message', 'conversation_id' | 'ts' | 'kind' | 'deleted' | 'imported'>>(host.db, 'SELECT conversation_id, ts, kind, deleted, imported FROM message WHERE id = ?').get(id);
   if (!m) return null;
-  if (m.kind !== 'system') return [];
+  if (m.kind !== 'system' || m.deleted || m.imported) return [];
+  if (account && !host.db.query('SELECT 1 FROM message_seen WHERE message_id = ? AND account_id = ? AND mention IS NOT -1').get(id, account)) return [];
   const near = (op: '<' | '>') =>
     (host.db.query(`SELECT ${op === '<' ? 'MAX' : 'MIN'}(ts) AS ts FROM message WHERE conversation_id = ? AND kind = 'system' AND ts ${op} ?`).get(m.conversation_id, m.ts) as Row | null)?.ts as number | null;
   const prev = near('<');
   const next = near('>');
   const from = Math.max(m.ts - SYSTEM_LEAD, prev !== null ? Math.floor((prev + m.ts) / 2) + 1 : -Infinity);
   const to = Math.min(m.ts + SYSTEM_TAIL, next !== null ? Math.floor((m.ts + next) / 2) : Infinity);
-  return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { from, to, except: ['status', 'presence', 'voice'] });
+  return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { account, from, to, except: ['status', 'presence', 'voice'] });
 }
 
 function isTrackableSelf(host: MessagesHost, r: Row, extra: Record<string, unknown>): boolean {
@@ -1244,6 +1269,27 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
   const A = by(atts);
   const R = by(reacts);
   const S = by(seen);
+  // One indexed existence check in the page query batch, never a request per mounted line.
+  const nearby = new Map<string, string[]>();
+  const eligible = rows.filter(r => r.kind === 'system' && !r.deleted && !r.imported);
+  if (eligible.length) {
+    const matches = query<{ id: string; account_id: string }>(host.db, `SELECT m.id, s.account_id FROM message m
+      JOIN message_seen s ON s.message_id = m.id WHERE m.id IN (SELECT value FROM json_each(?))
+      AND s.mention IS NOT -1
+      AND EXISTS (SELECT 1 FROM change_log c WHERE c.target_kind = 'conversation' AND c.target_id = m.conversation_id
+        AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
+        AND (c.account_id = s.account_id OR c.account_id IS NULL)
+        -- Same nearest-line midpoint as messageChanges. Ties go to the earlier timestamp.
+        AND NOT EXISTS (SELECT 1 FROM message n WHERE n.conversation_id = m.conversation_id AND n.kind = 'system'
+          AND n.ts BETWEEN min(m.ts, 2*c.at - m.ts) AND max(m.ts, 2*c.at - m.ts - 1) AND n.ts <> m.ts)
+      ) ORDER BY s.account_id`)
+      .all(JSON.stringify(eligible.map(r => r.id)), SYSTEM_LEAD, SYSTEM_TAIL);
+    for (const row of matches) {
+      const accounts = nearby.get(row.id) ?? [];
+      accounts.push(row.account_id);
+      nearby.set(row.id, accounts);
+    }
+  }
   const RT = by(tallies);
   const evRows = host.db.query(`SELECT message_id, kind, COUNT(*) AS n, MAX(at) AS last FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
   const E = new Map<string, number>();
@@ -1302,11 +1348,12 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       if (x.at != null) (x.at_exact ? (e.at ??= {}) : (e.seenAt ??= {}))[x.identity_id] = x.at;
     }
     const t = T.get(r.id);
-    const extra = json<StoredExtra & { encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(sealed ? null : r.extra, {});
+    const extra = json<StoredExtra & { event?: unknown; encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(sealed ? null : r.extra, {});
     const encryptionWarning = extra.encryptionWarning;
     const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
+    const facts = r.kind === 'system' && !r.deleted ? systemView(S.get(r.id)) : undefined;
     const fi = extra.feed ? feedItemOf(extra) : null;
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;
@@ -1334,6 +1381,10 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       ...(r.arrived_live ? { liveSeq: r.arrival_seq } : {}),
       editedTs: r.edited_ts,
       kind: r.kind,
+      ...facts,
+      ...(!r.deleted && (r.kind === 'system' || extras.blast) && (r.network === 'luma' || r.network === 'partiful')
+        && typeof extra.event === 'string' && /^[A-Za-z0-9_.~:-]{1,120}$/.test(extra.event) ? { eventId: extra.event } : {}),
+      ...(nearby.has(r.id) ? { nearbyChanges: nearby.get(r.id) } : {}),
       body: sealed ? '' : r.body,
       replyToId: r.reply_to_id,
       threadId: r.thread_id,
@@ -1433,6 +1484,7 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
   const ids = new Set<string>();
   for (const m of msgs) {
     if (m.authorId) ids.add(m.authorId);
+    addSystemIdentities(ids, m);
     for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
     for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
   }
@@ -1466,7 +1518,8 @@ export function messages(host: MessagesHost, convs: string[], before: MessageCur
   const msgs = messageViews(host, page);
   const inPage = new Set(page.map((p) => p.id as string));
   const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  for (const m of msgs) addOriginals(want, m);
+  for (const id of inPage) want.delete(id);
   const targets = want.size ? quoteTargets(host, want) : undefined;
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return { messages: msgs, identities, hasMore, seq: host.journal?.seq, ...targets };
@@ -1547,7 +1600,8 @@ export function messageContext(host: MessagesHost, messageId: string, around: nu
   const msgs = messageViews(host, rows);
   const inPage = new Set(rows.map((p) => p.id as string));
   const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  for (const m of msgs) addOriginals(want, m);
+  for (const id of inPage) want.delete(id);
   const targets = want.size ? quoteTargets(host, want) : undefined;
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return {
@@ -1570,7 +1624,8 @@ export function messagesAfter(host: MessagesHost, convs: string[], after: Messag
   const msgs = messageViews(host, page);
   const inPage = new Set(page.map((p) => p.id as string));
   const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
+  for (const m of msgs) addOriginals(want, m);
+  for (const id of inPage) want.delete(id);
   const targets = want.size ? quoteTargets(host, want) : undefined;
   const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return { messages: msgs, identities, hasMore: rows.length > limit, seq: host.journal?.seq, ...targets };

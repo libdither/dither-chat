@@ -269,3 +269,10 @@ test('a move and insertion between saves can resolve a missing quote without gro
   expect(t.messages).toHaveLength(before);
   expect(text()).toEqual([target]);
 });
+
+test('saved system notices keep the subject even if only the author is in the roster', () => {
+  const system = [{ account: 'one', event: { v: 1, items: [{ kind: 'membership', event: 'invited', subjects: ['guest'] }] } }];
+  const t = tl('chat', 0, { messages: [msg('note', 1, { kind: 'system', system, seenVia: ['one'] })] });
+  const people = new Map([['guest', { id: 'guest' } as any]]);
+  expect(JSON.parse(pageText('chat', t, people, new Map())).identities).toEqual([{ id: 'guest' }]);
+});

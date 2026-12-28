@@ -6,6 +6,7 @@
  * after the newest it has, and the ones it has that changed (edits, deletions, reactions, triage). A timeline too far
  * behind (more new messages than a page, or older than the journal) gets the newest page to replace what it holds.
  */
+import { addOriginals } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { INBOX_DAYS, INBOX_LIMITS, MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import type { Attention } from './attention.ts';
@@ -86,7 +87,8 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
 
   const have = new Set(msgs.map((m) => m.id));
   const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !have.has(m.replyToId)) want.add(m.replyToId);
+  for (const m of msgs) addOriginals(want, m);
+  for (const id of have) want.delete(id);
   // The reply itself need not have changed. Probe the target and its journal row by ID,
   // including messages physically removed since the page was saved.
   if (held.size) {

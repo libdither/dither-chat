@@ -79,6 +79,12 @@ type Hello = Extract<Chat.AdapterEvent, { t: 'hello' }>;
 type Incoming = Exclude<Chat.AdapterEvent, Hello> | (Omit<Hello, 'capabilities'> & { capabilities: readonly string[] });
 declare const event: Manager.AdapterEvent;
 const received: Incoming = event;
+// Check both directions: an optional member missing from one MessageFact is otherwise invisible.
+type Notice<E> = E extends { t: 'message', message: infer M } ? M extends { system?: infer S } ? S : never : never;
+declare const localNotice: Notice<Chat.AdapterEvent>;
+declare const remoteNotice: Notice<Manager.AdapterEvent>;
+const outboundNotice: typeof remoteNotice = localNotice;
+const inboundNotice: typeof localNotice = remoteNotice;
 `;
 
 function entryPoints(root: string, alias: string) {

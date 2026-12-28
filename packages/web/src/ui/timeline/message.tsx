@@ -3,6 +3,8 @@ import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { callDisplay, clock, fullTime, gap, since } from '../../format.ts';
+import { postKey } from '../../feed.ts';
+import { singleEventAccount } from '../../eventAccount.ts';
 import { gifLinkOf } from '../../gifs.ts';
 import { convById, isMailPlace } from '../../mail/chats.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
@@ -157,7 +159,7 @@ function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | '
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
+export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, onPage, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; onPage?: (id: string) => P.MessageView | undefined; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
   const nav = useNavigation();
   if (counting) rendered('MessageItem');
   identitiesRev.value;
@@ -216,7 +218,8 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
   if (m.kind === 'system')
     return (
       <div class={`msg system${highlight ? ' flash' : ''}${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
-        <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
+        <SystemLine m={m} onPage={onPage} /> <span class="msg-time">{clock(m.ts)}</span>
+        {!m.deleted && !!m.attachments.length && <Attachments m={m} layout={pictures} />}
         {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />
       </div>
@@ -360,6 +363,9 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
             {m.blast && (
               <span class="msg-blast">
                 <Icon name="announcement" size={12} /> Announcement to every guest
+                {m.eventId && !m.deleted && m.seenVia.length === 1 && singleEventAccount(m.network) === m.seenVia[0] && <button type="button" class="msg-event-link" onClick={() => {
+                  if (singleEventAccount(m.network) === m.seenVia[0]) nav.go({ view: 'feed', post: postKey(m.network, m.eventId!) });
+                }}>View event</button>}
               </span>
             )}
             <RichHead m={m} />

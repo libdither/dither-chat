@@ -199,16 +199,13 @@ reactions with a known time (docs/reactions.md "When") and receipts.
 
 ### What a line changed
 
-A line a network puts in a chat, like "Sam updated the group.", says little on some networks. Whatever the network,
-the app says what the line did instead, from the chat's own History rows around it: "Sam changed the description to
-“Sunday lunch at 1”", "Sam renamed it “Garden club” and added Ann". Long values are cut short and the line ends in
-"…" where it runs past the pane; a click on it lists each change whole, before and after, as on the chat's profile,
-and the network's own words show on hover. `GET /api/messages/:id/changes` gives the rows (Store.messageChanges):
-the chat's changes logged from 5 s before the line to 2 min after (Signal reads the group again after its line; other
-networks send the change first), statuses, presence and voice left out. A change belongs to the nearest line (the
-window stops halfway to the lines either side), so two lines close together never show the same change. A line just
-in asks again as names and settings arrive, until its 2 minutes are up. A line that brought no change kept stays as
-the network said it.
+A [system message](system-messages.md) keeps the network's own words. When the hub has retained chat history
+near a line, **Nearby changes** shows each change with its own time and attribution. A nearby update alone
+never establishes that the author of the message caused it. The timeline checks for candidates in a batch.
+Expanding loads the details through `GET /api/messages/:id/changes?account=…`. The account must have seen
+the line. The window runs from five seconds before to two minutes after, clipped halfway to the previous and
+next system timestamps. Status, presence and voice changes are excluded. Deleted and imported lines have no
+window. A structured safety change, for example, only offers its own details.
 
 What it can't show: a change the hub heard after the window (it was not running then, and caught up later), lines
 from an imported history, and anything the adapter doesn't say as a change (Signal's group picture keeps one file

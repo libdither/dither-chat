@@ -1,0 +1,138 @@
+/** Resolve destinations against today's account and visible objects. A notice never performs a network action. */
+import type * as P from '@dither-chat/protocol';
+import { ABOUT_LABEL, ABOUT_RULES, durationLabel } from '@dither-chat/protocol';
+import type { AboutSection } from './routes.ts';
+
+type Destination =
+  | { to: 'about'; section: AboutSection }
+  | { to: 'profile' | 'safety'; peer: string }
+  | { to: 'chat'; chat: string }
+  | { to: 'event'; event: string }
+  | { to: 'account' }
+  | { to: 'message'; chat: string; message: string };
+export type NoticeLink = Destination & { label: string };
+type Part = { detail?: string; links: NoticeLink[]; timer?: number };
+type NoticePlan =
+  | { mode: 'plain' }
+  | { mode: 'choose'; accounts: string[] }
+  | { mode: 'open'; account: string; link: NoticeLink }
+  | { mode: 'expand'; account: string; parts: Part[]; nearby: boolean };
+
+type Context = {
+  chat: (id: string) => P.ConversationView | undefined;
+  eventAccount: (network: P.Network) => string | undefined;
+  account: (id: string) => P.AccountView | undefined;
+  person: (id: string) => string | undefined;
+  message: (id: string) => P.MessageView | undefined;
+};
+
+const groups = { info: 'Group info', members: 'Members', permissions: 'Permissions', invite: 'Group link' };
+const verbs = { joined: 'Joined', left: 'Left', added: 'Added', removed: 'Removed', invited: 'Invited', promoted: 'Made admin', demoted: 'Removed as admin' };
+const visible = (c: P.ConversationView | undefined, a: P.AccountView) =>
+  c && c.network === a.network && !c.frozen && c.vantages.some(v => v.accountId === a.id);
+
+function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: Context, items: P.SystemItem[], partial: boolean): NoticePlan {
+  const has = (cap: P.Capability) => a.capabilities.includes(cap);
+  const about = (section: AboutSection, label: string): NoticeLink => ({ to: 'about', section, label });
+  const profile = (peer: string): NoticeLink[] => {
+    const label = x.person(peer);
+    return label ? [{ to: 'profile', label, peer }] : [];
+  };
+  const target = (id: string | undefined, label: string): NoticeLink[] => {
+    if (!id || id === m.id || (m.replyToId && id !== m.replyToId)) return [];
+    const t = x.message(id);
+    if (!t || t.deleted || !t.seenVia.includes(a.id) || !visible(x.chat(t.conversationId), a)) return [];
+    return [{ to: 'message', message: t.id, chat: t.conversationId, label }];
+  };
+  const parts: Part[] = [];
+  const add = (links: NoticeLink[], detail?: string, timer?: number) => {
+    if (links.length || detail) parts.push({ links, detail, timer });
+  };
+  let nearby = !!m.nearbyChanges?.includes(a.id) && !items.length;
+  for (const item of items) {
+    switch (item.kind) {
+      case 'safety': {
+        if (a.network !== 'signal' || c.shape !== 'direct' || item.peer === a.selfIdentityId || !c.participantIds.includes(item.peer)) break;
+        const links: NoticeLink[] = has('safetyNumbers') && a.status === 'online' && x.person(item.peer)
+          ? [{ to: 'safety', peer: item.peer, label: 'Review safety number' }] : [];
+        add(links, item.event === 'changed' ? 'Changing phones or reinstalling Signal can change a safety number. Compare the current number with your contact before marking it verified.' : undefined);
+        break;
+      }
+      case 'session':
+        if (item.event === 'unreadable') add(c.shape === 'direct' && has('resetSession') ? [about('session', 'Secure session')] : [],
+          'The original text is unavailable. Ask the sender to send it again.');
+        break;
+      case 'setting': {
+        nearby ||= !!m.nearbyChanges?.includes(a.id);
+        const timer = item.field === 'disappearing' ? item.seconds : undefined;
+        const label = ABOUT_LABEL[item.field];
+        const supported = has('about') && ABOUT_RULES[c.network].conversation.includes(item.field);
+        const links = supported ? [about(item.field, label)] : [];
+        if (!supported && ['name', 'topic', 'avatar'].includes(item.field)) links.push(about('info', 'Chat info'));
+        add(links, timer !== undefined ? 'At the time · ' + durationLabel(timer) : items.length > 1 && !supported ? label : undefined, timer);
+        break;
+      }
+      case 'group':
+        nearby ||= !!m.nearbyChanges?.includes(a.id);
+        if (item.section === 'invite' && (c.network === 'gmessages' || c.network === 'x')) {
+          add([], c.network === 'gmessages' ? 'Manage the group link in Google Messages on your phone.' : 'Manage the group link in X.');
+        } else add([has('about') ? about(item.section, groups[item.section]) : about('info', 'Chat info')]);
+        break;
+      case 'membership': {
+        const people = item.subjects;
+        const n = Array.isArray(people) ? people.length : people;
+        const links = Array.isArray(people) ? people.flatMap(profile) : [];
+        if ((n > 1 || !links.length) && has('about')) links.push(about('members', 'Members'));
+        add(links, n > 1 || items.length > 1 ? verbs[item.event] + ' · ' + n : undefined);
+        break;
+      }
+      case 'serverNotice':
+        if (a.network === 'matrix') add([{ to: 'account', label: 'Account details' }], 'Server notice · ' + a.label);
+        break;
+      case 'contact': if (item.person !== a.selfIdentityId) add(profile(item.person)); break;
+      case 'pin': {
+        const links = target(item.message, 'Jump to message');
+        if (!links.length && has('about') && has('pin')) links.push(about('pins', 'Pinned messages'));
+        add(links);
+        break;
+      }
+      case 'pollEnded': add(target(item.message, 'View poll results')); break;
+      case 'migration':
+      case 'thread': {
+        const chat = item.kind === 'thread' ? item.thread : item.conversation;
+        if (item.kind === 'thread' && m.threadId && chat !== m.threadId) break;
+        if (!visible(x.chat(chat), a)) break;
+        if (chat === c.id) add([about('info', 'Topic info')]);
+        else add([{ to: 'chat', chat, label: item.kind === 'thread' ? 'Open thread' : item.direction === 'from' ? 'Previous group' : 'Current group' }]);
+        break;
+      }
+      default: partial = true; // A newer hub knows more. Keep the whole sentence.
+    }
+  }
+  if (m.eventId && x.eventAccount(m.network) === a.id && (m.network === 'luma' || m.network === 'partiful')) add([{ to: 'event', event: m.eventId, label: 'View event' }]);
+  if (!items.length) {
+    add(target(m.replyToId ?? undefined, 'Jump to message'));
+    if (m.threadId && visible(x.chat(m.threadId), a) && m.threadId !== c.id) add([{ to: 'chat', chat: m.threadId, label: 'Open thread' }]);
+  }
+  if (!parts.length && !nearby) return { mode: 'plain' };
+  const one = parts[0];
+  if (!partial && !nearby && items.length <= 1 && parts.length === 1 && one && !one.detail && one.links.length === 1)
+    return { mode: 'open', account: a.id, link: one.links[0]! };
+  return { mode: 'expand', account: a.id, parts, nearby };
+}
+
+export function planNotice(m: P.MessageView, x: Context, selected?: string): NoticePlan {
+  const c = x.chat(m.conversationId);
+  if (!c || m.kind !== 'system' || m.deleted || m.feed) return { mode: 'plain' };
+  const options: { account: string; plan: NoticePlan }[] = [];
+  for (const account of m.seenVia) {
+    if (selected && selected !== account) continue;
+    const a = x.account(account);
+    if (!a || !visible(c, a)) continue;
+    const observation = m.system?.find(o => o.account === account);
+    if (m.systemConflicts?.includes(account) || (observation && observation.event.v !== 1)) continue;
+    options.push({ account, plan: resolve(m, c, a, x, observation?.event.items ?? [], !!observation?.partial) });
+  }
+  if (options.length > 1 && options.some(o => o.plan.mode !== 'plain')) return { mode: 'choose', accounts: options.map(o => o.account).sort() };
+  return options[0]?.plan ?? { mode: 'plain' };
+}

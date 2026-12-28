@@ -137,9 +137,9 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     return page ? ok(page) : bad('no such message', 404);
   });
 
-  router.get(/^\/api\/messages\/([\w-]+)\/changes$/, ({ match, ctx, ok, bad }) => {
+  router.get(/^\/api\/messages\/([\w-]+)\/changes$/, ({ match, ctx, ok, bad, url }) => {
     const s = ctx.store;
-    const changes = s.messageChanges(match[1]!);
+    const changes = s.messageChanges(match[1]!, url.searchParams.get('account') ?? undefined);
     if (!changes) return bad('no such message', 404);
     const named = new Set(changes.flatMap((c) => [c.identityId, c.actorId].filter((x): x is string => !!x)));
     return ok({ changes, identities: s.identitiesByIds(named) });

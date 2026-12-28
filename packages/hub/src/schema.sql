@@ -286,10 +286,16 @@ CREATE TABLE IF NOT EXISTS message_seen (
   -- On first delivery to this account: 0 ordinary, 1 addressed, 2 wildcard. -1 is still only a backup
   -- on this account, even if another one has received it. Older hubs stored only the shared flags (NULL).
   mention INTEGER,
+  system_json TEXT,                         -- validated system facts for this account only
   read_ahead INTEGER,                        -- this account read the message while its timestamp was still in the future
   PRIMARY KEY (message_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS message_seen_account ON message_seen(account_id);
+CREATE TRIGGER IF NOT EXISTS clear_seen_system AFTER UPDATE OF deleted, kind, conversation_id ON message
+WHEN OLD.kind = 'system' AND (NEW.deleted = 1 OR NEW.kind <> 'system' OR OLD.conversation_id <> NEW.conversation_id)
+BEGIN
+  UPDATE message_seen SET system_json = NULL WHERE message_id = NEW.id AND system_json IS NOT NULL;
+END;
 
 CREATE TABLE IF NOT EXISTS attachment (
   id         TEXT PRIMARY KEY,

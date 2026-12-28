@@ -20,7 +20,7 @@ export function viewPicture(url: string, name: string) {
   viewer.value = { images: [{ url, name, fill: true }], index: 0 };
 }
 
-export function ProfilePage({ title, onBack, children, label }: { title: string; onBack: () => void; children: ComponentChildren; label: string }) {
+export function ProfilePage({ title, onBack, children, label, scroll }: { scroll?: import('preact').Ref<HTMLDivElement>; title: string; onBack: () => void; children: ComponentChildren; label: string }) {
   return (
     <section class="pane profile-page" aria-label={label}>
       <header class="conv-head pf-head">
@@ -32,7 +32,7 @@ export function ProfilePage({ title, onBack, children, label }: { title: string;
         </div>
         <HeadOrb />
       </header>
-      <div class="pf-scroll">{children}</div>
+      <div class="pf-scroll" ref={scroll}>{children}</div>
     </section>
   );
 }

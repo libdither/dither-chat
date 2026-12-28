@@ -1,6 +1,7 @@
 export * from './brands.ts';
 export * from './ontology.ts';
 export * from './adapter.ts';
+export { systemFact, type SystemItem, type SystemFact } from './system.ts';
 export * from './compose.ts';
 export * from './api.ts';
 export * from './search.ts';
@@ -44,3 +45,4 @@ export * from './catchup.ts';
 export * from './jpegscans.ts';
 export * from './transform.ts';
 export * from './http/index.ts';
+export { addSystemIdentities, addOriginals } from './api/messages.ts';

@@ -17,6 +17,10 @@ export const about = /* @__PURE__ */ endpoint<P.PersonAboutView, undefined, { fr
 export type ProfileEdit = Omit<P.ProfileChange, 'avatar' | 'banner'> & { avatar?: string | null; banner?: string | null };
 export const editAbout = /* @__PURE__ */ endpoint<P.PersonAboutView, ProfileEdit>()('PUT', `/api/identities/${id}/about`);
 export const verifyIdentity = /* @__PURE__ */ endpoint<P.PersonAboutView, { safetyNumber: string } | { clear: true }>()('POST', `/api/identities/${id}/verify`);
+// A dedicated path prevents an older hub from silently picking its default account.
+type SafetyScope = { conversationId: string; accountId: string };
+export const readSafety = /* @__PURE__ */ endpoint<P.PersonAboutView, undefined, SafetyScope>()('GET', `/api/identities/${id}/safety`);
+export const verifySafety = /* @__PURE__ */ endpoint<P.PersonAboutView, SafetyScope & ({ safetyNumber: string } | { clear: true })>()('POST', `/api/identities/${id}/safety`);
 export const ensurePerson = /* @__PURE__ */ endpoint<{ personId: string }, Empty>()('POST', `/api/identities/${id}/person`);
 export const splitIdentity = /* @__PURE__ */ endpoint<{ personId?: string }, Empty>()('POST', `/api/identities/${id}/split`);
 export const nickname = /* @__PURE__ */ endpoint<{ identity: P.IdentityView }, { nickname: string | null }>()('PATCH', `/api/identities/${id}`);

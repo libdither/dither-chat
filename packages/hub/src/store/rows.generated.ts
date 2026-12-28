@@ -963,6 +963,7 @@ interface Tables {
     message_id: string;
     account_id: string;
     mention: number | null;
+    system_json: string | null;
     read_ahead: number | null;
   };
   message_sent_here: {

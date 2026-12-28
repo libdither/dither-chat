@@ -6,7 +6,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, NETWORK_META, RULE_LABEL, RULE_LEVELS } from '@dither-chat/protocol';
-import { useRef, useState } from 'preact/hooks';
+import type { AboutSection } from '../routes.ts';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { fullTime } from '../format.ts';
 import { AUTOMATIC, channelsUnder, convTitle, deepLink, effectiveLevel, heldHere, netName, OLDER_RULE, ruleHelp, ruleOn, spaceLink, unreadOf } from '../model.ts';
 import { api, db, go, href, isSelfIdentity, markRead, openMessage, rev, setRule } from '../state.ts';
@@ -47,11 +48,11 @@ function coverageText(c: P.MemberCoverageView): string {
   return `Seen ${seen} of ${c.total.toLocaleString()} listed (${pct})${c.online != null ? ` · ${c.online.toLocaleString()} online when counted` : ''}`;
 }
 
-export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; id: string; onBack: () => void }) {
+export function PlaceProfile({ kind, id, onBack, section, account }: { section?: AboutSection; account?: string; kind: AboutTarget['kind']; id: string; onBack: () => void }) {
   rev.value;
   const conv = kind === 'conversation' ? db.conversations.get(id) : undefined;
   const space = kind === 'space' ? db.spaces.get(id) : undefined;
-  const { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace } = useAbout({ kind, id });
+  const { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace } = useAbout({ kind, id }, account);
   // A server's scheduled events (ServerParts.tsx): how many, for the Events button.
   const [events, setEvents] = useState(0);
   const sp = useServerParts((kind === 'space' && db.spaces.get(id)?.kind === 'community') || !!view?.leaving || !!view?.nick || !!view?.invite?.options);
@@ -70,6 +71,24 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   // Add people (docs/group-settings.md): the palette's picker for this group, as the account this page is seen as.
   const addPeople = () => view && kind === 'conversation' && openPalette({ kind: 'add', conversationId: id, accountId: view.accountId, adding: view.adding, onDone: replace });
   const network = (conv ?? space)?.network;
+  const scroll = useRef<HTMLDivElement>(null);
+  const focused = useRef(false);
+  useLayoutEffect(() => {
+    if (!section || !scroll.current || !view || focused.current || (account && account !== view.accountId)) return;
+    const selectors: Partial<Record<AboutSection, string>> = {
+      name: '.pf-hero', avatar: '.pf-hero', info: '.pf-about', topic: '.pf-about', invite: '.pf-invite',
+      pins: '.pf-pins', members: '.pf-members', permissions: '.pf-permissions', session: '.pf-session',
+    };
+    const selector = Object.hasOwn(selectors, section) ? selectors[section] : undefined;
+    const row = selector ? scroll.current.querySelector<HTMLElement>(selector)
+      : [...scroll.current.querySelectorAll<HTMLElement>('[data-key]')].find(el => el.dataset.key === section);
+    if (!row) return;
+    focused.current = true;
+    row.tabIndex = -1;
+    row.classList.add('pf-notice-focus');
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'center' });
+  }, [section, account, view, sp]);
   if (!network)
     return (
       <ProfilePage title="About" label="About" onBack={onBack}>
@@ -99,6 +118,10 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
     pe && view?.fields.avatar?.canEdit ? pe.placeTarget({ kind, id, name: title, network, view, current: picture, viaGroup, square: conv?.shape !== 'direct', onDone: replace }) : null;
   editing.current = picturing ? (picTarget ?? editing.current) : null;
 
+  const safetyAccount = as ?? (accountIds.length === 1 ? accountIds[0] : undefined);
+  const peers = conv?.participantIds.filter(i => !isSelfIdentity(i));
+  const safetyPeer = conv?.network === 'signal' && conv.shape === 'direct' && safetyAccount &&
+    db.accounts.get(safetyAccount)?.capabilities.includes('safetyNumbers') && peers?.length === 1 && peers[0];
   const hero = (
     <Hero
       id={id}
@@ -130,6 +153,9 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
           {conv && <Action primary icon="send" label={conv.shape === 'direct' ? 'Open chat' : 'Open'} onClick={() => openConv(conv)} />}
           {space && <Action primary icon="layers" label={`Open ${noun.toLowerCase()}`} onClick={() => go({ view: 'space', space: space.id })} />}
           {peer && <Action icon="user" label="Their profile" onClick={() => go({ view: 'profile', person: peer.id })} />}
+          {safetyPeer && safetyAccount && <Action icon="lock" label="Review safety number" onClick={() => go({
+            view: 'profile', ...(peer ? { person: peer.id } : { identity: safetyPeer }), safety: { peer: safetyPeer, accountId: safetyAccount, conversationId: id },
+          })} />}
           {conv && view?.adding?.can && <Action icon="userPlus" label={view.adding.mode === 'invite' ? 'Invite people' : 'Add people'} onClick={addPeople} />}
           {conv && unread > 0 && <Action icon="check" label="Mark read" onClick={() => markRead(conv.id)} />}
           <Action icon={ruleOf === 'none' ? 'bell' : 'bellOff'} label={ruleOf === 'none' ? 'Unmute' : 'Mute'} onClick={() => setRule(kind, id, ruleOf === 'none' ? null : 'none')} />
@@ -168,7 +194,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   const main = (
     <>
       {space?.kind === 'community' && sp && <sp.GateCard spaceId={space.id} accountId={view?.accountId} />}
-      <Card title="About" icon="info">
+      <Card title="About" icon="info" class="pf-about">
         {f.topic || view === null ? (
           <EditableText setting={f.topic} fallback={conv?.topic ?? space?.topic ?? ''} label="Description" multiline busy={busy === 'topic'} onSave={(v) => change({ key: 'topic', value: v }, 'Description changed')} max={ABOUT_RULES[network].topicMax} />
         ) : (
@@ -196,7 +222,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       )}
 
       {view?.pinned && (view.pinned.messages.length + view.pinned.missing > 0 || view.pinned.canEdit) && (
-        <div class="pf-card pf-embed">
+        <div class="pf-card pf-embed pf-pins">
           <PinnedSection p={view.pinned} network={network} onOpen={(m) => openMessage(m.conversationId, m.id)} onUnpin={(m) => change({ key: 'pin', message: m.nativeId, remove: true })} />
         </div>
       )}
@@ -222,7 +248,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       )}
 
       {view?.members && (
-        <div class="pf-card pf-embed">
+        <div class="pf-card pf-embed pf-members">
           <MembersSection m={view.members} adding={view.adding} onAdd={addPeople} extra={md && view.moderation ? (x) => md.memberEntries(view, x, replace) : undefined} />
         </div>
       )}
@@ -283,7 +309,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       {conv && view?.thread && tp && <tp.ThreadCard c={conv} view={view} onDone={replace} />}
       {conv && view?.ownership && tp && <tp.GroupCard c={conv} view={view} onDone={replace} />}
 
-      {conv && <ResetSessionCard conv={conv} />}
+      {conv && <ResetSessionCard conv={conv} accountId={as} />}
 
       {space && view?.nick && sp && <sp.NickCard spaceId={space.id} view={view} onDone={replace} />}
 
@@ -292,12 +318,12 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       {view && md?.moderates(view) && <md.ModerationCard view={view} onDone={replace} />}
 
       {view?.invite?.options && sp && (
-        <div class="pf-card pf-embed">
+        <div class="pf-card pf-embed pf-invite">
           <sp.InviteLinks inv={view.invite} busy={busy === 'invite'} onChange={(c, what) => change(c, what)} />
         </div>
       )}
       {view?.invite && !view.invite.options && (
-        <div class="pf-card pf-embed">
+        <div class="pf-card pf-embed pf-invite">
           <InviteSection inv={view.invite} busy={busy === 'invite'} onChange={(op) => change({ key: 'invite', op }, op === 'create' ? 'New invite link made' : 'Invite link turned off')} />
         </div>
       )}
@@ -314,7 +340,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
       )}
 
       {view?.rules && view.rules.length > 0 && (
-        <Card title="Who can do what" icon="lock">
+        <Card title="Who can do what" icon="lock" class="pf-permissions">
           <RulesList rules={view.rules} />
         </Card>
       )}
@@ -342,7 +368,7 @@ export function PlaceProfile({ kind, id, onBack }: { kind: AboutTarget['kind']; 
   // Your own messages make a self chat; nothing else here applies to it.
   const selfChat = conv?.shape === 'self' || (conv?.shape === 'direct' && conv.participantIds.every(isSelfIdentity));
   return (
-    <ProfilePage title={title} label={`About ${title}`} onBack={onBack}>
+    <ProfilePage scroll={scroll} title={title} label={`About ${title}`} onBack={onBack}>
       {hero}
       <Columns main={main} side={selfChat ? null : side} />
       {picTarget && pe && <pe.PictureDrop open={setPicturing} />}

@@ -715,7 +715,7 @@ function readCandidates(query: { q: string; except?: string }, signal: AbortSign
   return callEndpoint(http.candidates, { query, signal });
 }
 
-export function ProfilePane({ personId, identityId, onBack }: { personId?: string; identityId?: string; onBack: () => void }) {
+export function ProfilePane({ personId, identityId, safety, onBack }: { safety?: import('../routes.ts').SafetyFocus; personId?: string; identityId?: string; onBack: () => void }) {
   rev.value;
   metaRev.value;
   const { profile, bundle, fullBundle, abouts, counts, learn, update, asking, refresh } = useProfile(personId, identityId);
@@ -795,7 +795,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
   const ensure = async () => {
     if (person) return person.id;
     const { personId: pid } = await callEndpoint(http.ensurePerson, { params: { id: first.id }, body: {} });
-    go({ view: 'profile', person: pid }, true);
+    go({ view: 'profile', person: pid, safety }, true);
     return pid;
   };
   const saveNote = (note: string, opts?: SaveNoteOptions) =>
@@ -807,7 +807,7 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
         onSaved: (n) => update({ note: n }),
         onPromoted: (pid, idn) => {
           const cur = route.value;
-          if (cur.view === 'profile' && cur.identity === idn) go({ view: 'profile', person: pid }, true);
+          if (cur.view === 'profile' && cur.identity === idn) go({ view: 'profile', person: pid, safety }, true);
         },
         onError: (e) => toast({ kind: 'error', title: 'Could not save note', body: (e as Error).message }),
       },
@@ -1440,7 +1440,9 @@ export function ProfilePane({ personId, identityId, onBack }: { personId?: strin
 
   const safetyCard = (
     <>
-      {!isSelf && extras && <extras.SafetyCard abouts={said} name={name} onChanged={learn} />}
+      {!isSelf && extras && (safety
+        ? ids.some(i => i.id === safety.peer && i.network === 'signal') && <extras.FocusedSafety key={JSON.stringify(safety)} scope={safety} name={identityName(safety.peer)} />
+        : <extras.SafetyCard abouts={said} name={name} onChanged={learn} />)}
     </>
   );
 

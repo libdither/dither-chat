@@ -17,6 +17,7 @@
  * fetches profile pictures only when one is shown and someone's About only when you open their profile.
  */
 
+import { systemFact } from '@dither-chat/protocol';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
@@ -561,8 +562,18 @@ export class WhatsAppAdapter {
     const demote = ev.demote ?? [];
     if (promote.length) lines.push(`${who} made ${names(promote)} ${promote.length > 1 ? 'admins' : 'an admin'}.`);
     if (demote.length) lines.push(`${who} removed ${names(demote)} as admin.`);
+    const items: P.SystemItem[] = [];
+    if (ev.name !== undefined) items.push({ kind: 'setting', field: 'name' });
+    if (ev.topic !== undefined) items.push({ kind: 'setting', field: 'topic' });
+    for (const [addresses, event] of [[ev.join, 'added'], [ev.leave, 'removed'], [promote, 'promoted'], [demote, 'demoted']] as const) {
+      if (!addresses.length) continue;
+      const people = addresses.map(j => this.mapper.who(j));
+      const own = people.length === 1 && people[0] === actor;
+      items.push({ kind: 'membership', event: own && event === 'added' ? 'joined' : own && event === 'removed' ? 'left' : event,
+        subjects: people });
+    }
     if (lines.length && this.state.chat(jid)) {
-      this.host.emit({ t: 'message', message: { nativeId: msgId(jid, `gc-${ev.ts}`), conversation: jid, author: actor || this.selfIds().id, ts: ev.ts, kind: 'system', body: lines.join(' ') }, live: true });
+      this.host.emit({ t: 'message', message: { nativeId: msgId(jid, `gc-${ev.ts}`), conversation: jid, author: actor || this.selfIds().id, ts: ev.ts, kind: 'system', body: lines.join(' '), system: systemFact(items) }, live: true });
     }
     // Admins made and unmade: in a community's own parent group that is the community's admin.
     const community = !!this.groups.get(jid)?.g.isParent;
