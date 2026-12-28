@@ -87,7 +87,7 @@ Active-UI probes kept here for manual debugging and incremental repair (not run 
 | `verify-next-unread.ts` | `n` shortcut, next-unread topic bar, and channel Mark As Read (`DITHER_DEMO_SCENARIO=zulip`) | known failing (11/14 pass): next-channel bar order/click assertion |
 | `verify-palette.ts` | Command palette pages, crumbs, and New / Add people flows | known failing (31/32 pass): `New email` now precedes `Add people` and reach-page wait |
 | `verify-people-links.ts` | People links, flagged requests, DM banners, and removal | known failing (30/30 pass then timeout): unlinked `.pf-link-row` wait |
-| `verify-phone.ts` | Phone layout, touch swipes, sheets, back navigation, keyboard, and image viewer | passes; on a busy machine the fast flick, which goes by the finger's speed, can miss |
+| `verify-phone.ts` | Phone layout, touch swipes, sheets, back navigation, keyboard, and image viewer | passes |
 | `verify-picture.ts` | Profile/group picture viewer and crop editor | known failing (14/16 pass): save/undo picture check and `.pf-avatar-edit` timeout |
 | `verify-profile.ts` | Person profile pages, Between you mail, and merge search | known failing (48/48 pass then timeout): `.pf-asking` wait in `mailPeople` |
 | `verify-reply-marks.ts` | Inbox row ↩ reply-mark gestures on desktop and phone | known failing (31/34 pass then timeout): menu/hover wording and mail chat lookup |

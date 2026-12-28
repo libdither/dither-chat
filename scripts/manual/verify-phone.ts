@@ -27,8 +27,9 @@ const shot = async (name: string) => {
 // ------------------------------------------------------------------ touch
 
 type Pt = [number, number];
-const touch = (type: string, pts: Pt[]) =>
-  page.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1, radiusX: 6, radiusY: 6, force: 1 })) });
+/** `at` is when the finger did it, in seconds since the epoch; now when left out. */
+const touch = (type: string, pts: Pt[], at?: number) =>
+  page.send('Input.dispatchTouchEvent', { type, timestamp: at, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1, radiusX: 6, radiusY: 6, force: 1 })) });
 async function tap([x, y]: Pt) {
   await touch('touchStart', [[x, y]]);
   await Bun.sleep(40);
@@ -53,9 +54,23 @@ async function swipe(a: Pt, b: Pt, opts: { steps?: number; ms?: number; mid?: ()
   if (!opts.hold) await touch('touchEnd', []);
   await Bun.sleep(450);
 }
+/**
+ * A finger from a to b in `steps` moves `ms` apart by its own clock, handled late and in a burst, as on a busy page:
+ * the times are in the past and nothing waits between the moves. Returns once the card has settled and `then` holds.
+ */
+async function lateSwipe(a: Pt, b: Pt, steps: number, ms: number, then = 'true') {
+  await page.eval(`(() => { window.__lifted = false; addEventListener('touchend', () => (window.__lifted = true), { once: true }); })()`);
+  const start = Date.now() / 1000 - (steps * ms) / 1000 - 1;
+  const when = (i: number) => start + (i * ms) / 1000;
+  await touch('touchStart', [a], when(0));
+  for (let i = 1; i <= steps; i++) await touch('touchMove', [[a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps]], when(i));
+  await touch('touchEnd', [], when(steps));
+  // The pager removes the transition once the card is at rest.
+  await page.until(`window.__lifted && document.querySelector('.center').style.transition === 'none' && (${then})`);
+}
 /** The middle of the first element matching, once there is one, scrolled into view. */
 async function at(sel: string, pick = 'el => true'): Promise<Pt> {
-  await page.until(`[...document.querySelectorAll(${JSON.stringify(sel)})].some(${pick})`, 5000).catch(() => {});
+  await page.until(`[...document.querySelectorAll(${JSON.stringify(sel)})].some(${pick})`, 5000);
   const r = await page.eval(`(() => {
     const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(${pick});
     if (!el) return null;
@@ -226,11 +241,11 @@ try {
   check('swipe left from the peeking card brings the conversation back', s.hash === conv && s.cls.includes('rest-open'), s);
 
   // A short, slow swipe goes back to where it was.
-  await swipe([30, 420], [110, 420], { steps: 10, ms: 40 });
+  await lateSwipe([30, 420], [110, 420], 10, 40);
   s = await state();
   check('a short slow swipe settles back', s.hash === conv && s.cls.includes('rest-open') && s.transform === 'none', s);
   // A short fast flick commits.
-  await swipe([30, 420], [120, 420], { steps: 4, ms: 8 });
+  await lateSwipe([30, 420], [120, 420], 4, 8, `document.querySelector('.app').classList.contains('rest-peek')`);
   s = await state();
   check('a short fast flick commits on its velocity', !s.hash.includes('/c/') && s.cls.includes('rest-peek'), s);
   await tap([370, 400]);
@@ -626,11 +641,16 @@ try {
   check('swipe back from the account returns to settings', s.hash === '#/settings' && s.cls.includes('tab-root'), s);
 
   // A dialog is a sheet: Add account, dragged away by its header.
+  // The settings route can be current while the card with the button is still sliding into place.
+  await page.until(`document.querySelector('.app.tab-root #set-accounts .btn') && !document.querySelector('.center').getAnimations().length`);
   await tap(await at('#set-accounts .btn'));
+  // The lazy form replaces a loading dialog with a new entrance animation.
+  await page.until(`document.querySelector('.modal .add-form') && !document.querySelector('.modal').getAnimations().length`);
   check('Add account opens as a bottom sheet', await page.eval(`(() => { const m = document.querySelector('.modal'); return !!m && Math.abs(m.getBoundingClientRect().bottom - innerHeight) < 2; })()`));
   await shot('54-phone-dialog-sheet');
   const head = await at('.modal .sheet-grip');
   await swipe([head[0], head[1]], [head[0], head[1] + 400], { steps: 10 });
+  await page.until(`!document.querySelector('.modal')`);
   check('dragging the dialog down closes it', !(await has('.modal')));
 
   // All communities, and its categories dialog.

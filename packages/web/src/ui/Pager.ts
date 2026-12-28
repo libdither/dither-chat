@@ -41,6 +41,8 @@ export const swipeReply = new WeakMap<Element, () => void>();
 interface ForwardedTouch {
   x: number;
   y: number;
+  /** When the finger was there (the event's timeStamp). */
+  t: number;
   count: number;
   target: HTMLElement;
   sideways?: (dx: number) => boolean;
@@ -60,6 +62,7 @@ export function forwardTouches(frame: HTMLIFrameElement): () => void {
     return {
       x: (t?.clientX ?? 0) + r.left,
       y: (t?.clientY ?? 0) + r.top,
+      t: e.timeStamp,
       count: e.touches.length,
       target: frame,
       sideways: (dx) => !!inner && scrollsSideways(inner, doc.documentElement, dx),
@@ -135,6 +138,7 @@ interface Gesture {
   mode: null | 'pager' | 'reply' | 'pull';
   /** Layers open when the finger came down; one more means a long-press opened a sheet. */
   layers: number;
+  /** By the events' own times, not when they were handled: a busy page handles a slow swipe's moves in a burst. */
   samples: { x: number; t: number }[];
   // pager
   from?: number;
@@ -263,19 +267,19 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
       return null;
     };
 
-    const begin = (x: number, y: number, count: number, target: HTMLElement, sideways?: (dx: number) => boolean) => {
+    const begin = (x: number, y: number, time: number, count: number, target: HTMLElement, sideways?: (dx: number) => boolean) => {
       g = null;
       if (!phone.value || count !== 1 || drag.value || document.body.classList.contains('dragging')) return;
       if (isBlockedByOverlay(target) || target.closest(DRAGGED)) return;
       if (target === document.activeElement && target.matches('input, textarea')) return;
-      g = { x0: x, y0: y, target, sideways, mode: null, layers: layerCount(), samples: [{ x, t: performance.now() }] };
+      g = { x0: x, y0: y, target, sideways, mode: null, layers: layerCount(), samples: [{ x, t: time }] };
     };
-    const start = (e: TouchEvent) => begin(e.touches[0]?.clientX ?? 0, e.touches[0]?.clientY ?? 0, e.touches.length, e.target as HTMLElement);
+    const start = (e: TouchEvent) => begin(e.touches[0]?.clientX ?? 0, e.touches[0]?.clientY ?? 0, e.timeStamp, e.touches.length, e.target as HTMLElement);
 
     const move = (e: TouchEvent) => {
-      if (e.touches.length) step(e.touches[0].clientX, e.touches[0].clientY, e.touches.length, () => e.cancelable && e.preventDefault());
+      if (e.touches.length) step(e.touches[0].clientX, e.touches[0].clientY, e.timeStamp, e.touches.length, () => e.cancelable && e.preventDefault());
     };
-    const step = (x: number, y: number, count: number, prevent: () => void) => {
+    const step = (x: number, y: number, time: number, count: number, prevent: () => void) => {
       if (!g) return;
       if (count !== 1) return cancel();
       // A hold that became a drag in the list, or opened a sheet: the finger is theirs now.
@@ -315,8 +319,7 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
         }
       }
       prevent();
-      const now = performance.now();
-      g.samples.push({ x: t.clientX, t: now });
+      g.samples.push({ x: t.clientX, t: time });
       if (g.samples.length > 5) g.samples.shift();
 
       if (g.mode === 'pager') {
@@ -422,8 +425,8 @@ export function usePager(app: { current: HTMLElement | null }, card: { current: 
     const lost = () => (g?.mode === 'pager' ? end() : cancel());
     root.addEventListener('touchcancel', lost);
     forwarded = {
-      start: (t) => begin(t.x, t.y, t.count, t.target, t.sideways),
-      move: (t) => step(t.x, t.y, t.count, t.prevent),
+      start: (t) => begin(t.x, t.y, t.t, t.count, t.target, t.sideways),
+      move: (t) => step(t.x, t.y, t.t, t.count, t.prevent),
       end,
       cancel: lost,
     };
