@@ -6,7 +6,7 @@
  *   2. the hub stops, and a push about a new message in a group comes, with its copy: the notification shows and the
  *      app keeps the record;
  *   3. the app opens on that chat from the notification's intent, the hub still gone: the chat shows the message,
- *      under the line that says earlier messages may be missing, and its row in the list shows it;
+ *      with a warning if the connection stays down, and its row in the list shows it;
  *   4. a second push while the app is open and offline: the open page shows it at once;
  *   5. the hub is back: its answer replaces both copies (it never had them), the line goes, and the app's records go;
  *   6. no crash or ANR of the app in logcat.
@@ -117,7 +117,7 @@ try {
     };
   })`;
   if (!check(await until(`!!navigator.serviceWorker?.controller && !!document.querySelector('.app')`, 60_000), 'online: the app opens on the hub')) throw new Error('the app never opened');
-  check(await until(kept, 30_000), 'online: the snapshot is kept');
+  check(await waitFor(async () => (await page<boolean>(kept)) === true, 30_000), 'online: the snapshot is kept');
   sh(`am force-stop ${PKG}`);
 
   // 2. The hub gone; a push about a new message, with its copy.
@@ -145,7 +145,7 @@ try {
   sh(`am start -W -n ${PKG}/org.libdither.chat.MainActivity --es hash /inbox/c/${conv.id} >/dev/null`);
   await attach();
   check(await until(shown(BODY), 60_000), 'offline: the chat shows the message from the push', await page(`({ app: !!document.querySelector('.app'), msgs: document.querySelectorAll('.timeline-scroll .msg').length, hash: location.hash })`).catch(() => null));
-  check(await page<boolean>(`!!document.querySelector('.arrived-sep')`), 'with the line that says earlier messages may be missing');
+  check(await until(`document.querySelector('.timeline-wrap > .arrived-sep')?.textContent.includes('until you reconnect') && !document.querySelector('.timeline-scroll .arrived-sep')`, 20_000), 'sustained disconnect warns outside the messages');
   if (shots) {
     sh('screencap -p /data/local/tmp/dither-arrived.png');
     adb('pull', '/data/local/tmp/dither-arrived.png', join(shots, 'android-arrived-chat.png'));

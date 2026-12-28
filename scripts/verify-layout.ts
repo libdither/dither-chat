@@ -57,6 +57,33 @@ try {
   for (const [width, height] of [[390, 844], [844, 390]]) {
     await page.size(width, height, true);
     await page.until(`document.querySelector('.composer-row')?.offsetWidth > 0 && document.querySelector('.center')?.offsetWidth === ${width}`);
+    if (width === 390) {
+      // The card should reveal the entire list surface, without making space for the tabs on release.
+      const geometry = `['.rail', '.sidebar', '.rail-sort', '.tabbar'].map(selector => {
+        const { x, y, width, height } = document.querySelector(selector).getBoundingClientRect();
+        return [x, y, width, height];
+      })`;
+      await page.until("!!document.querySelector('.rest-open .tabbar[inert]')");
+      const covered = await page.eval(geometry);
+      const touch = (type: string, x?: number) => page.send('Input.dispatchTouchEvent', {
+        type, touchPoints: x === undefined ? [] : [{ x, y: 400 }],
+      });
+      await touch('touchStart', 40);
+      await touch('touchMove', 100);
+      await touch('touchMove', 330);
+      await page.until("document.querySelector('.center').getBoundingClientRect().left > 200");
+      assert.deepEqual(await page.eval(geometry), covered);
+      await touch('touchEnd');
+      await page.until("!!document.querySelector('.rest-peek .tabbar:not([inert])') && !document.querySelector('.center').getAnimations().length");
+      assert.deepEqual(await page.eval(geometry), covered);
+      assert(await page.eval(`[...document.querySelectorAll('.tab')].every(t => {
+        const r = t.getBoundingClientRect();
+        return r.height && t.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+      })`));
+      await touch('touchStart', 360);
+      await touch('touchEnd');
+      await page.until("!!document.querySelector('.rest-open') && !document.querySelector('.center').getAnimations().length");
+    }
     assert(await page.eval(`!!document.querySelector('.tabbar') && !document.querySelector('.titlebar,.pane-edge') &&
       document.documentElement.scrollWidth === innerWidth && ${draft}`));
   }

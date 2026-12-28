@@ -16,7 +16,8 @@ available space inside a pane, including after someone drags its edge.
 
 Discord's app is the model. The rail (Inbox, People, then your servers, spaces and folders) and the
 list beside it sit underneath. The page you open, a conversation, a profile, an account, is a card that
-slides in over them. A tab bar along the bottom shows whenever the lists do:
+slides in over them. The tab bar sits under the card too. It keeps its space at the bottom of the lists throughout
+a swipe, even when dismissing the chat keyboard. Its buttons become available when the lists open.
 
 | Tab | What it is |
 |---|---|
@@ -99,10 +100,10 @@ every frame of its slide, and phone.ts sizes the app to what is left (`--app-h`)
 instead of jumping once it is up. A field the keyboard then covers is scrolled into sight, as the browser does when it
 resizes. The keyboard's height is remembered per orientation (`dither-chat:keyboard-height`) for the panel that takes
 its place (`keyboardroom.ts`). Fields are 16px
-so iOS does not zoom into them. The notch and the home indicator are kept clear with the safe-area insets;
-while the keyboard is up the bottom inset is dropped and the tab bar steps aside. On a touch keyboard Enter makes a new line (there
-is no Shift+Enter) and the send button sends, leaving the keyboard up for the next message (tapping it never takes
-the focus from the box); Ctrl+Enter also sends.
+so iOS does not zoom into them. Safe-area insets keep the notch and the home indicator clear. A keyboard opened
+from a list or a full-screen tab hides the tab bar. A chat keyboard resizes just the card. On a touch keyboard
+Enter makes a new line (there is no Shift+Enter) and the send button sends, leaving the keyboard up for the next
+message. Tapping it keeps focus in the box. Ctrl+Enter also sends.
 
 **The message box** grows with the text, as Discord's does, up to about five lines on a phone and never more than
 40% of what is visible above the keyboard; past that it scrolls inside. It shrinks as text is deleted and is one

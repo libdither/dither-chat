@@ -643,7 +643,11 @@ const syncing = new WeakMap<Timeline, { from?: P.SyncPosition; changes: PageChan
  * change per affected message until the answer arrives. A move out leaves no message here. */
 export function liveMessage(t: Timeline, m: P.MessageView, at: FramePosition, left = false) {
   if (pageCovers(t, at.seq)) return;
-  if (!left) receive(t, m);
+  if (!left) {
+    const previous = t.messages.at(-1)?.id;
+    receive(t, m);
+    if (previous !== m.id && t.messages.at(-1)?.id === m.id) t.liveTail = m.id;
+  }
   syncing.get(t)?.changes.set(m.id, { at, message: left ? undefined : m });
   timelineChanged(t.key);
 }

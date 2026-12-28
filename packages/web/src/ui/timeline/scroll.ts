@@ -3,7 +3,7 @@ import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { noteNewest, noteSeen } from '../../activity.ts';
 import { retention } from '../../history.ts';
-import { reducedMotion } from '../../phone.ts';
+import { phone, reducedMotion } from '../../phone.ts';
 import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_SLICE } from '../../scrollStream.ts';
 import { shownSends } from '../../sendrows.ts';
 import { Slices, whenIdle } from '../../slices.ts';
@@ -71,6 +71,56 @@ export interface ChatOpts {
   badge: boolean;
   onFocus: (convId: string) => void;
   onMissing: () => void;
+}
+
+const arrivalMotion = { duration: 210, easing: 'cubic-bezier(.2,.7,.25,1)' };
+
+function slide(el: Element, distance: number) {
+  el.animate([{ transform: `translateY(${distance}px)` }, { transform: 'translateY(0)' }], { ...arrivalMotion, composite: 'add' });
+}
+
+function fade(row: Element) {
+  row.animate([{ opacity: 0 }, {}], { duration: 155, easing: 'ease-out' });
+}
+
+/** A sync can fill several gaps around messages already shown from notifications. Measure visible
+ * rows before Preact changes the DOM, then move each by just its own displacement before paint. */
+function captureInsertions(box: HTMLElement, previous: Map<string, number>, rows: { id: string }[], start: number) {
+  const added = new Set<string>();
+  let held = false;
+  for (let i = start; i < rows.length; i++) {
+    const id = rows[i].id;
+    if (previous.has(id)) held = true;
+    else if (held) added.add('m-' + id); // Ignore older history above the first shared row.
+  }
+  if (!added.size) return;
+  const before = new Map<Element, number>();
+  const { top, height } = box.parentElement!.getBoundingClientRect();
+  for (let row = box.lastElementChild; row; row = row.previousElementSibling) {
+    const bottom = row.getBoundingClientRect().bottom;
+    if (bottom < top) break;
+    before.set(row, bottom);
+  }
+  return () => {
+    // Read all positions before starting any transforms. Include separators that move with the messages.
+    let travel = 0;
+    for (const [row, bottom] of before) {
+      const dy = row.parentElement === box ? Math.min(height, bottom - row.getBoundingClientRect().bottom) : 0;
+      before.set(row, dy);
+      travel = Math.max(travel, dy);
+    }
+    // When every visible row moved together, slide the whole batch in from the bottom.
+    const together = travel > 0 && [...before.values()].every(dy => dy === travel);
+    if (together) slide(box, travel);
+    else for (const [row, dy] of before) if (dy > 0) slide(row, dy);
+    for (const id of added) {
+      const row = document.getElementById(id);
+      if (!row || !box.contains(row)) continue;
+      // Reveal the text as space opens so moving rows never cross it.
+      if (travel && !together) row.animate([{ clipPath: `inset(${travel}px 0 0)` }, { clipPath: 'inset(0)' }], arrivalMotion);
+      fade(row);
+    }
+  };
 }
 
 /** Owns the drawn range and scroll position, including jumps and pagination, on the Timeline render. */
@@ -734,9 +784,44 @@ export function useTimelineScroll(
     topSeen.current = 0;
   });
 
+  // The reversed scroller has already moved the old rows up before paint. Slide that distance
+  // on the compositor, leaving scrollTop and the virtualizer's measurements alone. A send takes
+  // its space once, when pending, not again when the network echoes it.
+  const tailId = all.at(-1)?.id;
+  useLayoutEffect(() => {
+    const box = inner.current;
+    return () => box?.getAnimations?.().forEach((a) => a.cancel());
+  }, [tkey]);
+  const placed = useRef<{ page: typeof t; id?: string; pending: number; at: typeof at } | null>(null);
+  const prev = placed.current;
+  const same = t && prev?.page === t && !t.detached && end === all.length && phone.peek();
+  const send = same && mine.length > prev.pending && sentHere.has(mine[mine.length - 1].key);
+  const received = same && tailId && t.liveTail === tailId && prev.id !== tailId && prev.pending === mine.length;
+  const canAnimate = () => {
+    const el = scroller.current;
+    return el && !jumping.current && !document.hidden && !reducedMotion() && Math.abs(el.scrollTop) < FOLLOW && el.closest('.rest-open');
+  };
+  // The common live append and send paths only need one measurement after layout.
+  const insertions = same && !received && prev.pending === mine.length && prev.at !== at && prev.at.size &&
+    inner.current && canAnimate() && captureInsertions(inner.current, prev.at, all, start);
+  useLayoutEffect(() => {
+    placed.current = { page: t, id: tailId, pending: mine.length, at };
+    const box = inner.current;
+    if (!prev || (!send && !received && !insertions) || !box?.animate || !canAnimate()) return;
+    if (insertions) return insertions();
+    const row = send ? box.querySelectorAll<HTMLElement>(':scope > .msg.pending')[mine.length - 1] : document.getElementById('m-' + tailId);
+    if (!row || !box.contains(row)) return;
+    const old = !send && prev.id ? document.getElementById('m-' + prev.id) : null;
+    const rect = row.getBoundingClientRect();
+    const distance = old && box.contains(old) ? rect.bottom - old.getBoundingClientRect().bottom : rect.height;
+    if (distance <= 0) return;
+    // Keep a burst continuous and limit the travel of a large attachment.
+    slide(box, Math.min(120, distance));
+    fade(row);
+  }, [t, at, mine.length]);
+
   // Count newly arrived messages below the view while scrolled up (ignores prepends, edits, glides, and initial load).
-  const lastTail = useRef<{ key: string; id: string | null }>({ key: tkey, id: null });
-  const tailId = all.length ? all[all.length - 1].id : null;
+  const lastTail = useRef<{ key: string; id?: string }>({ key: tkey });
   useEffect(() => {
     const prev = lastTail.current;
     lastTail.current = { key: tkey, id: tailId };
