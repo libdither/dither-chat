@@ -6,7 +6,8 @@
  *   3. the app opens on that chat with the hub still gone: its row in the list and the chat show the message, with a
  *      warning outside the messages once offline;
  *   4. the hub is back: its answer replaces the copy (this hub never had that message, so it goes), the line goes, and
- *      the worker's record is deleted.
+ *      the worker's record is deleted;
+ *   5. with a saved chat and two real demo messages, only the second pushed, sync opens space for the first.
  * Pushes go to the worker over DevTools (ServiceWorker.deliverPushMessage): headless Chromium cannot reach a relay.
  *
  *   bun run web:build && bun scripts/verify-arrived.ts [--shots <dir>]
@@ -44,19 +45,19 @@ try {
   await p.send('ServiceWorker.enable');
 
   // 1. Online: the snapshot is kept.
-  const boot = (await (await fetch(`${url}/api/bootstrap`)).json()) as { conversations: P.ConversationView[] };
+  const boot = (await (await fetch(`${url}/api/bootstrap`)).json()) as P.Bootstrap;
   const conv = boot.conversations.filter((c) => c.shape === 'group' && c.lastMessageAt).sort((a, b) => b.lastMessageAt! - a.lastMessageAt!)[0];
   if (!conv) throw new Error('the demo world has no group with messages');
   await p.goto(`${url}/#/inbox`);
   await p.until(`!!navigator.serviceWorker?.controller && !!document.querySelector('.app')`, 30_000);
-  const kept = () =>
+  const kept = (store = 'snapshot', key = 'last') =>
     p.eval<boolean>(`new Promise((res) => {
       const q = indexedDB.open('dither-chat');
       q.onerror = () => res(false);
       q.onsuccess = () => {
         const d = q.result;
         try {
-          const a = d.transaction('snapshot', 'readonly').objectStore('snapshot').get('last');
+          const a = d.transaction('${store}', 'readonly').objectStore('${store}').get(${JSON.stringify(key)});
           a.onsuccess = () => (d.close(), res(!!a.result));
           a.onerror = () => (d.close(), res(false));
         } catch { d.close(); res(false); }
@@ -127,6 +128,55 @@ try {
     () => check(true, "the worker's record is deleted"),
     () => check(false, "the worker's record is deleted"),
   );
+
+  // 5. Close with the old page kept, then miss one message before the push. A clean hub stop
+  // preserves the journal so the phone resumes its saved page instead of discarding it.
+  await until('the chat to be saved', () => kept('pages', 'c:' + conv.id));
+  await p.goto('about:blank');
+  const author = boot.identities.find(i => i.network === conv.network && !boot.accounts.some(a => a.selfIdentityId === i.id))!;
+  const say = async (body: string) => {
+    await hub.json(`/api/accounts/${conv.vantages[0].accountId}/action`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'say', args: { conversation: conv.nativeId, author: author.nativeId, body } }),
+    });
+    return until(body, async () => {
+      const { messages } = await hub.json<{ messages: P.MessageView[] }>(`/api/conversations/${conv.id}/messages`);
+      return messages.find(m => m.body === body);
+    });
+  };
+  const gap = await say('Missed before the notification');
+  const pushed = await say('Only this message was pushed');
+  await hub.kill('SIGTERM');
+  const copy: P.PushArrived = {
+    message: pushed, lastMessageAt: pushed.ts, vantages: arrived.vantages,
+    lastMessage: { id: pushed.id, authorId: pushed.authorId, ts: pushed.ts, kind: pushed.kind, text: pushed.body },
+  };
+  await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
+  await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: pushed.body, conversationId: conv.id, arrived: copy }) });
+  await until('the worker to keep the second push', async () => (await records()) === 1);
+  await p.goto(`${url}/#/inbox/c/${conv.id}?nm=${pushed.id}`);
+  await p.until(`document.getElementById('m-${like.id}') && document.getElementById('m-${pushed.id}')`, 20_000);
+  // Sample synchronously at insertion so this also works when the driver is slower than the animation.
+  await p.eval(`(() => {
+    const old = document.getElementById('m-${like.id}'), tail = document.getElementById('m-${pushed.id}');
+    const y = tail.getBoundingClientRect().bottom;
+    const observer = new MutationObserver(() => {
+      const row = document.getElementById('m-${gap.id}');
+      if (!row) return;
+      observer.disconnect();
+      const animates = (el, prop) => el.getAnimations().some(a => a.effect.getKeyframes().some(k => prop in k));
+      window.__filled = {
+        slide: animates(old, 'transform'), fade: animates(row, 'opacity'),
+        steady: tail === document.getElementById(tail.id) && tail.getBoundingClientRect().bottom === y &&
+          !animates(tail.closest('.timeline-inner'), 'transform') && !animates(tail, 'transform') && !animates(tail, 'opacity'),
+      };
+    });
+    observer.observe(document.querySelector('.timeline-scroll'), { childList: true, subtree: true });
+  })()`);
+  await hub.restart();
+  await p.until('!!window.__filled', 45_000);
+  const motion = await p.eval<Record<string, boolean>>('window.__filled');
+  check(motion.slide && motion.fade && motion.steady, 'sync slides earlier rows and fades in the gap while the pushed message stays put', motion);
 } catch (e) {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {
