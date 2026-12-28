@@ -982,8 +982,9 @@ which can be hours old, and the message showed only once the catch-up came back.
   message no newer than the snapshot's (or page's) last one in its conversation is left out; a conversation's row takes
   the newest push's state; a read elsewhere after that push, up to its last message, leaves it read. The copies go in
   the timelines and the inbox. Only messages that notify are pushed, so earlier messages may be missing until the hub
-  is back. On a phone the chat shows one warning above the scroll area once offline. A normal reconnect never inserts
-  or removes a temporary row. On desktop a line above the copies marks the possible gap. A copy
+  is back. A line above each group of copies marks the possible gap. On a phone it says **Earlier messages may be
+  missing** and adds **Offline** if the connection stays down. If the group starts at the first unread message,
+  the warning takes the place of **New** until sync confirms where the unread messages start. A copy
   changed in place (a reaction, a mark) stays one. A row the hub's own data replaced while the layer shows (frames
   released after a failed catch-up) is left to the hub from then on.
 - **Never data**: nothing of the layer is saved (the snapshot is not written while it shows), a timeline's catch-up

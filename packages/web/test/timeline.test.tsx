@@ -118,24 +118,63 @@ test('Timeline renders empty state and requests loadTimeline on mount', async ()
   expect(dom.container.textContent).toContain('No messages yet');
 });
 
-test('a phone shows the notification immediately and only warns about gaps once offline, outside the messages', async () => {
+test('a phone shares the inline warning with New and keeps the tapped row when an earlier reply arrives', async () => {
   const { phone } = phoneMock();
   phone.value = true;
   try {
-    const m = makeMsg('pushed', 'idn_peer', 'From the push', Date.now());
-    pushCopies.add(m);
-    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [m], hasMore: false, loading: true });
-    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    const cached = makeMsg('cached', 'idn_alice', 'Saved here', 1000);
+    const first = makeMsg('pushed', 'idn_bob', 'From the push', 3000);
+    const second = makeMsg('second', 'idn_bob', 'Another push', 4000);
+    pushCopies.add(first);
+    pushCopies.add(second);
+    const c = db.conversations.get('cnv_1')!;
+    storeDb.conversations.set(c.id, { ...c, vantages: [{ ...c.vantages[0], unread: 3, lastReadTs: cached.ts }] });
+    const draw = async (messages: P.MessageView[], loading: boolean) => {
+      timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading });
+      await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    };
+    await draw([cached, first, second], true);
     const row = dom.container.querySelector('#m-pushed');
-    expect(row?.textContent).toContain(m.body);
+    const divider = dom.container.querySelector('#m-cached + .arrived-sep');
+    expect(divider?.nextElementSibling).toBe(row);
+    expect(row?.textContent).toContain(first.body);
     const { linkPhase } = stateMock();
     for (const phase of ['quiet', 'connecting', 'slow', 'offline', 'quiet'] as const) {
       linkPhase.value = phase;
       await dom.flush();
-      expect(!!dom.container.querySelector('.timeline-wrap > .arrived-sep')).toBe(phase === 'offline');
-      expect(dom.container.querySelector('.timeline-scroll .arrived-sep')).toBeNull();
+      expect(dom.container.querySelectorAll('.arrived-sep, .new-sep')).toHaveLength(1);
+      expect(divider?.textContent).toBe(phase === 'offline' ? 'Offline · Earlier messages may be missing' : 'Earlier messages may be missing');
       expect(dom.container.querySelector('#m-pushed')).toBe(row);
     }
+    await draw([cached, makeMsg('missed', 'idn_alice', 'Came earlier', 2000), { ...first }, { ...second }], false);
+    expect(dom.container.querySelector('.arrived-sep')).toBeNull();
+    expect(dom.container.querySelector('.new-sep')).toBe(divider);
+    expect(divider?.nextElementSibling?.id).toBe('m-missed');
+    expect(dom.container.querySelector('#m-missed + .msg')).toBe(row);
+  } finally {
+    phone.value = false;
+  }
+});
+
+test('a phone keeps an earlier unread boundary and removes just the gap when the push was complete', async () => {
+  const { phone } = phoneMock();
+  phone.value = true;
+  try {
+    const cached = makeMsg('cached', 'idn_alice', 'Unread', 1000);
+    const m = makeMsg('pushed', 'idn_bob', 'From the push', 2000);
+    pushCopies.add(m);
+    const c = db.conversations.get('cnv_1')!;
+    storeDb.conversations.set(c.id, { ...c, vantages: [{ ...c.vantages[0], unread: 2, lastReadTs: 0 }] });
+    const draw = async (last: P.MessageView) => {
+      timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [cached, last], hasMore: false, loading: last === m });
+      await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    };
+    await draw(m);
+    const row = dom.container.querySelector('#m-pushed');
+    expect(dom.container.querySelector('.new-sep + #m-cached + .arrived-sep + .msg')).toBe(row);
+    await draw({ ...m });
+    expect(dom.container.querySelector('.new-sep + #m-cached + .msg')).toBe(row);
+    expect(dom.container.querySelector('.arrived-sep')).toBeNull();
   } finally {
     phone.value = false;
   }

@@ -296,7 +296,6 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     const parents = contextParentsOf(slice, base);
     keptInterest = new Set([...base, ...parents]);
   }
-  let incomplete = false;
   const quietBuf: { m: P.MessageView; el: ComponentChildren }[] = [];
   const flushQuiet = () => {
     if (!quietBuf.length) return;
@@ -343,7 +342,11 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
         34,
       );
     }
-    if (i === unreadFrom) {
+    // Use the unread divider's own row when the first push is also the first unread message.
+    // Its key stays put when sync moves New to the start of the missing replies.
+    const fromPush = isArrivedCopy(m) && !(prev && isArrivedCopy(prev));
+    const shared = fromPush && phone.value && i === unreadFrom;
+    if (i === unreadFrom && !shared) {
       flushQuiet();
       above = null;
       pushItem(<div key="new-sep" class="new-sep" data-row-key="new-sep"><span>New</span></div>, 'new-sep', 28);
@@ -355,19 +358,20 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
       pushItem(<ThreadHead key={`h-${m.id}`} conv={db.conversations.get(m.conversationId)} onOpen={onHead} />, `h-${m.id}`, 34);
       above = null;
     }
-    // Don't insert a temporary row on a phone. Show one warning outside the scroll area while offline.
-    if (isArrivedCopy(m) && !(prev && isArrivedCopy(prev))) {
-      if (phone.value) incomplete = true;
-      else {
-        flushQuiet();
-        pushItem(
-          <div key={`arr-${m.id}`} class="day-sep arrived-sep" role="note">
-            <span>From notifications · earlier messages may be missing until the hub is back</span>
-          </div>,
-          `arr-${m.id}`,
-          34,
-        );
-      }
+    if (fromPush) {
+      flushQuiet();
+      if (shared) above = null;
+      const key = shared ? 'new-sep' : `arr-${m.id}`;
+      const note = phone.value
+        ? off ? 'Offline · Earlier messages may be missing' : 'Earlier messages may be missing'
+        : 'From notifications · earlier messages may be missing until the hub is back';
+      pushItem(
+        <div key={key} class="day-sep arrived-sep" data-row-key={key} role="note">
+          <span>{note}</span>
+        </div>,
+        key,
+        34,
+      );
     }
     const run = runs.get(m.id);
     const ends = !!run && run[run.length - 1] === m;
@@ -437,9 +441,6 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
 
   return (
     <div class="timeline-wrap">
-      {incomplete && off && (
-        <div class="arrived-sep" role="note">Earlier messages may be missing until you reconnect</div>
-      )}
       <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
           {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}

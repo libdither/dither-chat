@@ -6,7 +6,7 @@
  *   2. the hub stops, and a push about a new message in a group comes, with its copy: the notification shows and the
  *      app keeps the record;
  *   3. the app opens on that chat from the notification's intent, the hub still gone: the chat shows the message,
- *      with a warning if the connection stays down, and its row in the list shows it;
+ *      with an inline warning about earlier messages, and its row in the list shows it;
  *   4. a second push while the app is open and offline: the open page shows it at once;
  *   5. the hub is back: its answer replaces both copies (it never had them), the line goes, and the app's records go;
  *   6. no crash or ANR of the app in logcat.
@@ -145,7 +145,11 @@ try {
   sh(`am start -W -n ${PKG}/org.libdither.chat.MainActivity --es hash /inbox/c/${conv.id} >/dev/null`);
   await attach();
   check(await until(shown(BODY), 60_000), 'offline: the chat shows the message from the push', await page(`({ app: !!document.querySelector('.app'), msgs: document.querySelectorAll('.timeline-scroll .msg').length, hash: location.hash })`).catch(() => null));
-  check(await until(`document.querySelector('.timeline-wrap > .arrived-sep')?.textContent.includes('until you reconnect') && !document.querySelector('.timeline-scroll .arrived-sep')`, 20_000), 'sustained disconnect warns outside the messages');
+  check(
+    await until(`document.querySelector('.timeline-scroll .arrived-sep')?.textContent.includes('Offline') &&
+      document.querySelector('.arrived-sep + .msg')?.textContent.includes(${JSON.stringify(BODY)})`, 20_000),
+    'sustained disconnect updates the divider above the push',
+  );
   if (shots) {
     sh('screencap -p /data/local/tmp/dither-arrived.png');
     adb('pull', '/data/local/tmp/dither-arrived.png', join(shots, 'android-arrived-chat.png'));
@@ -160,6 +164,7 @@ try {
   // 4. Another push while the app is open and offline: the page has it at once, without a restart.
   push(payload('msg_verify_android_live', LIVE, 2));
   check(await until(shown(LIVE), 15_000), 'a push while the app is open: the open chat shows it');
+  check(await page<number>(`document.querySelectorAll('.arrived-sep').length`) === 1, 'both pushes share one divider');
   check(await waitFor(() => records().length === 2, 10_000), 'and the app keeps both', records());
 
   // 5. The hub back: its answer replaces the copies, and the records go.
