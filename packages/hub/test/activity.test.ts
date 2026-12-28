@@ -222,7 +222,7 @@ describe('the log on the hub', () => {
       }
     }
     expect(triage.silentDelay(NOW, true)).toBe(8);
-    expect(triage.silentDelay(NOW, false)).toBe(120);
+    expect(triage.silentDelay(NOW, false)).toBe(30);
     a.setSettings({ enabled: false });
     expect(triage.silentDelay(NOW, true)).toBeUndefined();
   });

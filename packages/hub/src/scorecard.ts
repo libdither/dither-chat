@@ -36,8 +36,10 @@ const DAY = 24 * HOUR;
  * 2: the needs-reply chance's calibration (needsReply) and For you's opens, scored back over the days already kept.
  * 3: the cost side (sounds, stale pushes, checks with nothing new, and the people metrics), scored back the same way.
  * 4: the loudness scale's check-ins and its comparison with the tiers (loudnessScores).
+ * 5: mail ranker shadow/live comparison metrics.
+ * 6: alert.auc scores all judged non-capped messages now that facts.conv was retired with tiers.ts.
  */
-export const SCORE_VERSION = 5;
+export const SCORE_VERSION = 6;
 /** A notification was followed when you opened its chat within this long. */
 const FOLLOW_WITHIN = 3 * HOUR;
 /** A chat-day was opened when you opened the chat within this long of one of its messages. */
@@ -236,7 +238,7 @@ const parse = <T>(s: string | null): T | null => {
  *  - importance: per chat with messages that day outside the Conversation tier, its highest importance against
  *    whether you opened it within a day of one of them (AUC), as logged, as the start would have it, and as the
  *    candidate model logged it;
- *  - the alert chance: per Conversation message the local model read, against whether you wrote there within 3 hours;
+ *  - the alert chance: per judged non-capped message the local model read, against whether you wrote there within 3 hours;
  *  - your alert marks on the day's decisions.
  * Only decisions with their facts and an importance logged count in the first two, so the three lines score the same
  * messages.
@@ -276,7 +278,7 @@ function* decisions(c: DayContext): Generator<number, ScoreRow[]> {
       d.start = Math.max(d.start, p0.important);
       d.cand = Math.max(d.cand, num(shadow?.important) ?? live);
       const alert = num(probs?.alert);
-      if (facts.conv && facts.judge !== undefined && alert !== null && !facts.cap) alerts.push({ conv: r.conv, at: r.at, live: alert, start: p0.alert, cand: num(shadow?.alert) });
+      if (facts.judge !== undefined && alert !== null && !facts.cap) alerts.push({ conv: r.conv, at: r.at, live: alert, start: p0.alert, cand: num(shadow?.alert) });
     }
     yield rows.length + 1;
   }
@@ -294,7 +296,7 @@ function* decisions(c: DayContext): Generator<number, ScoreRow[]> {
   const nImp = imp.live[0].length + imp.live[1].length;
   const openedImp = imp.live[0].length;
 
-  // The alert chance, per Conversation message the local model read: did you write there within 3 hours?
+  // The alert chance, per judged non-capped message the local model read: did you write there within 3 hours?
   const own = new Map<string, number[]>();
   if (alerts.length && c.self.length) {
     const marks = c.self.map(() => '?').join(',');

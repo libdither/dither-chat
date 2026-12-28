@@ -406,9 +406,9 @@ export interface FitOptions {
   rounds?: number;
   /** False: skip working out how sure it is (the replay's grid, which never explores). */
   cov?: boolean;
-  /** Features whose open weight may not fall below the prior's (`FLOORED`). */
+  /** Features whose `open` and `send` weights may not fall below the prior's (`FLOORED`). */
   floor?: readonly Feature[];
-  /** Features whose open weight may not rise above the prior's (`CEILED`). */
+  /** Features whose `open` and `send` weights may not rise above the prior's (`CEILED`). */
   ceil?: readonly Feature[];
 }
 
@@ -451,7 +451,7 @@ export function* fitRankSteps(moments: readonly Moment[], at: number, o: FitOpti
       open = yield* fitSteps(labelled, PRIOR.open, o.lambda, 25, o.floor, o.ceil);
     }
   }
-  const sendW = send.length ? yield* fitSteps(send, PRIOR.send, o.lambda) : { ...PRIOR.send };
+  const sendW = send.length ? yield* fitSteps(send, PRIOR.send, o.lambda, 25, o.floor, o.ceil) : { ...PRIOR.send };
   const lambda = o.lambda ?? LAMBDA;
   // An open is a row of every moment in the horizon before it, so the rows say it several times over: the open
   // chance is as sure as that many fewer rows make it (the send chance has one row per open).

@@ -28,7 +28,7 @@ import { namedTokens } from './mentionrefs.ts';
 import { describeActivity, type ActivityStore, type Features } from './activity.ts';
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
-import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, wantPrior, type Participation } from './loudness.ts';
+import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, residualWantDelta, wantPrior, type Participation } from './loudness.ts';
 import { isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
 import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
@@ -71,7 +71,7 @@ export interface Decision {
 }
 
 /** The local model's reading of a message: its chance, 0 to 1, that it cannot wait an hour or two; null when it did not answer. */
-export type Judge = (text: string) => Promise<number | null>;
+export type Judge = (text: string, signal?: AbortSignal) => Promise<number | null>;
 /** The one question the local model is asked. A fixed string: jev caches by it. */
 export const STOP_QUESTION = 'Does this message need the reader to stop what they are doing and act or reply within the next hour or two?';
 /** At most this much of a message is read. */
@@ -124,21 +124,36 @@ export class Triage {
   valueLive = isValueLive();
   private delays = new Map<boolean, { at: number; delay?: number }>();
 
-  /** Median time to see a silent notification. Mature samples include misses, so quick opens don't dominate. */
+  /**
+   * Median time to see a silent notification. Includes dismissals as sightings (a swipe proves you saw it), falls back
+   * to `sent_at` when in-app rows have no Android `shown_at`, caps unlogged clears at 45m (desktop/native reads clear
+   * phone rows without reporting `visible_at`), and bounds the result to [3, 15]m active / [5, 30]m away.
+   */
   silentDelay(now: number, active: boolean): number | undefined {
     if (!this.activity?.enabled) return undefined;
     const hit = this.delays.get(active);
     if (hit && now >= hit.at && now - hit.at < 5 * 60_000) return hit.delay;
     const minute = 60_000;
     const rows = this.store.raw<Row>(
-      `SELECT shown_at, visible_at, tapped_at, replied_at FROM notification INDEXED BY notification_sent
-       WHERE sent_at BETWEEN ? AND ? AND alert = 0 AND shown_at IS NOT NULL AND message_id IS NOT NULL
+      `SELECT sent_at, shown_at, visible_at, tapped_at, replied_at, dismissed_at FROM notification INDEXED BY notification_sent
+       WHERE sent_at BETWEEN ? AND ? AND alert = 0 AND (shown_at IS NOT NULL OR app_active = 1) AND message_id IS NOT NULL
          AND app_active = ? ORDER BY sent_at DESC LIMIT 100`,
       now - 28 * 24 * 60 * minute, now - 120 * minute, +active,
     );
-    const times = rows.map((r) => Math.min(120, ...[r.visible_at, r.tapped_at, r.replied_at]
-      .filter((at) => at != null && at >= r.shown_at).map((at) => (at - r.shown_at) / minute))).sort((a, b) => a - b);
-    const delay = times.length >= 8 ? Math.max(5, times[Math.floor(times.length / 2)]) : undefined;
+    const missCap = 45;
+    const times = rows
+      .map((r) => {
+        const base = r.shown_at ?? r.sent_at;
+        return Math.min(
+          missCap,
+          ...[r.visible_at, r.tapped_at, r.replied_at, r.dismissed_at]
+            .filter((at) => at != null && at >= base)
+            .map((at) => (at - base) / minute),
+        );
+      })
+      .sort((a, b) => a - b);
+    const [lo, hi] = active ? [3, 15] : [5, 30];
+    const delay = times.length >= 8 ? Math.max(lo, Math.min(hi, times[Math.floor(times.length / 2)])) : undefined;
     this.delays.set(active, { at: now, delay });
     return delay;
   }
@@ -530,12 +545,19 @@ export class Triage {
     const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
     const hp = this.hindsight?.priceParams;
     const post = this.hindsight?.posteriorFor(m.conversation_id, f.author ?? null, now);
-    const baseWant = Math.max(0.001, Math.min(0.999, wantPrior(f, part)));
-    const wantZ0 = Math.log(baseWant / (1 - baseWant)) + 1.2 * part.recent + 1.0 * part.habit;
-    const outWant = Math.max(0.001, Math.min(0.999, out.parts.want));
-    const wantZ = Math.log(outWant / (1 - outWant));
-    const learnedWantLog = Math.max(-1.0, Math.min(0.8, (wantZ - wantZ0) * 0.45));
-    const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + learnedWantLog;
+    let combinedExplicitLog: number;
+    if (this.hindsight) {
+      // Hindsight already folds `attn_answer` and passive behavior for this chat/author; only layer residual
+      // topic (`w:*`) and ambient group quieting (`conv:*&!you`) deltas from `attn_model.want` to avoid double-counting.
+      const residual = Math.max(-1.0, Math.min(0.6, residualWantDelta(f, ws, part, model) * 0.45));
+      combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + residual;
+    } else {
+      const baseWant = Math.max(0.001, Math.min(0.999, wantPrior(f, part)));
+      const wantZ0 = Math.log(baseWant / (1 - baseWant)) + 1.2 * part.recent + 1.0 * part.habit;
+      const outWant = Math.max(0.001, Math.min(0.999, out.parts.want));
+      const wantZ = Math.log(outWant / (1 - outWant));
+      combinedExplicitLog = Math.max(-1.0, Math.min(0.8, (wantZ - wantZ0) * 0.45));
+    }
     const gapWindow = 7 * 86_400_000;
     const vantageAccs = this.store.vantageAccounts('conversation', m.conversation_id);
     const recentGaps = readEffectiveGaps(this.store.db, vantageAccs, now - gapWindow, now, { includeOngoingAt: now });
@@ -626,12 +648,17 @@ export class Triage {
   private async ask(body: string): Promise<number | null | undefined> {
     const text = body.slice(0, JUDGE_CHARS).trim();
     if (!this.judge || !text) return null;
+    const ac = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.judge(text).catch(() => null),
+        this.judge(text, ac.signal).catch(() => null),
         new Promise<undefined>((r) => {
-          timer = setTimeout(() => r(undefined), this.judgeTimeoutMs);
+          timer = setTimeout(() => {
+            // Resolve undefined before aborting so a rejected judge promise can never win the microtask race as null.
+            r(undefined);
+            ac.abort();
+          }, this.judgeTimeoutMs);
         }),
       ]);
     } finally {

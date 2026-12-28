@@ -50,7 +50,7 @@ export interface Conv {
    * (`pushed`), which (null: not decided, or silent) and its importance, with your vote and when. Older ones count as
    * read.
    */
-  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
+  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
   /** When you last wrote. */
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
@@ -204,12 +204,17 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   let mentions = 0;
   let told: (typeof c.incoming)[number] | null = null;
   let level: P.TriageDecision | null = null;
+  let valueEndorsed: number | null = null;
   for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
     const x = c.incoming[i];
     unread++;
     if (x.mention) mentions++;
-    if (x.pushed) told ??= x;
-    if (!level && x.level) level = x.level;
+    const triaged = x.triagedAt == null || x.triagedAt <= t;
+    if (x.pushed && triaged) told ??= x;
+    if (!level && x.level && triaged) {
+      level = x.level;
+      if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
+    }
   }
   const turn = c.state.turn?.addressed != null ? c.state.turn : null;
   const downtimeMs = turn && w.gaps?.length ? overlapMs(w.gaps, turn.addressed!, t) : 0;
@@ -255,6 +260,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
       owedTable: w.mailOwedTable ?? DEFAULT_MAIL_OWED_TABLE,
       needsModel: null,
       turnMessages: null,
+      ...(valueEndorsed !== null ? { valueEndorsed } : {}),
       ...(downtimeMs > 0 ? { downtimeMs } : {}),
     },
   };
@@ -286,12 +292,13 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
       unread++;
       if (m.mention) mentions++;
       if (m.wildcard) wildcards++;
-      if (m.pushed) {
+      const triaged = m.triagedAt == null || m.triagedAt <= t;
+      if (m.pushed && triaged) {
         pushedUnread = true;
         told ??= m;
       }
-      // The newest one triage decided on, with your vote only once you had cast it.
-      if (!level && m.level) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
+      // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
+      if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
     }
     if (!c.listed && ((!mentions && !pushedUnread) || c.muted)) continue;
     const turn = c.state.turn?.addressed != null ? c.state.turn : null;
@@ -318,6 +325,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
         alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
         importance: told?.score ?? null,
+        ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,
         usage: u,
         level,
@@ -505,14 +513,18 @@ const FOLD = `
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question,
-         t.decision, t.score, t.feedback, t.feedback_at, ${FACTS_SQL}
+         t.decision, t.score, t.created_at AS triaged_at,
+         CASE WHEN m.ts >= ? AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
   WHERE m.conversation_id IN (SELECT value FROM json_each(?)) ORDER BY m.ts, m.rowid`;
 
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
          json_array_length(m.to_json) AS to_count,
-         mt.decision, mt.level, mt.score, mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
+         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at,
+         CASE WHEN m.received_at >= ? AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
 
@@ -540,8 +552,9 @@ export class Rebuild {
   ) {
     const chats = [...w.convs.values()].filter((c) => !c.mail).map((c) => c.id);
     const mails = [...w.convs.values()].filter((c) => c.mail).map((c) => c.id);
-    this.rows = (db.query(FOLD).iterate(JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
-    if (mails.length) this.mailRows = (db.query(MAIL_FOLD).iterate(JSON.stringify(mails)) as IterableIterator<Row>)[Symbol.iterator]();
+    const sinceLog = Number.isFinite(w.logStart) ? w.logStart : Number.MAX_SAFE_INTEGER;
+    this.rows = (db.query(FOLD).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
+    if (mails.length) this.mailRows = (db.query(MAIL_FOLD).iterate(sinceLog, JSON.stringify(mails)) as IterableIterator<Row>)[Symbol.iterator]();
   }
 
   /** The next message of either stream, the earlier first; null when both are done. */
@@ -603,7 +616,17 @@ export class Rebuild {
     m.from = r.author || null;
     if (r.ts >= w.logStart) {
       const level = r.feedback ?? r.level ?? r.decision;
-      c.incoming.push({ ts: r.ts, mention: directTo, pushed: !!r.delivered, level: level && level !== 'silent' ? level : null, score: r.delivered ? (r.score ?? null) : null, vote: null, votedAt: null });
+      c.incoming.push({
+        ts: r.ts,
+        mention: directTo,
+        pushed: !!r.delivered,
+        level: level && level !== 'silent' ? level : null,
+        score: r.delivered ? (r.score ?? null) : null,
+        ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
+        ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
+        vote: null,
+        votedAt: null,
+      });
     }
   }
 
@@ -672,6 +695,8 @@ export class Rebuild {
           pushed: !!r.pushed,
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
           score: r.score ?? null,
+          ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
+          ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
           vote: r.feedback ?? null,
           votedAt: r.feedback_at ?? null,
         });

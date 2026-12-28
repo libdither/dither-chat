@@ -76,6 +76,7 @@ const meta = (key: string) => {
 const attnSaved = meta('attn_model');
 const attnModel = attnSaved?.model ?? null;
 const needsModel = meta('needs_model');
+const rankMailModel = meta('inbox_rank_mail');
 
 // 2. Stored scorecard: last 7 matured days vs prior 7
 const scoreDays = (db.query('SELECT DISTINCT day FROM model_score ORDER BY day DESC LIMIT 14').all() as Row[]).map((r) => r.day as string).sort();
@@ -198,6 +199,93 @@ const shadowRows = db
   )
   .all(since7) as Row[];
 
+// 7. Health & skew diagnostics: jev timeout rate, triage latency, silentDelay, ranker posterior std dev, mail/notice dismiss
+const jevRow = db
+  .query(
+    `SELECT count(*) AS total,
+            sum(CASE WHEN json_extract(facts, '$.judge') IS NULL AND reasons LIKE '%too slow%' THEN 1 ELSE 0 END) AS timed_out,
+            sum(CASE WHEN json_extract(facts, '$.judge') IS NOT NULL THEN 1 ELSE 0 END) AS judged
+     FROM triage
+     WHERE created_at >= ? AND decision != 'silent'
+       AND (json_extract(facts, '$.judge') IS NOT NULL OR reasons LIKE '%too slow%')`,
+  )
+  .get(since7) as Row | null;
+const jevStats = {
+  eligible: Number(jevRow?.total ?? 0),
+  judged: Number(jevRow?.judged ?? 0),
+  timedOut: Number(jevRow?.timed_out ?? 0),
+  timeoutRate: jevRow?.total ? Number(((100 * Number(jevRow.timed_out)) / Number(jevRow.total)).toFixed(1)) : 0,
+};
+
+const triageDelays = (
+  db
+    .query(
+      `SELECT (t.created_at - m.ts) / 1000.0 AS s
+       FROM triage t JOIN message m ON m.id = t.message_id
+       WHERE t.created_at >= ? AND t.decision != 'silent' AND t.created_at >= m.ts AND t.created_at - m.ts <= 3600000
+       ORDER BY s`,
+    )
+    .all(since7) as Row[]
+).map((r) => Number(r.s));
+const pctOf = (xs: number[], p: number) => (xs.length ? Number(xs[Math.min(xs.length - 1, Math.floor(xs.length * p))].toFixed(2)) : null);
+const triageLatencySec = { n: triageDelays.length, p50: pctOf(triageDelays, 0.5), p95: pctOf(triageDelays, 0.95) };
+
+const silentDelayFor = (active: 0 | 1) => {
+  const MIN = 60_000;
+  const rows = db
+    .query(
+      `SELECT sent_at, shown_at, visible_at, tapped_at, replied_at, dismissed_at FROM notification INDEXED BY notification_sent
+       WHERE sent_at BETWEEN ? AND ? AND alert = 0 AND (shown_at IS NOT NULL OR app_active = 1) AND message_id IS NOT NULL
+         AND app_active = ? ORDER BY sent_at DESC LIMIT 100`,
+    )
+    .all(nowMs - 28 * DAY, nowMs - 120 * MIN, active) as Row[];
+  const ts = rows
+    .map((r) => {
+      const base = r.shown_at ?? r.sent_at;
+      const seen = [r.visible_at, r.tapped_at, r.replied_at, r.dismissed_at].filter((x) => x != null && x >= base).map((x) => (x - base) / MIN);
+      return seen.length ? Math.min(45, Math.min(...seen)) : 45;
+    })
+    .sort((a, b) => a - b);
+  return { n: ts.length, p50Min: ts.length ? Number(ts[Math.floor(ts.length / 2)].toFixed(1)) : null };
+};
+const silentDelay = { away: silentDelayFor(0), active: silentDelayFor(1) };
+
+const rankDiag = (() => {
+  const cov = rankMailModel?.cov;
+  if (!cov?.features?.length || !Array.isArray(cov.open)) return null;
+  let maxSd = 0;
+  let maxFeature = '';
+  let zeroWeights = 0;
+  const openW = (rankMailModel.open ?? {}) as Record<string, number>;
+  for (let i = 0; i < cov.features.length; i++) {
+    const f = cov.features[i] as string;
+    const sd = Math.sqrt(Math.max(0, Number(cov.open[i]?.[i] ?? 0)));
+    if (sd > maxSd) {
+      maxSd = sd;
+      maxFeature = f;
+    }
+    if (!openW[f]) zeroWeights++;
+  }
+  return { version: rankMailModel.v ?? null, repeat: cov.repeat ?? null, maxOpenSd: Number(maxSd.toFixed(3)), maxOpenSdFeature: maxFeature, zeroWeights };
+})();
+
+const notifBySource = db
+  .query(
+    `SELECT CASE
+              WHEN conversation_id LIKE 'mth_%' THEN 'mail'
+              WHEN conversation_id LIKE 'ntg_%' THEN 'notice'
+              ELSE 'chat'
+            END AS source,
+            count(*) AS n,
+            sum(CASE WHEN alert = 1 THEN 1 ELSE 0 END) AS sounded,
+            sum(CASE WHEN tapped_at IS NOT NULL OR visit_id IS NOT NULL OR replied_at IS NOT NULL THEN 1 ELSE 0 END) AS engaged,
+            sum(CASE WHEN dismissed_at IS NOT NULL AND tapped_at IS NULL AND visit_id IS NULL THEN 1 ELSE 0 END) AS dismissed
+     FROM notification
+     WHERE sent_at >= ? AND kind = 'message' AND accepted > 0
+     GROUP BY source ORDER BY n DESC`,
+  )
+  .all(since7) as Row[];
+
 const out = {
   window: { scoreFrom: scoreDays[0] ?? null, scoreTo: scoreDays.at(-1) ?? null, days },
   model: {
@@ -207,7 +295,8 @@ const out = {
     needsTurns: needsModel?.shapes ? Object.fromEntries(Object.entries(needsModel.shapes).map(([k, v]: [string, any]) => [k, v.turns])) : {},
   },
   scorecard,
-  last7d: { notifByAlert, notifByShape, skips },
+  last7d: { notifByAlert, notifByShape, notifBySource, skips },
+  diagnostics: { jev: jevStats, triageLatencySec, silentDelay, rankMail: rankDiag },
   feedback: { answers, calCards },
   visits,
   shadowVal: shadowRows,
@@ -239,6 +328,19 @@ for (const r of notifByShape) {
   console.log(`    ${tag} ${String(r.shape).padEnd(8)} n=${String(r.n).padStart(4)}  engaged=${String(r.engaged).padStart(3)} (${((100 * r.engaged) / Math.max(1, r.n)).toFixed(1)}%)  dism_only=${r.dismissed}`);
 }
 if (skips.length) console.log(`  Skipped: ${skips.map((r) => `${r.why}=${r.n}`).join(', ')}`);
+if (notifBySource.length) {
+  console.log('  By source:');
+  for (const r of notifBySource) {
+    console.log(`    ${String(r.source).padEnd(8)} n=${String(r.n).padStart(4)}  sound=${String(r.sounded).padStart(3)}  engaged=${String(r.engaged).padStart(3)} (${((100 * r.engaged) / Math.max(1, r.n)).toFixed(1)}%)  dism=${r.dismissed} (${((100 * r.dismissed) / Math.max(1, r.n)).toFixed(1)}%)`);
+  }
+}
+
+console.log(
+  `\nDiagnostics: jev timeouts ${jevStats.timedOut}/${jevStats.eligible} (${jevStats.timeoutRate}%) | triage delay p50=${triageLatencySec.p50 ?? '—'}s p95=${triageLatencySec.p95 ?? '—'}s (n=${triageLatencySec.n}) | silentDelay away=${silentDelay.away.p50Min ?? '—'}m (n=${silentDelay.away.n}) active=${silentDelay.active.p50Min ?? '—'}m (n=${silentDelay.active.n})`,
+);
+if (rankDiag) {
+  console.log(`Ranker (mail v${rankDiag.version ?? '?'}): repeat=${rankDiag.repeat ?? '—'} | max open sd=${rankDiag.maxOpenSd} (${rankDiag.maxOpenSdFeature}) | zero weights=${rankDiag.zeroWeights}`);
+}
 
 console.log(`\nFeedback: cal cards ${calCards?.answered ?? 0}/${calCards?.total ?? 0} answered (${calCards?.pending ?? 0} pending) | answers by source: ${answers.map((r) => `${r.source}=${r.total}(${r.recent7d} in 7d)`).join(', ')}`);
 console.log(`Visit dwell (last ${days}d): read-only n=${visits.readOnly.n} p50=${visits.readOnly.p50}s p75=${visits.readOnly.p75}s p90=${visits.readOnly.p90}s | replied n=${visits.replied.n} p50=${visits.replied.p50}s p75=${visits.replied.p75}s p90=${visits.replied.p90}s`);

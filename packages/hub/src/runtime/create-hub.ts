@@ -147,6 +147,8 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   // The learned order learns from rows weighed as the inbox weighs them now.
   ranker.owedTable = () => attention.owedTable;
   ranker.needsModel = () => attention.needsModel;
+  // Once a fresh/upgraded needs_model lands, refit the ranker so it does not stay trained on table-only replies.
+  attention.onNeedsFit = () => ranker.invalidate();
   // Per-device notification rules (docs/devices.md).
   const devices = new Devices(store, triage);
   // One notification per conversation, buzzing once a burst (docs/notifications.md).
@@ -183,7 +185,10 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     if (name === 'keyword') return async (text) => (URGENT.test(text) ? 0.6 : 0.01);
     try {
       const jev = new Jev(config.jevUrl, 10_000);
-      return async (text) => (await jev.judge(STOP_QUESTION, [text]))[0] ?? null;
+      return async (text, signal) => {
+        embeddings?.defer(4_000);
+        return (await jev.judge(STOP_QUESTION, [text], undefined, signal))[0] ?? null;
+      };
     } catch (e) {
       console.error(`alerts: ${(e as Error).message}; only your rules alert`);
       jobFailed('alerts: model', e);
@@ -201,7 +206,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   }
   startup.mark('models');
 
-  const notifications = createNotifications({ store, activity, attention, devices, delivery, loud, embeddings, triage, timers });
+  const notifications = createNotifications({ store, activity, attention, devices, delivery, loud, triage, timers });
   const { triageLater, deliver, deliverMail, deliverNotice } = notifications;
   const backup = startMaintenance(config, timers, store, scorecard, votes, loud, () => stopping);
   rollback.defer(async () => { await backup.stop(); });

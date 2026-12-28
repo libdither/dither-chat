@@ -44,7 +44,7 @@ import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from '../bonds.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
-import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
+import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, wordDelta, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.ts';
 import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
@@ -114,6 +114,8 @@ export interface MailNotice {
   addressed: boolean;
   /** The mail message's received_at timestamp (ms), so delivery can skip if the thread was already read past it. */
   ts?: number;
+  /** True when an Always-alert rule or sign-in code forced the alert, bypassing watched/stale-sound suppression. */
+  rule?: boolean;
   look: { network: 'email'; icon?: string };
 }
 
@@ -139,6 +141,8 @@ interface Decided {
   hold: string | null;
   /** Physical value breakdown for the Why sheet (loud_view). */
   loud?: StoredLoud;
+  /** True when an Always-alert rule or sign-in code forced the alert. */
+  forced?: boolean;
 }
 
 /** Options when deciding on a mail message. */
@@ -730,7 +734,11 @@ class MailTriage {
     }
     const post = d.triage.hindsight?.posteriorFor(m.thread_id, authorKey, now);
     const learnedImpDelta = logit(p.probs.important) - logit(p0.important);
-    const combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+    // When Hindsight is active it already folds sender/thread marks and behavior; only layer word-only (`w:*`)
+    // residual weights from `learn.ts` (in both positive and negative directions) to avoid double-counting entities.
+    const combinedExplicitLog = d.triage.hindsight
+      ? (post && post.n > 0 ? post.mean : 0) + Math.max(-1.0, Math.min(0.8, wordDelta(d.triage.learned, 'important', ws) * 0.75))
+      : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
     const rule = starred || code ? ('always' as const) : listOnly ? ('list' as const) : undefined;
     const valInput = {
       facts,
@@ -790,14 +798,15 @@ class MailTriage {
       const level = BAND_DECISION[shadowVal.band];
       let decidedBy: Decided['decidedBy'] = rule ? 'rules' : 'model';
       const outReasons: string[] = [];
-      if (!rule && (Math.abs(learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
+      const hindsightOn = !!d.triage.hindsight;
+      if (!rule && (Math.abs(hindsightOn ? combinedExplicitLog : learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
         const baseVal = scoreValue({ ...valInput, explicitLogMult: undefined, neighborLogMult: undefined });
         const before = BAND_DECISION[baseVal.band];
         if (level !== before) {
           const n = d.triage.namer;
           const whyWords = n
             ? p.why
-                .filter((w) => w.head === 'important')
+                .filter((w) => w.head === 'important' && (!hindsightOn || w.feature.startsWith('w:')))
                 .slice(0, 2)
                 .map((w) => describeWeight(w.feature, w.head, w.by, n))
             : [];
@@ -822,6 +831,7 @@ class MailTriage {
         probs: rounded(p.probs),
         hold,
         loud,
+        ...(rule === 'always' && !body.spoof ? { forced: true } : {}),
       };
     }
 
@@ -847,7 +857,7 @@ class MailTriage {
     const decision: P.TriageDecision = level;
     const hold = holdFor(level);
     if (hold) reasons.unshift(hold);
-    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud };
+    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud, ...(alert ? { forced: true } : {}) };
   }
 
   /** Cross-source dedup: avoid double-notifying when Notices already delivered the same event within 10 minutes. */
@@ -904,6 +914,7 @@ class MailTriage {
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
       ...(typeof m.received_at === 'number' ? { ts: m.received_at } : {}),
+      ...(x.forced ? { rule: true } : {}),
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
     };
   }

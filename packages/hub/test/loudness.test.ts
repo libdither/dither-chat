@@ -803,4 +803,54 @@ describe('what you said in place teaches the scale', () => {
     l.learn(T + 250 * DAY);
     expect(l.model.want[`conv:${convId}&!you`]).toBeUndefined();
   });
+
+  test('wait head pins global/negated/participation flags at 0 so explicit marks cannot inflate unrelated DMs', () => {
+    const marked = Array.from({ length: 12 }, (_, i) =>
+      markRouted('should_alert', (x) => ({
+        facts: facts({ shape: 'direct', conversation: `dm_${i}`, author: `u_${i}`, native: 'all', notify: true, authorBond: 0.7 }),
+        words: [`token${i}`],
+        part: participationOf('direct', 2, 10 * MIN, 0.6, { msgsPerDay: 20, activeSpeakers: 2, share: 0.5, total: 50 }, 0.8),
+        alert: 0.05,
+        weight: 1,
+        at: i,
+        ...x,
+      })),
+    ).flat();
+    const fitted = trainAttn(marked, new Set(), 100);
+    // Entity/topic/space weights still learn, while non-entity flags stay strictly 0 (never emitted into wait).
+    expect(Object.keys(fitted.wait).length).toBeGreaterThan(0);
+    expect(Object.keys(fitted.wait).every((k) => /^(conv|author|space|w):/.test(k))).toBe(true);
+    // An unrelated DM gets zero learned wait drift from those marks.
+    const unrelated: LoudInput = {
+      facts: facts({ shape: 'direct', conversation: 'dm_other', author: 'stranger', native: 'all', notify: true, authorBond: 0.7 }),
+      words: ['calm'],
+      part: participationOf('direct', 2, 10 * MIN, 0.6, { msgsPerDay: 20, activeSpeakers: 2, share: 0.5, total: 50 }, 0.8),
+      alert: 0.05,
+      moment: free,
+    };
+    expect(loudness(unrelated, fitted).parts.wait).toEqual(loudness(unrelated, emptyAttnModel()).parts.wait);
+  });
+
+  test('triage.ask aborts the judge AbortSignal when judgeTimeoutMs expires', async () => {
+    const prevJudge = triage.judge;
+    const prevTimeout = triage.judgeTimeoutMs;
+    let aborted = false;
+    try {
+      triage.judgeTimeoutMs = 20;
+      triage.judge = (_text, signal) =>
+        new Promise<number | null>((resolve) => {
+          signal?.addEventListener('abort', () => {
+            aborted = true;
+            resolve(null);
+          });
+        });
+      const id = post('dm', 'ann', Date.now(), 'slow check');
+      const d = await decide(id, Date.now());
+      expect(d.unjudged).toBe(true);
+      expect(aborted).toBe(true);
+    } finally {
+      triage.judge = prevJudge;
+      triage.judgeTimeoutMs = prevTimeout;
+    }
+  });
 });

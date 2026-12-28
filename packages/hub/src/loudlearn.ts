@@ -25,7 +25,7 @@ import type * as P from '@dither-chat/protocol';
 import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY } from '@dither-chat/protocol';
 import type { InboxSourceRegistry } from './sources/registry.ts';
 import { OLD_VOTE, type Namer } from './learn.ts';
-import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
+import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, WAIT_POLICY_VERSION, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
 import { CalibrationFeed, IN_PLACE, ipsWeight, lateWeight, newId } from './calfeed.ts';
 import { gatherOutcomes, type Outcome } from './labels.ts';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -70,6 +70,8 @@ interface Saved {
   model: AttnModel;
   rejected: string[];
   marks?: boolean;
+  /** Feature-policy version (`WAIT_POLICY_VERSION`); a mismatch schedules a startup refit. */
+  policy?: number;
   /** Set when shutdown cancelled a pending/in-flight refit so the next startup refits on its first tick. */
   stale?: boolean;
 }
@@ -111,7 +113,7 @@ export class LoudLearner {
       this.rejected = saved.rejected;
     }
     this.feed = new CalibrationFeed(store.db, (id) => this.describe(id), { loudNow: (id) => this.loudNow(id), points: (id) => this.points(id), signals: (now) => this.signals(now) });
-    this.stale = this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks || !!saved.stale;
+    this.stale = this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks || saved.policy !== WAIT_POLICY_VERSION || !!saved.stale;
   }
 
   stop() {
@@ -675,7 +677,7 @@ export class LoudLearner {
       const ex = [...this.answerExamples(now), ...this.implicitExamples(now, daily, outcomes)];
       this.model = trainAttn(ex, new Set(this.rejected), now);
       this.stale = false;
-      this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true } satisfies Saved);
+      this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true, policy: WAIT_POLICY_VERSION } satisfies Saved);
       this.onLearn?.();
     } catch (e) {
       console.error('attention: could not learn', e);
@@ -763,7 +765,7 @@ export class LoudLearner {
       if (this.stopped) return;
       this.model = model;
       this.stale = false;
-      this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true } satisfies Saved);
+      this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true, policy: WAIT_POLICY_VERSION } satisfies Saved);
       this.onLearn?.();
     } catch (e) {
       if (e instanceof RetrainStopped || this.stopped || isClosedDbError(e)) return;
