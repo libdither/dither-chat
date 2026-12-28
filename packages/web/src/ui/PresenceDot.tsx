@@ -55,7 +55,7 @@ export const PresenceDot = memoOn(
     const d = Math.min(20, Math.max(8, Math.round(size * 0.28)));
     return (
       <span
-        class={`presence-dot avatar-presence ${dot.state}${corner ? ` at-${corner}` : ''}`}
+        class={`presence-dot avatar-presence ${dot.state}${corner === 'top' ? ' at-top' : ''}`}
         style={{ width: `${d}px`, height: `${d}px` }}
         title={dot.title}
         role="img"

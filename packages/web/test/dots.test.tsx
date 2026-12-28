@@ -8,7 +8,7 @@ import { db, resetDb, stateMock } from './fixtures/state.ts';
 
 mock.module('../src/state.ts', stateMock);
 mock.module('../src/phone.ts', phoneMock);
-const { AccountDots, dotsLook } = await import('../src/ui/bits.tsx');
+const { AccountDots, Avatar, dotsLook } = await import('../src/ui/bits.tsx');
 const { PresenceDot } = await import('../src/ui/PresenceDot.tsx');
 
 afterEach(resetDb);
@@ -57,6 +57,26 @@ test('a mounted presence dot follows successive frames with the same props', asy
       await dom.flush();
       expect(dom.container.querySelector('.avatar-presence')?.getAttribute('data-presence')).toBe(state);
     }
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test('avatar puts the presence dot at the top corner only when a network badge is shown', async () => {
+  const dom = createDom();
+  try {
+    db.persons.set('p', { id: 'p', identityIds: ['i'] } as P.PersonView);
+    db.identities.set('i', { id: 'i', network: 'signal', personId: 'p' } as P.IdentityView);
+    db.presence.set('i', { identityId: 'i', state: 'online', at: 1 });
+    presenceRev.value++;
+
+    await dom.mount(<Avatar id="p" name="Ann Lee" network="signal" presence={{ person: 'p' }} />);
+    expect(dom.container.querySelector('.avatar-net')).not.toBeNull();
+    expect(dom.container.querySelector('.avatar-presence')?.classList.contains('at-top')).toBe(true);
+
+    await dom.mount(<Avatar id="p" name="Ann Lee" presence={{ person: 'p' }} />);
+    expect(dom.container.querySelector('.avatar-net')).toBeNull();
+    expect(dom.container.querySelector('.avatar-presence')?.classList.contains('at-top')).toBe(false);
   } finally {
     await dom.cleanup();
   }
