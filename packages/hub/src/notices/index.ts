@@ -474,7 +474,7 @@ export class Notices implements NoticeSink {
       readMin: tEst.readMin,
       replyMin: tEst.replyMin,
       priors: tr.priorsOf?.() ?? null,
-      ...(tr.hindsight ? { neighborLogMult: tr.hindsight.neighborLogMult } : {}),
+      ...(tr.hindsight ? { useHindsight: true, neighborLogMult: tr.hindsight.neighborLogMult } : {}),
       ...(post && post.n > 0 ? { explicitLogMult: post.mean } : {}),
       readAffinity,
     });

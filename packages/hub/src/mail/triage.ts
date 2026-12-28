@@ -798,14 +798,15 @@ class MailTriage {
       const level = BAND_DECISION[shadowVal.band];
       let decidedBy: Decided['decidedBy'] = rule ? 'rules' : 'model';
       const outReasons: string[] = [];
-      if (!rule && (Math.abs(learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
+      const hindsightOn = !!d.triage.hindsight;
+      if (!rule && (Math.abs(hindsightOn ? combinedExplicitLog : learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
         const baseVal = scoreValue({ ...valInput, explicitLogMult: undefined, neighborLogMult: undefined });
         const before = BAND_DECISION[baseVal.band];
         if (level !== before) {
           const n = d.triage.namer;
           const whyWords = n
             ? p.why
-                .filter((w) => w.head === 'important')
+                .filter((w) => w.head === 'important' && (!hindsightOn || w.feature.startsWith('w:')))
                 .slice(0, 2)
                 .map((w) => describeWeight(w.feature, w.head, w.by, n))
             : [];

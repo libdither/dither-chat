@@ -384,7 +384,7 @@ function fitFor(train: Example[], key: string, y: (e: Example) => boolean, calib
     { l2: 1, ...(halfLife ? { weights: train.map((e) => 2 ** (-(end - e.turn.addressed) / halfLife)) } : {}) },
   );
   if (calibrateFrom === undefined) return (e) => predict(w, e.x[key]);
-  // Platt on the most recent turns that are over: the hub's calibration step.
+  // Recent-window Platt fit used for this offline backtest (the hub itself uses a 3-way 60/20/20 chronological split and Brier gate in needsreply.ts).
   const recent = train.filter((e) => e.turn.addressed >= calibrateFrom);
   const c = platt(recent.map((e) => predict(w, e.x[key])), recent.map(y));
   return (e) => applyPlatt(c, predict(w, e.x[key]));
@@ -469,7 +469,7 @@ for (const shape of ['direct', 'group'] as OwedShape[]) {
       models.push({ name: 'rates', pred: fitFor(tr, 'rates', y) });
       models.push({ name: 'message', pred: fitFor(tr, 'message', y) });
       models.push({ name: 'hub, no calibration', pred: fitFor(tr, 'hub', y, undefined, NEEDS_HALF_LIFE) });
-      // As the hub fits it (needsreply.ts fitShapeSteps): recent turns count more, then the calibration step.
+      // Recency-weighted logistic with this backtest's recent-window Platt fit (see needsreply.ts for the hub's 60/20/20 split and gate).
       models.push({ name: 'hub', pred: fitFor(tr, 'hub', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
       models.push({ name: 'hub+interact', pred: fitFor(tr, 'hub+interact', y, p.from - CALIBRATE_FOR, NEEDS_HALF_LIFE) });
       if (useGraph) {

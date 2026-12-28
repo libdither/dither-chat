@@ -359,9 +359,10 @@ describe('what triage knows, as features', () => {
     };
     const world: World = { convs: new Map([['c1', conv]]), stays: [], logStart: 0, tallies: new Map(), self: new Set(), selfPerson: null, votes: new Map([['c1', [{ at: T0 + HOUR, dir: -1 }]]]) };
     const now = seenAt(world, T0)[0].input;
-    // Not decided (the newest) is passed over; the vote comes an hour later, and valueEndorsed is hidden before triagedAt.
-    expect(now.level).toBe('quiet');
-    expect(now.valueEndorsed).toBeUndefined();
+    // Not decided (the newest) and not yet triaged (triagedAt > T0) are both passed over, falling back to the earlier
+    // already-triaged unread message (just as live scoring would before the newer triage row exists).
+    expect(now.level).toBe('push');
+    expect(now.valueEndorsed).toBe(6.4);
     expect(now.votes).toBeNull();
     const later = seenAt(world, T0 + 2 * HOUR)[0].input;
     expect(later.level).toBe('digest');

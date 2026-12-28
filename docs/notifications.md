@@ -75,9 +75,10 @@ notifications the model estimates minutes until a tap, message exposure, reply o
 and away. It takes the median of up to 100 silent notifications sent between two hours and four weeks ago (falling back
 to `sent_at` for in-app rows without Android `shown_at`). Unlogged clears count as 45 minutes, and the estimate stays
 between 3 and 15 minutes during use and 5 and 30 minutes away, falling back to 5 during use and 20 away until there are
-eight observations for that state. Non-rule Sound alerts for messages older than 30 minutes (`STALE_SOUND_MS`, e.g.
-delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
-(`STALE_LIVE_MS`).
+eight observations for that state. Non-rule Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
+e.g. delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
+(`STALE_LIVE_MS`); mail and notices stop notifying altogether past 60 minutes (`MAIL_TRIAGE.freshMs` /
+`NOTICE_TRIAGE.freshMs`) and also downgrade non-rule Sound alerts past 30 minutes.
 Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a

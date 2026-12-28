@@ -238,7 +238,7 @@ const parse = <T>(s: string | null): T | null => {
  *  - importance: per chat with messages that day outside the Conversation tier, its highest importance against
  *    whether you opened it within a day of one of them (AUC), as logged, as the start would have it, and as the
  *    candidate model logged it;
- *  - the alert chance: per Conversation message the local model read, against whether you wrote there within 3 hours;
+ *  - the alert chance: per judged non-capped message the local model read, against whether you wrote there within 3 hours;
  *  - your alert marks on the day's decisions.
  * Only decisions with their facts and an importance logged count in the first two, so the three lines score the same
  * messages.
@@ -296,7 +296,7 @@ function* decisions(c: DayContext): Generator<number, ScoreRow[]> {
   const nImp = imp.live[0].length + imp.live[1].length;
   const openedImp = imp.live[0].length;
 
-  // The alert chance, per Conversation message the local model read: did you write there within 3 hours?
+  // The alert chance, per judged non-capped message the local model read: did you write there within 3 hours?
   const own = new Map<string, number[]>();
   if (alerts.length && c.self.length) {
     const marks = c.self.map(() => '?').join(',');

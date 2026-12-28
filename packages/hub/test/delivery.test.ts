@@ -527,18 +527,110 @@ test('stale Sound downgrade through real Delivery keeps quiet tier/channel, clea
     expect(pages[0].level).toBe('quiet');
     expect(sounds).toEqual([]);
 
+    // A genuinely fresh quiet message after a downgraded stale push must NOT resurrect the stored 'push' tier.
+    st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_fresh_q', conversation: 'dm', author: 'ann', ts: now - 20_000, body: 'follow up' }, live: true });
+    const midFreshQ = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_fresh_q')!.id;
+    st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'quiet', '[]', 'model', ?)`).run(midFreshQ, now);
+    expect(notifier.message('Ann', 'follow up', cid, midFreshQ, [], {}, 'message', 'quiet', 0.5)).toBe(true);
+    await notifier.last;
+    expect(pushes[1].level).toBe('quiet');
+    expect(pushes[1].extra.tier).toBe('quiet');
+    expect(pushes[1].extra.level).toBe('quiet');
+    expect(pushes[1].extra.alert).toBe(false);
+    expect(sounds).toEqual([]);
+
     // A genuinely fresh push afterwards DOES sound and updates onSound.
     st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_fresh', conversation: 'dm', author: 'ann', ts: now - 10_000, body: 'urgent now' }, live: true });
     const midFresh = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_fresh')!.id;
     st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'model', ?)`).run(midFresh, now);
     expect(notifier.message('Ann', 'urgent now', cid, midFresh, [], {}, 'message', 'push', 0.9)).toBe(true);
     await notifier.last;
-    expect(pushes[1].level).toBe('push');
-    expect(pushes[1].extra.tier).toBe('push');
-    expect(pushes[1].extra.alert).toBe(true);
+    expect(pushes[2].level).toBe('push');
+    expect(pushes[2].extra.tier).toBe('push');
+    expect(pushes[2].extra.alert).toBe(true);
+    expect(sounds).toEqual([now]);
+
+    // A late stale quiet (or downgraded push) arriving during an active fresh burst must NOT reset burst suppression
+    // or demote the active alert row: a subsequent unaddressed fresh push still stays silent (1 sound total for burst).
+    st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_late_q', conversation: 'dm', author: 'ann', ts: now - 45 * 60_000, body: 'late catchup' }, live: true });
+    const midLateQ = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_late_q')!.id;
+    st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'quiet', '[]', 'model', ?)`).run(midLateQ, now);
+    expect(notifier.message('Ann', 'late catchup', cid, midLateQ, [], {}, 'message', 'quiet', 0.4)).toBe(true);
+    await notifier.last;
+    expect(pushes[3].extra.tier).toBe('push');
+    expect(pushes[3].extra.alert).toBe(false);
+
+    st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_fresh2', conversation: 'dm', author: 'ann', ts: now - 5_000, body: 'second fresh' }, live: true });
+    const midFresh2 = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_fresh2')!.id;
+    st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'model', ?)`).run(midFresh2, now);
+    expect(notifier.message('Ann', 'second fresh', cid, midFresh2, [], {}, 'message', 'push', 0.9)).toBe(true);
+    await notifier.last;
+    expect(pushes[4].extra.alert).toBe(false);
     expect(sounds).toEqual([now]);
   } finally {
     st.db.close();
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('onSound skips pushes cancelled during warm() and fires for desktop-only alerts', async () => {
+  const { Notifier } = await import('../src/notify.ts');
+  const now = Date.UTC(2026, 11, 10, 12, 0);
+  let readTs = 0;
+  let desktopOnly = false;
+  const sounds: number[] = [];
+  let pushCalls = 0;
+  const notifier = new Notifier({
+    store: {
+      one: () => ({ ts: now - 1000 }),
+      notifyLook: () => ({}),
+    } as any,
+    activity: { notification: () => 'nid_sound', sent: () => {}, skipped: () => {} } as any,
+    devices: { addressed: () => false, quietOn: () => [] } as any,
+    push: {
+      desktops: () => ['desk1'],
+      notify: async () => {
+        pushCalls++;
+        return { accepted: 1, failed: 0 };
+      },
+    } as any,
+    delivery: {
+      listDue: () => true,
+      conversationDue: () => true,
+      readTs: () => readTs,
+      plan: () => ({
+        count: 1,
+        conv: { title: 'Ann', shape: 'direct' as const },
+        sender: { name: 'Ann', key: 'ann' },
+        lines: [{ author: 'Ann', key: 'ann', body: 'hi', ts: now - 1000 }],
+        icons: {},
+        tier: 'push' as const,
+        alert: !desktopOnly,
+        ...(desktopOnly ? { desktopAlert: true } : {}),
+      }),
+    } as any,
+    server: {
+      notify: () => {},
+      warm: async () => {
+        if (!desktopOnly) readTs = now; // becomes read mid-warm on first case
+      },
+      watched: () => false,
+    } as any,
+    onSound: (at) => sounds.push(at),
+    now: () => now,
+  });
+
+  // 1. Read during warm(): push is skipped, so onSound must NOT fire.
+  expect(notifier.message('Ann', 'hi', 'c1', 'm1', [], {}, 'message', 'push', 0.9)).toBe(true);
+  await notifier.last;
+  expect(pushCalls).toBe(0);
+  expect(sounds).toEqual([]);
+
+  // 2. Desktop-only alert (alert: false on phone, desktopAlert: true): push accepted -> onSound MUST fire.
+  readTs = 0;
+  desktopOnly = true;
+  expect(notifier.message('Ann', 'hi again', 'c1', 'm2', [], {}, 'message', 'push', 0.9)).toBe(true);
+  await notifier.last;
+  expect(pushCalls).toBe(1);
+  expect(sounds).toEqual([now]);
 });

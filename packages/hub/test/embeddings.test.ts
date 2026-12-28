@@ -448,6 +448,47 @@ describe('the embedder on a hub', () => {
       rmSync(subDir, { recursive: true, force: true });
     }
   });
+
+  test('setMean retains partial vectors across deferrals so initialization cannot starve', async () => {
+    const subDir = mkdtempSync(join(tmpdir(), 'dither-emb-mean-defer-'));
+    const subStore = new Store(join(subDir, 'hub.sqlite'), (raw) => raw ?? null);
+    let clock = now;
+    let emb2: Embeddings | null = null;
+    try {
+      const a2 = subStore.createAccount({ network: 'signal', label: 's', color: '#000', adapter: 'signal' });
+      subStore.ingest(a2, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+      subStore.ingest(a2, { t: 'conversation', conversation: { nativeId: 'grp', shape: 'group', name: 'Friends' } });
+      for (let i = 0; i < 12; i++) {
+        subStore.ingest(a2, { t: 'message', message: { nativeId: `m${i}`, conversation: 'grp', author: 'friend1', ts: clock - (20 - i) * MIN, body: `mean seed ${i}` } });
+      }
+      const subJev = new FakeJev();
+      const origEmbed = subJev.embed.bind(subJev);
+      let calls = 0;
+      subJev.embed = async (texts: string[]) => {
+        calls++;
+        const res = await origEmbed(texts);
+        // Simulate a live judge arriving after every single chunk during initialization.
+        emb2?.defer(4_000);
+        return res;
+      };
+      emb2 = new Embeddings(subStore.db, join(subDir, 'embeddings.sqlite'), { jev: subJev, now: () => clock, batch: 4, meanSample: 12 });
+      // Chunk 1 runs (4/12), then defers -> returns 'paused' while retaining those 4 vectors.
+      expect(await emb2.tick()).toBe('paused');
+      expect(calls).toBe(1);
+      // Advance past deferral -> chunk 2 runs (8/12), defers -> 'paused'.
+      clock += 5_000;
+      expect(await emb2.tick()).toBe('paused');
+      expect(calls).toBe(2);
+      // Advance past deferral -> chunk 3 finishes (12/12) and writes the mean in exactly 3 calls (no discarded work).
+      clock += 5_000;
+      expect(await emb2.tick()).toBe('mean');
+      expect(calls).toBe(3);
+    } finally {
+      emb2?.close();
+      subStore.db.close();
+      rmSync(subDir, { recursive: true, force: true });
+    }
+  });
 });
 
 test('the probe picks its own strength from the grid, by its out-of-fold loss', async () => {

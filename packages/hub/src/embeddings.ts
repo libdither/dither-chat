@@ -865,6 +865,7 @@ export class Embeddings {
   private caughtUp = false;
   private pausedUntil = 0;
   private deferWindowStart = 0;
+  private meanPending: { texts: string[]; idx: number; raws: number[][] } | null = null;
 
   constructor(private hub: Database, path: string, private opts: EmbeddingsOptions = {}) {
     this.store = new EmbeddingStore(path);
@@ -978,21 +979,27 @@ export class Embeddings {
     return 'idle';
   }
 
-  /** The mean of a random sample of the last 30 days: what chatter looks like here, taken away from every vector. */
+  /** The mean of a random sample of the last 30 days: what chatter looks like here, taken away from every vector. Retains partial progress across deferrals. */
   private async setMean(self: ReadonlySet<string>, since: number): Promise<boolean> {
-    const rows = this.hub
-      .query(`${MESSAGE_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND length(m.body) > 0 AND c.variant NOT IN ${QUIET_VARIANTS_SQL} ORDER BY random() LIMIT ?`)
-      .all(since, this.opts.meanSample ?? 512) as MessageRow[];
-    const mine = rows.filter((r) => !r.author_id || !self.has(r.author_id));
-    const texts = mine.map((r) => inputFor(this.hub, r, self));
-    const raws: number[][] = [];
-    for (let i = 0; i < texts.length; i += this.batch) {
-      if (this.now() < this.pausedUntil) return false;
-      const chunk = texts.slice(i, i + this.batch).filter((t): t is string => !!t);
-      if (chunk.length) for (const v of await this.jev.embed(chunk)) if (v) raws.push(v);
+    if (!this.meanPending) {
+      const rows = this.hub
+        .query(`${MESSAGE_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND length(m.body) > 0 AND c.variant NOT IN ${QUIET_VARIANTS_SQL} ORDER BY random() LIMIT ?`)
+        .all(since, this.opts.meanSample ?? 512) as MessageRow[];
+      const mine = rows.filter((r) => !r.author_id || !self.has(r.author_id));
+      const texts = mine.map((r) => inputFor(this.hub, r, self)).filter((t): t is string => !!t);
+      if (texts.length < 10) throw new Error('too few messages to set the background mean yet');
+      this.meanPending = { texts, idx: 0, raws: [] };
     }
-    if (raws.length < 10) throw new Error('too few messages to set the background mean yet');
-    this.store.setMean(meanOf(raws));
+    const p = this.meanPending;
+    while (p.idx < p.texts.length) {
+      if (this.now() < this.pausedUntil) return false;
+      const chunk = p.texts.slice(p.idx, p.idx + this.batch);
+      for (const v of await this.jev.embed(chunk)) if (v) p.raws.push(v);
+      p.idx += chunk.length;
+    }
+    this.meanPending = null;
+    if (p.raws.length < 10) throw new Error('too few messages to set the background mean yet');
+    this.store.setMean(meanOf(p.raws));
     return true;
   }
 

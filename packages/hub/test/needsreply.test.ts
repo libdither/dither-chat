@@ -238,6 +238,46 @@ describe('fitting on turns', () => {
     ).map((e) => ({ ...e, table: e.turn.addressed >= T0 + 320 * 6 * HOUR ? 0.01 : 0.8 }));
     expect(whole(fitShapeSteps(exs, now))).toBeNull();
   });
+
+  test('calibration slice excludes turns whose outcomes settle after evalStart', () => {
+    // 400 turns spaced 6h apart: cal slice starts at turn 240, eval starts at turn 320.
+    // Turns 309..319 open strictly within 66h before evalStart; whether unanswered (settled at +72h) or
+    // answered at +70h, their outcomes settle strictly AFTER evalStart and must not influence Platt calibration.
+    const makeTurns = (lateAnswer: boolean): OwedTurn[] =>
+      Array.from({ length: 400 }, (_, i) => {
+        const addressed = T0 + i * 6 * HOUR;
+        const border = i >= 309 && i < 320;
+        const answeredAt = border ? (lateAnswer ? addressed + 70 * HOUR : null) : i % 2 === 0 ? addressed + 2 * HOUR : null;
+        return {
+          conversationId: `c${i % 4}`,
+          shape: 'direct',
+          authorKey: `a${i % 4}`,
+          addressed,
+          answeredAt,
+          timed: true,
+        };
+      });
+    const now = T0 + 400 * 6 * HOUR + 10 * DAY;
+    const build = (turns: OwedTurn[]) =>
+      whole(
+        needsExamplesSteps(turns, {
+          now,
+          table: DEFAULT_OWED_TABLE,
+          pick: () => true,
+          messages: (t) => ({
+            kind: 'direct',
+            messages: [{ ts: t.addressed, ...messageFeatures({ body: t.authorKey === 'a0' || t.authorKey === 'a2' ? 'can you check?' : 'ok', kind: 'text', atMe: false, authorKey: t.authorKey }) }],
+          }),
+        }),
+      );
+    const a = whole(fitShapeSteps(build(makeTurns(false)), now));
+    const b = whole(fitShapeSteps(build(makeTurns(true)), now));
+    expect(a).not.toBeNull();
+    expect(b).not.toBeNull();
+    // Both exclude the post-evalStart border turns from Platt calibration, so the fitted Platt parameters must match identically.
+    expect(a!.platt.a).toBeCloseTo(b!.platt.a, 6);
+    expect(a!.platt.b).toBeCloseTo(b!.platt.b, 6);
+  });
 });
 
 describe('in the hub', () => {

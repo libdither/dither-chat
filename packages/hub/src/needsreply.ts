@@ -503,12 +503,10 @@ export function* fitShapeSteps(exs: readonly NeedsExample[], _now?: number): Gen
   if (turns < MIN_TURNS || exs.every((e) => e.y) || exs.every((e) => !e.y)) return null;
   const calStart = uniqueTurns[Math.floor(turns * 0.6)].addressed;
   const evalStart = uniqueTurns[Math.floor(turns * 0.8)].addressed;
-  // Exclude training turns whose outcome was not yet settled when the calibration window began.
-  const fitEx = exs.filter((e) => {
-    const settledAt = e.turn.answeredAt !== null && e.turn.answeredAt - e.turn.addressed <= REPLY_WINDOW ? e.turn.answeredAt : e.turn.addressed + REPLY_WINDOW;
-    return e.turn.addressed < calStart && settledAt <= calStart;
-  });
-  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed < evalStart);
+  const settledAt = (t: OwedTurn) => (t.answeredAt !== null && t.answeredAt - t.addressed <= REPLY_WINDOW ? t.answeredAt : t.addressed + REPLY_WINDOW);
+  // Enforce strict settlement cutoffs across both boundaries so neither fit nor Platt peeks at outcomes from the next slice.
+  const fitEx = exs.filter((e) => e.turn.addressed < calStart && settledAt(e.turn) <= calStart);
+  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed < evalStart && settledAt(e.turn) <= evalStart);
   const evalEx = exs.filter((e) => e.turn.addressed >= evalStart);
   if (fitEx.length < 100 || calEx.length < 30 || evalEx.length < 30 || fitEx.every((e) => e.y) || fitEx.every((e) => !e.y)) return null;
 
@@ -527,6 +525,7 @@ export function* fitShapeSteps(exs: readonly NeedsExample[], _now?: number): Gen
   const tableBrier = brier(evalEx.map((e) => ({ p: e.table, y: e.y })));
   if (evalBrier >= tableBrier) return null;
 
+  // Once the 60/20/20 gate passes, refit final logistic weights on all turns while keeping the out-of-sample Platt calibration.
   const end = uniqueTurns[turns - 1].addressed;
   const model = yield* fitLogisticSteps(
     exs.map((e) => e.x),

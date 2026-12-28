@@ -98,6 +98,8 @@ export interface NoticeContext {
   priors?: GraphPriors | null;
   neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
   explicitLogMult?: number;
+  /** True when Hindsight is active for notices (even if this group has n = 0 evidence yet). */
+  useHindsight?: boolean;
   /** Reading affinity for this notice group (0..1). */
   readAffinity?: number;
 }
@@ -207,10 +209,10 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     habit: 0,
     ...(c.readAffinity ? { read: c.readAffinity } : {}),
   };
-  const combinedExplicitLog =
-    c.explicitLogMult !== undefined
-      ? c.explicitLogMult + Math.max(-1.0, Math.min(0.8, wordDelta(c.model, 'important', words) * 0.75))
-      : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+  const hindsightOn = !!c.useHindsight || c.explicitLogMult !== undefined;
+  const combinedExplicitLog = hindsightOn
+    ? (c.explicitLogMult ?? 0) + Math.max(-1.0, Math.min(0.8, wordDelta(c.model, 'important', words) * 0.75))
+    : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
   const rule = c.rule?.level === 'all' ? ('always' as const) : c.rule?.level === 'digest' ? ('list' as const) : undefined;
   const valInput = {
     facts,
@@ -246,14 +248,14 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     const decision = BAND_DECISION[shadowVal.band];
     const reasons: string[] = [];
     let decidedBy: NoticeDecision['decidedBy'] = rule ? 'rules' : 'model';
-    if (!rule && (Math.abs(learnedImpDelta) > 0.2 || Math.abs(learnedAlertDelta) > 0.2 || Math.abs(c.explicitLogMult ?? 0) > 0.1)) {
+    if (!rule && (Math.abs(hindsightOn ? combinedExplicitLog : learnedImpDelta) > 0.2 || Math.abs(learnedAlertDelta) > 0.2 || Math.abs(c.explicitLogMult ?? 0) > 0.1)) {
       const baseVal = scoreValue({ ...valInput, wait: baseWait, explicitLogMult: undefined, neighborLogMult: undefined });
       const before = BAND_DECISION[baseVal.band];
       if (decision !== before) {
         const head = decision === 'push' || before === 'push' ? 'alert' : 'important';
         const why = c.namer
           ? p.why
-              .filter((w) => w.head === head)
+              .filter((w) => w.head === head && (!hindsightOn || head !== 'important' || w.feature.startsWith('w:')))
               .slice(0, 2)
               .map((w) => describeWeight(w.feature, w.head, w.by, c.namer!))
           : [];

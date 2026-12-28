@@ -323,13 +323,14 @@ function waitLambda(k: string): number {
 
 /**
  * Learned `want` logit delta solely from targets that `Hindsight` intentionally excludes (`w:*` topic words and
- * `conv:*&!you` ambient group quieting), so `value.ts` never double-counts chat/person answers or passive behavior.
+ * non-DM `conv:*&!you` ambient group/channel quieting), so `value.ts` never double-counts chat/person answers or
+ * passive behavior (including ordinary DM feedback, where `learn.ts` also emits `conv:*&!you`).
  */
 export function residualWantDelta(f: Facts, ws: readonly string[], part: Participation, m: AttnModel): number {
   const p = partOf(f, part);
   let sum = 0;
   for (const [k, x] of attnFeatures(f, ws, p)) {
-    if (k.startsWith('w:') || (k.startsWith('conv:') && k.endsWith('&!you'))) sum += (m.want[k] ?? 0) * x;
+    if (k.startsWith('w:') || (f.shape !== 'direct' && k.startsWith('conv:') && k.endsWith('&!you'))) sum += (m.want[k] ?? 0) * x;
   }
   return sum;
 }

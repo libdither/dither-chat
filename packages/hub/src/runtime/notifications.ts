@@ -4,7 +4,6 @@ import { onRing, ringGate, ringWords, sweepCalls } from '../callstate.ts';
 import { clearRead } from '../clears.ts';
 import { capped, type Delivery } from '../delivery.ts';
 import type { Devices } from '../devices.ts';
-import type { Embeddings } from '../embeddings.ts';
 import { jobFailed } from '../errors.ts';
 import { isFreshLive, STALE_LIVE_MS, STALE_SOUND_MS } from '../latenews.ts';
 import type { LoudLearner } from '../loudlearn.ts';
@@ -28,7 +27,6 @@ interface Dependencies {
   devices: Devices;
   delivery: Delivery;
   loud: LoudLearner;
-  embeddings: Embeddings | null;
   triage: Triage;
   timers: HubTimers;
 }

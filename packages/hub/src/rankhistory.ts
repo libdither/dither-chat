@@ -209,10 +209,11 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     const x = c.incoming[i];
     unread++;
     if (x.mention) mentions++;
-    if (x.pushed) told ??= x;
-    if (!level && x.level) {
+    const triaged = x.triagedAt == null || x.triagedAt <= t;
+    if (x.pushed && triaged) told ??= x;
+    if (!level && x.level && triaged) {
       level = x.level;
-      if (x.valueEndorsed && x.valueEndorsed > 0 && (x.triagedAt == null || x.triagedAt <= t)) valueEndorsed = x.valueEndorsed;
+      if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
     }
   }
   const turn = c.state.turn?.addressed != null ? c.state.turn : null;
@@ -291,12 +292,13 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
       unread++;
       if (m.mention) mentions++;
       if (m.wildcard) wildcards++;
-      if (m.pushed) {
+      const triaged = m.triagedAt == null || m.triagedAt <= t;
+      if (m.pushed && triaged) {
         pushedUnread = true;
         told ??= m;
       }
-      // The newest one triage decided on, with your vote only once you had cast it.
-      if (!level && m.level) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
+      // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
+      if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
     }
     if (!c.listed && ((!mentions && !pushedUnread) || c.muted)) continue;
     const turn = c.state.turn?.addressed != null ? c.state.turn : null;
@@ -323,7 +325,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
         alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
         importance: told?.score ?? null,
-        ...(told?.valueEndorsed && told.valueEndorsed > 0 && (told.triagedAt == null || told.triagedAt <= t) ? { valueEndorsed: told.valueEndorsed } : {}),
+        ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,
         usage: u,
         level,

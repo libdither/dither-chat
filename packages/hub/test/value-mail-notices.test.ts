@@ -245,8 +245,15 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
     entityOnly.w.important['author:alice'] = 2.0;
     // With explicitLogMult from Hindsight, entity-only weights in learn.ts must NOT double-count.
     expect(decideNotice(base, { ...common, model: entityOnly }).loud!.shadowVal!.multiplier).toBe(neutral);
+    // Even when Hindsight has n = 0 evidence yet (useHindsight: true, explicitLogMult: undefined), entity weights stay ignored.
+    const noPost = { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, useHindsight: true };
+    const noPostNeutral = decideNotice(base, { ...noPost, model: emptyModel() }).loud!.shadowVal!.multiplier;
+    expect(decideNotice(base, { ...noPost, model: entityOnly }).loud!.shadowVal!.multiplier).toBe(noPostNeutral);
     // Positive learned word weight ('deploy') MUST still lift multiplier even when explicitLogMult is present.
-    expect(decideNotice(base, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
+    const lifted = decideNotice(base, { ...common, model: m, namer: { conversation: () => 'org/repo', space: () => 'acc', person: () => 'Alice', network: () => 'GitHub' } });
+    expect(lifted.loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
+    // And Why reasons must not credit ignored entity weights when Hindsight is active.
+    expect(lifted.reasons.some((r) => /Alice|org\/repo/.test(r) && /marked|usually/i.test(r))).toBe(false);
     // Negative learned word weight ('newsletter') MUST still damp multiplier.
     expect(decideNotice({ ...base, title: 'newsletter digest' }, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeLessThan(neutral);
   });

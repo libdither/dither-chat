@@ -406,9 +406,9 @@ export interface FitOptions {
   rounds?: number;
   /** False: skip working out how sure it is (the replay's grid, which never explores). */
   cov?: boolean;
-  /** Features whose open weight may not fall below the prior's (`FLOORED`). */
+  /** Features whose `open` and `send` weights may not fall below the prior's (`FLOORED`). */
   floor?: readonly Feature[];
-  /** Features whose open weight may not rise above the prior's (`CEILED`). */
+  /** Features whose `open` and `send` weights may not rise above the prior's (`CEILED`). */
   ceil?: readonly Feature[];
 }
 

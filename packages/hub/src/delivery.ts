@@ -96,6 +96,8 @@ interface Showing {
  */
 export class Delivery {
   private showing = new Map<string, Showing>();
+  /** Message IDs whose Sound ('push') decision was downgraded to silent Show (e.g. stale reconnect) so later gathers never resurrect 'push'. */
+  private downgraded = new Set<string>();
   /**
    * How long a chat's row keeps its loudest tier (docs/notifications.md: an hour once the loudness decides), so one
    * chat does not flicker between bands message to message. 0: a burst's five minutes, as before.
@@ -182,6 +184,13 @@ export class Delivery {
 
   /** Decide whether this push sounds, note it as showing, and gather what the devices draw. */
   plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false, capTier = false): Grouped | null {
+    if (capTier && level !== 'push') {
+      this.downgraded.add(messageId);
+      if (this.downgraded.size > 500) {
+        const oldest = this.downgraded.values().next().value;
+        if (oldest !== undefined) this.downgraded.delete(oldest);
+      }
+    }
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
     const g = this.gather(conversationId, messageId, level, capTier);
@@ -194,13 +203,15 @@ export class Delivery {
     const alert = rawAlert && !quietPhones;
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
-    const top = !capTier && kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
+    // Always preserve an active fresh burst's `kept.top` so a late/downgraded message never resets burst suppression
+    // or demotes an active fresh alert row.
+    const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
     const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
     if (addressed && rawAlert) next.addressed = { sender: g.sender.key, at: now };
     else if (previous) next.addressed = previous;
     this.showing.set(conversationId, next);
     this.persist(conversationId, next);
-    const rowTier = capTier ? level : this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
+    const rowTier = capTier ? top : this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
     return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
   }
 
@@ -284,7 +295,8 @@ export class Delivery {
       if (r.deleted) continue;
       others++;
       if (!own && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
-      const dec = own && ownLevel ? ownLevel : r.decision;
+      const rawDec = own && ownLevel ? ownLevel : r.decision;
+      const dec = rawDec === 'push' && this.downgraded.has(r.id) ? 'quiet' : rawDec;
       if (dec in ORDER) {
         const eff = capTier && ownLevel && ORDER[dec as Level] > ORDER[ownLevel] ? ownLevel : (dec as Level);
         if (!top || ORDER[eff] > ORDER[top]) top = eff;

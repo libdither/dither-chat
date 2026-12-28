@@ -206,7 +206,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   }
   startup.mark('models');
 
-  const notifications = createNotifications({ store, activity, attention, devices, delivery, loud, embeddings, triage, timers });
+  const notifications = createNotifications({ store, activity, attention, devices, delivery, loud, triage, timers });
   const { triageLater, deliver, deliverMail, deliverNotice } = notifications;
   const backup = startMaintenance(config, timers, store, scorecard, votes, loud, () => stopping);
   rollback.defer(async () => { await backup.stop(); });

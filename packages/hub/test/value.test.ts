@@ -281,8 +281,9 @@ describe('value.ts physical interruption engine', () => {
       const base = await triage.decide(mid, now + 1000);
       const baseMult = base!.loud!.shadowVal!.multiplier;
 
-      // Setting a positive conv weight in attn_model.want should NOT inflate multiplier again when Hindsight is active.
+      // Setting conv and DM ambient (`conv:*&!you`) weights in attn_model.want must NOT double-count on a DM when Hindsight is active.
       loud.model.want[`conv:${cid}`] = 1.5;
+      loud.model.want[`conv:${cid}&!you`] = -2.0;
       const withConvWeight = await triage.decide(mid, now + 1000);
       expect(withConvWeight!.loud!.shadowVal!.multiplier).toBe(baseMult);
 
@@ -290,6 +291,16 @@ describe('value.ts physical interruption engine', () => {
       loud.model.want['w:deploy'] = -2.0;
       const withTopicPenalty = await triage.decide(mid, now + 1000);
       expect(withTopicPenalty!.loud!.shadowVal!.multiplier).toBeLessThan(baseMult);
+
+      // On a group chat, unaddressed ambient (`conv:*&!you`) weight SHOULD still apply via residualWantDelta.
+      store.ingest(liveAcc, { t: 'conversation', conversation: { nativeId: 'grp1', shape: 'group', name: 'Team', participants: ['me', 'sam'] } });
+      store.ingest(liveAcc, { t: 'message', message: { nativeId: 'mg1', conversation: 'grp1', author: 'sam', ts: now, kind: 'text', body: 'chatting here' } });
+      const gid = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', 'grp1')!.id;
+      const mgid = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'mg1')!.id;
+      const grpBase = (await triage.decide(mgid, now + 1000))!.loud!.shadowVal!.multiplier;
+      loud.model.want[`conv:${gid}&!you`] = -2.0;
+      const grpAmbient = (await triage.decide(mgid, now + 1000))!.loud!.shadowVal!.multiplier;
+      expect(grpAmbient).toBeLessThan(grpBase);
       loud.stop();
     } finally {
       store.db.close();
