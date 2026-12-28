@@ -102,7 +102,7 @@ test('eligible messages and their pending work commit together before any callba
   expect(f.sent).toEqual([a, b, c]);
   expect(f.judged).toEqual(f.sent);
   expect(f.prepared).toEqual([]);
-  expect(f.deferred.length).toBeGreaterThan(0);
+  expect(f.deferred).toEqual([]);
   expect(f.attempts[0]).toMatchObject({ decision: 'push', unjudged: false, outcome: 'decided' });
   expect(f.pending()).toEqual([]);
 });
@@ -179,7 +179,7 @@ test('skipped, deleted and previously decided messages leave the queue without a
   expect(f.pending()).toEqual([]);
   expect(f.outcomes).toEqual(['ignored', 'deleted', 'already decided', 'expired']);
   expect(f.prepared).toEqual([]);
-  expect(f.deferred).toHaveLength(1);
+  expect(f.deferred).toEqual([]);
   expect(f.judged).toEqual([skip]);
   expect(f.sent).toEqual([]);
   expect(f.decision(decided)).toBe('silent');
@@ -283,3 +283,20 @@ for (const fail of [false, true]) {
     expect(f.errors.map((e) => e.where)).toEqual(fail ? ['late alert check'] : []);
   });
 }
+
+test('conversation forced Always-alert rule sets hold.rule=true in delivery', async () => {
+  using f = fixture();
+  const holds: unknown[] = [];
+  f.send.mockImplementation((_t, _b, _c, id, _r, _e, _k, _tier, _imp, hold) => {
+    holds.push(hold);
+    f.sent.push(id);
+    return true;
+  });
+  const [id] = f.message('forced-room');
+  const w = f.worker(async () => ({ ...alert, forced: true, alwaysNotify: false }));
+  w.start();
+  await w.pending();
+  expect(f.sent).toEqual([id]);
+  expect(holds).toHaveLength(1);
+  expect(holds[0]).toMatchObject({ rule: true });
+});

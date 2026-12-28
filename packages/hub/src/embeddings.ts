@@ -864,6 +864,7 @@ export class Embeddings {
   private parts = new Map<string, { at: number; yes: boolean }>();
   private caughtUp = false;
   private pausedUntil = 0;
+  private deferWindowStart = 0;
 
   constructor(private hub: Database, path: string, private opts: EmbeddingsOptions = {}) {
     this.store = new EmbeddingStore(path);
@@ -875,16 +876,25 @@ export class Embeddings {
     this.caughtUp = low !== null && Number(low) <= 1;
   }
 
-  /** Yield single-threaded jev to live urgency judging for `ms` milliseconds. */
-  defer(ms = 10_000) {
-    this.pausedUntil = Math.max(this.pausedUntil, this.now() + ms);
+  /**
+   * Yield jev's GPU to live urgency judging for `ms` milliseconds, capped at 60 s of continuous deferral until a step
+   * runs so steady live traffic cannot indefinitely starve background embeddings or daily refits.
+   */
+  defer(ms = 4_000) {
+    const t = this.now();
+    if (!this.deferWindowStart) this.deferWindowStart = t;
+    const cap = this.deferWindowStart + 60_000;
+    if (t >= cap) return;
+    const target = Math.min(cap, t + ms);
+    if (target > this.pausedUntil) this.pausedUntil = target;
   }
 
   /**
    * After a step: refit daily (a start's first step, since the models live in memory), and once more when the backfill
    * first runs out, as most labelled messages only have vectors from then.
    */
-  refitDue(did: 'mean' | 'new' | 'backfill' | 'idle'): boolean {
+  refitDue(did: 'mean' | 'new' | 'backfill' | 'idle' | 'paused'): boolean {
+    if (did === 'paused') return false;
     const caughtUp = did === 'idle' && !this.caughtUp;
     if (caughtUp) this.caughtUp = true;
     return caughtUp || this.now() - this.lastRefit > DAY;
@@ -903,7 +913,7 @@ export class Embeddings {
           next = Math.max(1_000, waitMs);
         } else {
           const did = await this.tick();
-          next = did === 'new' ? 1_000 : did === 'backfill' ? 4_000 : 20_000;
+          next = did === 'new' ? 1_000 : did === 'backfill' ? 4_000 : did === 'paused' ? Math.max(1_000, this.pausedUntil - this.now()) : 20_000;
           if (this.refitDue(did)) await this.refitSoftly();
         }
       } catch (e) {
@@ -923,20 +933,21 @@ export class Embeddings {
   }
 
   /** One step: set the mean if there is none, embed new messages, else a batch of older ones. */
-  async tick(): Promise<'mean' | 'new' | 'backfill' | 'idle'> {
+  async tick(): Promise<'mean' | 'new' | 'backfill' | 'idle' | 'paused'> {
     const run = this.busy.then(() => this.step());
     this.busy = run.catch(() => {});
     return run;
   }
 
-  private async step(): Promise<'mean' | 'new' | 'backfill' | 'idle'> {
+  private async step(): Promise<'mean' | 'new' | 'backfill' | 'idle' | 'paused'> {
     noteWork('embeddings step');
-    if (this.now() < this.pausedUntil) return 'idle';
+    if (this.now() < this.pausedUntil) return 'paused';
+    this.deferWindowStart = 0;
     const self = selfIdentities(this.hub);
     const since = this.now() - RETENTION_DAYS * DAY;
     if (!this.store.mean()) {
-      await this.setMean(self, since);
-      return 'mean';
+      const ok = await this.setMean(self, since);
+      return ok ? 'mean' : 'paused';
     }
     const top = (this.hub.query('SELECT max(rowid) AS r FROM message').get() as { r: number | null }).r ?? 0;
     if (this.store.get('cursor') === null) {
@@ -944,21 +955,23 @@ export class Embeddings {
       this.store.set('cursor', String(top));
       this.store.set('backfill', String(top + 1));
     }
+    // Keep SQL scan pages wide (256 rows) independent of jev inference batch size (16) so large-hub backfills stay fast.
+    const scanPage = Math.max(256, this.batch * 4);
     const cursor = Number(this.store.get('cursor'));
     if (top > cursor) {
-      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(cursor, this.batch * 2) as MessageRow[];
+      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid > ? ORDER BY m.rowid LIMIT ?`).all(cursor, scanPage) as MessageRow[];
       const eligible = rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? ''));
       const done = await this.embedRows(eligible, self, true);
-      if (done === null) return 'idle';
+      if (done === null) return 'paused';
       this.store.set('cursor', String(done === 'all' ? rows.at(-1)!.rid : done));
       return 'new';
     }
     const low = Number(this.store.get('backfill') ?? 0);
     if (low > 1) {
-      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid < ? ORDER BY m.rowid DESC LIMIT ?`).all(low, this.batch * 2) as MessageRow[];
+      const rows = this.hub.query(`${MESSAGE_SQL} WHERE m.rowid < ? ORDER BY m.rowid DESC LIMIT ?`).all(low, scanPage) as MessageRow[];
       const eligible = rows.filter((r) => r.ts >= since && !QUIET_VARIANTS.has(r.variant ?? ''));
       const done = await this.embedRows(eligible, self, false);
-      if (done === null) return 'idle';
+      if (done === null) return 'paused';
       this.store.set('backfill', String(done === 'all' ? (rows.length ? rows.at(-1)!.rid : 0) : done));
       return 'backfill';
     }
@@ -966,7 +979,7 @@ export class Embeddings {
   }
 
   /** The mean of a random sample of the last 30 days: what chatter looks like here, taken away from every vector. */
-  private async setMean(self: ReadonlySet<string>, since: number) {
+  private async setMean(self: ReadonlySet<string>, since: number): Promise<boolean> {
     const rows = this.hub
       .query(`${MESSAGE_SQL} WHERE m.ts >= ? AND m.deleted = 0 AND length(m.body) > 0 AND c.variant NOT IN ${QUIET_VARIANTS_SQL} ORDER BY random() LIMIT ?`)
       .all(since, this.opts.meanSample ?? 512) as MessageRow[];
@@ -974,11 +987,13 @@ export class Embeddings {
     const texts = mine.map((r) => inputFor(this.hub, r, self));
     const raws: number[][] = [];
     for (let i = 0; i < texts.length; i += this.batch) {
+      if (this.now() < this.pausedUntil) return false;
       const chunk = texts.slice(i, i + this.batch).filter((t): t is string => !!t);
       if (chunk.length) for (const v of await this.jev.embed(chunk)) if (v) raws.push(v);
     }
     if (raws.length < 10) throw new Error('too few messages to set the background mean yet');
     this.store.setMean(meanOf(raws));
+    return true;
   }
 
   /** Embed the messages from others that have something to embed and are not embedded yet. Yields between chunks if deferred. */

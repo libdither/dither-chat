@@ -50,7 +50,7 @@ export interface Conv {
    * (`pushed`), which (null: not decided, or silent) and its importance, with your vote and when. Older ones count as
    * read.
    */
-  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; valueEndorsed?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
+  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
   /** When you last wrote. */
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
@@ -212,7 +212,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     if (x.pushed) told ??= x;
     if (!level && x.level) {
       level = x.level;
-      if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
+      if (x.valueEndorsed && x.valueEndorsed > 0 && (x.triagedAt == null || x.triagedAt <= t)) valueEndorsed = x.valueEndorsed;
     }
   }
   const turn = c.state.turn?.addressed != null ? c.state.turn : null;
@@ -323,7 +323,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
         alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
         importance: told?.score ?? null,
-        ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
+        ...(told?.valueEndorsed && told.valueEndorsed > 0 && (told.triagedAt == null || told.triagedAt <= t) ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,
         usage: u,
         level,
@@ -511,7 +511,7 @@ const FOLD = `
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question,
-         t.decision, t.score,
+         t.decision, t.score, t.created_at AS triaged_at,
          CASE WHEN m.ts >= ? AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
@@ -520,7 +520,7 @@ const FOLD = `
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
          json_array_length(m.to_json) AS to_count,
-         mt.decision, mt.level, mt.score,
+         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at,
          CASE WHEN m.received_at >= ? AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
@@ -621,6 +621,7 @@ export class Rebuild {
         level: level && level !== 'silent' ? level : null,
         score: r.delivered ? (r.score ?? null) : null,
         ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
+        ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
         vote: null,
         votedAt: null,
       });
@@ -693,6 +694,7 @@ export class Rebuild {
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
           score: r.score ?? null,
           ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
+          ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
           vote: r.feedback ?? null,
           votedAt: r.feedback_at ?? null,
         });

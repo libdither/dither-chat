@@ -181,10 +181,10 @@ export class Delivery {
   }
 
   /** Decide whether this push sounds, note it as showing, and gather what the devices draw. */
-  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false): Grouped | null {
+  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false, capTier = false): Grouped | null {
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    const g = this.gather(conversationId, messageId);
+    const g = this.gather(conversationId, messageId, level, capTier);
     if (!g) return null;
     // The first directed ping still breaks through. Group successive pings from the same sender for 45 seconds.
     const previous = fresh?.addressed;
@@ -194,13 +194,14 @@ export class Delivery {
     const alert = rawAlert && !quietPhones;
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
-    const top = kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
+    const top = !capTier && kept && ORDER[kept.top] > ORDER[level] ? kept.top : level;
     const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
     if (addressed && rawAlert) next.addressed = { sender: g.sender.key, at: now };
     else if (previous) next.addressed = previous;
     this.showing.set(conversationId, next);
     this.persist(conversationId, next);
-    return { ...g, ...(this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? { tier: top } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
+    const rowTier = capTier ? level : this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
+    return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
   }
 
   /** A computer is in use (the loudness's moment, loudness.ts). */
@@ -251,7 +252,7 @@ export class Delivery {
   }
 
   /** The conversation's unread lines from others, oldest first and ending with this message, within the push's budget. */
-  gather(conversationId: string, messageId: string): Omit<Grouped, 'alert'> | null {
+  gather(conversationId: string, messageId: string, ownLevel?: Level, capTier = false): Omit<Grouped, 'alert'> | null {
     const s = this.store;
     const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
     if (!c) return this.triage.inbox.gatherDelivery(conversationId, messageId);
@@ -283,7 +284,11 @@ export class Delivery {
       if (r.deleted) continue;
       others++;
       if (!own && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
-      if (r.decision in ORDER && (!top || ORDER[r.decision as Level] > ORDER[top])) top = r.decision as Level;
+      const dec = own && ownLevel ? ownLevel : r.decision;
+      if (dec in ORDER) {
+        const eff = capTier && ownLevel && ORDER[dec as Level] > ORDER[ownLevel] ? ownLevel : (dec as Level);
+        if (!top || ORDER[eff] > ORDER[top]) top = eff;
+      }
       if (lines.length >= LINES && !own) continue;
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';

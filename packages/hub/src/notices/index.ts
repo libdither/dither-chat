@@ -448,11 +448,12 @@ export class Notices implements NoticeSink {
     const post = tr.hindsight?.posteriorFor(r.grp, authorKey, now);
     const usageRow = this.st.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', r.grp);
     const readAffinity = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
+    const rule = this.ruleFor(r.grp, r.account);
     const d = decideNotice(n, {
       model: tr.learned,
       thresholds: tr.thresholds(),
       namer: tr.namer,
-      rule: this.ruleFor(r.grp, r.account),
+      rule,
       keyword: this.keywordIn(textOf(n)),
       judge: o.judge,
       unjudged: o.unjudged,
@@ -484,7 +485,7 @@ export class Notices implements NoticeSink {
       .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), d.loud ? JSON.stringify(d.loud) : null, o.catchUp ? 1 : 0, now, id);
     // Delivered only when unread and a notification really went out, and shown as of its time then: what is read of it
     // takes the notification off the phones (readTs), and a later update the notifier held does not.
-    if (ok && r.unread === 1 && this.o.deliver?.(this.delivery(r, n, d))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
+    if (ok && r.unread === 1 && this.o.deliver?.(this.delivery(r, n, d, rule?.level === 'all'))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
     this.onChange?.();
     return d;
   }
@@ -501,8 +502,8 @@ export class Notices implements NoticeSink {
         judge(t, ac.signal).catch(() => null),
         new Promise<undefined>((r) => {
           timer = this.clock.setTimeout(() => {
-            ac.abort();
             r(undefined);
+            ac.abort();
           }, this.o.triage.judgeTimeoutMs);
         }),
       ]);
@@ -527,7 +528,7 @@ export class Notices implements NoticeSink {
     return k?.target ?? null;
   }
 
-  private delivery(r: Row, n: NoticeInput, d: NoticeDecision): NoticeDelivery {
+  private delivery(r: Row, n: NoticeInput, d: NoticeDecision, forced = false): NoticeDelivery {
     const mention = !!d.facts?.mention;
     return {
       id: r.id,
@@ -539,7 +540,7 @@ export class Notices implements NoticeSink {
       importance: d.importance,
       addressed: mention,
       ...(typeof r.at === 'number' ? { ts: r.at } : {}),
-      ...(d.loud?.rule?.startsWith('Always alert:') ? { rule: true } : {}),
+      ...(forced ? { rule: true } : {}),
       look: { network: 'notice' },
       ...(r.account === APPROVALS_ACCOUNT && r.context ? { approvalChat: `apv_chat:${r.context}` } : {}),
     };

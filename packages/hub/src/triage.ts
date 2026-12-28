@@ -655,8 +655,9 @@ export class Triage {
         this.judge(text, ac.signal).catch(() => null),
         new Promise<undefined>((r) => {
           timer = setTimeout(() => {
-            ac.abort();
+            // Resolve undefined before aborting so a rejected judge promise can never win the microtask race as null.
             r(undefined);
+            ac.abort();
           }, this.judgeTimeoutMs);
         }),
       ]);

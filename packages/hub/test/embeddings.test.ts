@@ -407,23 +407,45 @@ describe('the embedder on a hub', () => {
     expect(jev.embedded - before).toBe(1);
   });
 
-  test('defer yields background ticks to live judging and resumes without skipping rows', async () => {
-    let clock = now + 20_000;
-    const emb2 = new Embeddings(store.db, join(dir, 'embeddings.sqlite'), { jev, now: () => clock, batch: 8, meanSample: 50 });
+  test('defer yields background ticks (including mid-chunk) with a 60s cap so steady traffic cannot starve embedding', async () => {
+    const subDir = mkdtempSync(join(tmpdir(), 'dither-emb-defer-'));
+    const subStore = new Store(join(subDir, 'hub.sqlite'), (raw) => raw ?? null);
+    let clock = now;
+    const subJev = new FakeJev();
+    let emb2: Embeddings | null = null;
     try {
-      store.ingest(acc, { t: 'message', message: { nativeId: 'n5', conversation: 'grp', author: 'friend2', ts: clock - 100, body: 'urgent dinner?' } });
-      const id = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'n5')!.id;
-      const before = jev.embedded;
-      emb2.defer(15_000);
-      expect(await emb2.tick()).toBe('idle');
-      expect(jev.embedded).toBe(before);
-      expect(emb2.store.has(id)).toBe(false);
-      // Once deferral expires, the skipped cursor resumes and embeds n5 cleanly.
-      clock += 16_000;
+      const a2 = subStore.createAccount({ network: 'signal', label: 's', color: '#000', adapter: 'signal' });
+      subStore.ingest(a2, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+      subStore.ingest(a2, { t: 'conversation', conversation: { nativeId: 'grp', shape: 'group', name: 'Friends' } });
+      for (let i = 0; i < 15; i++) {
+        subStore.ingest(a2, { t: 'message', message: { nativeId: `init${i}`, conversation: 'grp', author: 'friend1', ts: clock - (20 - i) * MIN, body: `seed message ${i}` } });
+      }
+      emb2 = new Embeddings(subStore.db, join(subDir, 'embeddings.sqlite'), { jev: subJev, now: () => clock, batch: 4, meanSample: 20 });
+      expect(await emb2.tick()).toBe('mean');
+      while ((await emb2.tick()) !== 'idle');
+
+      // Add 8 new messages (2 chunks of 4) and verify deferral returns 'paused' without advancing cursor or triggering refitDue.
+      for (let i = 0; i < 8; i++) {
+        subStore.ingest(a2, { t: 'message', message: { nativeId: `live${i}`, conversation: 'grp', author: 'friend2', ts: clock + i, body: `live msg ${i}` } });
+      }
+      const before = subJev.embedded;
+      emb2.defer(4_000);
+      expect(await emb2.tick()).toBe('paused');
+      expect(emb2.refitDue('paused')).toBe(false);
+      expect(subJev.embedded).toBe(before);
+
+      // Continuous defer() calls cap at 60s from the start of the deferral window, so embeddings still make progress.
+      for (let s = 1; s <= 15; s++) {
+        clock += 4_000;
+        emb2.defer(4_000);
+      }
+      // At +60s, cap is reached so pausedUntil == clock and tick() runs cleanly.
       expect(await emb2.tick()).toBe('new');
-      expect(emb2.store.has(id)).toBe(true);
+      expect(subJev.embedded - before).toBe(8);
     } finally {
-      emb2.close();
+      emb2?.close();
+      subStore.db.close();
+      rmSync(subDir, { recursive: true, force: true });
     }
   });
 });

@@ -44,7 +44,7 @@ import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from '../bonds.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
-import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
+import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, wordDelta, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.ts';
 import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
@@ -141,6 +141,8 @@ interface Decided {
   hold: string | null;
   /** Physical value breakdown for the Why sheet (loud_view). */
   loud?: StoredLoud;
+  /** True when an Always-alert rule or sign-in code forced the alert. */
+  forced?: boolean;
 }
 
 /** Options when deciding on a mail message. */
@@ -732,10 +734,11 @@ class MailTriage {
     }
     const post = d.triage.hindsight?.posteriorFor(m.thread_id, authorKey, now);
     const learnedImpDelta = logit(p.probs.important) - logit(p0.important);
-    // Avoid double-counting mail marks/behavior when Hindsight already carries a posterior; still let negative
-    // word/mark damping reduce a neutral/positive posterior.
-    const impAdj = Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
-    const combinedExplicitLog = post && post.n > 0 ? (impAdj < 0 ? Math.min(post.mean, post.mean + impAdj * 0.4) : post.mean) : impAdj;
+    // When Hindsight is active it already folds sender/thread marks and behavior; only layer word-only (`w:*`)
+    // residual weights from `learn.ts` (in both positive and negative directions) to avoid double-counting entities.
+    const combinedExplicitLog = d.triage.hindsight
+      ? (post && post.n > 0 ? post.mean : 0) + Math.max(-1.0, Math.min(0.8, wordDelta(d.triage.learned, 'important', ws) * 0.75))
+      : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
     const rule = starred || code ? ('always' as const) : listOnly ? ('list' as const) : undefined;
     const valInput = {
       facts,
@@ -827,6 +830,7 @@ class MailTriage {
         probs: rounded(p.probs),
         hold,
         loud,
+        ...(rule === 'always' && !body.spoof ? { forced: true } : {}),
       };
     }
 
@@ -852,7 +856,7 @@ class MailTriage {
     const decision: P.TriageDecision = level;
     const hold = holdFor(level);
     if (hold) reasons.unshift(hold);
-    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud };
+    return { decision, level, score: importance(p.probs), reasons, decidedBy, facts, words: ws, probs: rounded(p.probs), hold, loud, ...(alert ? { forced: true } : {}) };
   }
 
   /** Cross-source dedup: avoid double-notifying when Notices already delivered the same event within 10 minutes. */
@@ -909,7 +913,7 @@ class MailTriage {
       importance: x.score,
       addressed: !!x.facts?.mention || !!x.facts?.reply,
       ...(typeof m.received_at === 'number' ? { ts: m.received_at } : {}),
-      ...(x.loud?.rule && (x.loud.rule.startsWith('From ') || x.loud.rule.startsWith('A sign-in code')) ? { rule: true } : {}),
+      ...(x.forced ? { rule: true } : {}),
       look: { network: 'email', ...(w.icon ? { icon: w.icon } : {}) },
     };
   }

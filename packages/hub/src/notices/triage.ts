@@ -19,7 +19,7 @@
  * The start is kept in the facts (`Facts.start`), so learning from a mark starts where the decision did.
  */
 import type * as P from '@dither-chat/protocol';
-import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
+import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, wordDelta, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
 import type { GraphPriors, NeighborObservation } from '../graph-priors.ts';
 import { BAND_DECISION, type Participation } from '../loudness.ts';
 import type { StoredLoud } from '../store.ts';
@@ -207,7 +207,10 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     habit: 0,
     ...(c.readAffinity ? { read: c.readAffinity } : {}),
   };
-  const combinedExplicitLog = (c.explicitLogMult ?? 0) + Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
+  const combinedExplicitLog =
+    c.explicitLogMult !== undefined
+      ? c.explicitLogMult + Math.max(-1.0, Math.min(0.8, wordDelta(c.model, 'important', words) * 0.75))
+      : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
   const rule = c.rule?.level === 'all' ? ('always' as const) : c.rule?.level === 'digest' ? ('list' as const) : undefined;
   const valInput = {
     facts,

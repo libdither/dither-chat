@@ -4,6 +4,8 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { Facts } from '../src/learn.ts';
+import { emptyModel, wordDelta } from '../src/learn.ts';
+import { decideNotice } from '../src/notices/triage.ts';
 import type { Participation } from '../src/loudness.ts';
 import { judgeMailContent, keywordSortJudge, sortBucket, sortText, SORT_INSTRUCT, SORT_QUESTIONS } from '../src/mail/sort.ts';
 import { mailWaitVector, noticeWaitVector, scoreValue } from '../src/value.ts';
@@ -209,5 +211,43 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
     const ans = await Promise.all(SORT_QUESTIONS.map((q) => keywordSortJudge(q.question, [inviteText], SORT_INSTRUCT)));
     const vec = ans.map((a) => a[0] as number);
     expect(sortBucket({ code: false, answers: vec, pRead: 0.05 })).toBe('act');
+  });
+
+  test('wordDelta preserves positive and negative learned word weights without double-counting entity weights under Hindsight', () => {
+    const m = emptyModel();
+    m.w.important['w:deploy'] = 1.6;
+    m.w.important['w:newsletter'] = -1.4;
+    m.w.important['conv:ntg_1'] = 2.0;
+    m.w.important['author:alice'] = 2.0;
+    expect(wordDelta(m, 'important', ['deploy'])).toBeCloseTo(1.6, 6);
+    expect(wordDelta(m, 'important', ['newsletter'])).toBeCloseTo(-1.4, 6);
+
+    const base = {
+      id: 'ntc_1',
+      account: 'acc_gh',
+      group: 'ntg_1',
+      source: 'github',
+      title: 'deploy status',
+      body: null,
+      url: null,
+      reason: 'subscribed',
+      context: 'org/repo',
+      subject: null,
+      actors: [{ name: 'alice', url: null }],
+      urgency: 'normal' as const,
+      at: 1_760_000_000_000,
+      unread: true,
+    };
+    const common = { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, explicitLogMult: 0.1 };
+    const neutral = decideNotice(base, { ...common, model: emptyModel() }).loud!.shadowVal!.multiplier;
+    const entityOnly = emptyModel();
+    entityOnly.w.important['conv:ntg_1'] = 2.0;
+    entityOnly.w.important['author:alice'] = 2.0;
+    // With explicitLogMult from Hindsight, entity-only weights in learn.ts must NOT double-count.
+    expect(decideNotice(base, { ...common, model: entityOnly }).loud!.shadowVal!.multiplier).toBe(neutral);
+    // Positive learned word weight ('deploy') MUST still lift multiplier even when explicitLogMult is present.
+    expect(decideNotice(base, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
+    // Negative learned word weight ('newsletter') MUST still damp multiplier.
+    expect(decideNotice({ ...base, title: 'newsletter digest' }, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeLessThan(neutral);
   });
 });

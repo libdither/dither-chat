@@ -262,9 +262,10 @@ model per shape (DMs, and everything else) over:
 (`Attention.fitNeeds`, slices.ts): the 20,000 most recent turns that are over, each at the ages it was still open
 (15 and 30 minutes, 1, 2, 3, 6 and 12 hours, 1, 1.5 and 2 days), with the tallies as they stood at that moment and
 the turn's first 60 messages from others over two days (one read on `message_conv_ts` per turn). Older turns count
-less (half after 90 days). Each shape is split chronologically (earliest 75% fit, newest 25% held-out validation) to
-fit an out-of-sample Platt calibration step and verify that the calibrated model beats the owed table's Brier score on
-the held-out turns; shapes that do not improve over the table, or have fewer than 300 turns, keep the table's chance.
+less (half after 90 days). Each shape is split chronologically into three disjoint slices (earliest 60% settled before
+calibration for fitting, middle 20% for out-of-sample Platt calibration, newest 20% strictly held out for evaluation)
+to verify that the calibrated model beats the owed table's Brier score out of sample; shapes that do not improve over
+the table, cannot run the check, or have fewer than 300 turns keep the table's chance.
 It is kept in `meta` (`needs_model`); a fit that fails is tried again an hour later. While scoring, an open turn younger
 than 3 days reads its messages once (again when a message arrives). "Reply needed" holds the chance at 1, "No reply
 needed" settles the turn (below); mail uses the table alone.
@@ -757,7 +758,7 @@ Some things can only count for a row, never against it (`FLOORED` in `rank.ts`: 
 fall below the prior's and ceiled weights cannot rise above it (`fitSteps`, part of `FIT`). `valueEndorsed` feeds the
 physical attention engine's endorsed minutes directly into the ranker without unpinning legacy `TRIAGE_FEATURES`.
 This preserves owed replies, loudness affinity, and the drowning penalty instead of letting collinear click features
-invert them. The send chance has no floor or ceiling.
+invert them. Both the open and send chances use the same `FLOORED` and `CEILED` sign constraints (`fitRankSteps`).
 
 Unread notices rated `inbox`, `show`, or `sound` also join the unified inbox (`notices/attention.ts`,
 `AttentionView.kind = 'notice'`) under the `All` filter, alongside chats, personal mail, and triaged bulk mail

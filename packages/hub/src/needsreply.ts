@@ -491,34 +491,41 @@ export function* needsExamplesSteps(
 }
 
 /**
- * Fit one shape's model on its examples: chronological 75/25 turn split for out-of-sample Platt calibration and a strict
- * held-out Brier gate against `owed_table` (falling back to the table when the logistic model does not improve).
+ * Fit one shape's model on its examples using a strict 3-way chronological turn split:
+ *   - earliest 60% (outcomes settled before calibration begins): fit evaluation logistic model
+ *   - middle 20%: fit out-of-sample Platt calibration
+ *   - newest 20%: strictly held-out Brier gate against `owed_table` (evaluated regardless of class balance)
+ * Falls back to `owed_table` (`null`) whenever validation cannot run or does not strictly beat the table.
  */
-export function* fitShapeSteps(exs: readonly NeedsExample[], _now: number): Generator<number, ShapeModel | null> {
+export function* fitShapeSteps(exs: readonly NeedsExample[], _now?: number): Generator<number, ShapeModel | null> {
   const uniqueTurns = [...new Set(exs.map((e) => e.turn))].sort((a, b) => a.addressed - b.addressed);
   const turns = uniqueTurns.length;
   if (turns < MIN_TURNS || exs.every((e) => e.y) || exs.every((e) => !e.y)) return null;
-  const splitIdx = Math.floor(turns * 0.75);
-  const splitAt = uniqueTurns[splitIdx].addressed;
-  const fitEx = exs.filter((e) => e.turn.addressed < splitAt);
-  const valEx = exs.filter((e) => e.turn.addressed >= splitAt);
-  const l2 = turns < 2500 ? 15 : 10;
+  const calStart = uniqueTurns[Math.floor(turns * 0.6)].addressed;
+  const evalStart = uniqueTurns[Math.floor(turns * 0.8)].addressed;
+  // Exclude training turns whose outcome was not yet settled when the calibration window began.
+  const fitEx = exs.filter((e) => {
+    const settledAt = e.turn.answeredAt !== null && e.turn.answeredAt - e.turn.addressed <= REPLY_WINDOW ? e.turn.answeredAt : e.turn.addressed + REPLY_WINDOW;
+    return e.turn.addressed < calStart && settledAt <= calStart;
+  });
+  const calEx = exs.filter((e) => e.turn.addressed >= calStart && e.turn.addressed < evalStart);
+  const evalEx = exs.filter((e) => e.turn.addressed >= evalStart);
+  if (fitEx.length < 100 || calEx.length < 30 || evalEx.length < 30 || fitEx.every((e) => e.y) || fitEx.every((e) => !e.y)) return null;
 
-  let calPlatt = IDENTITY_PLATT;
-  if (fitEx.length >= 100 && valEx.length >= 50 && valEx.some((e) => e.y) && valEx.some((e) => !e.y)) {
-    const fitEnd = Math.max(...fitEx.map((e) => e.turn.addressed));
-    const evalModel = yield* fitLogisticSteps(
-      fitEx.map((e) => e.x),
-      fitEx.map((e) => e.y),
-      { l2, weights: fitEx.map((e) => 2 ** (-(fitEnd - e.turn.addressed) / NEEDS_HALF_LIFE)) },
-    );
-    const valRaw = valEx.map((e) => predict(evalModel, e.x));
-    const valY = valEx.map((e) => e.y);
-    calPlatt = platt(valRaw, valY);
-    const valBrier = brier(valRaw.map((p, i) => ({ p: applyPlatt(calPlatt, p), y: valY[i] })));
-    const tableBrier = brier(valEx.map((e) => ({ p: e.table, y: e.y })));
-    if (valBrier >= tableBrier) return null;
-  }
+  const l2 = turns < 2500 ? 15 : 10;
+  const fitEnd = Math.max(...fitEx.map((e) => e.turn.addressed));
+  const evalModel = yield* fitLogisticSteps(
+    fitEx.map((e) => e.x),
+    fitEx.map((e) => e.y),
+    { l2, weights: fitEx.map((e) => 2 ** (-(fitEnd - e.turn.addressed) / NEEDS_HALF_LIFE)) },
+  );
+  const calPlatt = platt(
+    calEx.map((e) => predict(evalModel, e.x)),
+    calEx.map((e) => e.y),
+  );
+  const evalBrier = brier(evalEx.map((e) => ({ p: applyPlatt(calPlatt, predict(evalModel, e.x)), y: e.y })));
+  const tableBrier = brier(evalEx.map((e) => ({ p: e.table, y: e.y })));
+  if (evalBrier >= tableBrier) return null;
 
   const end = uniqueTurns[turns - 1].addressed;
   const model = yield* fitLogisticSteps(

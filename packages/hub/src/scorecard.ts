@@ -36,6 +36,7 @@ const DAY = 24 * HOUR;
  * 2: the needs-reply chance's calibration (needsReply) and For you's opens, scored back over the days already kept.
  * 3: the cost side (sounds, stale pushes, checks with nothing new, and the people metrics), scored back the same way.
  * 4: the loudness scale's check-ins and its comparison with the tiers (loudnessScores).
+ * 5: mail ranker shadow/live comparison metrics.
  * 6: alert.auc scores all judged non-capped messages now that facts.conv was retired with tiers.ts.
  */
 export const SCORE_VERSION = 6;

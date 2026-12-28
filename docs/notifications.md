@@ -1153,9 +1153,9 @@ everything you did in the last two weeks, not only the newest ten in each conver
   | `device:active` | a visit on any device was in use in the last 2 minutes |
   | `open:rate` | how often you opened its pushes within the hour, as log-odds against 30% |
 
-- **Content features** from message embeddings (`emb`, `knn`), behind `DITHER_EMBEDDINGS=1` (held by 5): made just
-  before each decision (`Embeddings.prepare`, giving up after 800 ms); for training they are read afresh, since a
-  labelled message's probe score is cross-fitted. See [embeddings.md](embeddings.md).
+- **Content features** from message embeddings (`emb`, `knn`), behind `DITHER_EMBEDDINGS=1` (held by 5): embedded in the
+  background so live triage never stalls on `/v1/embed`, and read afresh for training since a labelled message's probe
+  score is cross-fitted. See [embeddings.md](embeddings.md).
 
 It has no say in alerts or Conversations, so what it would change is the list. `GET /api/triage/shadow`
 (`P.TriageShadowView`, counts only) says so for the last week: of the decisions outside the Conversation tier that

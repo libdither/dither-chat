@@ -30,11 +30,12 @@ from before the tiers: they scored the old ping label, an answer within 15 minut
   vectors stay comparable. A different model, size or instruction empties the store and starts over. Retention: 30
   days, plus every labelled example (marked or voted, answered, or notified), which is kept indefinitely.
 - **The embedder** runs in the background and never blocks triage. New messages are picked up by rowid every few
-  seconds in batches of 64. With nothing new, it backfills the last 30 days slowly: up to 256 rows a step, with a
-  4-second pause between steps (on the live hub, about 140k messages and roughly 1.5 h of mostly idle GPU). If jev is
-  down, a step fails, it waits 5 minutes and tries again, and meanwhile the features are missing (they count as
-  zero). `prepare(ids, timeoutMs)` embeds a message at once, with a deadline, for a caller that wants the feature
-  before deciding.
+  seconds, scanning up to 256 rows per step and sending jev inference batches of 16 texts so background embedding never
+  monopolizes the GPU. When live urgency judging (`jev.judge`) is active, `defer()` yields background embedding briefly
+  (capped at 60 s of continuous deferral so steady traffic cannot starve embedding or daily refits). With nothing new,
+  it backfills the last 30 days slowly (up to 256 scanned rows a step, with a 4-second pause between steps). If jev is
+  down, a step fails, it waits 5 minutes and tries again, and meanwhile the features are missing (they count as zero).
+  `prepare(ids, timeoutMs)` remains available for on-demand callers but is no longer called on the live triage hot path.
 - **jev's questions**: none now (`QUESTIONS` is empty). Before the tiers there were three, `ask` (asks the reader to
   reply, decide or do something?), `soon` (time-sensitive, needs attention today?) and `plans` (plans that include
   the reader?), as features for the shadow model only; on real messages they answered yes about 1% of the time. The
@@ -70,9 +71,9 @@ hub, right while the pages came back. A refit runs a slice at a time (`slices.ts
 - It is fitted only with ≥10 positives and ≥10 negatives. Otherwise `emb` and `knn` are missing.
 
 How it is wired in: the candidate model weighs `emb` and `knn` as numeric features of importance, each held by 5
-(`NUMERIC` in `learn.ts`; `triage.content` in `main.ts`). They are read when deciding, made just before if jev
-answers within 800 ms, and for training they are read afresh, so a labelled message's probe score never learned
-from its own label. The live decision does not use them.
+(`NUMERIC` in `learn.ts`; `triage.content` in `main.ts`). They are read if already embedded in the background (live
+triage never blocks on `/v1/embed`), and for training they are read afresh, so a labelled message's probe score never
+learned from its own label. The live decision does not use them.
 
 ## Evaluating it: `scripts/embed-eval.ts`
 

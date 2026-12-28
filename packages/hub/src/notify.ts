@@ -30,6 +30,8 @@ interface NotifierDeps {
   maxAgeMs?: number;
   /** Downgrade non-rule Sound ('push') alerts older than this (ms) to silent Show ('quiet') so reconnect catch-ups never buzz. */
   maxSoundAgeMs?: number;
+  /** Called synchronously when a delivered notification actually plays a sound (post-downgrade and post-burst-suppression). */
+  onSound?: (at: number) => void;
   /** Clock for `maxAgeMs`; defaults to `Date.now`. */
   now?: () => number;
 }
@@ -113,9 +115,10 @@ export class Notifier {
     const { store, activity, devices, push, delivery, server } = this.d;
     // A chat's row in the list is brought up to date now and then, not with every message.
     if (tier === 'digest' && !delivery.listDue(conversationId)) return false;
+    const now = (this.d.now ?? Date.now)();
     let msgTs: number | undefined;
+    let staleSound = false;
     if (kind === 'message') {
-      const now = (this.d.now ?? Date.now)();
       msgTs = store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts;
       const alreadyRead = typeof msgTs === 'number' && delivery.readTs ? delivery.readTs(conversationId) >= msgTs : false;
       const stale = this.d.maxAgeMs != null && this.d.maxAgeMs > 0 && typeof msgTs === 'number' && !isFreshLive(msgTs, now, this.d.maxAgeMs);
@@ -125,9 +128,8 @@ export class Notifier {
         activity.skipped({ messageId, conversationId, why: skip });
         return false;
       }
-      if (tier === 'push' && !hold.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof msgTs === 'number' && !isFreshLive(msgTs, now, this.d.maxSoundAgeMs)) {
-        tier = 'quiet';
-      }
+      staleSound = !hold.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof msgTs === 'number' && !isFreshLive(msgTs, now, this.d.maxSoundAgeMs);
+      if (staleSound && tier === 'push') tier = 'quiet';
     }
     const nid = activity.notification({ kind, messageId, conversationId });
     // Devices whose own rules keep this off them: their push is not sent, and their open pages show no toast.
@@ -136,8 +138,8 @@ export class Notifier {
     const level = tier === 'push' ? 'push' : 'quiet';
     const look = store.notifyLook(conversationId, kind === 'message' ? messageId : undefined);
     const keep = kind === 'held' ? { keep: true as const } : {};
-    const pageShow = tier === 'push' || !!hold.deskToast;
-    const planned = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed, (this.d.now ?? Date.now)(), !!hold.rule) : null;
+    const pageShow = tier === 'push' || (!staleSound && !!hold.deskToast);
+    const planned = kind === 'message' ? delivery.plan(conversationId, messageId, tier, addressed, now, !!hold.rule, staleSound) : null;
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
@@ -160,13 +162,14 @@ export class Notifier {
     const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
     const vote = kind === 'message' ? { messageId, level, tier, ...(importance !== null ? { importance } : {}) } : {};
     // The row keeps the highest tier of what it shows (delivery.ts `Grouped.tier`); only this message's own tier sounds.
-    if (grouped?.tier && kind === 'message') Object.assign(vote, { tier: grouped.tier, level: grouped.tier === 'push' ? 'push' : 'quiet' });
-    const extra: Record<string, unknown> = { ...pushExtra, ...look, ...vote, ...grouped, ...keep, ...(nid ? { nid } : {}) };
+    if (grouped?.tier && kind === 'message' && !staleSound) Object.assign(vote, { tier: grouped.tier, level: grouped.tier === 'push' ? 'push' : 'quiet' });
+    const extra: Record<string, unknown> = { ...pushExtra, ...look, ...grouped, ...vote, ...keep, ...(nid ? { nid } : {}) };
     // A copy of the message, so the device shows it before it reaches the hub, where it fits (arrived.ts).
     const copy = kind === 'message' && store.messageView && store.conversationView ? arrivedCopy(store as Required<NotifierDeps['store']>, conversationId, messageId) : null;
     const arrived = copy && fitArrived(pushPayload(title, body, conversationId, { ...extra, device: DEVICE_ROOM }), copy);
     if (arrived) extra.arrived = arrived;
     const sounds = sounded(level, extra);
+    if (sounds) this.d.onSound?.(now);
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
     const quietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const pushOpts = desktopAlert ? { desktopAlert: true } : quietPhones ? { quietPhones: true } : undefined;
@@ -219,14 +222,13 @@ export class Notifier {
       activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'watched' });
       return false;
     }
-    if (tier === 'push' && !n.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof n.ts === 'number' && !isFreshLive(n.ts, now, this.d.maxSoundAgeMs)) {
-      tier = 'quiet';
-    }
+    const staleSound = !n.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof n.ts === 'number' && !isFreshLive(n.ts, now, this.d.maxSoundAgeMs);
+    if (staleSound && tier === 'push') tier = 'quiet';
     const nid = activity.notification({ kind: 'message', messageId: n.messageId, conversationId: n.threadId });
     const quiet = devices.quietOn(n.threadId, n.addressed);
     const level = tier === 'push' ? 'push' : 'quiet';
     const mail = { mailThreadId: n.threadId };
-    const planned = delivery.plan(n.threadId, n.messageId, tier, n.addressed);
+    const planned = delivery.plan(n.threadId, n.messageId, tier, n.addressed, now, !!n.rule, staleSound);
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
@@ -247,7 +249,11 @@ export class Notifier {
       ...(pageAlert === false ? { alert: false } : {}),
     });
     const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const extra = { ...n.look, ...mail, messageId: n.messageId, level, tier, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
+    const rowTier = grouped?.tier && !staleSound ? grouped.tier : tier;
+    const rowLevel = rowTier === 'push' ? 'push' : 'quiet';
+    const extra = { ...n.look, ...mail, ...grouped, messageId: n.messageId, level: rowLevel, tier: rowTier, ...(n.importance !== null ? { importance: n.importance } : {}), ...(nid ? { nid } : {}) };
+    const sounds = sounded(level, extra);
+    if (sounds) this.d.onSound?.(now);
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, tier));
     const mailQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const mailPushOpts = desktopAlert ? { desktopAlert: true } : mailQuietPhones ? { quietPhones: true } : undefined;
@@ -302,13 +308,12 @@ export class Notifier {
       activity.skipped({ messageId: n.id, conversationId: n.group, why: 'watched' });
       return false;
     }
-    if (tier === 'push' && !n.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof n.ts === 'number' && !isFreshLive(n.ts, now, this.d.maxSoundAgeMs)) {
-      tier = 'quiet';
-    }
+    const staleSound = !n.rule && this.d.maxSoundAgeMs != null && this.d.maxSoundAgeMs > 0 && typeof n.ts === 'number' && !isFreshLive(n.ts, now, this.d.maxSoundAgeMs);
+    if (staleSound && tier === 'push') tier = 'quiet';
     const nid = activity.notification({ kind: 'message', messageId: n.id, conversationId: n.group });
     const quiet = devices.quietOn(n.group, n.addressed);
     const level = tier === 'push' ? 'push' : 'quiet';
-    const planned = delivery.plan(n.group, n.id, tier, n.addressed);
+    const planned = delivery.plan(n.group, n.id, tier, n.addressed, now, !!n.rule, staleSound);
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
@@ -329,7 +334,11 @@ export class Notifier {
       ...(pageAlert === false ? { alert: false } : {}),
     });
     const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
-    const extra = { ...n.look, noticeId: n.id, ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}), messageId: n.id, level, tier, ...(n.importance !== null ? { importance: n.importance } : {}), ...grouped, ...(nid ? { nid } : {}) };
+    const rowTier = grouped?.tier && !staleSound ? grouped.tier : tier;
+    const rowLevel = rowTier === 'push' ? 'push' : 'quiet';
+    const extra = { ...n.look, noticeId: n.id, ...(n.approvalChat ? { approvalChat: n.approvalChat } : {}), ...grouped, messageId: n.id, level: rowLevel, tier: rowTier, ...(n.importance !== null ? { importance: n.importance } : {}), ...(nid ? { nid } : {}) };
+    const sounds = sounded(level, extra);
+    if (sounds) this.d.onSound?.(now);
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, tier));
     const noticeQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const noticePushOpts = desktopAlert ? { desktopAlert: true } : noticeQuietPhones ? { quietPhones: true } : undefined;

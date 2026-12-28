@@ -351,20 +351,21 @@ describe('what triage knows, as features', () => {
       lastMessageAt: T0 - 10 * MIN,
       lastOwn: T0 - 2 * HOUR,
       incoming: [
-        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', score: null, valueEndorsed: 6.4, vote: null, votedAt: null },
-        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', score: null, valueEndorsed: 2.5, vote: 'digest', votedAt: T0 + HOUR },
+        { ts: T0 - 30 * MIN, mention: false, pushed: true, level: 'push', score: null, valueEndorsed: 6.4, triagedAt: T0 - 30 * MIN, vote: null, votedAt: null },
+        { ts: T0 - 20 * MIN, mention: false, pushed: true, level: 'quiet', score: null, valueEndorsed: 2.5, triagedAt: T0 + 10 * MIN, vote: 'digest', votedAt: T0 + HOUR },
         { ts: T0 - 10 * MIN, mention: false, pushed: false, level: null, score: null, vote: null, votedAt: null },
       ],
       turnFacts: [],
     };
     const world: World = { convs: new Map([['c1', conv]]), stays: [], logStart: 0, tallies: new Map(), self: new Set(), selfPerson: null, votes: new Map([['c1', [{ at: T0 + HOUR, dir: -1 }]]]) };
     const now = seenAt(world, T0)[0].input;
-    // Not decided (the newest) is passed over; the vote comes an hour later, so it is still Active and no vote yet.
+    // Not decided (the newest) is passed over; the vote comes an hour later, and valueEndorsed is hidden before triagedAt.
     expect(now.level).toBe('quiet');
-    expect(now.valueEndorsed).toBe(2.5);
+    expect(now.valueEndorsed).toBeUndefined();
     expect(now.votes).toBeNull();
     const later = seenAt(world, T0 + 2 * HOUR)[0].input;
     expect(later.level).toBe('digest');
+    expect(later.valueEndorsed).toBe(2.5);
     expect(later.votes!.down).toBeCloseTo(1, 2);
     const f = rankFeatures(later, scoreConversation(later));
     expect([f.important, f.active, f.digest, f.notInteresting, f.votedUp]).toEqual([0, 0, 1, 0, 0]);

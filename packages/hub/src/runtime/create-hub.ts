@@ -147,6 +147,8 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   // The learned order learns from rows weighed as the inbox weighs them now.
   ranker.owedTable = () => attention.owedTable;
   ranker.needsModel = () => attention.needsModel;
+  // Once a fresh/upgraded needs_model lands, refit the ranker so it does not stay trained on table-only replies.
+  attention.onNeedsFit = () => ranker.invalidate();
   // Per-device notification rules (docs/devices.md).
   const devices = new Devices(store, triage);
   // One notification per conversation, buzzing once a burst (docs/notifications.md).
@@ -184,7 +186,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     try {
       const jev = new Jev(config.jevUrl, 10_000);
       return async (text, signal) => {
-        embeddings?.defer(15_000);
+        embeddings?.defer(4_000);
         return (await jev.judge(STOP_QUESTION, [text], undefined, signal))[0] ?? null;
       };
     } catch (e) {

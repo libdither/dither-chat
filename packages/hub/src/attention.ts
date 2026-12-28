@@ -869,6 +869,9 @@ export class Attention {
 
   // ---------------------------------------------------------------- needs a reply (needsreply.ts)
 
+  /** Called after a fresh `needs_model` is fitted and saved so dependent rankers can refit against it. */
+  onNeedsFit?: () => void;
+
   /**
    * Fit the needs-reply model on this hub's turns, a slice at a time (it reads each turn's messages, one indexed read
    * each), keep it and use it. One at a time; a second call while one runs gets its answer.
@@ -896,6 +899,7 @@ export class Attention {
     this.store.db.query(`INSERT OR REPLACE INTO meta (key, value) VALUES ('needs_model', ?)`).run(JSON.stringify(m));
     // The calibration record keeps a year.
     this.store.db.query('DELETE FROM needs_prediction WHERE addressed < ?').run(now - 365 * DAY);
+    this.onNeedsFit?.();
     return m;
   }
 

@@ -67,6 +67,7 @@ export class InboxRanker implements AttentionJudge {
   /** The latest prediction per conversation, for `explain`: the mean, and the sample the inbox sorts by. */
   private last = new Map<string, Prediction & { formula: number; sampled: number }>();
   private busy: Promise<RankModel> | null = null;
+  private refitAfterBusy = false;
   private timer: ReturnType<typeof setInterval> | null = null;
   private firstTimer: ReturnType<typeof setTimeout> | null = null;
   /** After a refit: score everything again (main.ts broadcasts it). */
@@ -271,9 +272,17 @@ export class InboxRanker implements AttentionJudge {
     return now - fitAt >= DAY || this.maturedSince(fitAt, now) >= REFIT_AFTER;
   }
 
+  private stopped = false;
+
   /** Rebuild the recent opens and fit again from the prior, a little at a time. Resolves with the new model. */
   refit(o: { stepMs?: number; pauseMs?: number } = {}): Promise<RankModel> {
-    this.busy ??= this.fit(o.stepMs ?? 25, o.pauseMs ?? 10).finally(() => (this.busy = null));
+    this.busy ??= this.fit(o.stepMs ?? 25, o.pauseMs ?? 10).finally(() => {
+      this.busy = null;
+      if (this.refitAfterBusy && !this.stopped && this.mode !== 'off') {
+        this.refitAfterBusy = false;
+        this.refit().catch((e) => (console.error('inbox ranking: refit failed', e), jobFailed('inbox ranking: refit', e)));
+      }
+    });
     return this.busy;
   }
 
@@ -346,6 +355,16 @@ export class InboxRanker implements AttentionJudge {
     }
   }
 
+  /** Trigger a refit once upstream inputs (e.g. an upgraded `needs_model`) become available. */
+  invalidate() {
+    if (this.mode === 'off') return;
+    if (this.busy) {
+      this.refitAfterBusy = true;
+      return;
+    }
+    this.refit().catch((e) => (console.error('inbox ranking: refit failed', e), jobFailed('inbox ranking: refit', e)));
+  }
+
   start() {
     if (this.mode === 'off' || this.timer) return;
     // Warm closeness right away so `bond` and `mailBond` are active on boot, even when no refit is due yet.
@@ -370,6 +389,8 @@ export class InboxRanker implements AttentionJudge {
   }
 
   stop() {
+    this.stopped = true;
+    this.refitAfterBusy = false;
     if (this.firstTimer) clearTimeout(this.firstTimer);
     if (this.timer) clearInterval(this.timer);
     this.firstTimer = null;

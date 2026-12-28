@@ -217,6 +217,27 @@ describe('fitting on turns', () => {
     ).map((e) => ({ ...e, table: 0.5 }));
     expect(whole(fitShapeSteps(exs, now))).toBeNull();
   });
+
+  test('held-out Brier gate still rejects an overpredicting model when the newest 20% slice is one-sided (all unanswered)', () => {
+    const r = rng(101);
+    const turns: OwedTurn[] = [];
+    for (let i = 0; i < 400; i++) {
+      const addressed = T0 + i * 6 * HOUR;
+      // Earlier 80% mostly answered; newest 20% all unanswered (when an unvalidated model overpredicts badly).
+      const answered = i < 320 ? r() < 0.8 : false;
+      turns.push({ conversationId: `c${i % 4}`, shape: 'direct', authorKey: `p${i % 4}`, addressed, answeredAt: answered ? addressed + 2.5 * DAY : null, timed: true });
+    }
+    const now = T0 + 400 * 6 * HOUR + 10 * DAY;
+    const exs = whole(
+      needsExamplesSteps(turns, {
+        now,
+        table: DEFAULT_OWED_TABLE,
+        pick: () => true,
+        messages: (t) => ({ kind: 'direct', messages: [{ ts: t.addressed, ...messageFeatures({ body: 'hello?', kind: 'text', atMe: false, authorKey: t.authorKey }) }] }),
+      }),
+    ).map((e) => ({ ...e, table: e.turn.addressed >= T0 + 320 * 6 * HOUR ? 0.01 : 0.8 }));
+    expect(whole(fitShapeSteps(exs, now))).toBeNull();
+  });
 });
 
 describe('in the hub', () => {

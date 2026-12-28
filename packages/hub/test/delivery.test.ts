@@ -472,3 +472,73 @@ test('Notifier enforces STALE_SOUND_MS downgrade and mail/notice read, stale and
   await notifier.last;
   expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'ntg_1' });
 });
+
+test('stale Sound downgrade through real Delivery keeps quiet tier/channel, clears deskToast, and never updates onSound', async () => {
+  const { Notifier } = await import('../src/notify.ts');
+  const { STALE_LIVE_MS, STALE_SOUND_MS } = await import('../src/latenews.ts');
+  const dir = mkdtempSync(join(tmpdir(), 'dither-stale-real-'));
+  const st = new Store(join(dir, 'hub.sqlite'), () => null);
+  try {
+    const acc = st.createAccount({ network: 'signal', label: 's', color: '#000', adapter: 'signal' });
+    st.ingest(acc, { t: 'status', status: 'online', self: { nativeId: 'me', displayName: 'Me' } });
+    const liveAcc = st.account(acc.id)!;
+    st.ingest(liveAcc, { t: 'identity', identity: { nativeId: 'ann', displayName: 'Ann', contact: true } });
+    st.ingest(liveAcc, { t: 'conversation', conversation: { nativeId: 'dm', shape: 'direct', participants: ['ann', 'me'] } });
+    const cid = st.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', 'dm')!.id;
+    const now = Date.UTC(2026, 11, 10, 12, 0);
+    // Stored triage decision is 'push', but the message is 2 hours old (adapter reconnect).
+    st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_stale', conversation: 'dm', author: 'ann', ts: now - 2 * 3_600_000, body: 'urgent earlier' }, live: true });
+    const mid = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_stale')!.id;
+    st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'model', ?)`).run(mid, now);
+
+    const tr = new Triage(st);
+    const del = new Delivery(st, tr);
+    del.keepTop = 3_600_000;
+    const pushes: { level: string; extra: Record<string, unknown> }[] = [];
+    const pages: Record<string, unknown>[] = [];
+    const sounds: number[] = [];
+    const notifier = new Notifier({
+      store: st,
+      activity: { notification: () => 'nid_real', sent: () => {}, skipped: () => {} } as any,
+      devices: { addressed: () => false, quietOn: () => [] } as any,
+      push: {
+        desktops: () => ['desk1'],
+        notify: async (_t: string, _b: string, _c: string, extra: Record<string, unknown>, _s: string[], level: string) => {
+          pushes.push({ level, extra });
+          return { accepted: 1, failed: 0 };
+        },
+      } as any,
+      delivery: del,
+      server: { notify: (ev: Record<string, unknown>) => pages.push(ev), warm: async () => {}, watched: () => false } as any,
+      maxAgeMs: STALE_LIVE_MS,
+      maxSoundAgeMs: STALE_SOUND_MS,
+      onSound: (at) => sounds.push(at),
+      now: () => now,
+    });
+
+    // Stale push (even with deskToast) must stay quiet across transport, payload tier/level, page event, and onSound.
+    expect(notifier.message('Ann', 'urgent earlier', cid, mid, [], {}, 'message', 'push', 0.9, { deskToast: true })).toBe(true);
+    await notifier.last;
+    expect(pushes).toHaveLength(1);
+    expect(pushes[0].level).toBe('quiet');
+    expect(pushes[0].extra.tier).toBe('quiet');
+    expect(pushes[0].extra.level).toBe('quiet');
+    expect(pushes[0].extra.alert).toBe(false);
+    expect(pages[0].level).toBe('quiet');
+    expect(sounds).toEqual([]);
+
+    // A genuinely fresh push afterwards DOES sound and updates onSound.
+    st.ingest(liveAcc, { t: 'message', message: { nativeId: 'm_fresh', conversation: 'dm', author: 'ann', ts: now - 10_000, body: 'urgent now' }, live: true });
+    const midFresh = st.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', 'm_fresh')!.id;
+    st.db.query(`INSERT OR REPLACE INTO triage (message_id, decision, reasons, decided_by, created_at) VALUES (?, 'push', '[]', 'model', ?)`).run(midFresh, now);
+    expect(notifier.message('Ann', 'urgent now', cid, midFresh, [], {}, 'message', 'push', 0.9)).toBe(true);
+    await notifier.last;
+    expect(pushes[1].level).toBe('push');
+    expect(pushes[1].extra.tier).toBe('push');
+    expect(pushes[1].extra.alert).toBe(true);
+    expect(sounds).toEqual([now]);
+  } finally {
+    st.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
