@@ -268,4 +268,9 @@ test('inbox clarity and phone ergonomics rules stay intact in styles.css', () =>
   const phoneMark = css.match(/\.inbox-row\.owes\s*>\s*\.row-mark\s*\{([^}]*)\}/)?.[1] ?? '';
   expect(phoneMark).toMatch(/min-width:\s*44px/);
   expect(phoneMark).toMatch(/min-height:\s*40px/);
+
+  // Status dots move to the top-right corner when a network badge occupies the bottom-right corner.
+  const dotTop = css.match(/\.avatar-presence\.at-top\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(dotTop).toContain('top: -1px');
+  expect(dotTop).toContain('bottom: auto');
 });
