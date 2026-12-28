@@ -280,10 +280,6 @@
     bottom: -1px;
     box-shadow: 0 0 0 2px var(--bg-sidebar);
   }
-  .avatar-presence.at-top {
-    top: -1px;
-    bottom: auto;
-  }
   .avatar-presence.offline {
     background: var(--bg-sidebar);
     box-shadow:

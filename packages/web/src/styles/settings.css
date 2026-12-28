@@ -17,6 +17,10 @@
     border-bottom: 1px solid var(--border-soft);
     scroll-margin-top: 14px;
   }
+  /* A phone's section still to be drawn (ui/WhenNear.tsx): room enough that a few of them do not all come near at once. */
+  .set-waiting {
+    min-height: 320px;
+  }
   .set-block h3 {
     font-size: 14px;
     margin-bottom: 12px;

@@ -19,19 +19,22 @@ function attachScrollFade(el: HTMLElement, axis: 'x' | 'y'): () => void {
     toggle(el, 'data-fade-end', total - size - pos > 1);
   };
   const schedule = () => {
-    if (raf) return;
-    if (typeof requestAnimationFrame === 'function') raf = requestAnimationFrame(sync);
-    else sync();
+    if (!raf) raf = requestAnimationFrame(sync);
   };
-  sync();
   el.addEventListener('scroll', schedule, { passive: true });
-  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
-  ro?.observe(el);
+  // An observer first reports once the element is laid out and before it is painted. Reading its size here, as it is
+  // put on the page, laid out the whole app an extra time on a cold start.
+  const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+    if (raf) cancelAnimationFrame(raf);
+    sync();
+  }) : null;
+  if (ro) ro.observe(el);
+  else sync();
   const mo = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null;
   // Direct childList only: text/badge mutations inside items never change container overflow.
   mo?.observe(el, { childList: true });
   return () => {
-    if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf);
+    if (raf) cancelAnimationFrame(raf);
     el.removeEventListener('scroll', schedule);
     ro?.disconnect();
     mo?.disconnect();

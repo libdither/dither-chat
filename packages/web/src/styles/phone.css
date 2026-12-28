@@ -204,13 +204,6 @@
     .search input {
         min-height: 44px;
       }
-    /* Rows of chips scroll sideways under a finger; a scrollbar there is only clutter. */
-    .level-picker {
-        scrollbar-width: none;
-      }
-    .level-picker::-webkit-scrollbar {
-        display: none;
-      }
     /* iOS zooms into a field whose text is smaller than this. */
     input,
       textarea,

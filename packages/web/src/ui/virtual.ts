@@ -172,6 +172,13 @@ function sumSpan(idxs: readonly number[], offsets: Float64Array): number {
   return h;
 }
 
+/** What stands for the rows above a window from `start`, less the pinned ones drawn there. */
+const spaceAbove = (offsets: Float64Array, start: number, extra: readonly number[]) =>
+  Math.max(0, Math.round(offsets[start] - sumSpan(extra, offsets)));
+/** The same for the rows from `end` down. */
+const spaceBelow = (offsets: Float64Array, end: number, extra: readonly number[]) =>
+  Math.max(0, Math.round(offsets[offsets.length - 1] - offsets[end] - sumSpan(extra, offsets)));
+
 /** Compute the visible + overscanned index window, spacer heights, and out-of-window pinned indices. */
 export function computeVirtualRange(opts: ComputeRangeOpts): VirtualRange {
   const { metrics, scrollTop, reverse = false, pinned } = opts;
@@ -219,16 +226,13 @@ export function computeVirtualRange(opts: ComputeRangeOpts): VirtualRange {
     extraAfter.sort((a, b) => a - b);
   }
 
-  const topSpacer = Math.max(0, Math.round(offsets[start] - sumSpan(extraBefore, offsets)));
-  const bottomSpacer = Math.max(0, Math.round(totalHeight - offsets[end] - sumSpan(extraAfter, offsets)));
-
   return {
     start,
     end,
     visibleStart,
     visibleEnd,
-    topSpacer,
-    bottomSpacer,
+    topSpacer: spaceAbove(offsets, start, extraBefore),
+    bottomSpacer: spaceBelow(offsets, end, extraAfter),
     totalHeight,
     extraBefore,
     extraAfter,
@@ -253,7 +257,6 @@ export function shouldUpdateRange(
 ): boolean {
   if (!prev) return true;
   const count = metrics.offsets.length - 1;
-  if (prev.totalHeight !== next.totalHeight) return true;
   if (prev.end > count || prev.start > count) return true;
   if (prev.start === next.start && prev.end === next.end && prev.topSpacer === next.topSpacer && prev.bottomSpacer === next.bottomSpacer) {
     return !sameNumArray(prev.extraBefore, next.extraBefore) || !sameNumArray(prev.extraAfter, next.extraAfter);
@@ -261,6 +264,10 @@ export function shouldUpdateRange(
   if (!sameNumArray(prev.extraBefore, next.extraBefore) || !sameNumArray(prev.extraAfter, next.extraAfter)) return true;
 
   const { offsets } = metrics;
+  // The spacers stand for the rows that are not mounted. Measuring a mounted row changes the total and neither spacer,
+  // so it is no reason to draw the window again; a row that changed outside it is.
+  if (prev.topSpacer !== spaceAbove(offsets, prev.start, prev.extraBefore)) return true;
+  if (prev.bottomSpacer !== spaceBelow(offsets, prev.end, prev.extraAfter)) return true;
   const cushion = Math.max(0, hysteresisPx);
   const topSafe =
     prev.start === 0 ||
@@ -398,7 +405,8 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
   if (!ownCache.current && !opts.cache) ownCache.current = new VirtualCache();
   const cache = opts.cache ?? ownCache.current!;
 
-  const [measureTick, setMeasureTick] = useState(0);
+  /** Moves with each measured height, so a render builds its offsets from the cache as it is by then. */
+  const measured = useRef(0);
   const topSpacerRef = useRef<HTMLDivElement>(null);
   const botSpacerRef = useRef<HTMLDivElement>(null);
   const scrollState = useRef({
@@ -428,10 +436,8 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
           const el = kids[i];
           if (!(el instanceof HTMLElement)) continue;
           const rawId = el.id.startsWith('m-') ? el.id.slice(2) : '';
-          const k =
-            (rawId && (keySet.has(rawId) ? rawId : keySet.has(`m:${rawId}`) ? `m:${rawId}` : undefined)) ??
-            el.dataset.rowKey ??
-            el.dataset.row;
+          // `||`: a separator has no message id, and an empty one is not nullish. Left to its estimate, it moved the view.
+          const k = (rawId && (keySet.has(rawId) ? rawId : keySet.has(`m:${rawId}`) && `m:${rawId}`)) || el.dataset.rowKey || el.dataset.row;
           if (k && keySet.has(k) && cache.get(k) === undefined) {
             const next = kids[i + 1];
             const rect = el.getBoundingClientRect();
@@ -446,15 +452,15 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
 
   const metrics = useMemo(
     () => (active ? buildOffsets(keys, estimateHeight, cache) : { offsets: new Float64Array(1), totalHeight: 0 }),
-    [active, keys, estimateHeight, cache, measureTick],
+    [active, keys, estimateHeight, cache, measured.current],
   );
 
   // Stable key for pinned list so dependency checks don't churn on fresh array identities.
   const pinnedSig = pinned && pinned.length ? pinned.join(',') : '';
 
   // Keep latest inputs in a ref for passive scroll & ResizeObserver callbacks without re-binding listeners.
-  const latest = useRef({ active, keys, metrics, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache });
-  latest.current = { active, keys, metrics, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache };
+  const latest = useRef({ active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache });
+  latest.current = { active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache };
 
   const computeFromLatest = (scrollTop: number, viewportSize: number, withOverscan = true): VirtualRange => {
     const cur = latest.current;
@@ -495,6 +501,23 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
   }, [active, keys.length, metrics, overscanPx, overscanItems, reverse, pinnedSig, hysteresisPx, range]);
   rangeRef.current = effectiveRange;
 
+  /** Draws another window once the position last read, or the heights, need one. */
+  const moveWindow = () => {
+    const next = computeFromLatest(scrollState.current.scrollTop, scrollState.current.viewportSize);
+    if (!shouldUpdateRange(rangeRef.current, next, latest.current.metrics, latest.current.hysteresisPx)) return;
+    rangeRef.current = next;
+    setRange(next);
+  };
+
+  /**
+   * Whether the list is off its resting end, from the position last read. Asking the element as it is put on the page
+   * lays the whole page out an extra time; its ResizeObserver reports before the first paint and reads it then.
+   */
+  const isScrolledAway = (scroller: HTMLElement) => {
+    const top = typeof ResizeObserver === 'function' ? scrollState.current.scrollTop : scroller.scrollTop;
+    return latest.current.reverse ? top < -1 : top > 0;
+  };
+
   // Attach scroll + container ResizeObserver only while active.
   useLayoutEffect(() => {
     if (!active) return;
@@ -534,42 +557,29 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       scrollState.current = { scrollTop, viewportSize, leadingOffset, trailingOffset };
     };
 
-    const sameRange = (a: VirtualRange, b: VirtualRange) =>
-      a.start === b.start &&
-      a.end === b.end &&
-      a.topSpacer === b.topSpacer &&
-      a.bottomSpacer === b.bottomSpacer &&
-      sameNumArray(a.extraBefore, b.extraBefore) &&
-      sameNumArray(a.extraAfter, b.extraAfter);
-
-    const sync = (force = false, fullLayout = force) => {
-      const cur = latest.current;
-      if (!cur.active) return;
+    const sync = (fullLayout: boolean) => {
+      if (!latest.current.active) return;
       readLayout(fullLayout);
-      const next = computeFromLatest(scrollState.current.scrollTop, scrollState.current.viewportSize);
-      if (!sameRange(rangeRef.current, next) && (force || shouldUpdateRange(rangeRef.current, next, cur.metrics, cur.hysteresisPx))) {
-        rangeRef.current = next;
-        setRange(next);
-      }
+      moveWindow();
     };
 
     const onScroll = () => {
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        sync(false, false);
+        sync(false);
       });
     };
 
-    const scrolledAway = latest.current.reverse ? scroller.scrollTop < -1 : scroller.scrollTop > 0;
-    if (scrolledAway) sync(true, true);
+    const scrolledAway = isScrolledAway(scroller);
+    if (scrolledAway) sync(true);
     scroller.addEventListener('scroll', onScroll, { passive: true });
-    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync(false, true)) : null;
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(() => sync(true)) : null;
     if (ro) ro.observe(scroller);
     else if (!scrolledAway) {
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        sync(true, true);
+        sync(true);
       });
     }
 
@@ -588,16 +598,16 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
   const itemRoRef = useRef<ResizeObserver | null>(null);
   const measureFnRef = useRef<() => void>(() => {});
   const measureRafRef = useRef(0);
+  const scheduleMeasure = () => {
+    if (measureRafRef.current) return;
+    measureRafRef.current = requestAnimationFrame(() => {
+      measureRafRef.current = 0;
+      measureFnRef.current();
+    });
+  };
 
   useLayoutEffect(() => {
     if (!active) return;
-    const scheduleMeasure = () => {
-      if (measureRafRef.current) return;
-      measureRafRef.current = requestAnimationFrame(() => {
-        measureRafRef.current = 0;
-        measureFnRef.current();
-      });
-    };
     const ro =
       typeof ResizeObserver === 'function'
         ? new ResizeObserver((entries) => {
@@ -635,30 +645,15 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
     if (!scroller || !topEl || !botEl) return;
 
     const collectEls = (): { el: HTMLElement; idx: number; key: string }[] => {
-      const cur = latest.current;
-      const r = rangeRef.current;
-      const out: { el: HTMLElement; idx: number; key: string }[] = [];
-      const siblings: HTMLElement[] = [];
+      const { start, end } = rangeRef.current;
+      const els: HTMLElement[] = [];
       for (let node = topEl.nextElementSibling; node && node !== botEl; node = node.nextElementSibling) {
-        if (node instanceof HTMLElement) siblings.push(node);
+        if (node instanceof HTMLElement) els.push(node);
       }
-      if (siblings.length === Math.max(0, r.end - r.start)) {
-        for (let j = 0; j < siblings.length; j++) {
-          const idx = r.start + j;
-          const key = cur.keys[idx];
-          if (key !== undefined) out.push({ el: siblings[j], idx, key });
-        }
-      }
-      return out;
+      if (els.length !== end - start) return [];
+      return els.map((el, j) => ({ el, idx: start + j, key: latest.current.keys[start + j] })).filter((e) => e.key !== undefined);
     };
 
-    const scheduleMeasure = () => {
-      if (measureRafRef.current) return;
-      measureRafRef.current = requestAnimationFrame(() => {
-        measureRafRef.current = 0;
-        measure();
-      });
-    };
     const measure = () => {
       const cur = latest.current;
       const r = rangeRef.current;
@@ -666,6 +661,7 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       if (scroller.clientHeight <= 0) return;
       const entries = collectEls();
       if (!entries.length) return;
+      const before = cur.metrics;
       let changed = false;
       let aboveDelta = 0;
       let belowDelta = 0;
@@ -673,13 +669,13 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       for (let j = 0; j < entries.length; j++) {
         const { el, idx, key } = entries[j];
         const rect = el.getBoundingClientRect();
-        // Pitch to next sibling captures margins/gaps cleanly; fall back to box height on the last item.
-        const nextRect = j + 1 < entries.length ? entries[j + 1].el.getBoundingClientRect() : null;
-        const rawH = nextRect && nextRect.top > rect.top ? nextRect.top - rect.top : rect.height;
+        // Pitch to the next row, or to the spacer after the last, takes margins and gaps in.
+        const nextRect = (j + 1 < entries.length ? entries[j + 1].el : botEl).getBoundingClientRect();
+        const rawH = nextRect.top > rect.top ? nextRect.top - rect.top : rect.height;
         if (!Number.isFinite(rawH) || rawH <= 0) continue;
         heights.set(el, Math.round(rect.height));
         const h = Math.max(1, Math.round(rawH));
-        const prevH = cur.metrics.offsets[idx + 1] - cur.metrics.offsets[idx];
+        const prevH = before.offsets[idx + 1] - before.offsets[idx];
         if (cur.cache.set(key, h)) {
           changed = true;
           const delta = h - prevH;
@@ -696,16 +692,15 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
         scroller.scrollTop -= belowDelta;
         scrollState.current.scrollTop = scroller.scrollTop;
       }
-      if (!measureRafRef.current) {
-        measureRafRef.current = requestAnimationFrame(() => {
-          measureRafRef.current = 0;
-          setMeasureTick((n) => n + 1);
-        });
-      }
+      // The offsets take the new heights at once. The rows are drawn again only if that moves the window or a spacer:
+      // each window moved used to be drawn, and laid out, twice.
+      measured.current++;
+      cur.metrics = buildOffsets(cur.keys, cur.estimateHeight, cur.cache);
+      moveWindow();
     };
     measureFnRef.current = measure;
 
-    const scrolledAway = latest.current.reverse ? scroller.scrollTop < -1 : scroller.scrollTop > 0;
+    const scrolledAway = isScrolledAway(scroller);
     if (scrolledAway) measure();
     const ro = itemRoRef.current;
     if (ro) {

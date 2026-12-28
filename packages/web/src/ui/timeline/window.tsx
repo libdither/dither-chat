@@ -452,8 +452,10 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
             <div class="older-wait">Messages load when the hub is back</div>
           ) : (
             // Older messages spin where they will come; an open says so in the line over the message box (OpenBar.tsx),
-            // over what this device kept or an empty pane, nothing spinning in the middle.
-            showOlderLoading && <Loading inline label="Loading older messages" />
+            // over what this device kept or an empty pane, nothing spinning in the middle. The room for it is there
+            // until the oldest message is drawn: coming and going, it moved the chat under a finger at its top edge. A page
+            // just landed is held before any of it is drawn, so what is not drawn yet counts as well.
+            msgs.length > 0 && (t?.hasMore || start > 0) && <div class="older-room">{showOlderLoading && <Loading inline label="Loading older messages" />}</div>
           )}
           {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
           <MsgActionsSlotContext.Provider value={actionSlots.current}>

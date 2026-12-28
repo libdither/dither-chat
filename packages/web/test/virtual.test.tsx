@@ -220,6 +220,21 @@ describe('shouldUpdateRange hysteresis', () => {
     const rFar = computeVirtualRange({ metrics, scrollTop: 3500, viewportSize: 500, overscanPx: 600, overscanItems: 4 });
     expect(shouldUpdateRange(r0, rFar, metrics, 250)).toBe(true);
   });
+
+  test('a measured row draws the window again only when a spacer changes', () => {
+    const cache = new VirtualCache();
+    const list = Array.from({ length: 100 }, (_, i) => `r${i}`);
+    const at = () => computeVirtualRange({ metrics: buildOffsets(list, 50, cache), scrollTop: 2000, viewportSize: 500, overscanPx: 300 });
+    const r0 = at();
+    // Rows mounted in the window turn out taller: the total grows, both spacers stand for what they stood for.
+    cache.set(`r${r0.start + 2}`, 61);
+    cache.set(`r${r0.end - 1}`, 78);
+    expect(at().totalHeight).toBe(r0.totalHeight + 39);
+    expect(shouldUpdateRange(r0, at(), buildOffsets(list, 50, cache), 250)).toBe(false);
+    // One outside it does move a spacer.
+    cache.set('r0', 70);
+    expect(shouldUpdateRange(r0, at(), buildOffsets(list, 50, cache), 250)).toBe(true);
+  });
 });
 
 describe('computeScrollToOffset', () => {
@@ -497,7 +512,10 @@ describe('useVirtualList hook in DOM', () => {
 
   test('seeds scrollTop and mounted heights synchronously on inactive -> active reverse transition without jumping to bottom', async () => {
     const keysBelow = Array.from({ length: 180 }, (_, i) => `m:${i}`);
+    // A day separator among them: it has a row key and no message id.
+    keysBelow[150] = 'day-1';
     const keysAbove = Array.from({ length: 240 }, (_, i) => `m:${i}`);
+    keysAbove[150] = 'day-1';
     const firstActiveRanges: { start: number; end: number; visibleStart: number; visibleEnd: number }[] = [];
     const sharedCache = new VirtualCache();
 
@@ -519,7 +537,7 @@ describe('useVirtualList hook in DOM', () => {
       for (let i = range.start; i < range.end; i++) {
         const raw = listKeys[i].slice(2);
         items.push(
-          <div key={listKeys[i]} id={`m-${raw}`} class="v-row" data-idx={i}>
+          <div key={listKeys[i]} id={listKeys[i] === 'day-1' ? undefined : `m-${raw}`} data-row-key={listKeys[i]} class="v-row" data-idx={i}>
             Msg {raw}
           </div>,
         );
@@ -554,5 +572,6 @@ describe('useVirtualList hook in DOM', () => {
     expect(dom.container.querySelector('#m-239')).toBeNull();
     // Previously mounted item heights must be seeded into VirtualCache synchronously during the transition.
     expect(sharedCache.get('m:100')).toBe(75);
+    expect(sharedCache.get('day-1')).toBe(75);
   });
 });

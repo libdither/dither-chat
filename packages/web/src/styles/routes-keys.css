@@ -1,13 +1,4 @@
 @layer overlays {
-  .pair-menu .menu-item {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-  }
-  .pair-menu .menu-item .avatar-net {
-    width: 10px !important;
-    height: 10px !important;
-  }
   /* The list: a card of the person and their routes, under the line. */
   .pair-card {
     position: fixed;

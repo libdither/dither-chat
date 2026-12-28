@@ -75,13 +75,18 @@ test('scrolling down resets upward velocity and does not speculatively prefetch 
 test('faster upward velocity expands draw and prefetch runways', () => {
   const s = new ScrollStream();
   s.begin('c:1');
-  // 5000 px/s upward scroll -> draw runway scales up to ~2500px, prefetch runway ~4500px.
-  s.plan(sample({ scrollTop: -500, scrollHeight: 8000, now: 100, start: 30 }));
-  const p = s.plan(sample({ scrollTop: -750, scrollHeight: 8000, now: 150, start: 30 }));
-  // Top remaining = 8000 - 750 - 800 = 6450 (still beyond runway).
+  // 5000 px/s upward scroll -> draw runway scales up to ~2500px, prefetch runway to 10,000px.
+  s.plan(sample({ scrollTop: -500, scrollHeight: 12_000, now: 100, start: 30 }));
+  const p = s.plan(sample({ scrollTop: -750, scrollHeight: 12_000, now: 150, start: 30 }));
+  // Top remaining = 12000 - 750 - 800 = 10450 (still beyond runway).
   expect(p).toEqual({ draw: 'none', fetch: 'none' });
+  // Two seconds from the top: a slow link needs that long for a page. A slow scroll in the same place asks for none.
+  expect(s.plan(sample({ scrollTop: -1000, scrollHeight: 10_000, now: 200, start: 30 })).fetch).toBe('prefetch');
+  const slow = new ScrollStream();
+  slow.plan(sample({ scrollTop: -900, scrollHeight: 10_000, now: 100, start: 30 }));
+  expect(slow.plan(sample({ scrollTop: -1000, scrollHeight: 10_000, now: 200, start: 30 })).fetch).toBe('none');
   // Now at topRemaining = 2100 (< 2500 velocity-scaled draw runway, > DRAW_RUNWAY_MIN).
-  const p2 = s.plan(sample({ scrollTop: -5100, scrollHeight: 8000, now: 200, start: 30 }));
+  const p2 = s.plan(sample({ scrollTop: -5100, scrollHeight: 8000, now: 250, start: 30 }));
   expect(p2.draw).toBe('frame');
   expect(p2.fetch).toBe('prefetch');
   expect(DRAW_RUNWAY_MIN).toBeLessThan(PREFETCH_RUNWAY_MIN);

@@ -206,8 +206,7 @@
   .det-level.none {
     color: var(--text-faint);
   }
-  .level-row,
-  .level-picker {
+  .level-row {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;

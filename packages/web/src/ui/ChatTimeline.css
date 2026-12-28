@@ -60,6 +60,10 @@
   :where(.timeline-inner > *) {
     height: calc-size(auto, round(up, size, 1px));
   }
+  .older-room {
+    flex-shrink: 0;
+    height: 40px;
+  }
   .timeline-start {
     text-align: center;
     color: var(--text-faint);

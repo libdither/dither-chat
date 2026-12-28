@@ -38,8 +38,13 @@ export function OpenBar({ tkey }: { tkey?: string }) {
     if (!w) return;
     const s = barSpan(w);
     el.current?.parentElement?.classList.remove('done');
-    // A new open starts from where its done steps end.
-    if (!last || last.began !== w.began) el.current?.style.setProperty('transform', `scaleX(${s.from})`);
+    // A new open starts from where its done steps end, and so does a step that comes before the line has shown. Where the
+    // line got to is not asked for then: that lays the page out, chat and all.
+    if (last?.began !== w.began || Date.now() - w.began < QUIET_MS) {
+      anim.current?.cancel();
+      anim.current = null;
+      el.current?.style.setProperty('transform', `scaleX(${s.from})`);
+    }
     move(s.to, s.ms, 'cubic-bezier(0.15, 0.7, 0.3, 1)');
   }, [w?.step, w?.began]);
   // Done: it fills and fades, or, done before it was ever shown, just goes.

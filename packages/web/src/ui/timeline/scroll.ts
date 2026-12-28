@@ -6,7 +6,7 @@ import { retention } from '../../history.ts';
 import { phone, reducedMotion } from '../../phone.ts';
 import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_SLICE } from '../../scrollStream.ts';
 import { shownSends } from '../../sendrows.ts';
-import { Slices, whenIdle } from '../../slices.ts';
+import { pageBehind, Slices, whenIdle } from '../../slices.ts';
 import {
   hubSends,
   isSelfIdentity,
@@ -382,7 +382,7 @@ export function useTimelineScroll(
   // Scroll anchoring without layout reads during render:
   // - Synchronous redraws (`stepOlderRef`, `draw`, `whenIdle`, fill-view `useLayoutEffect`) call `captureAnchor()`
   //   right before `redraw()` (0 ms before Preact commits, outside render).
-  // - Asynchronous store redraws (loading-indicator toggle, urgent older-page prepend) reuse `liveAnchor`, captured
+  // - Asynchronous store redraws (an urgent older-page prepend) reuse `liveAnchor`, captured
   //   once in `onScroll` / `useLayoutEffect` when near an edge and tracked arithmetically (`bottom -= ΔscrollTop`) with
   //   zero layout reads while scrolling.
   // - Far above the viewport (`topRemaining > ANCHOR_EDGE_PX`), `column-reverse` already holds everything still with
@@ -390,7 +390,7 @@ export function useTimelineScroll(
   const pendingAnchor = useRef<{ id: string; bottom: number } | null>(null);
   const liveAnchor = useRef<{ id: string; bottom: number; scrollTop: number; boxTop: number; boxBottom: number } | null>(null);
   const needsAnchor = useRef(false);
-  const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null; loading: boolean }>({ key: tkey, firstId: null, lastId: null, loading: false });
+  const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null }>({ key: tkey, firstId: null, lastId: null });
   const boundsMeta = useRef<{ firstId: string | null; lastId: string | null }>({ firstId: first?.id ?? null, lastId: last?.id ?? null });
   boundsMeta.current = { firstId: first?.id ?? null, lastId: last?.id ?? null };
   const captureAnchor = (edge: 'top' | 'bot', avoidId: string | null) => {
@@ -411,11 +411,11 @@ export function useTimelineScroll(
       liveAnchor.current = null;
       needsAnchor.current = false;
     } else {
-      const topChanged = (pb.firstId !== null && first && first.id !== pb.firstId) || pb.loading !== showOlderLoading;
+      const topChanged = pb.firstId !== null && first && first.id !== pb.firstId;
       const botChanged = pb.lastId !== null && last && last.id !== pb.lastId && drawn.current.to !== null;
       if (topChanged || botChanged) needsAnchor.current = true;
     }
-    prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null, loading: showOlderLoading };
+    prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null };
   }
 
   /** Step the drawn top edge back by one small streaming slice (or finish the next `Slices` step). */
@@ -580,8 +580,10 @@ export function useTimelineScroll(
     if (topRemaining < Math.max(1200, clientHeight * 1.5) && Math.abs(scroller.current.scrollTop) > 80) scheduleStream();
   }, [tkey, msgs.length]);
   // The next slice once the page is idle (initial open fill or urgent load).
+  // A page behind a phone's lists waits with the rest of them until it is opened.
+  const resting = more && pageBehind.value;
   useEffect(() => {
-    if (!more) return;
+    if (!more || resting) return;
     return whenIdle(() => {
       captureAnchor('top', boundsMeta.current.firstId);
       slices.next(want.start, end);
@@ -591,8 +593,8 @@ export function useTimelineScroll(
   // Until the drawn messages fill the view, a slice more before it is painted: short ones may not, the first time.
   useLayoutEffect(() => {
     const el = scroller.current;
-    // A view not laid out (a page out of sight) has nothing to fill.
-    if (!more || !el || !el.clientHeight || slices.filled === tkey) return;
+    // Asked first: each size read below lays the page out. A view not laid out (a page out of sight) has nothing to fill.
+    if (!more || slices.filled === tkey || !el || !el.clientHeight) return;
     if (el.scrollHeight > el.clientHeight) slices.filled = tkey;
     else {
       captureAnchor('top', boundsMeta.current.firstId);
@@ -794,9 +796,14 @@ export function useTimelineScroll(
   // on the compositor, leaving scrollTop and the virtualizer's measurements alone. A send takes
   // its space once, when pending, not again when the network echoes it.
   const tailId = all.at(-1)?.id;
+  const moved = useRef(false);
   useLayoutEffect(() => {
     const box = inner.current;
-    return () => box?.getAnimations?.().forEach((a) => a.cancel());
+    // Only after something moved: getAnimations works out the page's styles and layout, on every switch of chats.
+    return () => {
+      if (moved.current) box?.getAnimations?.().forEach((a) => a.cancel());
+      moved.current = false;
+    };
   }, [tkey]);
   const placed = useRef<{ page: typeof t; id?: string; pending: number; at: typeof at } | null>(null);
   const prev = placed.current;
@@ -805,7 +812,7 @@ export function useTimelineScroll(
   const received = same && tailId && t.liveTail === tailId && prev.id !== tailId && prev.pending === mine.length;
   const canAnimate = () => {
     const el = scroller.current;
-    return el && !jumping.current && !document.hidden && !reducedMotion() && Math.abs(el.scrollTop) < FOLLOW && el.closest('.rest-open');
+    return el && !jumping.current && !document.hidden && !reducedMotion() && el.closest('.rest-open') && Math.abs(el.scrollTop) < FOLLOW;
   };
   // The common live append and send paths only need one measurement after layout.
   const insertions = same && !received && prev.pending === mine.length && prev.at !== at && prev.at.size &&
@@ -814,6 +821,7 @@ export function useTimelineScroll(
     placed.current = { page: t, id: tailId, pending: mine.length, at };
     const box = inner.current;
     if (!prev || (!send && !received && !insertions) || !box?.animate || !canAnimate()) return;
+    moved.current = true;
     if (insertions) return insertions();
     const row = send ? box.querySelectorAll<HTMLElement>(':scope > .msg.pending')[mine.length - 1] : document.getElementById('m-' + tailId);
     if (!row || !box.contains(row)) return;
