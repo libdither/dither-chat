@@ -4,7 +4,7 @@
  * test uses this complete typed mock, which exports everything src/phone.ts exports (including Sheet.tsx's slideAway
  * and useSheetDrag).
  */
-import { signal } from '@preact/signals';
+import { computed, signal } from '@preact/signals';
 import {
   blockingEntryCount,
   closeTopEntry,
@@ -27,11 +27,14 @@ const imeHeight = signal(0);
 const panelOpen = signal(false);
 const panelShown = signal(0);
 const panelLift = signal(0);
+const panelBelow = signal(0);
+const keyboardPutAway = signal(0);
+const coarsePointer = signal(false);
 
 export const phoneMock = (): typeof import('../../src/phone.ts') => ({
   phone,
   touchOnly,
-  coarsePointer: signal(false),
+  coarsePointer,
   reducedMotion: () => false,
   haptic: () => {},
   pushLayer: pushEntry,
@@ -50,7 +53,13 @@ export const phoneMock = (): typeof import('../../src/phone.ts') => ({
   imeHeight,
   panelOpen,
   panelShown,
+  panelThere: computed(() => panelOpen.value || panelShown.value > 0),
   panelLift,
+  panelBelow,
+  keyboardPutAway,
+  keyboardShown: () => imeHeight.peek() > 0,
+  roomOverKeyboard: () => imeHeight.peek() > 0,
+  typesIn: (el): el is HTMLElement => !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && (el as HTMLInputElement).type !== 'button')),
   panelHeight: () => 0,
   openPanel: () => {},
   closePanel: () => {},

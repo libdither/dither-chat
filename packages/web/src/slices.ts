@@ -4,6 +4,8 @@
  * few short ones, and the newest are on screen after the first.
  */
 
+import { signal } from '@preact/signals';
+
 /** Messages drawn when a timeline shows: a phone's screenful and more. */
 export const FIRST = 15;
 /** Messages each slice after it adds. */
@@ -50,6 +52,9 @@ export class Slices {
     this.n = drawn + SLICE;
   }
 }
+
+/** The timeline's page is behind a phone's lists, only its edge showing: its first slice is enough until it is opened. */
+export const pageBehind = signal(false);
 
 type Idle = { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (id: number) => void };
 

@@ -547,7 +547,8 @@ async function main() {
 
 try {
   const failed = await main();
-  process.exit(failed ? 1 : 0);
+  // Not process.exit: that skips the cleanup below, and each run left its hub going.
+  process.exitCode = failed ? 1 : 0;
 } finally {
   running.hub?.kill();
   await running.hub?.exited;

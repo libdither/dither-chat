@@ -97,13 +97,36 @@ list. A new kind of route goes in its ROUTES.
 sized and moved to it while a field has focus, so the composer sits just above the keyboard. In the Android app the
 page keeps the keyboard's room itself ([android.md](android.md), "Keyboard"): the app reports the keyboard's height on
 every frame of its slide, and phone.ts sizes the app to what is left (`--app-h`), so the box rides up on the keyboard
-instead of jumping once it is up. A field the keyboard then covers is scrolled into sight, as the browser does when it
+instead of jumping once it is up. The height reported is where the keyboard will be when the page has drawn it
+([android.md](android.md)). A field the keyboard then covers is scrolled into sight, as the browser does when it
 resizes. The keyboard's height is remembered per orientation (`dither-chat:keyboard-height`) for the panel that takes
-its place (`keyboardroom.ts`). Fields are 16px
+its place (`keyboardroom.ts`). Nothing is left between the box and the keyboard or that panel: the closed box's space
+at the bottom, safe area included, counts as part of the room they take (`--kb-room`), so the box starts moving only once
+the keyboard is past it. Fields are 16px
 so iOS does not zoom into them. Safe-area insets keep the notch and the home indicator clear. A keyboard opened
-from a list or a full-screen tab hides the tab bar. A chat keyboard resizes just the card. On a touch keyboard
+from a list or a full-screen tab hides the tab bar. A chat keyboard resizes just the page in the card. The card
+itself still reaches the bottom of the screen, its border standing in for the keyboard's room, so a keyboard that leaves
+before the page has caught up uncovers the chat's own colour and never the list behind it. A browser gives its height
+back a moment after its keyboard goes: a panel opened in its place counts the two as one room until then, and waits
+below the page's end. While either slides, each frame sets the new size on the few elements that move and not on the
+root, whose properties every message and emoji inherits: those are set once, as it settles. On a touch keyboard
 Enter makes a new line (there is no Shift+Enter) and the send button sends, leaving the keyboard up for the next
 message. Tapping it keeps focus in the box. Ctrl+Enter also sends.
+
+**The keyboard and sheets.** On a phone the focus is the keyboard, so a sheet that takes the focus and gives it back
+sends the keyboard down and up. `sheetfocus.ts` decides who has it (`Sheet`'s `keepKeyboard`):
+
+- **Quick actions** (a message's long press, and the other menus) go over the keyboard while it is up and there is room
+  (320px above it; a phone on its side has less). The draft keeps the focus and its selection, and nothing moves on a pick
+  or a cancel. The sheet is then not modal: Tab or an arrow key goes into it and makes it so, and typing on closes it.
+- **Any other sheet**, and quick actions with the keyboard down, takes the focus. As it closes it goes back to where it
+  was, except to a field whose keyboard was down, or was put away by Back since: that would bring the keyboard up unasked.
+- **From one sheet to the next** (More reactions) the focus goes straight over, and at the end back to where the first
+  sheet found it.
+- A sheet stands on whatever the keyboard covers of the page (`--kb-cover`), so the last result of a search scrolls into
+  sight. While searching, a tall one takes all the height there is.
+- **Back, then Emoji or +**: Back leaves the box focused with its keyboard down. Opening the panel takes that focus away,
+  or the tap would bring the keyboard back over it.
 
 **The message box** grows with the text, as Discord's does, up to about five lines on a phone and never more than
 40% of what is visible above the keyboard; past that it scrolls inside. It shrinks as text is deleted and is one
@@ -190,6 +213,9 @@ rail does its job, and hidden places are under Hidden in All communities.
 - `bun scripts/verify-layout.ts` checks a draft through desktop resizing, a change to touch at the same width,
   phone rotation and a wider touch screen.
 
+- `bun scripts/verify-keyboard.ts`: the keyboard, the panel in its place and the sheets over it, with a stand-in for the
+  Android app's keyboard and for a browser's: the box riding on it, the swap both ways, quick reactions, the full picker
+  and its search, and Back at each point. A real keyboard's timing still needs a phone or the emulator.
 - `bun scripts/verify-back.ts`: phone back navigation across every route, plus opening and dismissing `Sheet` and `Viewer` layers via Escape and `history.back()`.
 - `bun scripts/check-overflow.ts`: verifies no screen scrolls sideways at phone widths, even with long unbroken strings.
 - Narrow-viewport passes in feature CI checks (`scripts/verify-offline.ts`, `scripts/verify-mail.ts --html`, `scripts/verify-x-kinds.ts`, `scripts/verify-video.ts`, `scripts/verify-playing.ts`, and `scripts/verify-their-time.ts`) cover their own views at phone width (they do not replace the touch-gesture, pinch-zoom, touch-target, or keyboard-viewport probes below).

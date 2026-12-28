@@ -411,7 +411,7 @@ function onRoute(r: Route) {
   if (cur?.conversationId && place.conversationId && cur.conversationId !== place.conversationId && db.conversations.get(place.conversationId)?.shape === 'thread') log.note('threads');
   if (log.enter(now, place, arrival, inUse())) pending = null;
   // The list as the stay begins, once it has drawn.
-  requestAnimationFrame(sampleViewport);
+  afterPaint(sampleViewport);
   if (trail[trail.length - 1] !== location.hash) trail.push(location.hash);
   if (trail.length > 100) trail.splice(0, trail.length - 100);
   collect();
@@ -496,6 +496,9 @@ export async function deleteActivity() {
   await api('/api/activity', { method: 'DELETE', body: {} });
   return fetchActivity();
 }
+
+/** Once this frame is on screen: reading where rows are before its layout made the page lay out an extra time. */
+const afterPaint = (fn: () => void) => requestAnimationFrame(() => setTimeout(fn));
 
 // Sample mounted rows only. Credit the time between snapshots to what was on screen before each change.
 function sampleViewport() {
@@ -619,7 +622,7 @@ export function startActivity() {
     (e) => {
       if (looking || !(e.target as Element)?.closest?.('.inbox-side, .timeline-scroll')) return;
       looking = true;
-      requestAnimationFrame(() => {
+      afterPaint(() => {
         looking = false;
         tick();
       });

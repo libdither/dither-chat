@@ -62,7 +62,7 @@ Desktop size (1280 × 800) unless `--size` says otherwise, at each CPU throttle,
 | `cold.*` | a device that never saw this hub: time to the list painted, to the hub's data applied (`dither:fresh`), the longest task, App renders, layouts, DOM nodes |
 | `open.first.*` | switching to six conversations for the first time (the two biggest channels, the biggest DM and group, a channel of a few thousand, a DM of a few dozen): median and slowest time to the `dither:timeline` mark, the longest task, renders of App, the inbox list and messages, and layouts, summed over the six |
 | `open.again.*` | the same six again, from memory |
-| `older.*` | `pages` older pages in the biggest conversation: the median and last page's time, messages loaded, and how many pages moved the view (the message that was first did not stay put) |
+| `older.*` | `pages` older pages in the biggest conversation: the median and last page's time, messages loaded, and how many pages moved the view (a message in view did not stay put; one no longer mounted counts) |
 | `long.reopen.*` | away and back to that long timeline: time, longest task, App and message renders, layouts, DOM nodes, `.msg` and reply quote counts |
 | `arrival.*` | a message from someone else arriving while it is open (the demo's `say` action): time to show, main-thread busy until things settle, App, message and inbox list renders, layouts |
 | `relaunch.*` | the app opened again later, from the device's snapshot: time to the list, to fresh data, longest task, renders; then the six opened again |
@@ -82,7 +82,7 @@ a phone does that the desktop run does not:
 | `open.*` | the biggest channel opened: time, longest task, layouts, message renders |
 | `tlScroll.*` | a flick up its timeline: slow frames, message renders, longest task |
 | `typing.*` | 28 keys into the composer, two seconds after the open settled, then taken back (nothing is sent): each key to the frame after it (`keyP90`, `keyMax`), and renders of App, the list and messages (none) and layouts (about one a key) |
-| `home`, `forYou` (`catchUp` before 2026-11-15), `search`, `you`, `homeTab` | back to the list, then each tab: DOM nodes, App or list renders (and the Home tab's message renders: it brings back the conversation that was open), longest task, main-thread time (`busy`) |
+| `home`, `forYou` (`catchUp` before 2026-11-15), `search`, `you`, `homeTab` | back to the list, then each tab: DOM nodes, App or list renders (and the Home tab's message renders: it brings back the conversation that was open, its newest 15 messages while it is behind the list), longest task, main-thread time (`busy`) |
 | `people`, `person`, `mail` | People from the rail, the biggest direct chat, and Mail's list. Counts include DOM nodes and renders, alongside longest task and main-thread time. |
 | `profile` | The same person's profile. The run waits for the header, recent messages, activity chart and history. It checks for one successful request per profile endpoint. |
 | `hub.stalls` | In CI, any event-loop stall recorded by the demo hub during the measured passes fails the run. Initial scoring and warm-up are outside the measurement. |
@@ -1323,6 +1323,38 @@ desktop it lays out only the slice's own messages above the view. CI's baseline 
 (`perf-baseline-ci.json`'s note), and the changed layout tallies are printed, not judged, until five runs on GitHub's
 runners show how they spread.
 
+### Returning Home and scrolling on a phone (2026-12-27)
+
+On a phone, the Home tab brings back the list with the previous conversation just visible behind it. Drawing both
+in the same task held up the list. The browser then filled in the rest of the conversation out of sight.
+
+- An already mounted conversation stays in place. A new one waits until idle, with a 500 ms timeout
+  (`ui/HeldPane.tsx`). Opening it at any point draws it immediately.
+- While behind the list, the conversation draws just the first 15 messages (`pageBehind` in `slices.ts`).
+- Settings draws the headings of long sections first, then fills them in within 400 px of the view
+  (`ui/WhenNear.tsx`). Navigating directly to a section draws them all first.
+- Edge fades, list positioning, reading time samples and the line over the message box use fewer synchronous
+  layout reads while the page is being drawn.
+
+Medians of two interleaved runs per build on the phone profile at 4× CPU slowdown with `--scale 0.1`.
+
+| Measure | Before | After |
+|---|---|---|
+| Home tab messages drawn, DOM nodes | 60, 1,808 | 15, 1,424 |
+| Home tab longest task, main thread time | 175 ms, 717 ms | 95 ms, 363 ms |
+| You tab DOM nodes, main thread time | 1,595, 905 ms | 1,114, 629 ms |
+| Layouts during an inbox flick | 58 (55–60) | 19 (18–20) |
+
+The inbox virtual list (`ui/virtual.ts`) used to draw the same rows again whenever measuring them changed the
+total height. Now it redraws only when a spacer or the window itself changes. Slow frame counts varied across runs.
+About ten rows still come in one frame. Smaller steps cost more layouts and more time.
+
+When a timeline passes 400 rows it starts mounting a window of rows. The switch used to move the view by 3 px per
+day divider below it because only rows with a message ID kept their measured heights. Dividers now keep theirs too.
+
+In these runs a conversation's first open and a person's page took about as long as before. Typing the standard
+28 characters took 36 layouts on both builds.
+
 ## What depends on what is where (2026-11-11)
 
 model.ts memoizes on `dataVersion`, which moves with every change: a message arriving, a conversation read. What the
@@ -1925,6 +1957,14 @@ What caused upward scroll jitter and what changed:
   `verify-perf.ts`'s `older.msgs` come out 420 for 360 in CI now and then (10 of 180 passes with the page's main
   thread held at random moments). `ScrollStream.plan` now takes `undrawn` (the timeline holds messages this draw has
   not seen) and asks for nothing until the redraw.
+- **The view moved 43 px at the top edge** (2026-12-27). The spinner for an older page took room as it came and gave it
+  back as the page landed, before any of the page was drawn, and at the very top there was nothing to take it up.
+  `.older-room` now holds that room from before a page is asked for until the oldest message is drawn.
+- **Earlier requests on slow links** (2026-12-27). The timeline now requests a page with two seconds of scrolling
+  left (up to 12,000 px), up from 0.9 s (4,800 px). It still requests one page at a time and waits until that page
+  is drawn before asking for another. In three interleaved `lowend` runs the 43 px snap went from every run to none.
+  Waiting at the top fell from 1,470–1,680 ms to 1,130–1,230 ms. A flick right after a cold start can still outrun
+  the first page while the app itself is downloading.
 
 Interleaved A/B medians (2 runs each, 0.1 scale, 8 gestures):
 

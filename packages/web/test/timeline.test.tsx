@@ -1001,3 +1001,25 @@ test('tapping a notification scrolls to and flashes the notified message, includ
     globalThis.cancelAnimationFrame = origCancelRaf;
   }
 });
+
+test('the room for the older-messages spinner stays from before a page is asked for until the oldest message is drawn', async () => {
+  const draw = async (messages: P.MessageView[], hasMore: boolean, loading: boolean) => {
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore, loading, older: loading, fetchedAt: Date.now() });
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+  };
+  const room = () => dom.container.querySelector('.older-room');
+  const msgs = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => makeMsg(`m${from + i}`, 'idn_alice', `line ${from + i}`, (from + i + 1) * 1000));
+  await draw(msgs(35, 40), true, false);
+  const el = room();
+  expect(el?.childElementCount).toBe(0);
+  await draw(msgs(35, 40), true, true);
+  expect(room()).toBe(el);
+  expect(el!.childElementCount).toBe(1);
+  // The last page has landed, and is not all drawn yet.
+  await draw(msgs(0, 40), false, false);
+  expect(dom.container.querySelectorAll('.msg').length).toBeLessThan(40);
+  expect(room()).toBe(el);
+  // Nothing older at all: no room.
+  await draw(msgs(0, 5), false, false);
+  expect(room()).toBeNull();
+});

@@ -5,6 +5,7 @@ import type * as P from '@dither-chat/protocol';
 import { NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
 import { emojiNow, loadEmoji, searchEmoji, SKIN_TONES, skinOf } from '../emoji.ts';
 import { customMarkup } from '../emojiComplete.ts';
+import { gridShape, gridWindow, rowsOf, type GridShape, type Run } from '../emojiGrid.ts';
 import { authorName, faceOf } from '../model.ts';
 import { clearReactions, modOf } from '../moderate.ts';
 import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
@@ -434,17 +435,115 @@ const initials = (name: string) =>
     .join('')
     .slice(0, 3);
 
-/** How many emoji the picker's first frame draws: a few screens of it. */
-const FIRST_DRAWN = 200;
 const FREQUENT_SHOWN = 36;
 
-/** The cells of a grid. Each one's index into `flat` is how a click or hover over the grid finds its emoji. */
-function cells(items: Item[], flat: Item[], mine: Set<string>) {
-  return items.map((it) => (
-    <button class={`ep-emoji ${mine.has(it.key) ? 'mine' : ''}`} data-i={flat.push(it) - 1} aria-label={it.name} aria-pressed={mine.has(it.key)}>
-      <Glyph k={it.key} emoji={it.emoji} size={32} />
-    </button>
-  ));
+/** One emoji. `i`, its place among all the picker shows, is how a click or hover over the grid finds it. */
+const cell = (it: Item, i: number, mine: Set<string>, key: number) => (
+  <button class={`ep-emoji ${mine.has(it.key) ? 'mine' : ''}`} data-i={i} aria-label={it.name} aria-pressed={mine.has(it.key)} key={key}>
+    <Glyph k={it.key} emoji={it.emoji} size={32} />
+  </button>
+);
+
+/**
+ * The categories, with only the rows near view drawn (emojiGrid.ts). Every heading is there, and an empty box spans
+ * the rows left out, so each category is as tall as it would be whole: the scrollbar, the rail's jumps and the sticky
+ * headings can't tell. An emoji keeps its button while it is drawn, so the focus stays on it whatever scrolls by.
+ * `look` works out again what is near view: the scroller calls it as it scrolls, in the frame that shows the scroll.
+ */
+function EmojiGrid({ sections, collapsed, fold, mine, scroller, look, onActive }: { sections: Section[]; collapsed: ReadonlySet<string>; fold: (id: string) => void; mine: Set<string>; scroller: { current: HTMLDivElement | null }; look: { current: () => void }; onActive: (id: string | null) => void }) {
+  const [drawn, setDrawn] = useState<{ shape: GridShape; runs: Map<string, Run[]> } | null>(null);
+  const sig = useRef('');
+  const focus = useRef<{ id: string; item: number } | null>(null);
+  const update = () => {
+    const el = scroller.current;
+    if (!el) return;
+    const boxes = [...el.querySelectorAll<HTMLElement>('.ep-section')];
+    // Any category's grid will do, they are all as wide; with none open the shape matters to nothing.
+    const width = el.querySelector<HTMLElement>('.ep-section > .ep-grid')?.clientWidth || 336;
+    const shape = gridShape(width);
+    const parts = sections.map((s, i) => ({ head: boxes[i]?.firstElementChild?.getBoundingClientRect().height ?? 0, count: collapsed.has(s.id) ? 0 : s.items.length }));
+    const on = focus.current;
+    const part = on ? sections.findIndex((s) => s.id === on.id) : -1;
+    const { tops, runs } = gridWindow(parts, shape, el.scrollTop, el.clientHeight || 440, on && part >= 0 ? { part, item: on.item } : null);
+    onActive(sections[tops.filter((top) => top - 2 <= el.scrollTop).length - 1]?.id ?? null);
+    const now = JSON.stringify([shape, sections.map((s, i) => [s.id, runs[i]])]);
+    if (now === sig.current) return;
+    sig.current = now;
+    setDrawn({ shape, runs: new Map(sections.map((s, i) => [s.id, runs[i]])) });
+  };
+  // Before the frame is shown: when it opens, and when what it holds changes.
+  useLayoutEffect(() => {
+    look.current = update;
+    update();
+  }, [sections, collapsed]);
+  useLayoutEffect(() => {
+    const ro = new ResizeObserver(() => look.current());
+    if (scroller.current) ro.observe(scroller.current);
+    return () => {
+      ro.disconnect();
+      look.current = () => {};
+    };
+  }, []);
+
+  // The same button for the same emoji from one scroll to the next, so only rows coming and going are any work.
+  const made = useMemo(() => new Map<number, ReturnType<typeof cell>>(), [sections, mine]);
+  let base = 0;
+  return (
+    <>
+      {sections.map((s) => {
+        const first = base;
+        base += s.items.length;
+        const open = !collapsed.has(s.id);
+        const kids = [];
+        if (open && drawn) {
+          const { cols } = drawn.shape;
+          const rows = rowsOf(s.items.length, cols);
+          let at = 0;
+          const gap = (to: number) => to > at && kids.push(<div key={`gap${at}`} style={{ gridColumn: '1 / -1', gridRow: `span ${to - at}` }} />);
+          for (const [from, to] of drawn.runs.get(s.id) ?? []) {
+            if (from >= rows) break;
+            gap(from);
+            for (let i = from * cols; i < Math.min(to * cols, s.items.length); i++) {
+              let b = made.get(first + i);
+              if (!b) made.set(first + i, (b = cell(s.items[i], first + i, mine, i)));
+              kids.push(b);
+            }
+            at = Math.min(to, rows);
+          }
+          gap(rows);
+        }
+        return (
+          <section
+            class={`ep-section ${open ? '' : 'collapsed'}`}
+            data-sec={s.id}
+            key={s.id}
+            onFocusIn={(e) => {
+              const b = (e.target as Element).closest<HTMLElement>('.ep-emoji');
+              focus.current = { id: s.id, item: b ? Number(b.dataset.i) - first : -1 };
+              look.current();
+            }}
+            onFocusOut={(e) => {
+              // Still the page's focused element when it is the window that lost the focus.
+              if (document.activeElement !== e.target) focus.current = null;
+            }}
+          >
+            <h4>
+              <button aria-expanded={open} onClick={() => fold(s.id)}>
+                {s.img ? <img src={s.img} alt="" /> : s.icon && <Icon name={s.icon} size={13} />}
+                <span>{s.title}</span>
+                <Icon name="chevronDown" size={13} class="ep-chevron" />
+              </button>
+            </h4>
+            {open && (
+              <div class="ep-grid windowed" style={drawn ? { gridTemplateColumns: `repeat(${drawn.shape.cols}, minmax(0, 1fr))`, gridAutoRows: `${drawn.shape.size}px` } : undefined}>
+                {kids}
+              </div>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
 }
 
 /**
@@ -489,12 +588,7 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   const search = useRef<HTMLInputElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
-  const flat = useRef<Item[]>([]);
-  // The first frame draws the sections that fill its first screens, and the rest stand in as empty boxes of their
-  // size; they are drawn just after that frame is on screen. All 1,900 at once made opening take 70-170 ms here, and
-  // most of it laying out emoji nobody could see yet.
-  const [whole, setWhole] = useState(false);
-  useEffect(() => setWhole(true), []);
+  const look = useRef<() => void>(() => {});
   useEffect(() => {
     let live = true;
     if (!catalog) {
@@ -575,47 +669,19 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
     return [...custom.map(({ e, from }) => ({ key: e.key, emoji: e, name: `:${e.name}:`, from })), ...unicode.map((e) => ({ key: skinOf(e, tone), name: `:${e.id}:` }))];
   }, [query, customs, catalog, tone]);
 
-  // Built once per change of what is shown: hovering and scrolling re-render the picker, not its 1,900 buttons.
+  const flat = useMemo(() => (query ? hits : sections.flatMap((s) => s.items)), [query, hits, sections]);
+  // Built once per change of what is shown: hovering and scrolling re-render the picker, not its buttons. A search
+  // finds at most a hundred, so those are all drawn.
   const grid = useMemo(() => {
-    const items: Item[] = [];
-    flat.current = items;
-    if (query) return hits.length ? <div class="ep-grid">{cells(hits, items, mine)}</div> : null;
-    let drawn = 0;
-    return sections.map((s) => {
-      const n = whole ? s.items.length : Math.max(0, Math.min(s.items.length, FIRST_DRAWN - drawn));
-      drawn += n;
-      return (
-        <section class={`ep-section ${collapsed.has(s.id) ? 'collapsed' : ''}`} data-sec={s.id} key={s.id}>
-          <h4>
-            <button
-              aria-expanded={!collapsed.has(s.id)}
-              onClick={() => {
-                const next = new Set(collapsed);
-                next.has(s.id) ? next.delete(s.id) : next.add(s.id);
-                setCollapsed(next);
-              }}
-            >
-              {s.img ? <img src={s.img} alt="" /> : s.icon && <Icon name={s.icon} size={13} />}
-              <span>{s.title}</span>
-              <Icon name="chevronDown" size={13} class="ep-chevron" />
-            </button>
-          </h4>
-          {!collapsed.has(s.id) && <div class="ep-grid">{cells(n < s.items.length ? s.items.slice(0, n) : s.items, items, mine)}</div>}
-          {!collapsed.has(s.id) && n < s.items.length && <div class="ep-later" data-n={s.items.length} data-drawn={n} />}
-        </section>
-      );
-    });
-  }, [query, hits, sections, collapsed, mine, whole]);
-  // A section still to be drawn is as tall as it will be, so the scrollbar and the rail's jumps hold still.
-  useLayoutEffect(() => {
-    const later = scroller.current?.querySelectorAll<HTMLElement>('.ep-later');
-    const cell = scroller.current?.querySelector<HTMLElement>('.ep-emoji');
-    if (!later?.length || !cell) return;
-    const size = cell.getBoundingClientRect().width;
-    const cols = Math.max(1, Math.round((cell.parentElement as HTMLElement).getBoundingClientRect().width / size));
-    const rows = (n: number) => Math.ceil(n / cols);
-    for (const el of later) el.style.height = `${(rows(Number(el.dataset.n)) - rows(Number(el.dataset.drawn))) * size}px`;
-  }, [grid]);
+    if (query) return hits.length ? <div class="ep-grid">{hits.map((it, i) => cell(it, i, mine, i))}</div> : null;
+    const fold = (id: string) =>
+      setCollapsed((was) => {
+        const next = new Set(was);
+        next.has(id) ? next.delete(id) : next.add(id);
+        return next;
+      });
+    return <EmojiGrid sections={sections} collapsed={collapsed} fold={fold} mine={mine} scroller={scroller} look={look} onActive={setActive} />;
+  }, [query, hits, sections, collapsed, mine]);
 
   /** `keep`: Shift held, as in Discord, so several go in one after another. */
   const pick = (p: Picked, el: HTMLElement, keep = false) => {
@@ -631,33 +697,20 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   const first = hits[0] ?? (rules.freeText && q.trim() ? { key: q.trim(), name: q.trim() } : null);
   const at = (e: Event) => {
     const el = (e.target as Element).closest?.('.ep-emoji') as HTMLElement | null;
-    const it = el ? flat.current[Number(el.dataset.i)] : undefined;
+    const it = el ? flat[Number(el.dataset.i)] : undefined;
     return el && it ? { el, it } : null;
   };
 
-  // The rail follows the scroll, and jumps it.
-  const frame = useRef(0);
-  const spy = () => {
-    cancelAnimationFrame(frame.current);
-    frame.current = requestAnimationFrame(() => {
-      const el = scroller.current;
-      if (!el) return;
-      let cur: string | null = null;
-      for (const s of el.querySelectorAll<HTMLElement>('.ep-section')) {
-        if (s.offsetTop - 2 > el.scrollTop) break;
-        cur = s.dataset.sec ?? null;
-      }
-      setActive(cur);
-    });
-  };
+  // The rail follows the scroll (EmojiGrid), and jumps it.
   const jump = (id: string) => {
     const el = scroller.current;
     const s = el?.querySelector<HTMLElement>(`[data-sec="${CSS.escape(id)}"]`);
     if (!el || !s) return;
     el.scrollTop = s.offsetTop;
+    // Now, not at the scroll event: that comes a frame later, and this one would show the category empty.
+    look.current();
     setActive(id);
   };
-  useEffect(spy, [sections]);
   // The rail scrolls too when there are many servers: keep the marked category in sight.
   const railBox = useRef<HTMLElement>(null);
   useEffect(() => railBox.current?.querySelector('.ep-rail-btn.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }), [active]);
@@ -788,7 +841,7 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
         <div
           class="ep-scroll"
           ref={scroller}
-          onScroll={spy}
+          onScroll={() => look.current()}
           onClick={(e) => {
             const hit = at(e);
             if (hit) pick(hit.it, hit.el, e.shiftKey);

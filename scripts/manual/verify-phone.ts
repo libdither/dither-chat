@@ -27,8 +27,9 @@ const shot = async (name: string) => {
 // ------------------------------------------------------------------ touch
 
 type Pt = [number, number];
-const touch = (type: string, pts: Pt[]) =>
-  page.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1, radiusX: 6, radiusY: 6, force: 1 })) });
+/** `at` is when the finger did it, in seconds since the epoch; now when left out. */
+const touch = (type: string, pts: Pt[], at?: number) =>
+  page.send('Input.dispatchTouchEvent', { type, timestamp: at, touchPoints: pts.map(([x, y], i) => ({ x, y, id: i + 1, radiusX: 6, radiusY: 6, force: 1 })) });
 async function tap([x, y]: Pt) {
   await touch('touchStart', [[x, y]]);
   await Bun.sleep(40);
@@ -53,8 +54,23 @@ async function swipe(a: Pt, b: Pt, opts: { steps?: number; ms?: number; mid?: ()
   if (!opts.hold) await touch('touchEnd', []);
   await Bun.sleep(450);
 }
-/** The middle of the first element matching, scrolled into view. */
+/**
+ * A finger from a to b in `steps` moves `ms` apart by its own clock, handled late and in a burst, as on a busy page:
+ * the times are in the past and nothing waits between the moves. Returns once the card has settled and `then` holds.
+ */
+async function lateSwipe(a: Pt, b: Pt, steps: number, ms: number, then = 'true') {
+  await page.eval(`(() => { window.__lifted = false; addEventListener('touchend', () => (window.__lifted = true), { once: true }); })()`);
+  const start = Date.now() / 1000 - (steps * ms) / 1000 - 1;
+  const when = (i: number) => start + (i * ms) / 1000;
+  await touch('touchStart', [a], when(0));
+  for (let i = 1; i <= steps; i++) await touch('touchMove', [[a[0] + ((b[0] - a[0]) * i) / steps, a[1] + ((b[1] - a[1]) * i) / steps]], when(i));
+  await touch('touchEnd', [], when(steps));
+  // The pager removes the transition once the card is at rest.
+  await page.until(`window.__lifted && document.querySelector('.center').style.transition === 'none' && (${then})`);
+}
+/** The middle of the first element matching, once there is one, scrolled into view. */
 async function at(sel: string, pick = 'el => true'): Promise<Pt> {
+  await page.until(`[...document.querySelectorAll(${JSON.stringify(sel)})].some(${pick})`, 5000);
   const r = await page.eval(`(() => {
     const el = [...document.querySelectorAll(${JSON.stringify(sel)})].find(${pick});
     if (!el) return null;
@@ -65,6 +81,17 @@ async function at(sel: string, pick = 'el => true'): Promise<Pt> {
   if (!r) throw new Error(`nothing matches ${sel}`);
   await Bun.sleep(150);
   return r;
+}
+/** Scroll the conversation up from its newest end, a screen at a time, until the message with this text is drawn. */
+async function drawn(text: string) {
+  await page.until(`!!document.querySelector('.timeline-scroll .msg')`);
+  await page.until(`(() => {
+    if ([...document.querySelectorAll('.msg')].some((m) => m.textContent.includes(${JSON.stringify(text)}))) return true;
+    const s = document.querySelector('.timeline-scroll');
+    const end = s.scrollTop - s.clientHeight * 0.7;
+    s.scrollTop = -end > s.scrollHeight - s.clientHeight ? 0 : end;
+    return false;
+  })()`);
 }
 const state = () => page.eval<{ hash: string; cls: string; transform: string; layer: unknown; under?: string }>(
   `({ hash: location.hash, cls: document.querySelector('.app').className.replace(/\\s+/g, ' ').trim(), transform: document.querySelector('.center').style.transform, layer: history.state?.layer, under: document.querySelector('.app').dataset.under })`,
@@ -163,7 +190,8 @@ try {
   // A notch and a home indicator, where this Chromium can pretend to have them.
   const insets = await page.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 47, bottom: 34, left: 0, right: 0 } }).then(() => true, () => false);
   await page.goto(`${base}/#/inbox`);
-  await page.until(`!!document.querySelector('.app.phone')`, 15000);
+  await page.until(`!!document.querySelector('.app.phone') && !!document.querySelector('.sidebar .conv-row')`, 15000);
+  await touchReady();
   await Bun.sleep(800);
   check('touch emulation makes a coarse pointer', await page.eval(`matchMedia('(pointer: coarse)').matches && matchMedia('(hover: none)').matches`));
   const viewport = await page.eval<string>(`document.querySelector('meta[name=viewport]').content`);
@@ -177,7 +205,8 @@ try {
   check('no sideways overflow: home', !(await overflow()).length, await overflow());
   check('tap targets: tab bar and rail', !(await smallTargets('.tabbar, .rail')).length, await smallTargets('.tabbar, .rail'));
   check('tap targets: list rows', !(await smallTargets('.sidebar')).length, await smallTargets('.sidebar'));
-  check('the Home tab carries its count, For you none', await page.until(`!!document.querySelector('.tab .tab-badge')`, 4000).then(() => true, () => false) && !(await page.eval<boolean>(`[...document.querySelectorAll('.tab')].some((t) => t.textContent.includes('For you') && t.querySelector('.tab-badge'))`)));
+  // A dot, or its number where Settings has unread counts on (App.tsx TabBar).
+  check('the Home tab says there is something unread, For you never', await page.until(`[...document.querySelectorAll('.tab')].some((t) => t.textContent.includes('Home') && t.querySelector('.tab-dot, .tab-badge'))`, 4000).then(() => true, () => false) && !(await page.eval<boolean>(`[...document.querySelectorAll('.tab')].some((t) => t.textContent.includes('For you') && t.querySelector('.tab-dot, .tab-badge'))`)));
   await shot('36-phone-home');
 
   // Open a conversation with a tap.
@@ -212,11 +241,11 @@ try {
   check('swipe left from the peeking card brings the conversation back', s.hash === conv && s.cls.includes('rest-open'), s);
 
   // A short, slow swipe goes back to where it was.
-  await swipe([30, 420], [110, 420], { steps: 10, ms: 40 });
+  await lateSwipe([30, 420], [110, 420], 10, 40);
   s = await state();
   check('a short slow swipe settles back', s.hash === conv && s.cls.includes('rest-open') && s.transform === 'none', s);
   // A short fast flick commits.
-  await swipe([30, 420], [120, 420], { steps: 4, ms: 8 });
+  await lateSwipe([30, 420], [120, 420], 4, 8, `document.querySelector('.app').classList.contains('rest-peek')`);
   s = await state();
   check('a short fast flick commits on its velocity', !s.hash.includes('/c/') && s.cls.includes('rest-peek'), s);
   await tap([370, 400]);
@@ -245,7 +274,8 @@ try {
   s = await state();
   check('…and swiping back returns to the conversation', s.hash === conv && s.cls.includes('rest-open'), s);
 
-  // Swipe a message left to reply.
+  // Swipe a message left to reply. Only the rows near the view are drawn: scroll up to it.
+  await drawn('fixed in');
   const msg = await at('.msg', `el => el.textContent.includes('fixed in')`);
   await swipe([msg[0] + 80, msg[1]], [msg[0] - 60, msg[1] + 4], {
     steps: 12,
@@ -260,10 +290,15 @@ try {
   // Long-press: the action sheet carries what the hover bar and tooltips do.
   await press(await at('.msg', `el => el.textContent.includes('fixed in')`));
   check('long-press opens the message sheet', await has('.sheet-layer .cm-sheet'));
-  const actions = await page.eval<string>(`[...document.querySelectorAll('.cm-sheet .sheet-action, .cm-sheet .sheet-quick button')].map(b => b.getAttribute('aria-label') || b.textContent.trim()).join(' | ')`);
-  check('the sheet has reply, react, copy, profile and the time', ['Reply', 'Copy Text', 'Profile', 'Add Reaction'].every((w) => actions.includes(w)) && (await page.eval(`/\\d{4}/.test(document.querySelector('.msg-sheet-head small').textContent)`)), actions);
+  const actions = await page.eval<string>(`[...document.querySelectorAll('.cm-sheet .sheet-quick button, .cm-sheet .cm-phone-tile')].map(b => b.getAttribute('aria-label') || b.textContent.trim()).join(' | ')`);
+  check('the sheet has reply, copy, react and more', ['Reply', 'Copy Text', 'React ', 'More reactions'].every((w) => actions.includes(w)) && (await has('.cm-sheet [data-track="more actions"]')), actions);
   check('the sheet is a layer the back button closes', (await state()).layer !== undefined);
   await shot('42-phone-message-sheet');
+  await tap(await at('.cm-sheet [data-track="more actions"]'));
+  const more = await page.eval<string>(`[...document.querySelectorAll('.cm-sheet .sheet-action')].map(b => b.textContent.trim()).join(' | ')`);
+  check('More has the profile, the message link and when it was sent', ['Profile', 'Copy Message Link'].every((w) => more.includes(w)) && (await page.eval(`/\\d{4}/.test(document.querySelector('.msg-sheet-head small')?.textContent ?? '')`)), more);
+  await tap(await at('.cm-sheet .cm-sheet-back'));
+  check('…and its own way back to the first actions', await has('.cm-sheet .sheet-quick'));
   const grip = await page.eval<Pt>(`(() => { const b = document.querySelector('.sheet .sheet-grip').getBoundingClientRect(); return [b.x + b.width / 2, b.y + 4]; })()`);
   await swipe(grip, [grip[0], grip[1] + 300], { steps: 10 });
   check('dragging the grabber down dismisses the sheet', !(await has('.sheet-layer')));
@@ -286,7 +321,7 @@ try {
 
   // Copy from the sheet raises a toast; a toast flicks away sideways.
   await press(await at('.msg', `el => el.textContent.includes('fixed in')`));
-  await tap(await at('.cm-sheet .sheet-action', `el => el.textContent.includes('Copy Text')`));
+  await tap(await at('.cm-sheet [data-track="copy text"]'));
   await page.until(`!!document.querySelector('.toast')`, 3000).catch(() => {});
   check('copying a message says so in a toast at the top', await page.eval(`(() => { const t = document.querySelector('.toast'); return !!t && t.getBoundingClientRect().top < 120; })()`));
   if (await has('.toast')) {
@@ -326,9 +361,9 @@ try {
   await page.goto(`${base}/#/inbox`);
   await Bun.sleep(500);
   await tap(await at('.sidebar .conv-row', `el => el.textContent.includes('Climbing')`));
-  await page.until(`!!document.querySelector('.att-img')`);
+  await page.until(`!!document.querySelector('.pics .pic')`);
   await Bun.sleep(500);
-  await tap(await at('.att-img'));
+  await tap(await at('.pics .pic'));
   check('tapping an image opens the viewer', await has('.viewer .viewer-img'));
   await Bun.sleep(250);
   await shot('43-phone-image-viewer');
@@ -354,11 +389,11 @@ try {
   check('swiping down dismisses the viewer', !(await has('.viewer')));
   check('…and the conversation is still open', (await state()).hash.includes('/c/'));
 
-  // Long-press a reaction: who reacted, as a sheet.
+  // Long-press a reaction: the message's reactions, in its history (docs/history.md).
   await press(await at('.reaction:not(.add)'));
-  check('long-press on a reaction shows who reacted, as a sheet', await has('.sheet.reactors .reactor'));
+  check('long-press on a reaction opens the message\'s history', await page.until(`!!document.querySelector('.mh-page')`, 3000).then(() => true, () => false));
   await back();
-  check('…and back closes it', !(await has('.sheet-layer')));
+  check('…and back closes it', !(await has('.mh-page')));
 
   // Edge swipe back from a profile opened from a message.
   const convWithImage = (await state()).hash;
@@ -528,8 +563,8 @@ try {
   check('…in its place, not on top', (await page.eval<number>('history.length')) === entries);
 
   // Requests is a row in the inbox, and goes back to it.
-  if (await has('.sidebar .requests-row')) {
-    await tap(await at('.sidebar .requests-row'));
+  if (await has('.sidebar [data-row="requests"]')) {
+    await tap(await at('.sidebar [data-row="requests"]'));
     s = await settle('#/requests');
     check('the inbox\'s Requests row opens Requests as a page', s.hash === '#/requests' && s.cls.includes('rest-open'), s);
     sent = await swipeBack();
@@ -541,7 +576,9 @@ try {
   await page.goto(`${base}/#/people`);
   await Bun.sleep(600);
   const fetched = await page.eval<number>(`performance.getEntriesByType('resource').filter(e => e.name.includes('/api/bootstrap')).length`);
-  await swipe([220, 260], [220, 520], { steps: 14, ms: 20, hold: true, mid: async () => {} });
+  // From inside the list: above it, below the notch, is its filter box.
+  const top = await page.eval<number>(`document.querySelector('.side-scroll').getBoundingClientRect().top`);
+  await swipe([220, top + 60], [220, top + 320], { steps: 14, ms: 20, hold: true });
   check('pulling the list down shows the refresh indicator', await page.eval(`document.querySelector('.ptr').classList.contains('armed')`));
   await shot('53-phone-pull-to-refresh');
   await touch('touchEnd', []);
@@ -571,12 +608,13 @@ try {
   check('mark all read is reachable on a phone', await page.until(`[...document.querySelectorAll('.sheet-layer button, .cm button')].some((b) => b.textContent.includes('Mark Everything As Read'))`, 3000).then(() => true, () => false));
   await back();
   await tap(await at('.tab', `el => el.textContent.includes('Search')`));
-  check('the Search tab shows search with its filters', (await state()).hash.startsWith('#/search') && (await has('.search-filters')));
+  check('the Search tab shows search', (await state()).hash.startsWith('#/search') && (await has('.search-main input')));
   await page.eval(`document.querySelector('.search-main input').focus()`);
   await page.send('Input.insertText', { text: 'route' });
   await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' });
   await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   check('a search finds messages', await page.until(`!!document.querySelector('.search-hit')`, 5000).then(() => true, () => false));
+  check('…with its filters over the results', await has('.search-controls [data-ctl="filters"]'));
   await page.eval(`document.activeElement?.blur()`);
   await page.eval(`document.querySelector('.search-main input').focus()`);
   await page.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 520, deviceScaleFactor: 2, mobile: true });
@@ -603,11 +641,16 @@ try {
   check('swipe back from the account returns to settings', s.hash === '#/settings' && s.cls.includes('tab-root'), s);
 
   // A dialog is a sheet: Add account, dragged away by its header.
+  // The settings route can be current while the card with the button is still sliding into place.
+  await page.until(`document.querySelector('.app.tab-root #set-accounts .btn') && !document.querySelector('.center').getAnimations().length`);
   await tap(await at('#set-accounts .btn'));
+  // The lazy form replaces a loading dialog with a new entrance animation.
+  await page.until(`document.querySelector('.modal .add-form') && !document.querySelector('.modal').getAnimations().length`);
   check('Add account opens as a bottom sheet', await page.eval(`(() => { const m = document.querySelector('.modal'); return !!m && Math.abs(m.getBoundingClientRect().bottom - innerHeight) < 2; })()`));
   await shot('54-phone-dialog-sheet');
   const head = await at('.modal .sheet-grip');
   await swipe([head[0], head[1]], [head[0], head[1] + 400], { steps: 10 });
+  await page.until(`!document.querySelector('.modal')`);
   check('dragging the dialog down closes it', !(await has('.modal')));
 
   // All communities, and its categories dialog.

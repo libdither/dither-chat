@@ -122,24 +122,6 @@
   .requests-scroll > * {
     max-width: 712px;
   }
-  .requests-group {
-    margin-bottom: 22px;
-  }
-  /* Requests for a room's moderators: a line on whose they are, above their cards. */
-  .requests-others-note {
-    margin: -2px 0 10px;
-  }
-  .requests-group h3 {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 0 0 8px;
-    font-size: 12px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    color: var(--text-dim);
-  }
   .request-card {
     display: flex;
     flex-direction: column;

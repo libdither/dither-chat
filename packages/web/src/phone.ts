@@ -2,10 +2,10 @@
  * What the phone layout needs beyond CSS: the input and window it fits, layers that the back button
  * closes before it leaves a page, the keyboard, and a haptic tick.
  */
-import { effect, signal } from '@preact/signals';
+import { batch, computed, effect, signal } from '@preact/signals';
 import { useLayoutEffect, useRef } from 'preact/hooks';
 import { layoutMedia } from './layoutMedia.ts';
-import { appHeight, clampPanel } from './keyboardroom.ts';
+import { appHeight, clampPanel, fitsOverKeyboard, followBrowser, slideProgress, type BrowserKeyboard } from './keyboardroom.ts';
 import {
   blockingEntryCount,
   closeTopEntry,
@@ -79,11 +79,15 @@ export const imeHeight = signal(0);
 /** A panel in the keyboard's place (ui/panel/Panel.tsx): open, and how far it has slid in (0 to 1). */
 export const panelOpen = signal(false);
 export const panelShown = signal(0);
+/** Any of it is in sight. Unlike panelShown it does not change on every frame of the slide. */
+export const panelThere = computed(() => panelOpen.value || panelShown.value > 0);
 /**
  * While a field of the panel's own has the keyboard up (a search, a poll's lines): the panel sits on the keyboard at
  * its own height, this, and the chat keeps what is left above the box (Panel.tsx). 0 otherwise.
  */
 export const panelLift = signal(0);
+/** What a browser still keeps for a keyboard the panel is replacing: the panel waits that far below the page's end. */
+export const panelBelow = signal(0);
 
 const KB_KEY = 'dither-chat:keyboard-height';
 const orientation = () => (innerWidth > innerHeight ? 'wide' : 'tall');
@@ -96,7 +100,7 @@ function remembered(): number {
 }
 /** The keyboard's last height in this orientation, which the panel takes; 40% of the screen before it was ever seen. */
 const keyboardHeight = signal(remembered());
-export const panelHeight = () => clampPanel(keyboardHeight.value, innerHeight);
+export const panelHeight = () => clampPanel(keyboardHeight.value, browser.up ? browser.tallest : innerHeight);
 function remember(h: number) {
   h = Math.round(h);
   if (h < 120 || Math.abs(h - keyboardHeight.value) < 2) return;
@@ -110,38 +114,61 @@ function remember(h: number) {
 
 let relayout = () => {};
 const inPanel = () => !!(document.activeElement as HTMLElement | null)?.closest?.('.kp');
-const editing = () => {
-  const el = document.activeElement as HTMLElement | null;
-  return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable);
-};
+/** Whether focus on it brings the on-screen keyboard up. */
+export function typesIn(el: Element | null): el is HTMLElement {
+  if (!el) return false;
+  const f = el as HTMLInputElement;
+  if (f.readOnly || f.inputMode === 'none') return false;
+  return f.tagName === 'TEXTAREA' || (f.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|reset|range|color|file|image)$/.test(f.type)) || f.isContentEditable;
+}
+const typing = () => typesIn(document.activeElement);
+let browser: BrowserKeyboard = { tallest: 0, up: false };
 /** The keyboard is up now (the app's report, or the browser's resize). */
-let keyboardUp = () => imeHeight.value > 0;
+export const keyboardShown = () => (appKeyboard.peek() ? imeHeight.peek() > 0 : browser.up);
+/** The keyboard is up, and leaves room for a sheet of quick actions over it. */
+export const roomOverKeyboard = () => keyboardShown() && fitsOverKeyboard(appKeyboard.peek() ? innerHeight - imeHeight.peek() : (window.visualViewport?.height ?? innerHeight));
+/** How often the keyboard was put away by hand (Android's Back): it went down while its field kept the focus. */
+export const keyboardPutAway = signal(0);
 let sliding = 0;
+/** The panel's slide and the keyboard's, under way: what they move is then moved by itself (trackViewport). */
+const moving = { panel: false, keyboard: false };
 
 /** Slide the panel to `to` (0 or 1), or jump there: where the keyboard is (or is about to be) it takes the same room. */
 function slide(to: number, jump: boolean) {
   cancelAnimationFrame(sliding);
   if (jump || reducedMotion()) {
+    moving.panel = false;
+    // Told even when it stands there already: a slide cut short has yet to settle.
+    if (panelShown.peek() === to) relayout();
     panelShown.value = to;
     return;
   }
   const from = panelShown.value;
-  const t0 = performance.now();
+  let t0: number | undefined;
   const step = (t: number) => {
-    const k = Math.min(1, (t - t0) / 180);
+    // From the first frame it is drawn in, which a busy page can be late with.
+    const k = slideProgress(t, (t0 ??= t), 180);
     const e = 1 - (1 - k) ** 3;
+    moving.panel = k < 1;
     panelShown.value = from + (to - from) * e;
     if (k < 1) sliding = requestAnimationFrame(step);
   };
   sliding = requestAnimationFrame(step);
 }
 
-/** The panel in the keyboard's place: where the keyboard is up it takes its room at once, then the keyboard goes. */
+/**
+ * The panel in the keyboard's place: where the keyboard is up it takes its room at once, then the keyboard goes. The box
+ * loses the focus either way: after Android's Back it still has it with the keyboard down, and the tap that opened the
+ * panel would bring the keyboard back over it.
+ */
 export function openPanel() {
-  const swap = keyboardUp();
-  panelOpen.value = true;
-  slide(1, swap);
-  if (swap) (document.activeElement as HTMLElement | null)?.blur();
+  const swap = keyboardShown();
+  // In one go: a box seen still focused with the panel open is the keyboard coming back over it, which closes it.
+  batch(() => {
+    panelOpen.value = true;
+    slide(1, swap);
+    if (typing() && !inPanel()) (document.activeElement as HTMLElement).blur();
+  });
 }
 
 /** `forKeyboard`: the keyboard is coming up over it, so it goes at once. */
@@ -153,6 +180,8 @@ export function closePanel(forKeyboard = false) {
 
 /** The app's keyboard report: its height now, and `done` once it stopped moving (android.ts). */
 export function onIme(h: number, done: boolean) {
+  if (!h && imeHeight.peek() > 0 && typing()) keyboardPutAway.value++;
+  moving.keyboard = !done;
   imeHeight.value = h;
   if (done && h > 0) {
     remember(h);
@@ -160,7 +189,7 @@ export function onIme(h: number, done: boolean) {
     // keyboard's. Not for a field of the panel's own (its search), which has it open to the whole screen above the
     // keyboard; and not for a last report from the keyboard that is on its way down for the panel (its suggestion
     // strip can change as it goes), when no field has focus at all.
-    if (panelOpen.value && editing() && !inPanel()) closePanel(true);
+    if (panelOpen.value && typing() && !inPanel()) closePanel(true);
     revealFocused();
   }
   relayout();
@@ -191,54 +220,94 @@ function revealFocused() {
 export function trackViewport() {
   const vv = window.visualViewport;
   const root = document.documentElement;
-  let tallest = 0;
-  const typing = () => {
-    const el = document.activeElement as HTMLElement | null;
-    return !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !/^(checkbox|radio|button|submit|range|color|file)$/.test((el as HTMLInputElement).type)) || el.isContentEditable);
+  // Every element inherits these from the root: a change of one, not a mere repeat, works out the whole page's styles.
+  const set = (name: '--app-h' | '--app-top' | '--kb-room' | '--kb-cover', px: number | null) => {
+    const v = px === null ? '' : `${px}px`;
+    if (root.style.getPropertyValue(name) === v) return;
+    if (v) root.style.setProperty(name, v);
+    else root.style.removeProperty(name);
   };
-  const update = () => {
-    const h = vv?.height ?? innerHeight;
-    tallest = Math.max(tallest, innerHeight, h);
-    let browserKb = false;
-    if (!appKeyboard.value) {
-      browserKb = typing() && tallest - h > 120;
-      if (browserKb) {
-        remember(tallest - h);
+  const held = new Map<HTMLElement, 'height' | 'border-bottom-width' | 'padding-bottom'>();
+  const hold = (el: HTMLElement | null, prop: 'height' | 'border-bottom-width' | 'padding-bottom', value: string) => {
+    if (!el) return;
+    held.set(el, prop);
+    el.style.setProperty(prop, value);
+  };
+  /**
+   * One frame of a slide: the same room as the root's properties give (layout.css, ChatTimeline.css, sheets.css), set
+   * on the few elements that move. None of it is inherited, so the messages and the emoji are left alone.
+   */
+  const frame = (app: HTMLElement, height: number, room: number, cover: number) => {
+    const card = app.classList.contains('narrow') && !app.querySelector(':scope > .sidebar')?.contains(document.activeElement);
+    if (card) for (const el of app.querySelectorAll<HTMLElement>(':scope > .center, :scope > .details')) hold(el, 'border-bottom-width', `${Math.max(0, innerHeight - height)}px`);
+    else hold(document.getElementById('app'), 'height', `${height}px`);
+    for (const el of app.querySelectorAll<HTMLElement>('.composer')) hold(el, 'padding-bottom', `max(0px, 10px + env(safe-area-inset-bottom) - ${room}px)`);
+    for (const el of document.querySelectorAll<HTMLElement>('.sheet-layer, .modal-backdrop')) hold(el, 'padding-bottom', `${cover}px`);
+  };
+  const update = (resized = false) => {
+    const app = appKeyboard.value;
+    const field = typing();
+    // Only a field's keyboard makes the visual viewport count, so pinch zoom does not.
+    const h = field ? Math.min(vv?.height ?? innerHeight, innerHeight) : innerHeight;
+    if (!app) {
+      const was = browser.up;
+      browser = followBrowser(browser, { height: h, typing: field, resized, panel: panelOpen.value });
+      if (was && !browser.up && field) keyboardPutAway.value++;
+      if (browser.up && field) {
+        remember(browser.tallest - h);
         // The keyboard came up over the panel (a tap in the box): the panel goes.
         if (panelOpen.value && !inPanel()) closePanel(true);
       }
     }
-    // The panel's room: its slide in, or, lifted onto the keyboard, the keyboard and the panel both.
-    const lift = panelLift.value;
-    const panel = lift > 0 ? (appKeyboard.value ? imeHeight.value + lift : lift) : Math.round(panelHeight() * panelShown.value);
-    const a = appHeight({ inner: innerHeight, visible: h, typing: typing(), app: appKeyboard.value, ime: imeHeight.value, panel });
-    root.classList.toggle('kb-open', browserKb || a.kb);
-    const top = !appKeyboard.value && vv && typing() ? Math.round(vv.offsetTop) : 0;
-    if (a.h !== null || top > 0) {
-      root.style.setProperty('--app-h', `${a.h ?? Math.round(h)}px`);
-      root.style.setProperty('--app-top', `${top}px`);
-    } else {
-      root.style.removeProperty('--app-h');
-      root.style.removeProperty('--app-top');
+    // onIme lays out once per report, including the final one at an unchanged height.
+    // Reading the signal reactively here would lay out twice on every moving frame.
+    const ime = app ? imeHeight.peek() : 0;
+    const a = appHeight({
+      inner: innerHeight,
+      visible: h,
+      typing: field,
+      app,
+      ime,
+      panel: Math.round(panelHeight() * panelShown.value),
+      lift: panelLift.value,
+      full: !app && browser.up ? browser.tallest : undefined,
+    });
+    panelBelow.value = !app && browser.up ? Math.max(0, browser.tallest - innerHeight) : 0;
+    root.classList.toggle('kb-open', a.kb);
+    const top = !app && vv && field ? Math.round(vv.offsetTop) : 0;
+    // The room below the box, which its own space at the bottom is part of; and what the keyboard covers of the page,
+    // which a sheet stays above.
+    const cover = app ? ime : Math.max(0, Math.round(innerHeight - h - top));
+    // At zero the card stops overriding the app's height. Release the old root height in the
+    // same frame, even when Android hasn't sent the end of the animation yet.
+    const layout = a.kb && (moving.panel || moving.keyboard) ? document.querySelector<HTMLElement>('.app.phone') : null;
+    if (layout) return frame(layout, a.h ?? innerHeight, a.room, cover);
+    for (const [el, prop] of held) el.style.removeProperty(prop);
+    held.clear();
+    set('--kb-room', a.room || null);
+    set('--kb-cover', cover || null);
+    const sized = a.h !== null || top > 0;
+    set('--app-h', sized ? (a.h ?? Math.round(h)) : null);
+    set('--app-top', sized ? top : null);
+    if (!sized) {
       // iOS leaves the page scrolled after the keyboard goes away.
       if (window.scrollY) window.scrollTo(0, 0);
     }
   };
   relayout = update;
-  keyboardUp = () => (appKeyboard.value ? imeHeight.value > 0 : typing() && tallest - (vv?.height ?? innerHeight) > 120);
-  vv?.addEventListener('resize', update);
-  vv?.addEventListener('scroll', update);
+  vv?.addEventListener('resize', () => update(true));
+  vv?.addEventListener('scroll', () => update());
   let wide = innerWidth;
   window.addEventListener('resize', () => {
     // A rotation changes what "full height" means, and the keyboard's height; a keyboard only changes the height.
     if (innerWidth !== wide) {
-      tallest = 0;
+      browser = { tallest: 0, up: false };
       keyboardHeight.value = remembered();
     }
     wide = innerWidth;
-    update();
+    update(true);
   });
-  document.addEventListener('focusin', update);
+  document.addEventListener('focusin', () => update());
   document.addEventListener('focusout', () => setTimeout(update, 50));
   effect(() => {
     void panelShown.value;

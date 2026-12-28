@@ -957,8 +957,7 @@
     left: auto;
     max-width: calc(100% - 24px);
   }
-  .pgt-zoom,
-  .pgt-more {
+  .pgt-zoom {
     display: none;
   }
 }

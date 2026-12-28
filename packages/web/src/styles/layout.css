@@ -159,19 +159,24 @@
       }
     .app > .center {
         position: absolute;
-        inset: 0 0 var(--card-bottom, 0px);
+        inset: 0;
+        /* The keyboard's room is part of the card, as its border: the page in it still ends above the keyboard, and a
+           keyboard that leaves before the page has caught up uncovers the chat's own colour, not the lists. */
+        border-bottom: var(--card-bottom, 0px) solid var(--bg-center);
         z-index: calc(var(--z-base) + 1);
         padding-top: env(safe-area-inset-top);
         box-shadow: 0 0 28px rgb(0 0 0 / 0.4);
       }
     .app.tab-root > .center {
         bottom: var(--tabbar-h);
+        border-bottom: none;
         box-shadow: none;
       }
     .app > .details {
         position: absolute;
         top: 0;
-        bottom: var(--card-bottom, 0px);
+        bottom: 0;
+        border-bottom: var(--card-bottom, 0px) solid var(--bg-sidebar);
         left: var(--peek);
         right: 0;
         width: auto;

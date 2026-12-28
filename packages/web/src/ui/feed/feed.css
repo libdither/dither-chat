@@ -568,33 +568,6 @@
   padding: 6px;
   border-bottom: 1px solid var(--border);
 }
-.feed-person {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 7px 12px;
-  text-align: left;
-  border-bottom: 1px solid var(--border-soft);
-}
-.feed-person:hover {
-  background: var(--bg-hover);
-}
-.feed-person-who {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  overflow: hidden;
-  white-space: nowrap;
-}
-.feed-reactors-note {
-  margin: 0;
-  padding: 8px 12px;
-  color: var(--text-faint);
-  font-size: 12.5px;
-}
 .feed-slim {
   flex-direction: row;
   align-items: center;
@@ -918,8 +891,7 @@
   padding: 4px 0;
   border-top: 1px solid var(--border-soft);
 }
-.pa-slot,
-.pa-menu-wrap {
+.pa-slot {
   position: relative;
   display: inline-flex;
 }
@@ -1835,10 +1807,6 @@
 .feed-order-btn {
   font-size: 13px;
   font-weight: 600;
-}
-.feed-sheet-title {
-  margin: 4px 20px 8px;
-  font-size: 15px;
 }
 .feed-tune-btn {
   display: inline-flex;

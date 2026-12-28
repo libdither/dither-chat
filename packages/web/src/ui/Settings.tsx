@@ -12,6 +12,8 @@ import { FeatureIcons, KindBadge } from './AccountFeatures.tsx';
 import { accountRows } from '../accountrows.ts';
 import { NetBadge, showSection } from './bits.tsx';
 import { drawLater, Later } from './Later.tsx';
+import { WhenNear } from './WhenNear.tsx';
+import { deviceId } from '../activity.ts';
 import { useSectionVisible } from './useSectionVisible.ts';
 import { Icon } from './icons.tsx';
 import { HeadOrb } from './Offline.tsx';
@@ -29,7 +31,7 @@ import { SessionSettings } from './Login.tsx';
 import { MailAccessNote, MailAccountRows } from './mail/MailAccounts.tsx';
 import { MailReadSetting } from './mail/MailReadSetting.tsx';
 import { phone } from '../phone.ts';
-import { activeSettingsSection, pickActiveSection, SECTIONS } from './settingsSections.ts';
+import { activeSettingsSection, pickActiveSection, SECTIONS, visibleDeviceRules } from './settingsSections.ts';
 import { Sheet } from './Sheet.tsx';
 import { chosenTheme, followsSystem, Swatch, ThemeList } from './Themes.tsx';
 import { themeById } from '../themes.ts';
@@ -339,7 +341,7 @@ export function SettingsPane() {
         <Later>
           <PushSettings />
 
-          <DeviceRules />
+          {visibleDeviceRules(db.devices, deviceId()) && <WhenNear id="set-devices" of={DeviceRules} />}
 
           <section class="set-block" id="set-keywords">
             <h3>Keywords</h3>
@@ -396,9 +398,9 @@ export function SettingsPane() {
         </Later>
 
         <Later>
-          <SendingSettings />
-          <PrivacySettings />
-          <HistorySettings />
+          <WhenNear id="set-sending" of={SendingSettings} />
+          <WhenNear id="set-privacy" of={PrivacySettings} />
+          <WhenNear id="set-history" of={HistorySettings} />
           <IndexingSettings />
           <CatchUpLazy />
           <AdversarialSettings />
@@ -406,124 +408,7 @@ export function SettingsPane() {
         <Later>
           <UsageSettings />
 
-          <section class="set-block" id="set-appearance">
-            <h3>Appearance</h3>
-            <AppearanceTheme />
-            <label class="toggle-row">
-              <input type="checkbox" checked={followsArchive()} onChange={(e) => setFollowArchive((e.target as HTMLInputElement).checked)} />
-              <span>
-                <b>Follow your phone's archive</b>
-                <small>A chat you archive or unarchive on a network (Signal) is hidden or shown in the sidebar here too, when that changes. Something that needs you still shows.</small>
-              </span>
-            </label>
-            <label class="toggle-row">
-              <input type="checkbox" data-track="settings: plain gifs" checked={pref('plainGifs') !== false} onChange={(e) => setPrefs({ plainGifs: (e.target as HTMLInputElement).checked })} />
-              <span>
-                <b>Show GIFs as plain GIFs</b>
-                <small>A GIF sent as a link (Discord's picker sends them so) shows as just the GIF, with no link or card naming the site it came from, and the GIF videos of Telegram and WhatsApp loop silently with no player, as each app shows them. Off: the link, its card and a player. For this device.</small>
-              </span>
-            </label>
-            <div class="set-rule">
-              <span class="set-rule-label">Pictures in chats</span>
-              <Picker
-                data-track="settings: pictures"
-                aria-label="Pictures in chats"
-                title="Pictures in chats"
-                value={globalPictures()}
-                onChange={setGlobalPictures}
-                options={PICTURE_LAYOUTS.map((l) => ({ value: l, label: PICTURE_LABELS[l] }))}
-              />
-            </div>
-            <p class="set-help">One person's pictures sent one after another, in one message or several, show as one block, drawn this way. A chat or a server can have its own: Pictures in its menu.</p>
-            <div class="set-rule">
-              <span class="set-rule-label">Dates in chats</span>
-              <Picker
-                data-track="settings: day divider"
-                aria-label="Dates in chats"
-                title="Dates in chats"
-                value={(pref('dayDivider') ?? 'date') as DayDividerStyle}
-                onChange={(dayDivider) => setPrefs({ dayDivider })}
-                options={[
-                  { value: 'date' as DayDividerStyle, label: `Weekday + date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'date')})` },
-                  { value: 'relative' as DayDividerStyle, label: `Relative (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'relative')})` },
-                  { value: 'full' as DayDividerStyle, label: `Full date (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'full')})` },
-                  { value: 'iso' as DayDividerStyle, label: `ISO + weekday (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), 'iso')})` },
-                ]}
-              />
-            </div>
-            <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
-            <div class="set-rule">
-              <span class="set-rule-label">Your name across chats</span>
-              <Picker
-                aria-label="Your name across chats"
-                title="Your name across chats"
-                data-track="settings: self name mode"
-                value={selfNameMode()}
-                onChange={(m) => setSelfNameMode(m as SelfNameMode)}
-                options={SELF_NAME_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
-              />
-            </div>
-            <p class="set-help">
-              {SELF_NAME_OPTIONS.find((o) => o.mode === selfNameMode())?.help}
-              {db.selfPersonId && (
-                <>
-                  {' '}
-                  <button class="link-btn" onClick={() => go({ view: 'profile', person: db.selfPersonId! })}>
-                    Edit your default name and picture
-                  </button>
-                </>
-              )}
-            </p>
-            <label class="toggle-row">
-              <input
-                type="checkbox"
-                data-track="settings: self default picture"
-                checked={selfPictureMode() === 'default'}
-                onChange={(e) => setSelfPictureMode((e.target as HTMLInputElement).checked ? 'default' : 'platform')}
-              />
-              <span>
-                <b>Use your default picture everywhere</b>
-                <small>Show your default profile picture on all your messages, posts, search results and calls. Off: each account shows its own platform picture.</small>
-              </span>
-            </label>
-            <div class="set-rule">
-              <span class="set-rule-label">Open group or message in DMs</span>
-              <Segmented
-                aria-label="Open group or message in DMs"
-                value={pref('elsewhereJumpKey') ?? 'shift'}
-                onChange={(k) => setPrefs({ elsewhereJumpKey: k })}
-                options={(
-                  [
-                    ['shift', 'Shift + click'],
-                    ['ctrl', 'Ctrl + click'],
-                    ['alt', 'Alt + click'],
-                  ] as const
-                ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: elsewhere jump ${k}` }))}
-              />
-            </div>
-            <p class="set-help">
-              Clicking a group, earlier-messages row, or message inside a DM expands or collapses it; the button on its left opens it there. Hold{' '}
-              {(pref('elsewhereJumpKey') ?? 'shift') === 'ctrl' ? 'Ctrl' : (pref('elsewhereJumpKey') ?? 'shift') === 'alt' ? 'Alt' : 'Shift'} while clicking anywhere on a row or message to open it directly.
-            </p>
-            <div class="set-rule">
-              <span class="set-rule-label">Unread badges</span>
-              <Segmented
-                aria-label="Unread badges"
-                value={pref('unreadBadges') ?? 'dots'}
-                onChange={(k) => setPrefs({ unreadBadges: k })}
-                options={(
-                  [
-                    ['dots', 'Quiet dots'],
-                    ['off', 'Off'],
-                    ['counts', 'App counts'],
-                  ] as const
-                ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: unread badges ${k}` }))}
-              />
-            </div>
-            <p class="set-help">
-              Quiet dots replaces raw unread counts from each app with subtle dots alongside the estimated time (~2m) and direct @ mentions. Switch to App counts to see raw numbers again, or Off to hide dots too.
-            </p>
-          </section>
+          <WhenNear id="set-appearance" of={AppearanceSettings} />
 
           <TranslateSettings />
 
@@ -534,27 +419,7 @@ export function SettingsPane() {
           <MailSettings />
         </Later>
         <Later>
-          <section class="set-block" id="set-calls">
-            <h3>Calls</h3>
-            <div class="set-rule">
-              <span class="set-rule-label">Connect through</span>
-              <Segmented
-                aria-label="Connect through"
-                value={pref('callMode')}
-                onChange={(m) => setPrefs({ callMode: m })}
-                options={[
-                  { value: 'bridge' as const, label: 'The account' },
-                  { value: 'direct' as const, label: 'This device' },
-                ]}
-              />
-            </div>
-            <p class="set-help">
-              {pref('callMode') === 'bridge'
-                ? "The account's own client on the hub joins the call, and its audio is passed to this device. Works the way the network's app does, at the cost of the hub's CPU."
-                : "This device joins the call itself, with a one-call token from the account. Its connection still goes through the hub. Lighter on the hub, a little more work for the device. Discord only: calls on other networks still go through the account. Voice only: turning on your camera or screen, watching someone's stream, or someone else's camera coming on moves the call to the account, for the rest of the call, and so does this device failing to connect."}
-            </p>
-            <CallInputSettings />
-          </section>
+          <WhenNear id="set-calls" of={CallSettings} />
 
           <section class="set-block" id="set-about">
             <h3>About</h3>
@@ -589,6 +454,160 @@ export function SettingsPane() {
           </section>
         </Later>
       </div>
+    </section>
+  );
+}
+
+function AppearanceSettings() {
+  // Its choices are kept with the rest of the app's data (pref, arrange.ts).
+  rev.value;
+  return (
+    <section class="set-block" id="set-appearance">
+      <h3>Appearance</h3>
+      <AppearanceTheme />
+      <label class="toggle-row">
+        <input type="checkbox" checked={followsArchive()} onChange={(e) => setFollowArchive((e.target as HTMLInputElement).checked)} />
+        <span>
+          <b>Follow your phone's archive</b>
+          <small>A chat you archive or unarchive on a network (Signal) is hidden or shown in the sidebar here too, when that changes. Something that needs you still shows.</small>
+        </span>
+      </label>
+      <label class="toggle-row">
+        <input type="checkbox" data-track="settings: plain gifs" checked={pref('plainGifs') !== false} onChange={(e) => setPrefs({ plainGifs: (e.target as HTMLInputElement).checked })} />
+        <span>
+          <b>Show GIFs as plain GIFs</b>
+          <small>A GIF sent as a link (Discord's picker sends them so) shows as just the GIF, with no link or card naming the site it came from, and the GIF videos of Telegram and WhatsApp loop silently with no player, as each app shows them. Off: the link, its card and a player. For this device.</small>
+        </span>
+      </label>
+      <div class="set-rule">
+        <span class="set-rule-label">Pictures in chats</span>
+        <Picker
+          data-track="settings: pictures"
+          aria-label="Pictures in chats"
+          title="Pictures in chats"
+          value={globalPictures()}
+          onChange={setGlobalPictures}
+          options={PICTURE_LAYOUTS.map((l) => ({ value: l, label: PICTURE_LABELS[l] }))}
+        />
+      </div>
+      <p class="set-help">One person's pictures sent one after another, in one message or several, show as one block, drawn this way. A chat or a server can have its own: Pictures in its menu.</p>
+      <div class="set-rule">
+        <span class="set-rule-label">Dates in chats</span>
+        <Picker
+          data-track="settings: day divider"
+          aria-label="Dates in chats"
+          title="Dates in chats"
+          value={(pref('dayDivider') ?? 'date') as DayDividerStyle}
+          onChange={(dayDivider) => setPrefs({ dayDivider })}
+          options={(
+            [
+              ['date', 'Weekday + date'],
+              ['relative', 'Relative'],
+              ['full', 'Full date'],
+              ['iso', 'ISO + weekday'],
+            ] as const
+          ).map(([value, name]) => ({ value: value as DayDividerStyle, label: `${name} (${dayLabel(Date.now() - 3 * 86_400_000, Date.now(), value)})` }))}
+        />
+      </div>
+      <p class="set-help">Shown on day dividers between messages and on timestamps inside collapsed group activity.</p>
+      <div class="set-rule">
+        <span class="set-rule-label">Your name across chats</span>
+        <Picker
+          aria-label="Your name across chats"
+          title="Your name across chats"
+          data-track="settings: self name mode"
+          value={selfNameMode()}
+          onChange={(m) => setSelfNameMode(m as SelfNameMode)}
+          options={SELF_NAME_OPTIONS.map((o) => ({ value: o.mode, label: o.label }))}
+        />
+      </div>
+      <p class="set-help">
+        {SELF_NAME_OPTIONS.find((o) => o.mode === selfNameMode())?.help}
+        {db.selfPersonId && (
+          <>
+            {' '}
+            <button class="link-btn" onClick={() => go({ view: 'profile', person: db.selfPersonId! })}>
+              Edit your default name and picture
+            </button>
+          </>
+        )}
+      </p>
+      <label class="toggle-row">
+        <input
+          type="checkbox"
+          data-track="settings: self default picture"
+          checked={selfPictureMode() === 'default'}
+          onChange={(e) => setSelfPictureMode((e.target as HTMLInputElement).checked ? 'default' : 'platform')}
+        />
+        <span>
+          <b>Use your default picture everywhere</b>
+          <small>Show your default profile picture on all your messages, posts, search results and calls. Off: each account shows its own platform picture.</small>
+        </span>
+      </label>
+      <div class="set-rule">
+        <span class="set-rule-label">Open group or message in DMs</span>
+        <Segmented
+          aria-label="Open group or message in DMs"
+          value={pref('elsewhereJumpKey') ?? 'shift'}
+          onChange={(k) => setPrefs({ elsewhereJumpKey: k })}
+          options={(
+            [
+              ['shift', 'Shift + click'],
+              ['ctrl', 'Ctrl + click'],
+              ['alt', 'Alt + click'],
+            ] as const
+          ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: elsewhere jump ${k}` }))}
+        />
+      </div>
+      <p class="set-help">
+        Clicking a group, earlier-messages row, or message inside a DM expands or collapses it; the button on its left opens it there. Hold{' '}
+        {(pref('elsewhereJumpKey') ?? 'shift') === 'ctrl' ? 'Ctrl' : (pref('elsewhereJumpKey') ?? 'shift') === 'alt' ? 'Alt' : 'Shift'} while clicking anywhere on a row or message to open it directly.
+      </p>
+      <div class="set-rule">
+        <span class="set-rule-label">Unread badges</span>
+        <Segmented
+          aria-label="Unread badges"
+          value={pref('unreadBadges') ?? 'dots'}
+          onChange={(k) => setPrefs({ unreadBadges: k })}
+          options={(
+            [
+              ['dots', 'Quiet dots'],
+              ['off', 'Off'],
+              ['counts', 'App counts'],
+            ] as const
+          ).map(([k, label]) => ({ value: k, label, dataTrack: `settings: unread badges ${k}` }))}
+        />
+      </div>
+      <p class="set-help">
+        Quiet dots replaces raw unread counts from each app with subtle dots alongside the estimated time (~2m) and direct @ mentions. Switch to App counts to see raw numbers again, or Off to hide dots too.
+      </p>
+    </section>
+  );
+}
+
+function CallSettings() {
+  rev.value;
+  return (
+    <section class="set-block" id="set-calls">
+      <h3>Calls</h3>
+      <div class="set-rule">
+        <span class="set-rule-label">Connect through</span>
+        <Segmented
+          aria-label="Connect through"
+          value={pref('callMode')}
+          onChange={(m) => setPrefs({ callMode: m })}
+          options={[
+            { value: 'bridge' as const, label: 'The account' },
+            { value: 'direct' as const, label: 'This device' },
+          ]}
+        />
+      </div>
+      <p class="set-help">
+        {pref('callMode') === 'bridge'
+          ? "The account's own client on the hub joins the call, and its audio is passed to this device. Works the way the network's app does, at the cost of the hub's CPU."
+          : "This device joins the call itself, with a one-call token from the account. Its connection still goes through the hub. Lighter on the hub, a little more work for the device. Discord only: calls on other networks still go through the account. Voice only: turning on your camera or screen, watching someone's stream, or someone else's camera coming on moves the call to the account, for the rest of the call, and so does this device failing to connect."}
+      </p>
+      <CallInputSettings />
     </section>
   );
 }

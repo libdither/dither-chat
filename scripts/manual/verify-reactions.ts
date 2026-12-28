@@ -80,9 +80,8 @@ try {
   const clip = await p.eval<{ over: number; overflow: string }[]>(`[...document.querySelectorAll('.ep-emoji')].slice(20, 60).map((b) => { const s = b.querySelector('.emoji-text'); const r = document.createRange(); r.selectNodeContents(s); const g = r.getBoundingClientRect(); const c = b.getBoundingClientRect(); return { over: Math.max(c.top - g.top, g.bottom - c.bottom), overflow: getComputedStyle(s).overflowY }; })`);
   check(clip.length > 0 && clip.every((c) => c.over <= 0 && c.overflow === 'visible'), 'emoji are drawn whole inside their cells', clip.slice(0, 3));
 
-  // No flicker: hovering and scrolling change the footer and the rail, never the grid's cells.
+  // No flicker: hovering changes the footer, never the grid's cells. (Scrolling: scripts/verify-emoji.ts.)
   const churn = await p.eval<Record<string, number>>(`new Promise(async (res) => {
-    const grid = document.querySelector('.ep-scroll');
     const where = {};
     const mo = new MutationObserver((ms) => { for (const m of ms) { const el = m.target.nodeType === 1 ? m.target : m.target.parentElement; const k = el.closest('.ep-foot') ? 'foot' : el.closest('.ep-rail') ? 'rail' : el.closest('.ep-emoji') ? 'cells' : 'other'; where[k] = (where[k] ?? 0) + 1; } });
     const picker = document.querySelector('.emoji-picker');
@@ -90,12 +89,11 @@ try {
     mo.observe(picker, { subtree: true, childList: true, attributes: true, characterData: true });
     const cells = [...document.querySelectorAll('.ep-emoji')];
     for (let i = 30; i < 80; i++) { cells[i].dispatchEvent(new MouseEvent('mouseover', { bubbles: true })); await new Promise((r) => requestAnimationFrame(r)); }
-    for (let i = 0; i <= 20; i++) { grid.scrollTop = i * 400; await new Promise((r) => requestAnimationFrame(r)); }
     await new Promise((r) => setTimeout(r, 100));
     mo.disconnect();
     res(where);
   })`);
-  check(!churn.cells && !churn.other && (churn.foot ?? 0) > 0, 'hovering and scrolling change only the footer and the rail', churn);
+  check(!churn.cells && !churn.other && (churn.foot ?? 0) > 0, 'hovering changes only the footer', churn);
   await escape();
   await Bun.sleep(200);
   const plain = await p.eval<string | null>(`[...document.querySelectorAll('.msg-actions button[aria-label="More reactions"]')].at(-1)?.className ?? null`);
@@ -225,11 +223,19 @@ try {
     await p.until(`!!document.querySelector('.tooltip.shown')`, 4000).catch(() => {});
     return p.eval<string>(`document.querySelector('.tooltip.shown')?.innerText ?? ''`);
   };
+  // The message palette puts secondary commands under More. History can also be a tile.
+  const messageAction = async (track: 'view reactions' | 'history') => {
+    const command = `document.querySelector('.cm-item[data-track="${track}"]')`;
+    const more = `document.querySelector('.cm-item[data-track="more actions"]')`;
+    await p.until(`!!(${command} || ${more})`);
+    if (!(await p.eval(`!!${command}`))) await p.eval(`${more}.click()`);
+    await p.until(`!!${command}`);
+    await p.eval(`${command}.click()`);
+  };
   const openWho = async () => {
     // Who reacted is View Reactions in the message's menu; a right-click on the pill opens its history instead.
     await p.eval(`(() => { const m = document.querySelector('[data-vr]').closest('.msg'); const b = m.querySelector('.msg-body').getBoundingClientRect(); m.querySelector('.msg-body').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: b.x + 5, clientY: b.y + 5 })); })()`);
-    await p.until(`[...document.querySelectorAll('[role="menuitem"]')].some((i) => i.textContent.includes('View Reactions'))`, 4000);
-    await p.eval(`[...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent.includes('View Reactions')).click()`);
+    await messageAction('view reactions');
     await p.until(`!!document.querySelector('.cm-sub [role="menuitem"]')`, 4000);
     await p.eval(`(() => { const k = document.querySelector('[data-vr] .emoji-text, [data-vr] .emoji-img'); const t = k.alt || k.textContent; [...document.querySelectorAll('.cm-sub [role="menuitem"]')].find((i) => i.textContent.includes(t)).click(); })()`);
     await p.until(`!!document.querySelector('.reactors .reactor')`, 5000);
@@ -282,8 +288,7 @@ try {
 
   // Message history: reactions made and taken back, in order.
   await p.eval(`(() => { const m = [...document.querySelectorAll('.msg')].find((x) => x.textContent.includes('Mesa is open till 10')); const b = m.getBoundingClientRect(); m.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: b.x + 40, clientY: b.y + 8 })); })()`);
-  await p.until(`[...document.querySelectorAll('[role="menuitem"]')].some((i) => i.textContent.includes('Message History'))`, 4000);
-  await p.eval(`[...document.querySelectorAll('[role="menuitem"]')].find((i) => i.textContent.includes('Message History')).click()`);
+  await messageAction('history');
   await p.until(`!!document.querySelector('.mh-pop .mh-row')`, 5000);
   await Bun.sleep(300);
   const lines = await p.eval<string[]>(`[...document.querySelectorAll('.mh-pop .mh-row .mh-what')].filter((e) => !/sent it/.test(e.innerText)).map((e) => e.innerText.replace(/\s+/g, ' ').trim())`);

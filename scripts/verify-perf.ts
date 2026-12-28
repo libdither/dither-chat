@@ -1143,8 +1143,10 @@ async function open(page: Page, c: WorldConv, lastId: string) {
 }
 
 /**
- * Scroll to the top of the open timeline and time the next older page onto the screen. `moved`: the message that was
- * first did not stay where it was (at the very top the browser keeps the view there, and pages load one after another).
+ * Scroll to the top of the open timeline and time the next older page onto the screen. `moved`: a message in view did
+ * not stay where it was. One in view, not the first in the DOM: past 400 rows a timeline mounts a window of them
+ * (virtual.ts), and the first one mounted is above the view and goes when the window moves. A message that was in view
+ * and is no longer mounted counts as moved.
  */
 async function older(page: Page) {
   const r = await page.eval<{ ms: number; msgs: number }>(`(async () => {
@@ -1156,9 +1158,20 @@ async function older(page: Page) {
     const top0 = el.querySelector('.msg')?.id ?? '';
     const t0 = performance.now();
     el.scrollTop = -el.scrollHeight;
-    const first = el.querySelector('.msg');
-    window.__first = { id: first.id, top: first.getBoundingClientRect().top };
+    // The rows for the new position come a frame after the scroll where the timeline mounts a window of them. The
+    // position is read with them, before the older page: it is a task away at the least.
+    const inView = () => {
+      const box = el.getBoundingClientRect();
+      return [...el.querySelectorAll('.msg[id]')].find((m) => { const r = m.getBoundingClientRect(); return r.bottom > box.top + 1 && r.top < box.bottom - 1; });
+    };
     el.dispatchEvent(new Event('scroll'));
+    let seen = inView();
+    while (!seen) {
+      if (performance.now() - t0 > 30000) throw new Error('no message in view at the top edge');
+      await new Promise((r) => requestAnimationFrame(r));
+      seen = inView();
+    }
+    window.__seen = { id: seen.id, bottom: seen.getBoundingClientRect().bottom };
     while (el.querySelectorAll('.msg').length <= n0) {
       // Virtualized timelines keep DOM .msg count bounded as older pages load: detect growth via scrollHeight + new top/fetch.
       const topNow = el.querySelector('.msg')?.id ?? '';
@@ -1172,8 +1185,9 @@ async function older(page: Page) {
   await settle(page);
   // The page shows a slice at a time (slices.ts): what it drew once it is all in.
   const x = await page.eval<{ moved: number | null; msgs: number }>(`(() => {
-    const first = document.getElementById(window.__first.id);
-    return { moved: first ? Math.round(first.getBoundingClientRect().top - window.__first.top) : null, msgs: document.querySelectorAll('.timeline-scroll .msg').length };
+    // Its bottom: a message grouped under the one that came in above it loses its name line, and its words stay.
+    const seen = document.getElementById(window.__seen.id);
+    return { moved: seen ? Math.round(seen.getBoundingClientRect().bottom - window.__seen.bottom) : null, msgs: document.querySelectorAll('.timeline-scroll .msg').length };
   })()`);
   return { ...r, msgs: x.msgs, moved: x.moved === null || Math.abs(x.moved) > 2 };
 }

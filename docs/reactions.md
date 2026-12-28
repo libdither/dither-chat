@@ -88,7 +88,7 @@ not advertised when they are not.
 ## The flow
 
 - **Hover** (desktop): your four most-used emoji, plus the picker.
-- **Long-press** (phone): six most-used emoji, the picker as a bottom sheet, and the rest of the message's actions ([phone.md](phone.md)).
+- **Long-press** (phone): your most-used emoji, the picker as a bottom sheet, and the rest of the message's actions. With the keyboard up they go over it and it stays ([phone.md](phone.md) "The keyboard and sheets").
 - **A pill**: tap to join or leave; hover for who reacted and when. A right-click (a long press on a phone) opens the message's reactions in its history ([history.md](history.md) "A message's history"). Who reacted, in full, is View Reactions in the message's menu; the hub asks the network only if it has not named everyone yet.
 - **Picker**: laid out like Discord's. Search and skin tones across the top; a rail of categories down the side
   (your frequent emoji, each server's or pack's custom ones, then Unicode's), which follows the scroll and jumps it;
@@ -100,7 +100,8 @@ not advertised when they are not.
 an emoji into what you are writing, at the caret: Unicode emoji anywhere, and on Discord the custom emoji the
 context allows, as Discord's own `<:name:id>` markup (a Matrix pack's go only as reactions, as with `:` completion).
 None of the reaction parts show (on this message, super, one per person). A pick closes it; Shift keeps it open for
-another. On a phone it is the bottom sheet and the box stays unfocused, so the keyboard stays down.
+another. On a phone it is the panel in the keyboard's place ([uploads.md](uploads.md) "The panel"), which takes the focus off
+the box, so the keyboard stays down.
 
 **Stickers.** Discord stickers arrive as attachments of their own (dither-accounts, `extractors/discord/src/map.ts`):
 a PNG or APNG from `cdn.discordapp.com/stickers/{id}.png`, a GIF from the media proxy, and a Lottie animation
@@ -119,11 +120,19 @@ selection box animates when clicking another quick reaction to change it and can
 (the hover bar stays open while dragging, and Escape cancels). On Discord, Matrix and other multi-reaction networks
 the quick row stays plain independent buttons and the add button keeps its plus.
 
-**Drawn whole, without flicker.** Colour emoji fonts draw a glyph about 1.17em tall, so nothing that holds an emoji
-clips it vertically (`.emoji-text` clips only sideways, for long Matrix text). The picker lays out every section at
-once (sections drawn only as they scrolled in made emoji flash in late), builds its 1,900 buttons once per change of
-what it shows, so hovering and scrolling touch only the bottom line and the rail, and the catalog loads when the app
-is idle and again as the pointer nears an add button, so even the first picker opens whole.
+**Drawn without flicker.** Colour emoji fonts draw a glyph about 1.17em tall, so nothing that holds an emoji
+clips it vertically (`.emoji-text` clips only sideways, for long Matrix text). Hovering touches
+only the bottom line, and the catalog loads when the app is idle and again as the pointer nears an add button, so even
+the first picker opens filled in.
+
+**Only the rows near view.** The picker offers about 1,900 emoji, and drawing them all stalled the panel as it slid
+in. It draws the rows in view and 400 px either side, four rows at a time (`emojiGrid.ts`, `EmojiGrid` in
+`ui/Reactions.tsx`): 80 to 300 buttons. Every heading is always there and an empty box spans the rows left out, all
+rows being one height, so the scrollbar, the rail's jumps and the sticky headings are as if it were whole. New rows
+are drawn at the scroll event, in the frame that shows the scroll, and at once on a jump, so none flashes in late. A
+row with the keyboard's focus stays drawn with its neighbours however far it is scrolled away, and so does the last
+row, so Tab and Shift+Tab go through every emoji in order. A search finds at most a hundred and draws them all.
+`scripts/verify-emoji.ts` checks this in headless Chromium.
 
 Reactions show immediately and are rolled back with the network's own error if refused ("Missing
 Permissions", "User cannot use burst reactions"). Tapping a super pill you can't match adds a normal

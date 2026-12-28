@@ -19,22 +19,23 @@ export function drawLater(): boolean {
   return any;
 }
 
+/** `show` is called with the parts still waiting when all of them are to be drawn. Returns a way to leave. */
+export function onDrawLater(show: () => void): () => void {
+  waiting.add(show);
+  return () => void waiting.delete(show);
+}
+
 export function Later({ children }: { children: ComponentChildren }) {
   const [shown, setShown] = useState(false);
   useEffect(() => {
     if (shown) return;
-    let cancel = () => {};
-    const show = () => {
-      waiting.delete(show);
-      cancel();
-      setShown(true);
-    };
-    waiting.add(show);
-    cancel = inTurn(show);
+    const show = () => setShown(true);
+    const leave = onDrawLater(show);
+    const cancel = inTurn(show);
     return () => {
-      waiting.delete(show);
+      leave();
       cancel();
     };
-  }, []);
+  }, [shown]);
   return shown ? <>{children}</> : null;
 }

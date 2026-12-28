@@ -24,8 +24,8 @@ export const DRAW_RUNWAY_MIN = 1200;
 const DRAW_RUNWAY_MAX = 3000;
 /** Minimum runway (px) at which to prefetch the next older page from the hub. */
 export const PREFETCH_RUNWAY_MIN = 1800;
-/** Maximum velocity-scaled prefetch runway (px). */
-const PREFETCH_RUNWAY_MAX = 4800;
+/** Maximum velocity-scaled prefetch runway (px): two seconds of a fast flick. */
+const PREFETCH_RUNWAY_MAX = 12_000;
 /** Prefetch when fewer than this many already-fetched messages sit undrawn above the DOM. */
 export const PREFETCH_BUFFER = 60;
 
@@ -112,7 +112,9 @@ export class ScrollStream {
     const topRemaining = Math.max(0, s.scrollHeight + s.scrollTop - s.clientHeight);
     const hasBuffered = s.more || s.start > 0;
     const drawRunway = Math.min(DRAW_RUNWAY_MAX, Math.max(DRAW_RUNWAY_MIN, s.clientHeight * 1.5, this.velocity * 0.5));
-    const prefetchRunway = Math.min(PREFETCH_RUNWAY_MAX, Math.max(PREFETCH_RUNWAY_MIN, s.clientHeight * 2.5, this.velocity * 0.9));
+    // Two seconds ahead: over a slow link a page takes one or more to come, the first above all. It is still one page
+    // at a time, and none while one is undrawn.
+    const prefetchRunway = Math.min(PREFETCH_RUNWAY_MAX, Math.max(PREFETCH_RUNWAY_MIN, s.clientHeight * 2.5, this.velocity * 2));
 
     let draw: StreamPlan['draw'] = 'none';
     if (hasBuffered) {

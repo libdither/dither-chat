@@ -81,6 +81,7 @@ import { PaneEdge, usePaneWidths } from './PaneEdge.tsx';
 import { viewer } from '../viewer.ts';
 import { fileViewer } from '../files.ts';
 import { detailsPeeking, PEEK, panel, usePager, type Rest } from './Pager.ts';
+import { HeldPane } from './HeldPane.tsx';
 import { Boot } from './Loader.tsx';
 import { updateReady } from '../pwa.ts';
 import { connectionAllows, schedulePreload } from '../link.ts';
@@ -692,7 +693,9 @@ function AppInner() {
       </aside>
       {!p && !full && <PaneEdge pane="sidebar" width={widths.sidebar} other={details ? widths.details : 0} />}
       <main class="center" ref={card} inert={listOnly || rest === 'away'}>
-        {mountPage ? <PaneErrorBoundary resetKey={href(shown)}>{pane}</PaneErrorBoundary> : <section class="pane" aria-hidden="true" />}
+        <PaneErrorBoundary resetKey={href(shown)}>
+          <HeldPane id={href(shown)} mount={mountPage} behind={rest === 'peek'}>{pane}</HeldPane>
+        </PaneErrorBoundary>
         {p && (rest === 'peek' || rest === 'details') && (
           <button
             class="card-shield"
