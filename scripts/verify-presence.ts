@@ -62,6 +62,20 @@ try {
     // Merged across their accounts: the dot is the person's, so it may name another network than the DM's.
     const head = await dots('.conv-head');
     check(head.length === 1 && / on /.test(head[0].title), `${tag}: the DM's header shows their dot`, head);
+    // Avatars that carry both a network badge and a status dot put the dot at the top right, clear of the badge.
+    const paired = await p.eval<{ total: number; bad: { atTop: boolean; dotBottom: number; netTop: number }[] }>(`(() => {
+      const both = [...document.querySelectorAll('.avatar')].flatMap((a) => {
+        const net = a.querySelector('.avatar-net');
+        const dot = a.querySelector('.avatar-presence');
+        if (!net || !dot) return [];
+        const nr = net.getBoundingClientRect();
+        const dr = dot.getBoundingClientRect();
+        if (nr.width <= 0 || dr.width <= 0) return [];
+        return [{ atTop: dot.classList.contains('at-top'), dotBottom: Math.round(dr.bottom), netTop: Math.round(nr.top) }];
+      });
+      return { total: both.length, bad: both.filter((x) => !x.atTop || x.dotBottom > x.netTop) };
+    })()`);
+    check(paired.total > 0 && paired.bad.length === 0, `${tag}: status dots sit clear of network badges`, paired);
     await shot(`inbox-${tag}`);
 
     // The profile's picture.
