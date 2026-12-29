@@ -153,7 +153,7 @@ export async function loadProfileBundle(
 
   // If clean, fresh enough, and covers the requested detail level & timezone, skip the hub completely!
   if (
-    cached && cached === preview &&
+    cached?.etag && cached === preview &&
     !opts.force &&
     !meta?.dirty &&
     !needsUpgrade &&
@@ -208,7 +208,10 @@ export async function loadProfileBundle(
         return preview ?? 'offline';
       }
       if (bundle.kind === 'place' && bundle.about && opts.reconcileAbout) {
-        bundle.about = opts.reconcileAbout(bundle.about);
+        // A locally filtered list no longer matches the hub's validator.
+        const about = opts.reconcileAbout(bundle.about);
+        if (about !== bundle.about) bundle.etag = '';
+        bundle.about = about;
       }
       absorbBundleIdentities(bundle);
       await putProfileCached(bundle, {

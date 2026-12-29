@@ -150,7 +150,7 @@ export function useAbout(target: AboutTarget, account?: string) {
     if (!v.stale) noteTimer(v);
     setView(v);
     if (persist) {
-      void patchProfileCached(cKey, (cur) => activeScope.current === scope && cur.kind === 'place' ? { ...cur, accountId: v.accountId, about: v } : null);
+      void patchProfileCached(cKey, (cur) => activeScope.current === scope && cur.kind === 'place' ? { ...cur, accountId: v.accountId, about: v, etag: '' } : null);
     }
   };
   useEffect(() => {

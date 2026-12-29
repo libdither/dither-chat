@@ -306,6 +306,8 @@ test('a network-only pin yields to an external unpin until a newer list confirms
   snapshot(12);
   const restored = await read(after.etag);
   expect(restored.about?.pinned?.messages).toHaveLength(1);
+  store.ingest(account, { t: 'pin', conversation, message: 'agenda', pinned: false, ts: 13 });
+  expect((await read(restored.etag)).about?.pinned?.messages).toHaveLength(0);
 });
 
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {

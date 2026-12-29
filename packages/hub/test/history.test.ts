@@ -230,6 +230,22 @@ describe('pins, roles, statuses, receipts, reactions taken back', () => {
     }
   });
 
+  test('pin echoes and out-of-order replays do not duplicate history or hide a real re-pin', () => {
+    const id = say(sig, 'g1', 'Agenda');
+    const pin = (ts: number, pinned: boolean) => store.ingest(sig, { t: 'pin', conversation: 'g1', message: `m${n}`, pinned, ts });
+    pin(1000, true);
+    pin(1002, true);
+    pin(2000, false);
+    pin(2003, false);
+    pin(1000, true);
+    expect(msg(id).events).toBe(2);
+    expect(msg(id).unpinnedAt).toBe(2000);
+    pin(3000, true);
+    pin(2000, false);
+    expect(msg(id).pinned).toBe(true);
+    expect(msg(id).events).toBe(3);
+  });
+
   test('history sent again (a phone re-syncing) counts once', () => {
     const id = say(sig, 'g1', 'repeat me');
     const pin = () => store.ingest(sig, { t: 'pin', conversation: 'g1', message: `m${n}`, pinned: true, by: 'bob', ts: 777_000 });

@@ -703,10 +703,20 @@ export function forgetMembers(host: MessagesHost, spaceId: string): void {
 export function messageEvent(host: MessagesHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
   const d = data === undefined ? null : JSON.stringify(data);
   if (kind === 'pin' || kind === 'unpin') {
-    // A second pin following an unpin is a real transition even within
-    // the history deduplication window. Do suppress replay of the same event.
-    const last = latestPins(host.db, [messageId]).get(messageId);
-    if (last?.kind === kind && last.at === at) return;
+    // Compare with the preceding transition at the event's own time. This
+    // catches historical replays without losing rapid pin/unpin sequences.
+    const last = query<TableRow<'message_event', 'at' | 'kind' | 'data' | 'actor_id'>>(host.db,
+      `SELECT at, kind, data, actor_id FROM message_event WHERE message_id = ? AND kind IN ('pin', 'unpin')
+       AND at <= ? ORDER BY at DESC, id DESC LIMIT 1`).get(messageId, at);
+    if (last?.kind === kind && last.data === d && last.actor_id === actorId && last.at > at - 10 * 60_000) {
+      // A new network list can confirm a re-pin between two unpins even
+      // when the network never emitted the corresponding pin event.
+      if (last.at === at || kind === 'pin' || !host.db.query(
+        `SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
+         JOIN about a ON a.target_id IN (c.id, c.parent_id) JOIN json_each(a.data, '$.pinned.messages') p
+         WHERE m.id = ? AND a.fetched_at > ? AND a.fetched_at <= ? AND p.value = m.native_id LIMIT 1`
+      ).get(messageId, last.at, at)) return;
+    }
   } else {
     const dup = host.db
       .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')

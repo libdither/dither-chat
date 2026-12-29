@@ -151,7 +151,7 @@ for (const loss of ['expiry', 'deletion', 'unpin']) test('a cold profile remembe
     const first = await published.promise;
     stop();
     await dom.flush();
-    const expected = { about: { pinned: { messages: [], missing: loss === 'unpin' ? 0 : 1 } } };
+    const expected = { etag: '', about: { pinned: { messages: [], missing: loss === 'unpin' ? 0 : 1 } } };
     expect(dom.container.textContent).toBe('empty');
     expect(first).toMatchObject(expected);
     expect(getProfileSync(cacheKey)).toMatchObject(expected);
@@ -208,6 +208,36 @@ test('an explicit Telegram unpin removes a network-only pin, but a later confirm
     await dom.flush();
     expect(dom.container.textContent).toBe('private');
     expect(getProfileSync(cacheKey)).toMatchObject({ etag: 'restored', about: { pinned: { messages: [{ id: original.id }], missing: 0 } } });
+  } finally {
+    globalThis.fetch = previous;
+    await dom.cleanup();
+  }
+});
+
+test('reopening a locally filtered list requests the pins even when the hub returns to its old state', async () => {
+  const dom = createDom();
+  const previous = globalThis.fetch;
+  try {
+    db.accounts.set('one', { id: 'one', network: 'telegram' } as P.AccountView);
+    db.conversations.set('chat', { id: 'chat', network: 'telegram', vantages: [{ accountId: 'one' }] } as P.ConversationView);
+    const current = { ...bundle, about: { ...about, network: 'telegram' as const, fetchedAt: Date.now() } };
+    await putProfileCached(current, { cacheKey });
+    await dom.mount(<Pins account="one" />);
+    expect(dom.container.textContent).toBe('private');
+    const message = { ...about.pinned!.messages[0]!, pinned: undefined };
+    for (const hook of stateMock().eventHooks) hook({ t: 'message', live: true, message, identities: [] });
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    await dom.mount(null);
+    const validators: (string | null)[] = [];
+    globalThis.fetch = (async (_, opts) => {
+      const etag = new Headers(opts?.headers).get('if-none-match');
+      validators.push(etag);
+      return etag === current.etag ? new Response(null, { status: 304 }) : Response.json(current);
+    }) as typeof fetch;
+    await dom.mount(<Pins account="one" />);
+    expect(validators).toEqual([null]);
+    expect(dom.container.textContent).toBe('private');
   } finally {
     globalThis.fetch = previous;
     await dom.cleanup();

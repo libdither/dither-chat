@@ -820,24 +820,31 @@ describe('signal adapter against a fake signal-cli', () => {
     expect(of('message', mark)[0]?.message.system?.items[0]?.kind).toBe('membership');
   });
 
-  test('a slow full snapshot cannot roll back a newer group read or repeat its changes under another sender', async () => {
-    const file = join(signalDir, 'fake-groups.json');
-    const saved = readFileSync(file);
+  function delayGroupRead(id?: string, ordinal = 1) {
     const rpc = adapter['rpc'];
     const call = rpc.call;
     const captured = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     rpc.call = async function <R>(method: string, params?: Record<string, unknown>, timeout?: number) {
+      const matches = id ? Array.isArray(params?.groupId) && params.groupId.includes(id) : !params?.groupId;
+      const selected = method === 'listGroups' && matches && --ordinal === 0;
       const value = await call.call(rpc, method, params, timeout);
-      if (method === 'listGroups' && !params?.groupId) {
+      if (selected) {
         captured.resolve();
         await release.promise;
       }
       return value as R;
     };
+    return { captured: captured.promise, release: () => { rpc.call = call; release.resolve(); } };
+  }
+
+  test('a slow full snapshot cannot roll back a newer group read or repeat its changes under another sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead();
     const snapshot = adapter.snapshot();
     try {
-      await captured.promise;
+      await slow.captured;
       const groups = JSON.parse(saved.toString());
       const g = groups.find((g: any) => g.id === GID);
       g.name = 'Updated name';
@@ -847,7 +854,7 @@ describe('signal adapter against a fake signal-cli', () => {
         await adapter['refreshGroup'](GID);
       };
       await refresh(ALICE, T + 8810);
-      release.resolve();
+      slow.release();
       await snapshot;
       expect(adapter['state'].groups.get(GID)?.name).toBe('Updated name');
       g.description = 'Updated topic';
@@ -856,9 +863,47 @@ describe('signal adapter against a fake signal-cli', () => {
       await refresh(SAM, T + 8820);
       expect(of('message', mark)[0]?.message.system?.items).toMatchObject([{ kind: 'setting', field: 'topic' }]);
     } finally {
-      release.resolve();
+      slow.release();
       await snapshot;
-      rpc.call = call;
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a newer group read during a settings edit does not turn a known group into a missing one', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    try {
+      const change = configure(GROUP, { key: 'name', value: 'New group name' });
+      await slow.captured;
+      await about(GROUP);
+      slow.release();
+      expect((await change).fields.name?.value).toBe('New group name');
+    } finally {
+      slow.release();
+      writeFileSync(file, saved);
+      await about(GROUP);
+    }
+  });
+
+  test('a group write during a remote refresh is never attributed to the remote sender', async () => {
+    const file = join(signalDir, 'fake-groups.json');
+    const saved = readFileSync(file);
+    const slow = delayGroupRead(GID);
+    const mark = events.length;
+    try {
+      const ts = T + 8860;
+      adapter['pendingGroupUpdates'].set(GID, { author: SAM, ts, nativeId: `${SAM}:${ts}`, conversation: GROUP, kind: 'system', text: 'Group updated' });
+      const refresh = adapter['refreshGroup'](GID);
+      await slow.captured;
+      await adapter['call']('updateGroup', { groupId: GID, name: 'Local edit' });
+      slow.release();
+      await refresh;
+      expect(adapter['state'].groups.get(GID)?.name).toBe('Local edit');
+      expect(of('message', mark)).toEqual([]);
+    } finally {
+      slow.release();
       writeFileSync(file, saved);
       await about(GROUP);
     }
