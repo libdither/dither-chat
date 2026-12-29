@@ -384,7 +384,8 @@ still gets a panel: the hub builds it from what it stores (name, topic, picture,
 - Members come back as identity ids. The adapter emits identity facts first, as for `reactors`.
   Each pin resolves to a message visible to the selected account. The list counts unresolved originals separately.
   A recorded unpin removes an entry from an older network list even when the hub never saw the original pin.
-  A newer network list can confirm it again.
+  The hub compares the unpin with the start of the network read, including for forum topics listed on a space.
+  A delayed response cannot restore the pin. A subsequent network read can confirm it again.
 - `adding` comes back as the adapter said it, locked while the answer is stale; for a group whose account has no
   `addMembers`, the hub says why (`addMembersNotBuilt`: on WhatsApp, that it is left out on purpose).
 - GET `/api/conversations/:id/members/candidates` (`?account=`) and POST `/api/conversations/:id/members`

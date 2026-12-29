@@ -66,6 +66,10 @@ export class Abouts {
 
   constructor(private d: AboutDeps) {}
 
+  private get now() {
+    return this.d.now?.() ?? Date.now();
+  }
+
   private target(kind: Kind, id: string): { network: P.Network; nativeId: string } | null {
     return this.d.store.nativeOf(kind, id);
   }
@@ -82,9 +86,9 @@ export class Abouts {
     const live = this.asking.get(key);
     if (live) return live;
     const p = (async () => {
+      const started = this.now;
       const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
-      this.keep(id, accountId, about);
-      return this.view(kind, id, network, accountId, about, this.d.now?.() ?? Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
+      return this.keepView(kind, id, network, accountId, about, started, 'read');
     })().finally(() => this.asking.delete(key));
     this.asking.set(key, p);
     return p;
@@ -102,8 +106,7 @@ export class Abouts {
     if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
       const k = opts?.swr ? this.kept(id, accountId) : null;
       if (k) {
-        const now = this.d.now?.() ?? Date.now();
-        if (now - k.at >= ABOUT_FRESH_MS)
+        if (this.now - k.at >= ABOUT_FRESH_MS)
           void this.fetchLive(kind, id, t.network, accountId, t.nativeId)
             .then(() => this.d.changed?.())
             .catch(() => {});
@@ -166,17 +169,18 @@ export class Abouts {
     if (change.key === 'avatar' && !caps(this.d.store, accountId).includes('setPicture')) throw new AboutError(`Changing the picture isn't built for ${acc.label} on ${NETWORK_META[t.network].name} yet.`, 409);
     const target = { kind, nativeId: t.nativeId };
     // Never on a stale answer: what this account may do can have changed since the panel opened.
+    const readAt = this.now;
     const fresh = await this.d.command<P.About>(accountId, { t: 'about', target }, 30_000).catch((e: Error) => {
       throw new AboutError(`Could not ask ${NETWORK_META[t.network].name}: ${e.message}`, 502);
     });
     const refusal = refusalOf(fresh, change);
     if (refusal) throw new AboutError(refusal, 403);
+    const writeAt = this.now;
     const after = await this.d.command<P.About>(accountId, { t: 'configure', target, change }, 60_000).catch((e: Error) => {
       throw new AboutError(e.message, 502);
     });
     const about = after && typeof after === 'object' && 'fields' in after ? after : fresh;
-    this.keep(id, accountId, about);
-    return this.view(kind, id, t.network, accountId, about, Date.now(), undefined, true);
+    return this.keepView(kind, id, t.network, accountId, about, about === fresh ? readAt : writeAt);
   }
 
   /**
@@ -192,8 +196,9 @@ export class Abouts {
     if (!accountId) throw new AboutError('None of your accounts is in this conversation.', 409);
     let about = this.kept(id, accountId)?.about ?? null;
     if (!about && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
+      const started = this.now;
       about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind: 'conversation', nativeId: t.nativeId } }, 30_000).catch(() => null);
-      if (about) this.keep(id, accountId, about);
+      if (about) about = this.keep(id, accountId, about, started).about;
     }
     const adding = about?.adding;
     const who: P.AddWho = adding?.who ?? 'known';
@@ -240,10 +245,11 @@ export class Abouts {
     if (!this.d.online(accountId)) throw new AboutError(`${net} · ${acc.label} is not connected`, 409);
     const target = { kind: 'conversation' as const, nativeId: t.nativeId };
     // Never on a stale answer: who may add, and how many fit, can have changed since the panel opened.
+    const readAt = this.now;
     const fresh = await this.d.command<P.About>(accountId, { t: 'about', target }, 30_000).catch((e: Error) => {
       throw new AboutError(`Could not ask ${net}: ${e.message}`, 502);
     });
-    this.keep(id, accountId, fresh);
+    this.keep(id, accountId, fresh, readAt);
     const adding = fresh.adding;
     if (!adding?.can) throw new AboutError(adding?.reason ?? 'You cannot add people here.', 403);
     const inIt = new Set((fresh.members?.list ?? []).map((m) => m.id));
@@ -252,7 +258,7 @@ export class Abouts {
     if (adding.room !== undefined && todo.length > adding.room) throw new AboutError(adding.room ? `Only ${adding.room} more fit here` : 'There is no room for anyone else', 409);
     // One slot each, all or none.
     const db = this.d.store.db;
-    const at = this.d.now?.() ?? Date.now();
+    const at = this.now;
     let taken = 0;
     for (; taken < todo.length; taken++) {
       const p = takePace(db, acc, 'members', at);
@@ -285,18 +291,30 @@ export class Abouts {
     );
     let about: P.AboutView | null = null;
     if (r.about && typeof r.about === 'object' && 'fields' in r.about) {
-      this.keep(id, accountId, r.about);
-      about = this.view('conversation', id, t.network, accountId, r.about, Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
+      about = this.keepView('conversation', id, t.network, accountId, r.about, at);
     }
     return { accountId, added, invited, failed, about };
   }
 
-  /** Keep this account's About of a place (moderation.ts keeps the one a change answers with). */
-  keep(targetId: string, accountId: string, about: P.About) {
+  /** A completed edit can supersede a background read started during that edit.
+   * Preserve the edit and exclude pins removed since the adapter started reading. */
+  keepView(kind: Kind, id: string, network: P.Network, accountId: string, about: P.About, started: number, source: 'read' | 'edit' = 'edit') {
+    if (source === 'edit' && about.pinned?.messages.length) {
+      const messages = reportedPins(this.d.store, network, about.pinned.messages, started);
+      about = { ...about, pinned: { ...about.pinned, messages } };
+    }
+    const k = this.keep(id, accountId, about, source === 'read' ? started : this.now);
+    return this.view(kind, id, network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
+  }
+
+  /** Use the start of a read for the live reply, cache and validator. A late
+   * network read cannot replace a newer answer or undo an intervening unpin. */
+  keep(targetId: string, accountId: string, about: P.About, at = this.now) {
     // Settings that changed since this account last said (docs/history.md). Name, description and picture come with
     // the conversation itself and are logged there.
     const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
     const prev = this.kept(targetId, accountId);
+    if (prev && prev.at > at) return prev;
     if (prev) {
       for (const [k, f] of Object.entries(about.fields) as [P.AboutKey, P.AboutSetting][]) {
         if (k === 'name' || k === 'topic' || k === 'avatar' || f.value === null) continue;
@@ -305,7 +323,6 @@ export class Abouts {
         this.d.store.logChange(kind, targetId, k, String(was), String(f.value), accountId);
       }
     }
-    const at = this.d.now?.() ?? Date.now();
     this.d.store.db
       .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
       .run(targetId, accountId, JSON.stringify(about), at);
@@ -314,6 +331,7 @@ export class Abouts {
     const native = this.d.store.nativeOf(kind, targetId);
     if (native) recordAboutInvite(this.d.store, kind, targetId, native.network, about);
     this.d.store.ingestAboutMembers(kind, targetId, accountId, about);
+    return { about, at, accountId };
   }
 
   private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {
@@ -512,17 +530,21 @@ export function recordAboutInvite(store: Store, kind: 'space' | 'conversation', 
   return null;
 }
 
+// A network list can predate our first pin event. A later unpin removes
+// the entry altogether. It is not a missing or inaccessible original.
+function reportedPins(s: Store, network: P.Network, messages: string[], started: number) {
+  const ids = messages.map(n => hubId('msg', network, n));
+  const changes = latestPins(s.db, ids);
+  return messages.filter((_, i) => {
+    const change = changes.get(ids[i]!);
+    return change?.kind !== 'unpin' || change.at < started;
+  });
+}
+
 // Use the same set for the list and its cache validator. Only the network's own list can
 // report missing pins. A pin inferred from local history requires a visible original.
 export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned, fetchedAt: number) {
-  // A network list can predate our first pin event. A later unpin removes
-  // the entry altogether. It is not a missing or inaccessible original.
-  const networkIds = pinned.messages.map(n => hubId('msg', network, n));
-  const changes = latestPins(s.db, networkIds);
-  const reported = networkIds.filter(mid => {
-    const change = changes.get(mid);
-    return change?.kind !== 'unpin' || change.at < fetchedAt;
-  });
+  const reported = reportedPins(s, network, pinned.messages, fetchedAt).map(n => hubId('msg', network, n));
   const ids = [...reported];
   if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
   if (!accountId || !ids.length) return { ids, missing: 0 };

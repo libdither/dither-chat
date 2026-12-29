@@ -88,10 +88,10 @@ beforeAll(() => {
     }
   })();
   store.flush();
-  abouts = new Abouts({ ...deps });
+  abouts = new Abouts({ ...deps, now: () => clock });
   mod = new Moderation({
     ...deps,
-    keep: (k, i, n, a, ab) => (abouts.keep(i, a, ab), abouts.view(k, i, n, a, ab, Date.now(), undefined, true)),
+    keep: (...args) => abouts.keepView(...args),
     note: (_a, line) => notes.push(line),
     now: () => clock,
   });

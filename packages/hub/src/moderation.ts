@@ -31,7 +31,7 @@ interface ModerationDeps {
   /** Which account speaks for a conversation, honouring a request. */
   pickAccount: (conversationId: string, requested?: string) => string | null;
   /** Keeps an About as the place page's and turns it into hub terms (about.ts Abouts). */
-  keep: (kind: Kind, id: string, network: P.Network, accountId: string, about: P.About) => P.AboutView;
+  keep: (kind: Kind, id: string, network: P.Network, accountId: string, about: P.About, started: number) => P.AboutView;
   note?: (accountId: string, line: string) => void;
   flush?: () => void;
   now?: () => number;
@@ -137,6 +137,7 @@ export class Moderation {
     }
     const target = { kind, nativeId: t.nativeId };
     // Never on a stale answer: who may do what, and who is in it, can have changed since the page opened.
+    const readAt = this.now;
     const fresh = await this.fresh(acc.id, t.network, target);
     const member = action.op === 'end' ? undefined : fresh.members?.list.find((m) => m.id === (action as { who: string }).who);
     if (action.op !== 'end' && action.op !== 'ban' && action.op !== 'unban' && !VOICE_MOD_OPS.includes(action.op) && !member && fresh.members && !fresh.members.complete) {
@@ -146,6 +147,7 @@ export class Moderation {
     const refusal = modRefusal(fresh.moderation, action, member?.mod, !!member);
     if (refusal) throw new ModerationError(refusal, 403);
     this.pace(acc.id);
+    const writeAt = this.now;
     let about: P.About;
     try {
       about = await this.d.command<P.About>(acc.id, { t: 'moderate', target, action }, 45_000);
@@ -156,7 +158,7 @@ export class Moderation {
     }
     this.d.note?.(acc.id, `[moderate] ${logLine(t.network, action, whoId ? this.who(whoId) : '', fresh.roles)} in ${this.name(kind, id)}`);
     const after = about && typeof about === 'object' && 'fields' in about ? about : fresh;
-    return this.d.keep(kind, id, t.network, acc.id, after);
+    return this.d.keep(kind, id, t.network, acc.id, after, after === fresh ? readAt : writeAt);
   }
 
   /** GET /api/(conversations|spaces)/:id/bans: who is banned, from the About (Signal) or one read of the list (Discord). */
@@ -187,15 +189,18 @@ export class Moderation {
     if (problem) throw new ModerationError(problem, 400);
     const acc = this.able(this.account('conversation', id, typeof b.accountId === 'string' ? b.accountId : undefined), t.network, 'memberLabels', 'Member labels');
     const target = { kind: 'conversation' as const, nativeId: t.nativeId };
+    const readAt = this.now;
     const fresh = await this.fresh(acc.id, t.network, target);
     if (!fresh.label?.canEdit) throw new ModerationError(fresh.label?.reason ?? 'You cannot set a label here.', 403);
     const text = (b.text as string).trim();
     const emoji = typeof b.emoji === 'string' ? b.emoji.trim() : undefined;
+    const writeAt = this.now;
     const about = await this.d.command<P.About>(acc.id, { t: 'setLabel', conversation: t.nativeId, text, ...(emoji !== undefined ? { emoji } : {}) }, 45_000).catch((e: Error) => {
       throw new ModerationError(e.message, 502);
     });
     this.d.note?.(acc.id, `[label] ${text ? `set your label to "${emoji ? `${emoji} ` : ''}${text}"` : 'cleared your label'} in ${this.name('conversation', id)}`);
-    return this.d.keep('conversation', id, t.network, acc.id, about && 'fields' in about ? about : fresh);
+    const after = about && 'fields' in about ? about : fresh;
+    return this.d.keep('conversation', id, t.network, acc.id, after, after === fresh ? readAt : writeAt);
   }
 
   // ------------------------------------------------------------ messages

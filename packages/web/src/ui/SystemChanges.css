@@ -1,5 +1,4 @@
-.msg.system .sys-what,
-.msg.system .sys-link {
+.msg.system :is(.sys-what, .sys-link) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -17,8 +16,8 @@
   cursor: pointer;
 }
 .msg.system .sys-link { color: var(--link); }
-.msg.system .sys-what:hover,
-.msg.system .sys-link:hover,
+.sys-changes .sys-link { margin-left: -4px; }
+.msg.system :is(.sys-what, .sys-link):hover,
 .msg.system .sys-link[aria-pressed="true"] {
   background: var(--accent-soft);
   text-decoration: underline;
@@ -48,6 +47,5 @@
   min-width: 0;
 }
 @media (pointer: coarse) {
-  .msg.system .sys-what,
-  .msg.system .sys-link { min-height: 36px; }
+  .msg.system :is(.sys-what, .sys-link) { min-height: 44px; }
 }

@@ -556,7 +556,7 @@ export class HubServer {
       online: (a) => sup.online(a),
       command: (a, c, t) => sup.command(a, c, t),
       pickAccount: (c, a) => this.pickAccount(c, a),
-      keep: (k, i, n, a, ab) => (this.abouts.keep(i, a, ab), this.abouts.view(k, i, n, a, ab, Date.now(), undefined, true)),
+      keep: (...args) => this.abouts.keepView(...args),
       note: (a, line) => sup.note(a, line),
       flush: () => this.flush(),
     });

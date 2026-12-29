@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { Abouts } from '../src/about.ts';
 import { keepAbout } from '../src/people.ts';
 import { parseProfileKey } from '../src/profilebundle.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
@@ -282,32 +283,72 @@ test('bundle GETs perform zero SQLite writes under PRAGMA query_only = ON and ho
   }
 });
 
-test('a network-only pin yields to an external unpin until a newer list confirms it again', async () => {
+for (const forum of [false, true]) test('a network-only pin respects removals during and after a ' + (forum ? 'forum' : 'group') + ' refresh', async () => {
   const account = store.createAccount({ network: 'telegram', label: 'observer', color: '#999', adapter: 'telegram' });
-  const conversation = 'club';
-  store.ingest(account, { t: 'conversation', conversation: { nativeId: conversation, shape: 'group', name: 'Club' } });
-  store.ingest(account, { t: 'message', live: false, message: { nativeId: 'agenda', conversation, author: 'peer', ts: 1, body: 'Agenda' } });
-  const id = hubId('cnv', 'telegram', conversation);
-  const snapshot = (at: number) => store.db.query('INSERT OR REPLACE INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?)')
-    .run(id, account.id, JSON.stringify({ fields: {}, pinned: { messages: ['agenda'], canEdit: true } }), at);
+  store.ingest(account, { t: 'hello', network: 'telegram', version: '1', capabilities: ['about', 'configure'] });
+  const conversation = forum ? 'club/topic' : 'group';
+  const message = `${conversation}-agenda`;
+  if (forum) store.ingest(account, { t: 'space', space: { nativeId: 'club', kind: 'community', name: 'Club' } });
+  store.ingest(account, { t: 'conversation', conversation: { nativeId: conversation, shape: forum ? 'channel' : 'group',
+    ...(forum ? { spaces: [{ nativeId: 'club', position: '1' }] } : {}) } });
+  store.ingest(account, { t: 'message', live: false, message: { nativeId: message, conversation, author: 'peer', ts: 1, body: 'Agenda' } });
+  const id = forum ? hubId('spc', 'telegram', 'club') : hubId('cnv', 'telegram', conversation);
+  const kind = forum ? 'space' : 'conversation';
+  const listed: P.About = { fields: { name: { value: 'Club', canEdit: true } }, pinned: { messages: [message], canEdit: true } };
+  let now = 10;
+  const writing = Promise.withResolvers<void>();
+  const edited = Promise.withResolvers<P.About>();
+  let answer = Promise.resolve(listed);
+  const profiles = new Abouts({
+    store, now: () => now, online: () => true, pickAccount: () => account.id,
+    command: <T>(_account: string, cmd: { t: string }) => {
+      if (cmd.t !== 'configure') return answer as Promise<T>;
+      writing.resolve();
+      return edited.promise as Promise<T>;
+    },
+  });
+  const refresh = () => profiles.get(kind, id, account.id);
+  const unpin = () => store.ingest(account, { t: 'pin', conversation, message, pinned: false, ts: ++now });
   const read = async (etag = '') => {
     srv.flush();
-    const response = await fetch(`${base}/api/profiles/c:${id}?account=${account.id}`, { headers: { 'if-none-match': etag } });
+    const response = await fetch(`${base}/api/profiles/${forum ? 's' : 'c'}:${id}?account=${account.id}`, { headers: { 'if-none-match': etag } });
     expect(response.status).toBe(200);
     return await response.json() as P.PlaceProfileBundle;
   };
-  snapshot(10);
+  await refresh();
   const before = await read();
   expect(before.about?.pinned?.messages).toHaveLength(1);
   expect(before.about?.pinned?.messages[0]?.pinned).toBeUndefined();
-  store.ingest(account, { t: 'pin', conversation, message: 'agenda', pinned: false, ts: 11 });
+  const delayed = Promise.withResolvers<P.About>();
+  answer = delayed.promise;
+  now++;
+  const pending = refresh();
+  unpin();
+  now++;
+  delayed.resolve(listed);
+  expect((await pending).pinned).toMatchObject({ messages: [], missing: 0 });
   const after = await read(before.etag);
   expect(after.about?.pinned).toMatchObject({ messages: [], missing: 0 });
-  snapshot(12);
+  now++;
+  expect((await refresh()).pinned?.messages).toHaveLength(1);
   const restored = await read(after.etag);
   expect(restored.about?.pinned?.messages).toHaveLength(1);
-  store.ingest(account, { t: 'pin', conversation, message: 'agenda', pinned: false, ts: 13 });
+  unpin();
   expect((await read(restored.etag)).about?.pinned?.messages).toHaveLength(0);
+
+  // The edit completes after a concurrent read. Keep its new name, but do
+  // not let its captured pin list undo a removal during the write.
+  now++;
+  const change = profiles.configure(kind, id, { key: 'name', value: 'Book club' }, account.id);
+  await writing.promise;
+  now++;
+  expect((await refresh()).pinned?.messages).toHaveLength(1);
+  unpin();
+  now++;
+  edited.resolve({ ...listed, fields: { name: { value: 'Book club', canEdit: true } } });
+  const expected = { fields: { name: { value: 'Book club' } }, pinned: { messages: [], missing: 0 } };
+  expect(await change).toMatchObject(expected);
+  expect((await read()).about).toMatchObject(expected);
 });
 
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {
