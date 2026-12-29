@@ -244,6 +244,23 @@ test('safety links require a current, online vantage on this direct chat', () =>
   expect(canReadSafety({ ...chat, nativeId: 'sms:chat' }, account)).toBe(false);
 });
 
+test('Telegram reads pins through About without the pin capability and uses a visible forum parent', () => {
+  const { account, chat, plan } = scenario('telegram', { kind: 'pin', event: 'pinned', message: 'older' });
+  account.capabilities = ['about', 'configure'];
+  chat.shape = 'group';
+  expect(plan()).toEqual({ mode: 'open', account: 'one', link: { to: 'about', section: 'pins', label: 'Pinned messages' } });
+  chat.shape = 'channel';
+  chat.spaceIds = ['forum'];
+  expect(plan()).toMatchObject({ link: { to: 'about', section: 'pins', space: 'forum' } });
+  chat.spaceIds = ['unknown'];
+  expect(plan().mode).toBe('plain');
+  chat.spaceIds = ['forum', 'unknown'];
+  expect(plan().mode).toBe('plain');
+  chat.spaceIds = ['forum'];
+  account.capabilities = [];
+  expect(plan().mode).toBe('plain');
+});
+
 test('a notice target needs a network observation on the selected account', () => {
   const { target, plan } = scenario('signal', { kind: 'pin', event: 'pinned', message: 'original' });
   target.seenVia = ['one', 'two'];

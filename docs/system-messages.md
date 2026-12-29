@@ -31,7 +31,8 @@ its current permissions and confirmations.
    If that account loses access, its open settings and pins disappear and late responses are ignored.
    The default profile can switch to another account that still belongs to the chat. A frozen chat retains
    its own read-only pins. Open lists drop removed and expired pins, including changes during the initial load.
-   An explicit unpin can also remove a pin first seen in Telegram's list. Reopening a live profile checks older
+   An explicit unpin can also remove a pin first seen in Telegram's list. The list keeps the time of its
+   original read across edits and cached responses, so a delayed unpin still counts. Reopening a live profile checks older
    pins against the hub, including moves between topics. A reconnect requests a new list even if an older request
    is pending. The new list can restore a re-pinned message. Locally filtered lists lose their cache
    validator so the hub sends the whole list on reopen, even if an unpin was reversed while away.
@@ -47,7 +48,7 @@ its current permissions and confirmations.
 | Signal | Review a changed safety number, open Secure session for an unreadable message, jump to a pin or poll, review a timer, group change or invitation. A completed reset stays quiet. |
 | WhatsApp | Members and roles, group name, picture, description and disappearing messages where reported. State-only pins stay in history. |
 | Discord | Referenced message, thread, group or channel settings, member and contact profiles. |
-| Telegram | Referenced message, member, topic, earlier or replacement group, timer details even without an editor. Forum-wide settings open the parent group. Topic changes open the topic. |
+| Telegram | Referenced message, member, topic, earlier or replacement group, timer details even without an editor. Forum-wide settings open the parent group. Topic changes open the topic. If the original is unavailable, open the chat’s pinned list or the visible parent forum’s list. |
 | X | Known participants, group settings and timer details from structured chat notices. |
 | Google Messages | Group or member info where supported. For phone-managed invite links, explain where to manage them. |
 | Matrix | An explicit server notice identifies the receiving account. Room state, pins, calls and decryption updates keep their existing surfaces. |

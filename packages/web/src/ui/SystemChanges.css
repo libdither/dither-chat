@@ -1,4 +1,4 @@
-.msg.system :is(.sys-what, .sys-link) {
+.system :is(.sys-what, .sys-link) {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -15,16 +15,16 @@
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.msg.system .sys-link { color: var(--link); }
+.system .sys-link { color: var(--link); }
 .sys-changes .sys-link { margin-left: -4px; }
-.msg.system :is(.sys-what, .sys-link):hover,
-.msg.system .sys-link[aria-pressed="true"] {
+.system :is(.sys-what, .sys-link):hover,
+.system .sys-link[aria-pressed="true"] {
   background: var(--accent-soft);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.msg.system .sys-what[aria-expanded="true"] svg { transform: rotate(90deg); }
-.msg.system .sys-changes {
+.system .sys-what[aria-expanded="true"] svg { transform: rotate(90deg); }
+.system .sys-changes {
   order: 1;
   flex-basis: 100%;
   min-width: 0;
@@ -35,17 +35,17 @@
   color: var(--text-dim);
   line-height: 1.5;
 }
-.msg.system .sys-part {
+.system .sys-part {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 2px 10px;
   padding: 2px 0;
 }
-.msg.system .sys-changes .hist-item > span:not([class]) {
+.system .sys-changes .hist-item > span:not([class]) {
   flex: 1 1 0;
   min-width: 0;
 }
 @media (pointer: coarse) {
-  .msg.system :is(.sys-what, .sys-link) { min-height: 44px; }
+  .system :is(.sys-what, .sys-link) { min-height: 44px; }
 }

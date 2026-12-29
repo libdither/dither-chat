@@ -83,7 +83,7 @@ function keepPin(v: P.AboutView, pin: P.MessageView, current?: PinState) {
   // A network list can predate our first pin event. Only a newer unpin
   // overrides that list. Older hubs only signal a transition out of pinned.
   if (pin.pinned && !current.pinned) return 'unpinned';
-  return current.unpinnedAt !== undefined && current.unpinnedAt >= v.fetchedAt ? 'unpinned' : true;
+  return current.unpinnedAt !== undefined && current.unpinnedAt >= (v.pinned?.observedAt ?? v.fetchedAt) ? 'unpinned' : true;
 }
 
 /**

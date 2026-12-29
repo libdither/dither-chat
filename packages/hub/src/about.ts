@@ -297,13 +297,14 @@ export class Abouts {
   }
 
   /** A completed edit can supersede a background read started during that edit.
-   * Preserve the edit and exclude pins removed since the adapter started reading. */
+   * Keep the original pin read time, even for unpins delivered after the edit. */
   keepView(kind: Kind, id: string, network: P.Network, accountId: string, about: P.About, started: number, source: 'read' | 'edit' = 'edit') {
-    if (source === 'edit' && about.pinned?.messages.length) {
-      const messages = reportedPins(this.d.store, network, about.pinned.messages, started);
-      about = { ...about, pinned: { ...about.pinned, messages } };
+    const at = source === 'read' ? started : this.now;
+    if (about.pinned && (started < at || about.pinned.observedAt !== undefined)) {
+      const observedAt = Math.min(started, about.pinned.observedAt ?? started);
+      about = { ...about, pinned: { ...about.pinned, observedAt } };
     }
-    const k = this.keep(id, accountId, about, source === 'read' ? started : this.now);
+    const k = this.keep(id, accountId, about, at);
     return this.view(kind, id, network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
   }
 
@@ -386,7 +387,7 @@ export class Abouts {
     if (about.pinned) {
       const { ids, missing } = visiblePins(s, kind, id, network, accountId, about.pinned, fetchedAt);
       const found = ids.map((m) => s.messageView(m)).filter((m): m is P.MessageView => !!m && !m.deleted);
-      pinned = { messages: found, missing: missing + ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
+      pinned = { observedAt: about.pinned.observedAt, messages: found, missing: missing + ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
     }
     const coverage = kind === 'space' && s.one<{ n: number }>(`SELECT 1 AS n FROM space WHERE id = ? AND kind = 'community'`, id) ? s.memberCoverage(id) : undefined;
     const adding = addingOf(s, kind, id, network, accountId, about.adding, stale);
@@ -544,7 +545,7 @@ function reportedPins(s: Store, network: P.Network, messages: string[], started:
 // Use the same set for the list and its cache validator. Only the network's own list can
 // report missing pins. A pin inferred from local history requires a visible original.
 export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned, fetchedAt: number) {
-  const reported = reportedPins(s, network, pinned.messages, fetchedAt).map(n => hubId('msg', network, n));
+  const reported = reportedPins(s, network, pinned.messages, pinned.observedAt ?? fetchedAt).map(n => hubId('msg', network, n));
   const ids = [...reported];
   if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
   if (!accountId || !ids.length) return { ids, missing: 0 };

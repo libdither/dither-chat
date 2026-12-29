@@ -118,8 +118,9 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
       case 'contact': add(profile(item.person)); break;
       case 'pin': {
         const links = target(noticeOriginal(item.message, replyToId), 'Jump to message');
-        if (!links.length && !inForum && has('about') && has('pin')) links.push(about('pins', 'Pinned messages'));
-        add(links);
+        // Telegram includes pins in About even without the pin action. A topic's list belongs to its forum.
+        if (!links.length && has('about') && (c.network === 'telegram' || has('pin'))) add(group('pins', 'Pinned messages'));
+        else add(links);
         break;
       }
       case 'pollEnded': add(target(noticeOriginal(item.message, replyToId), 'View poll results')); break;

@@ -176,7 +176,7 @@ async function openForReconnect(dom: ReturnType<typeof createDom>) {
   return added[0]!;
 }
 
-test('an explicit Telegram unpin removes a network-only pin, but a later confirmed re-pin is visible', async () => {
+for (const edit of [false, true]) test('an explicit unpin wins until a confirmed re-pin after a Telegram ' + (edit ? 'edit' : 'read'), async () => {
   const dom = createDom();
   const previous = globalThis.fetch;
   try {
@@ -184,7 +184,9 @@ test('an explicit Telegram unpin removes a network-only pin, but a later confirm
     db.conversations.set('chat', { id: 'chat', network: 'telegram', vantages: [{ accountId: 'one' }] } as P.ConversationView);
     const original = { ...about.pinned!.messages[0]!, pinned: undefined };
     const fetchedAt = Date.now();
-    const view: P.AboutView = { ...about, network: 'telegram', fetchedAt, pinned: { ...about.pinned!, messages: [original] } };
+    // A renamed profile keeps the earlier pin read time. A regular read uses fetchedAt.
+    const pins = { ...about.pinned!, messages: [original] };
+    const view: P.AboutView = { ...about, network: 'telegram', fetchedAt, pinned: edit ? { ...pins, observedAt: fetchedAt - 2 } : pins };
     await putProfileCached({ ...bundle, about: view }, { cacheKey });
     const reconnect = await openForReconnect(dom);
     const update = (message: P.MessageView) => {
@@ -193,12 +195,12 @@ test('an explicit Telegram unpin removes a network-only pin, but a later confirm
     update(original);
     await dom.flush();
     expect(dom.container.textContent).toBe('private');
-    const removed = { ...original, unpinnedAt: fetchedAt + 1 };
+    const removed = { ...original, unpinnedAt: fetchedAt + (edit ? -1 : 1) };
     update(removed);
     await dom.flush();
     expect(dom.container.textContent).toBe('empty');
     expect(getProfileSync(cacheKey)).toMatchObject({ about: { pinned: { messages: [], missing: 0 } } });
-    const restored = { ...bundle, etag: 'restored', about: { ...view, fetchedAt: fetchedAt + 2 } };
+    const restored = { ...bundle, etag: 'restored', about: { ...view, fetchedAt: fetchedAt + 2, pinned: pins } };
     globalThis.fetch = (async (_input) => Response.json(restored)) as typeof fetch;
     reconnect();
     await dom.flush();

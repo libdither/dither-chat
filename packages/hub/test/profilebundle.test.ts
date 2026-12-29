@@ -296,8 +296,8 @@ for (const forum of [false, true]) test('a network-only pin respects removals du
   const kind = forum ? 'space' : 'conversation';
   const listed: P.About = { fields: { name: { value: 'Club', canEdit: true } }, pinned: { messages: [message], canEdit: true } };
   let now = 10;
-  const writing = Promise.withResolvers<void>();
-  const edited = Promise.withResolvers<P.About>();
+  let writing = Promise.withResolvers<void>();
+  let edited = Promise.withResolvers<P.About>();
   let answer = Promise.resolve(listed);
   const profiles = new Abouts({
     store, now: () => now, online: () => true, pickAccount: () => account.id,
@@ -308,7 +308,7 @@ for (const forum of [false, true]) test('a network-only pin respects removals du
     },
   });
   const refresh = () => profiles.get(kind, id, account.id);
-  const unpin = () => store.ingest(account, { t: 'pin', conversation, message, pinned: false, ts: ++now });
+  const unpin = (ts = ++now) => store.ingest(account, { t: 'pin', conversation, message, pinned: false, ts });
   const read = async (etag = '') => {
     srv.flush();
     const response = await fetch(`${base}/api/profiles/${forum ? 's' : 'c'}:${id}?account=${account.id}`, { headers: { 'if-none-match': etag } });
@@ -336,19 +336,41 @@ for (const forum of [false, true]) test('a network-only pin respects removals du
   unpin();
   expect((await read(restored.etag)).about?.pinned?.messages).toHaveLength(0);
 
-  // The edit completes after a concurrent read. Keep its new name, but do
-  // not let its captured pin list undo a removal during the write.
+  // A concurrent read can confirm a re-pin. The completed edit wins for
+  // settings, but an unpin during the write wins in either delivery order.
+  for (const late of [false, true]) {
+    const name = late ? 'Chess club' : 'Book club';
+    writing = Promise.withResolvers<void>();
+    edited = Promise.withResolvers<P.About>();
+    const started = ++now;
+    const change = profiles.configure(kind, id, { key: 'name', value: name }, account.id);
+    await writing.promise;
+    now++;
+    expect((await refresh()).pinned?.messages).toHaveLength(1);
+    const removed = ++now;
+    if (!late) unpin(removed);
+    now++;
+    edited.resolve({ ...listed, fields: { name: { value: name, canEdit: true } } });
+    const saved = await change;
+    expect(saved).toMatchObject({ fetchedAt: now, fields: { name: { value: name } }, pinned: { observedAt: started } });
+    expect(saved.pinned?.messages).toHaveLength(late ? 1 : 0);
+    const etag = late ? (await read()).etag : '';
+    if (late) unpin(removed);
+    expect((await read(etag)).about).toMatchObject({ fields: { name: { value: name } }, pinned: { messages: [], missing: 0 } });
+  }
+
+  // An adapter can reuse an older list on a later request. That isn't a
+  // re-pin, even for history deduplication when the same unpin is replayed.
+  const count = () => store.one<{ n: number }>("SELECT COUNT(*) AS n FROM message_event WHERE message_id = ? AND kind = 'unpin'", hubId('msg', 'telegram', message))!.n;
+  const beforeReplay = count();
   now++;
-  const change = profiles.configure(kind, id, { key: 'name', value: 'Book club' }, account.id);
-  await writing.promise;
-  now++;
-  expect((await refresh()).pinned?.messages).toHaveLength(1);
   unpin();
+  expect(count()).toBe(beforeReplay);
+  answer = Promise.resolve({ ...listed, pinned: { ...listed.pinned!, observedAt: before.about!.fetchedAt } });
   now++;
-  edited.resolve({ ...listed, fields: { name: { value: 'Book club', canEdit: true } } });
-  const expected = { fields: { name: { value: 'Book club' } }, pinned: { messages: [], missing: 0 } };
-  expect(await change).toMatchObject(expected);
-  expect((await read()).about).toMatchObject(expected);
+  expect((await refresh()).pinned?.messages).toHaveLength(0);
+  unpin();
+  expect(count()).toBe(beforeReplay);
 });
 
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {

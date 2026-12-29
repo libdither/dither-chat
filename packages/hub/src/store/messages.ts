@@ -713,11 +713,12 @@ export function messageEvent(host: MessagesHost, messageId: string, kind: P.Mess
       // when the network never emitted the corresponding pin event.
       if (last.at === at || kind === 'pin' || !host.db.query(
         `SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
-         JOIN about a ON a.target_id IN (c.id, c.parent_id) OR a.target_id IN (
+         JOIN (SELECT target_id, data, COALESCE(json_extract(data, '$.pinned.observedAt'), fetched_at) AS pins_at FROM about) a
+           ON a.target_id IN (c.id, c.parent_id) OR a.target_id IN (
            SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id IN (c.id, c.parent_id)
          )
          JOIN json_each(a.data, '$.pinned.messages') p
-         WHERE m.id = ? AND a.fetched_at > ? AND a.fetched_at <= ? AND p.value = m.native_id LIMIT 1`
+         WHERE m.id = ? AND a.pins_at > ? AND a.pins_at <= ? AND p.value = m.native_id LIMIT 1`
       ).get(messageId, last.at, at)) return;
     }
   } else {
