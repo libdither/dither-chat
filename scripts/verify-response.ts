@@ -228,7 +228,15 @@ const PAGES: PageCase[] = [
 const INIT = `(() => {
   window.__lt = [];
   // Requests in flight and messages on the socket: a click is done once these are still too.
-  window.__net = { inflight: 0, done: 0, ws: 0, soon: 0 };
+  window.__net = { inflight: 0, done: 0, ws: 0, soon: 0, scrolls: 0 };
+  // A smooth scroll can move a different control under the next click. A removed pane may never send scrollend.
+  const scrolling = new Set();
+  addEventListener('scroll', (e) => { if (e.isTrusted) scrolling.add(e.target), __net.scrolls++; }, true);
+  addEventListener('scrollend', (e) => { if (e.isTrusted) scrolling.delete(e.target); }, true);
+  window.__scrolling = () => {
+    for (const el of scrolling) if (!el.isConnected) scrolling.delete(el);
+    return scrolling.size;
+  };
   // The app's own clocks would land in whichever click is running when they strike: the 5 s usage tick that counts
   // a visit 3 s after a place opens, the minute's re-sort, the ping. Held here; the check runs them as cases of their own.
   window.__held = new Map();
@@ -298,25 +306,23 @@ const COMPONENTS = 'JSON.parse(JSON.stringify(window.__ditherPerf.components))';
 type Counts = { mounts: Record<string, number>; updates: Record<string, number>; live: Record<string, number>; again: Record<string, number> };
 
 /**
- * Until what the page and the hub were doing is done and drawn, by what each says rather than a quiet spell, which a
- * busy machine never gives (docs/testing.md, "No sleeps"). A round: in the page, no request out, no short timeout and
- * no idle callback waiting (INIT counts them: a chat's read 600 ms after it opens, a re-sort 4 s after the last touch, a
- * timeline's next slice), then two frames
- * for what they drew; on the hub, no scores still to come and what changed sent (GET /api/attention/waiting flushes
- * first); on each socket, a ping answered, so everything the hub sent before it has come. Again while a round saw a
- * render, a request or an event, since what came may set off more. False when that has not happened in `ms`: what the
- * page was doing would land in the next click.
+ * Wait for the page and hub to finish their work (docs/testing.md, "No sleeps"). Each round waits for scrollend,
+ * outstanding requests, short timeouts and idle callbacks, then two frames to draw the results. INIT tracks these,
+ * including a chat's read 600 ms after it opens, a re-sort after the last touch and a timeline's next slice.
+ * GET /api/attention/waiting flushes hub events and reports pending scores. A ping on each socket confirms that
+ * everything the hub sent before it arrived. Repeat if a render, request, scroll or event could have started more
+ * work. Return false after `ms` because unfinished work would count toward the next click.
  */
 async function settle(p: Page, ms = 60_000): Promise<boolean> {
   const end = Date.now() + ms;
-  const sig = () => p.eval<string>(`JSON.stringify([window.__ditherPerf?.components.updates, window.__ditherPerf?.components.mounts, window.__net?.done, window.__net?.ws])`);
+  const sig = () => p.eval<string>(`JSON.stringify([window.__ditherPerf?.components.updates, window.__ditherPerf?.components.mounts, window.__net?.done, window.__net?.ws, window.__net?.scrolls])`);
   let last = await sig();
   while (Date.now() < end) {
     const left = end - Date.now();
     const idle = await p.eval<boolean>(`(async () => {
       const frame = () => new Promise((r) => requestAnimationFrame(r));
       const end = performance.now() + ${left};
-      while (__net.inflight || __net.soon) {
+      while (__net.inflight || __net.soon || __scrolling()) {
         if (performance.now() > end) return false;
         await frame();
       }
@@ -442,8 +448,18 @@ try {
   }
   /** Where the page is: the same after a click was taken back (Escape, back) means no reload is needed. And how many
    * messages its timeline draws: back on a chat, it may draw another window of them (15 or 30 of the 40 it had), and a
-   * click's share of a list is judged against what is on the page. */
-  const STATE = `JSON.stringify([location.hash, localStorage.getItem('dither-chat:prefs'), document.querySelectorAll('[role=dialog], [role=menu], [aria-modal=true], .cm').length, document.querySelectorAll('.msg[id^="m-"]').length])`;
+   * click's share of a list is judged against what is on the page. Jumping to the oldest request also changes which
+   * controls are on screen without changing the address. Measure from the bottom where Requests opens, since
+   * answering a request shortens the list. */
+  const STATE = `(() => {
+    const feed = document.querySelector('.req-feed-scroll');
+    return JSON.stringify([
+      location.hash, localStorage.getItem('dither-chat:prefs'),
+      document.querySelectorAll('[role=dialog], [role=menu], [aria-modal=true], .cm').length,
+      document.querySelectorAll('.msg[id^="m-"]').length,
+      feed && feed.scrollHeight - feed.clientHeight - feed.scrollTop,
+    ]);
+  })()`;
   const ESCAPE = { key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 };
   /** Takes the click back: Escape while something is open over the page, back while the address moved. */
   async function undo(c: PageCase, state: string) {
@@ -455,7 +471,7 @@ try {
       // Escape closes what is open over the page. With nothing open it would leave the page, so the address instead.
       if (await overlay()) await p.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...ESCAPE }), await p.send('Input.dispatchKeyEvent', { type: 'keyUp', ...ESCAPE });
       else if ((await p.eval<string>('location.hash')) !== hash) await p.eval(`location.hash = ${JSON.stringify(hash)}; 0`);
-      // Back where it was, but drawing another window of messages: only a reload draws what it did.
+      // The address is back but the visible messages or requests changed. Reload to restore the original view.
       else break;
       await settle(p);
       await hover(c);
