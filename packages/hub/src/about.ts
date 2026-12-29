@@ -11,7 +11,7 @@ import type { Attempt } from './attempts.ts';
 import { lockedModeration, moderationView } from './moderation.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
 import type { Store } from './store.ts';
-import { latestPins } from './store/pins.ts';
+import { latestPins, pinReports } from './store/pins.ts';
 import { visibleOriginals } from './store/system.ts';
 
 interface AboutDeps {
@@ -299,18 +299,19 @@ export class Abouts {
   /** A completed edit can supersede a background read started during that edit.
    * Keep the original pin read time, even for unpins delivered after the edit. */
   keepView(kind: Kind, id: string, network: P.Network, accountId: string, about: P.About, started: number, source: 'read' | 'edit' = 'edit') {
-    const at = source === 'read' ? started : this.now;
-    if (about.pinned && (started < at || about.pinned.observedAt !== undefined)) {
-      const observedAt = Math.min(started, about.pinned.observedAt ?? started);
-      about = { ...about, pinned: { ...about.pinned, observedAt } };
-    }
-    const k = this.keep(id, accountId, about, at);
+    const k = this.keep(id, accountId, about, source === 'read' ? started : this.now, started);
     return this.view(kind, id, network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
   }
 
   /** Use the start of a read for the live reply, cache and validator. A late
    * network read cannot replace a newer answer or undo an intervening unpin. */
-  keep(targetId: string, accountId: string, about: P.About, at = this.now) {
+  keep(targetId: string, accountId: string, about: P.About, at = this.now, started = at) {
+    // Member lookups also keep an About. No adapter clock can advance the
+    // pin list past the start of the request that returned it.
+    if (about.pinned && (started < at || about.pinned.observedAt !== undefined)) {
+      const observedAt = Math.min(started, about.pinned.observedAt ?? started);
+      about = { ...about, pinned: { ...about.pinned, observedAt } };
+    }
     // Settings that changed since this account last said (docs/history.md). Name, description and picture come with
     // the conversation itself and are logged there.
     const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
@@ -557,9 +558,10 @@ export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network
 export function pinnedSeen(s: { db: { query(sql: string): { all(...a: unknown[]): unknown[] } } }, conversationId: string): string[] {
   const rows = s.db
     .query(
-      `SELECT e.message_id, MAX(e.at) AS at, (SELECT e2.kind FROM message_event e2 WHERE e2.message_id = e.message_id AND e2.kind IN ('pin', 'unpin') ORDER BY e2.at DESC, e2.rowid DESC LIMIT 1) AS last
-       FROM message_event e JOIN message m ON m.id = e.message_id
-       WHERE m.conversation_id = ? AND e.kind IN ('pin', 'unpin') GROUP BY e.message_id ORDER BY at DESC LIMIT 50`,
+      `SELECT e.message_id, MAX(e.at) AS at, (SELECT e2.kind FROM ${pinReports} e2
+         WHERE e2.message_id = e.message_id ORDER BY e2.at DESC, e2.id DESC LIMIT 1) AS last
+       FROM ${pinReports} e JOIN message m ON m.id = e.message_id
+       WHERE m.conversation_id = ? GROUP BY e.message_id ORDER BY at DESC LIMIT 50`,
     )
     .all(conversationId) as { message_id: string; last: string }[];
   return rows.filter((r) => r.last === 'pin').map((r) => r.message_id);

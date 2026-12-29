@@ -705,13 +705,15 @@ export function messageEvent(host: MessagesHost, messageId: string, kind: P.Mess
   if (kind === 'pin' || kind === 'unpin') {
     // Compare with the preceding transition at the event's own time. This
     // catches historical replays without losing rapid pin/unpin sequences.
-    const last = query<TableRow<'message_event', 'at' | 'kind' | 'data' | 'actor_id'>>(host.db,
-      `SELECT at, kind, data, actor_id FROM message_event WHERE message_id = ? AND kind IN ('pin', 'unpin')
-       AND at <= ? ORDER BY at DESC, id DESC LIMIT 1`).get(messageId, at);
+    const last = query<TableRow<'message_event', 'id' | 'at' | 'kind' | 'data' | 'actor_id'>>(host.db,
+      `SELECT id, CASE WHEN confirmed_at <= ? THEN confirmed_at ELSE at END AS at, kind, data, actor_id
+       FROM message_event WHERE message_id = ? AND kind IN ('pin', 'unpin')
+       AND at <= ? ORDER BY at DESC, id DESC LIMIT 1`).get(at, messageId, at);
     if (last?.kind === kind && last.data === d && last.actor_id === actorId && last.at > at - 10 * 60_000) {
       // A new network list can confirm a re-pin between two unpins even
       // when the network never emitted the corresponding pin event.
-      if (last.at === at || kind === 'pin' || !host.db.query(
+      if (last.at === at) return;
+      if (kind === 'pin' || !host.db.query(
         `SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
          JOIN (SELECT target_id, data, COALESCE(json_extract(data, '$.pinned.observedAt'), fetched_at) AS pins_at FROM about) a
            ON a.target_id IN (c.id, c.parent_id) OR a.target_id IN (
@@ -719,7 +721,13 @@ export function messageEvent(host: MessagesHost, messageId: string, kind: P.Mess
          )
          JOIN json_each(a.data, '$.pinned.messages') p
          WHERE m.id = ? AND a.pins_at > ? AND a.pins_at <= ? AND p.value = m.native_id LIMIT 1`
-      ).get(messageId, last.at, at)) return;
+      ).get(messageId, last.at, at)) {
+        // Keep a single history entry, but do not let a late snapshot undo
+        // this observation or a historical replay move it backwards.
+        const updated = host.db.query('UPDATE message_event SET confirmed_at = ? WHERE id = ? AND (confirmed_at IS NULL OR confirmed_at < ?)').run(at, last.id, at);
+        if (updated.changes) host.dirty.messages.set(messageId, true);
+        return;
+      }
     }
   } else {
     const dup = host.db

@@ -239,11 +239,17 @@ describe('pins, roles, statuses, receipts, reactions taken back', () => {
     pin(2003, false);
     pin(1000, true);
     expect(msg(id).events).toBe(2);
-    expect(msg(id).unpinnedAt).toBe(2000);
+    expect(store.messageHistory(id)!.events.map(e => e.at)).toEqual([1000, 2000]);
+    expect(msg(id).unpinnedAt).toBe(2003);
+    // A delayed state between the original report and its echo is older
+    // than the latest observation, even when the echo shares a history row.
+    pin(2001, true);
+    expect(msg(id).unpinnedAt).toBe(2003);
+    expect(msg(id).pinned).toBeUndefined();
     pin(3000, true);
     pin(2000, false);
     expect(msg(id).pinned).toBe(true);
-    expect(msg(id).events).toBe(3);
+    expect(msg(id).events).toBe(4);
   });
 
   test('history sent again (a phone re-syncing) counts once', () => {

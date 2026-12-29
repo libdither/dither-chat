@@ -23,8 +23,8 @@
   text-decoration: underline;
   text-underline-offset: 3px;
 }
-.system .sys-what[aria-expanded="true"] svg { transform: rotate(90deg); }
-.system .sys-changes {
+.sys-what[aria-expanded="true"] svg { transform: rotate(90deg); }
+.sys-changes {
   order: 1;
   flex-basis: 100%;
   min-width: 0;
@@ -35,14 +35,14 @@
   color: var(--text-dim);
   line-height: 1.5;
 }
-.system .sys-part {
+.sys-part {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 2px 10px;
   padding: 2px 0;
 }
-.system .sys-changes .hist-item > span:not([class]) {
+.sys-changes .hist-item > span:not([class]) {
   flex: 1 1 0;
   min-width: 0;
 }

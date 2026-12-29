@@ -472,7 +472,6 @@
   }
   /* css-scope: Timeline message/reaction/embed/forum class */
   .msg.system {
-    grid-template-columns: 1fr;
     flex-wrap: wrap;
     padding: 2px 20px 2px 56px;
     color: var(--text-faint);
@@ -1462,6 +1461,7 @@
     right: 54px;
   }
   @media (pointer: coarse) {
+    .msg-moved, .msg-event-link { min-height: 44px; }
     .msg-main > .msg-bell {
       margin-block: -6px;
     }

@@ -955,6 +955,7 @@ interface Tables {
     actor_id: string | null;
     at: number;
     account_id: string | null;
+    confirmed_at: number | null;
   };
   message_forget: {
     message_id: string;

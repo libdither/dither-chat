@@ -6,11 +6,11 @@ import { describe, expect, test } from 'bun:test';
 import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
 import { compileWorker } from '../build/worker.ts';
 import type * as P from '@dither-chat/protocol';
-import { ProfileIndex, sanitizeBundle, stripProfileBundleToCore, type ProfileMeta } from '../src/profilecache.ts';
+import { clearProfileCache, getProfileMeta, putProfileCached, ProfileIndex, sanitizeBundle, stripProfileBundleToCore, type ProfileMeta } from '../src/profilecache.ts';
 import { profileCacheKey } from '../src/profileloader.ts';
 import { planProfilePrefetch } from '../src/profileprefetch.ts';
 import { effectiveCacheBudget, formatBytes, poolBudgets } from '../src/storage.ts';
-import { retention } from '../src/store.ts';
+import { eventHooks, retention } from '../src/store.ts';
 
 const MB = 1024 * 1024;
 
@@ -25,6 +25,30 @@ function meta(overrides: Partial<ProfileMeta> = {}): ProfileMeta {
     ...overrides,
   };
 }
+
+for (const targetKind of ['conversation', 'space'] as const) test('a fresh ' + targetKind + ' profile cannot hide changes to a scoped notice link', async () => {
+  const key = targetKind === 'space' ? 's:club' : 'c:club';
+  const save = (accountId: string, fetchedAt: number, scoped = true) => putProfileCached({
+    kind: 'place', key, accountId, etag: accountId, fetchedAt,
+    about: { target: { kind: targetKind, id: 'club' }, network: 'telegram', accountId, fields: {}, identities: [], fetchedAt, canConfigure: false },
+  }, { cacheKey: scoped ? profileCacheKey(key, accountId) : key });
+  try {
+    await save('one', 100);
+    await save('two', 200);
+    await save('two', 200, false);
+    for (const hook of eventHooks) hook({ t: 'about', targetKind, targetId: 'club', at: 200 });
+    expect(getProfileMeta(key)?.dirty).toBeFalsy();
+    expect(getProfileMeta(key + '@two')?.dirty).toBeFalsy();
+    expect(getProfileMeta(key + '@one')?.dirty).toBe(true);
+    await save('one', 300);
+    for (const hook of eventHooks) hook({ t: 'about', targetKind, targetId: 'club', at: 300 });
+    expect(getProfileMeta(key)?.dirty).toBe(true);
+    expect(getProfileMeta(key + '@two')?.dirty).toBe(true);
+    expect(getProfileMeta(key + '@one')?.dirty).toBeFalsy();
+  } finally {
+    await clearProfileCache();
+  }
+});
 
 describe('ProfileIndex tiered eviction', () => {
   test('Pass 1 strips oldest full bundles to coreOnly before deleting any records', () => {

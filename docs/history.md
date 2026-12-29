@@ -80,8 +80,9 @@ Three tables, by what they hang off:
 - **`message_event`** (message_id → message, ON DELETE CASCADE): `kind` (`edit`, `unreact`, `pin`, `unpin`), `data`
   (JSON: an edit's previous `{ body }`, an unreact's `{ key, style, cleared?, exact?, added?, addedExact? }`: `exact`
   when `at` is the network's own time rather than when the hub heard, `added` when the reaction had been made, as
-  `reaction.at` had it), `actor_id`, `at`, `account_id`. It
-  goes with its message, so leaving a conversation leaves nothing behind.
+  `reaction.at` had it), `actor_id`, `at`, `account_id`, `confirmed_at`. A repeated pin or unpin can
+  confirm the current state while the history entry keeps its original time. The last confirmation
+  takes precedence over older pin lists. The entry goes with its message.
 - **`receipt`** (message_id → message, ON DELETE CASCADE; key message, identity, state): the first time each person
   got, read or played each of your messages. Others' messages are not kept: nobody's receipts but yours are news.
 - **`change_log`** for places and people (`target_kind` conversation, space or identity): `field`, `old` and `new`

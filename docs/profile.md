@@ -662,7 +662,9 @@ come as one hub-local bundle kept in IndexedDB and warmed ahead of time.
   (10 minutes for people, 5 minutes for places), the client still triggers `/api/identities/:id/about` (or `/about` on a
   place) to let the hub ask the network via SWR. When the hub stores an updated `about` record, it emits
   `{ t: 'about', targetKind, targetId, at }` on `/api/live` and journals it in `sync_change` (docs/sync.md), so every
-  open device marks that profile dirty and picks up the update without polling.
+  open device marks that profile dirty and picks up the update without polling. For a chat or space, the
+  client checks the default profile and each account’s **Seen as** profile separately. A recent read on
+  one account cannot leave an older profile on another account marked fresh.
 - **Persistent cache (`packages/web/src/profilecache.ts`, `packages/web/src/idb.ts`)**: stored in IndexedDB (`dither-chat`
   v3, object store `profiles`, gzip-compressed via `CompressionStream` for records >= 512 bytes), paired with a bounded
   20-entry RAM LRU (`profilesHeld` in `memory.ts`) and a compact metadata `#index` updated transactionally across tabs.

@@ -969,7 +969,8 @@ CREATE TABLE IF NOT EXISTS message_event (
   data       TEXT,                        -- JSON: edit { body } (the version before); unreact { key, style, cleared?, exact?, added?, addedExact? }
   actor_id   TEXT,
   at         INTEGER NOT NULL,
-  account_id TEXT
+  account_id TEXT,
+  confirmed_at INTEGER                    -- latest matching pin report folded into this history entry
 );
 CREATE INDEX IF NOT EXISTS message_event_msg ON message_event(message_id, kind, at);
 

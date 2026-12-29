@@ -1031,29 +1031,29 @@ export async function clearProfileCache(): Promise<boolean> {
 
 // ------------------------------------------------------------------ passive invalidation from live/sync events
 
-function markKeyOrVariantsDirty(baseKey: string): boolean {
-  bumpDirtyRev(baseKey);
+function markKeyOrVariantsDirty(baseKey: string, aboutAt?: number): boolean {
   if (!hydrated) {
+    bumpDirtyRev(baseKey);
     pendingDirty.add(baseKey);
     return false;
   }
   let moved = false;
-  if (index.has(baseKey)) {
-    localDirtyKeys.add(baseKey);
-    localCleanKeys.delete(baseKey);
-    dirtyMetaKeys.add(baseKey);
-    if (index.markDirty(baseKey)) moved = true;
-  }
-  const prefix = `${baseKey}@`;
-  for (const k of index.keys()) {
-    if (k.startsWith(prefix)) {
-      bumpDirtyRev(k);
-      localDirtyKeys.add(k);
-      localCleanKeys.delete(k);
-      dirtyMetaKeys.add(k);
-      if (index.markDirty(k)) moved = true;
+  const mark = (key: string) => {
+    // The default profile and each Seen as profile age independently.
+    if (aboutAt !== undefined) {
+      const b = ram.get(key);
+      if (b?.kind === 'place' && b.about && b.about.fetchedAt >= aboutAt) return;
     }
-  }
+    bumpDirtyRev(key);
+    if (!index.has(key)) return;
+    localDirtyKeys.add(key);
+    localCleanKeys.delete(key);
+    dirtyMetaKeys.add(key);
+    if (index.markDirty(key)) moved = true;
+  };
+  mark(baseKey);
+  const prefix = `${baseKey}@`;
+  for (const k of index.keys()) if (k.startsWith(prefix)) mark(k);
   return moved;
 }
 
@@ -1086,9 +1086,7 @@ function wireHooks(): void {
           if (moved) scheduleIndexFlush();
         } else if (ev.targetKind === 'conversation' || ev.targetKind === 'space') {
           const base = `${ev.targetKind === 'space' ? 's' : 'c'}:${ev.targetId}`;
-          const b = ram.get(base);
-          const already = b?.kind === 'place' && b.about && b.about.fetchedAt >= ev.at;
-          if (!already && markKeyOrVariantsDirty(base)) scheduleIndexFlush();
+          if (markKeyOrVariantsDirty(base, ev.at)) scheduleIndexFlush();
         }
         break;
       case 'person':

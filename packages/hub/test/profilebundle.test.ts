@@ -315,6 +315,13 @@ for (const forum of [false, true]) test('a network-only pin respects removals du
     expect(response.status).toBe(200);
     return await response.json() as P.PlaceProfileBundle;
   };
+  if (!forum) {
+    // The member picker stores About directly, even if no profile is open.
+    answer = Promise.resolve({ ...listed, pinned: { ...listed.pinned!, observedAt: now + 100 } });
+    await profiles.candidates(id, account.id);
+    expect(profiles.keptView(kind, id, account.id)?.pinned?.observedAt).toBe(now);
+    answer = Promise.resolve(listed);
+  }
   await refresh();
   const before = await read();
   expect(before.about?.pinned?.messages).toHaveLength(1);
@@ -335,6 +342,20 @@ for (const forum of [false, true]) test('a network-only pin respects removals du
   expect(restored.about?.pinned?.messages).toHaveLength(1);
   unpin();
   expect((await read(restored.etag)).about?.pinned?.messages).toHaveLength(0);
+
+  // A second unpin arrives before the network list that could confirm
+  // the intervening re-pin. Coalescing the history must not lose the state.
+  const relisted = Promise.withResolvers<P.About>();
+  answer = relisted.promise;
+  now++;
+  const inFlight = refresh();
+  unpin();
+  const removedAt = now;
+  now++;
+  relisted.resolve(listed);
+  expect((await inFlight).pinned).toMatchObject({ messages: [], missing: 0 });
+  expect((await read()).about?.pinned?.messages).toHaveLength(0);
+  expect(store.messageView(hubId('msg', 'telegram', message))?.unpinnedAt).toBe(removedAt);
 
   // A concurrent read can confirm a re-pin. The completed edit wins for
   // settings, but an unpin during the write wins in either delivery order.
