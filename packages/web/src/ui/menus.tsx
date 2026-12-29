@@ -22,7 +22,7 @@ import { desk } from '../desk.ts';
 import { linkMismatch, openOut } from './mail/linkOut.tsx';
 import { asLabel, downloadsAs, hubMedia } from '../download.ts';
 import { addLook, hasMine, knownReactionContext, pickerFor, quickReactions, reactionContext, reactionScope, reactorsFor, replacing, toggleReaction, type Picked } from '../reactions.ts';
-import { clearReactions, moderatorDelete, moderatorRemoveEmbeds, modOf } from '../moderate.ts';
+import { clearReactions, moderatorDelete, modOf } from '../moderate.ts';
 import { askConfirm } from '../confirm.ts';
 import { api, canDelete, canEdit, db, deleteMessage, href, isSelfIdentity, markAllRead, markRead, metaRev, pref, quoted, rev, setRule, startEditing, toast } from '../state.ts';
 import { messageFrom, messageSomeone, openPalette } from './Palette.tsx';
@@ -47,6 +47,7 @@ import { inviteRef } from '../invites.ts';
 import { installStickerLink, stickerInstaller } from './ComposerMedia.tsx';
 import { canEndPoll, endPoll, pin, pinChoices, pinnable } from '../polls.ts';
 import { readScope, threadConvEntries, threadMessageEntries } from '../threads.ts';
+import { previewEntry } from './RemovePreview.tsx';
 import { sendingEntries } from './sendingMenu.tsx';
 import { accountEntries } from './accountMenu.tsx';
 import { leaveAccounts, openEditInvite, openLeaveSpace } from '../servers.ts';
@@ -464,6 +465,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
       m.authorId && { label: self ? 'Your Profile' : 'Profile', icon: 'user', track: 'profile', run: () => nav.openProfile(m.authorId) },
       // Saved on Discord, Remind Me, Remove Embeds, Report (sendingMenu.tsx, docs/sending.md).
       ...sendingEntries(m),
+      self && previewEntry(m),
     ],
     marks ? markEntries(m) : [],
     // Google Messages has no unsend: a delete only takes it off your phone.
@@ -514,7 +516,7 @@ function moderatorEntries(m: P.MessageView): MenuEntry[] {
         run: () => moderatorDelete(m),
         forceRun: () => moderatorDelete(m, true),
       },
-    mod.embeds && m.embeds.length > 0 && { label: 'Remove Embeds (Moderator)', icon: 'eyeOff', danger: true, track: 'mod embeds', run: () => moderatorRemoveEmbeds(m) },
+    previewEntry(m),
     mod.reactions &&
       m.reactions.length > 0 && {
         label: 'Remove Reactions',

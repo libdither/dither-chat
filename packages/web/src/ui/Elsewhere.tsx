@@ -48,6 +48,7 @@ import { NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { follow } from './MailChat.tsx';
 import { openViewer } from './Pictures.tsx';
+import { RemovePreview } from './RemovePreview.tsx';
 import './elsewhere.css';
 
 /** Messages an unfolded place transcript shows before offering an in-place earlier-messages morph. */
@@ -911,10 +912,11 @@ function ElsewhereMedia({
 
             {m.embeds.map((e, idx) => (
               <div
-                class="ew-embed"
+                class="ew-embed embed-host"
                 key={idx}
                 style={e.color && /^#[0-9a-f]{6}$/i.test(e.color) ? { borderLeftColor: e.color } : undefined}
               >
+                <RemovePreview m={m} />
                 {(e.provider || e.author) && <small class="ew-embed-by">{[e.provider, e.author].filter(Boolean).join(' · ')}</small>}
                 {e.title &&
                   (e.url && /^https?:\/\//i.test(e.url) ? (

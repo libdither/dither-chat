@@ -370,7 +370,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
             <ContactCards m={m} />
             {gif ? (
               <MediaFold stateKey={`tl:gif:${m.id}`} label={gif.title ? `GIF: ${gif.title}` : 'GIF'} clickToFold>
-                <PlainGif e={gif} />
+                <PlainGif e={gif} m={m} />
               </MediaFold>
             ) : (
               <Embeds m={m} collapsible />
