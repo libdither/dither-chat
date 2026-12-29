@@ -2736,7 +2736,7 @@ for (const offline of [true, false]) {
     using clock = inboxClock();
     const alert = ranked('saved', 'push', 1, clock.due(7));
     const snapshot = {
-      schema: 'v1', savedAt: clock.now, bootstrap: JSON.stringify(makeBootstrap(10)),
+      schema: pages.schema, savedAt: clock.now, bootstrap: JSON.stringify(makeBootstrap(10)),
       rest: JSON.stringify({ inbox: [alert], identities: [], quoted: [] }),
     };
     const reads: string[] = [];
@@ -4181,7 +4181,16 @@ for (const delivery of ['live', 'page', 'after restart']) test('a live pin picks
   expect(state.quoted.noticeTarget(original.id)).toEqual(original);
 });
 
-for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnect']) test('a join refreshes a delayed pin whose original was ' + source, async () => {
+test('a pre-upgrade page cannot restore a backup-only original as a notice target', () => {
+  const key = 'c:cnv_1';
+  const original = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const text = JSON.stringify({ key, messages: [pin], identities: [], quoted: [original] });
+  pages.adopt([{ schema: 'v1', key, text }]);
+  expect(cachedTimeline(key)).toBeUndefined();
+});
+
+for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnect', 'backfilled during reconnect']) test('a delayed pin recovers an original that was ' + source, async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
   const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
@@ -4196,13 +4205,14 @@ for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnec
   };
   const opening = state.loadTimeline(key, false, { glance: true });
   await hub!.waitReq(r => r.path.startsWith(messagePath + '?'));
-  const destination = { ...makeConv('destination'), peerPersonId: null };
-  if (source === 'purged') state.db.conversations.set(destination.id, destination);
+  const backfilled = source === 'backfilled during reconnect';
+  const destination = { ...makeConv('destination', 0, previewOf(head)), peerPersonId: null };
+  if (source === 'purged' || backfilled) state.db.conversations.set(destination.id, destination);
   const join = { t: 'conversation' as const, conversation: destination };
   const sync = { ...state.db.sync!, seq: 11 };
-  if (source === 'restricted before reconnect') {
+  if (source === 'restricted before reconnect' || backfilled) {
     const { applySync } = await import('../src/client/sync.ts');
-    state.quoted.hideNotice(original.id, ['acc_1'], 10);
+    if (!backfilled) state.quoted.hideNotice(original.id, ['acc_1'], 10);
     applySync({ boot: 'boot-1', sync, events: [join], timelines: [], identities: [], quoted: [] });
   } else {
     state.applyEvents([
@@ -4211,7 +4221,7 @@ for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnec
     ]);
     state.db.sync = sync;
   }
-  const before = source === 'missing' ? { removedQuotes: [original.id] } : source === 'hidden'
+  const before = backfilled || source === 'missing' ? { removedQuotes: [original.id] } : source === 'hidden'
     ? { hiddenNoticeQuotes: { [original.id]: ['acc_1'] } } : { quoted: [original] };
   answer.resolve(Response.json({ messages: [pin], identities: [], hasMore: false, seq: 10, ...before }));
   await opening;

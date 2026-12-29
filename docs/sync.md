@@ -96,7 +96,9 @@ the journal, or changes still waiting for the journal. A successful response car
   The hub rechecks notice targets when their conversation changes. A join or history import refreshes
   held notices whose original was missing or hidden from that account. A page in flight during a join
   checks from the position before the join once its rows are installed, including across reconnects.
-  A notice received before its original can use a later live or page copy, even after a restart.
+  Reconnect checks unresolved links for accounts in changed rooms because a history import can leave
+  the preview unchanged. A notice received before its original can use a later live or page copy,
+  even after a restart.
   Live moves stay on a delayed channel page when both topics belong to that channel.
   The client orders originals on the same page as a notice against other saved and live copies by journal position.
   An unconfirmed saved page can be withdrawn, so it cannot erase an older visibility boundary.
@@ -544,6 +546,10 @@ always there. An added field the code takes as optional needs nothing: an older 
 catch-up brings each thing that changes with it in full. A snapshot that still fails to render is dropped once and the
 page starts from the hub (main.tsx). Until 2026-11-30 the version was a hash of every file in `packages/protocol`,
 which threw every device's snapshot away at 37 of the 134 merges in the week before, for comments and optional fields.
+
+Version 2 reloads the inbox and pages from the hub once. Version 1 could count a backup copy as
+an account that saw a pinned message on the network. A delta with no changes cannot correct that
+distinction. The new snapshot keeps the account restrictions supplied by the hub.
 
 ## Kept pages
 

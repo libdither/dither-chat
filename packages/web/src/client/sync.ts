@@ -136,12 +136,13 @@ export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
     const end = events.at(-1);
     const at = framePosition(end?.t === 'sync' ? end : undefined, end?.t === 'sync.pending' ? end.seq : committedAt);
     const affected = retireRooms(events, at);
-    applyEventsBatch(events, at, db.sync, affected);
+    applyEventsBatch(events, at, affected);
     liveInbox(events);
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, from: P.SyncPosition | null, affected?: ReturnType<typeof retireRooms>) {
+function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>, replayFrom?: P.SyncPosition | null) {
+  const from = replayFrom ?? db.sync;
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -188,7 +189,9 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, from: P.Sy
           const prev = db.conversations.peek(c.id);
           if (!prev) joined = true;
           if (!c.frozen && from && at.seq > from.seq) {
-            const history = ev.backfilled || (!prev?.lastMessage && c.lastMessage);
+            // The journal keeps the changed room, not the live backfill flag.
+            // A page opened during replay may still need its missing targets.
+            const history = replayFrom || ev.backfilled || (!prev?.lastMessage && c.lastMessage);
             for (const v of c.vantages) if (history || prev?.frozen || !prev?.vantages.some(p => p.accountId === v.accountId))
               (gained ??= new Set()).add(v.accountId);
           }
@@ -589,7 +592,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
     if (resume) for (const batch of resume.batches) absorbIdentities(batch.identities);
-    applyEventsBatch(r.events, at, from);
+    applyEventsBatch(r.events, at, undefined, from);
     resumeInbox(r);
   });
 }

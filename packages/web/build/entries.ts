@@ -12,6 +12,13 @@ export const CRITICAL_DYNAMIC_ENTRIES = ['src/ui/Timeline.tsx'];
 export const CHAT_COMMON_ENTRIES = [
   '../protocol/src/about.ts',
   '../protocol/src/direct.ts',
+  // These small chat helpers otherwise get a preload link each, even for
+  // a conversation with no matching attachments, mentions or translations.
+  '../protocol/src/feed.ts',
+  '../protocol/src/matches.ts',
+  '../protocol/src/media.ts',
+  '../protocol/src/mentions.ts',
+  '../protocol/src/translate.ts',
   '../protocol/src/send.ts',
   '../protocol/src/sending.ts',
   'src/markdown.ts',
@@ -19,6 +26,10 @@ export const CHAT_COMMON_ENTRIES = [
   'src/direct.ts',
   'src/moderate.ts',
   'src/polls.ts',
+  // Timeline and the notice and profile panels already load chat-common.
+  // Share the destination checks without adding two preload requests.
+  'src/eventAccount.ts',
+  'src/system.ts',
   'src/camera.ts',
   'src/device.ts',
   'src/sending.ts',
