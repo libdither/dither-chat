@@ -708,6 +708,16 @@ test('a wake racing a silent socket preserves the network signal that started th
   expect(await back.promise).toMatchObject({ reason: 'network', networkChange: true, attempts: 1, via: 'post', posts: 1 });
 });
 
+// Answer just the selected requests in process. Socket frames and other requests still use the mock hub.
+function answerLocally(answer: (path: string, init?: RequestInit) => Response | undefined) {
+  const request = globalThis.fetch;
+  globalThis.fetch = ((input, init) => {
+    const response = answer(String(input), init);
+    return response ? Promise.resolve(response) : request(input, init);
+  }) as typeof fetch;
+  return { [Symbol.dispose]() { globalThis.fetch = request; } };
+}
+
 async function reconnectFrom(seq: number) {
   const { syncSettled } = await import('../src/client/connection.ts');
   state.connect();
@@ -721,13 +731,14 @@ test('reconnect batches distinct opened rooms with the visible page first and ed
   await waitUntil(() => state.loaded.value && state.connected.value);
   const keys: string[] = [];
   const retained: number[][] = [];
-  hub!.routeHandler = (_, path) => {
-    const id = path.match(/^\/api\/conversations\/(room\d+)\/messages$/)?.[1];
-    if (!id) return null;
+  // Load all 102 pages in order without a network round trip for every fixture.
+  using _pages = answerLocally((path) => {
+    const id = path.match(/^\/api\/conversations\/(room\d+)\/messages(?:\?|$)/)?.[1];
+    if (!id) return;
     const msg = makeMsg(id, id, 'peer', 'original', 1, { replyToId: 'quote_' + id });
     const tail = makeMsg('tail_' + id, id, 'peer', 'newer', 2);
     return Response.json({ messages: [msg, tail], identities: [], quoted: [{ ...msg, id: msg.replyToId, replyToId: null }], hasMore: false });
-  };
+  });
   for (let cycle = 0; cycle < 3; cycle++) {
     for (let i = 0; i < 34; i++) {
       const key = 'c:room' + keys.length;
@@ -1303,16 +1314,26 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     await persistNow();
     const inbox = { sync: { ...state.db.sync!, seq: 11 }, boot: 'test', events: [], timelines: [], identities: [], quoted: [] };
     if (!split) hub!.resume = inbox;
-    const pending = Promise.withResolvers<Response>();
-    hub!.routeHandler = (_, path, body) => {
-      if (path !== '/api/sync') return null;
-      const req = body as P.SyncRequest;
+    const asked = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Uint8Array>();
+    let requests = 0;
+    using _sync = answerLocally((path, init) => {
+      if (path !== '/api/sync') return;
+      requests++;
+      const req = JSON.parse(String(init?.body)) as P.SyncRequest;
       if (req.since !== undefined) return Response.json({ ...inbox, timelines: req.timelines?.map(({ key }) => ({ key, messages: [], replace: false })) });
-      return pending.promise;
-    };
+      // Hold the body after headers arrive so a slow frame cannot trigger a second request.
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (req.timelines?.[0]?.key === 'c:cnv_1') asked.resolve();
+          controller.enqueue(await pending.promise);
+          controller.close();
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } });
+    });
     state.connect();
     const socket = await hub!.waitWs();
-    await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === 'c:cnv_1');
+    await asked.promise;
     const { ws } = await import('../src/client/connection.ts');
     // An earlier move must not take the new copy out of its room before the purge is replayed.
     socket.send(JSON.stringify([messageEvent({ ...head, conversationId: 'before' }), { t: 'sync', seq: 12 }]));
@@ -1345,7 +1366,7 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     const commit: P.ClientEvent[] = [...(same ? removed : []), ...back, { t: 'sync', seq: 14 }];
     if (!later) await send(commit);
     expect(state.db.sync!.seq).toBe(10);
-    pending.resolve(Response.json({ ...inbox, sync: { ...inbox.sync, seq: 14 }, timelines: fresh }));
+    pending.resolve(new TextEncoder().encode(JSON.stringify({ ...inbox, sync: { ...inbox.sync, seq: 14 }, timelines: fresh })));
     await syncSettled();
     if (later) {
       if (mode === 'page first') {
@@ -1364,7 +1385,7 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     }
     expect(state.quoted.peek(dm.id)).toEqual(dm);
     expect(state.quoted.peek(reply.id)).toEqual(reply);
-    expect(hub!.requests.filter(r => r.path === '/api/sync')).toHaveLength(split ? 2 : 1);
+    expect(requests).toBe(split ? 2 : 1);
     await persistNow();
     pages.clear();
     await resetSnapshotForTest();
