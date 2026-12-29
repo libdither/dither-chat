@@ -797,6 +797,10 @@ test('a live message sharing a frame with older backfill still signals missing h
   const next = store.flush(true);
   hub.broadcast(next);
   expect(next.find(e => e.t === 'conversation' && e.conversation.id === room)).not.toHaveProperty('backfilled');
+  say(d1, id, 'history-peer', { ts: 1 }, false);
+  const history = store.flush(true);
+  hub.broadcast(history);
+  expect(history.find(e => e.t === 'conversation' && e.conversation.id === room)).toMatchObject({ backfilled: true });
 });
 
 for (const sameFrame of [false, true]) {

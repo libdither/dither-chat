@@ -544,9 +544,7 @@ export async function catchUp(key: string, firstPage = false) {
 
 // A live join can make a moved target reachable without touching the message.
 // Use the cursor before the join and the page that actually observed the notice.
-export function refreshHiddenTargets(accounts: Set<string>) {
-  const from = db.sync;
-  if (!from) return;
+export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition) {
   const refresh = () => refreshNotices(accounts, from);
   noteJoin(refresh);
   refresh();
@@ -675,6 +673,7 @@ export function liveMessage(t: Timeline, m: P.MessageView, at: FramePosition, le
   if (!left) {
     const previous = t.messages.at(-1)?.id;
     receive(t, m);
+    if (m.kind === 'system') for (const id of noticeTargets([m]).keys()) quoted.watchNotice(id);
     if (previous !== m.id && t.messages.at(-1)?.id === m.id) t.liveTail = m.id;
   }
   syncing.get(t)?.changes.set(m.id, { at, message: left ? undefined : m });

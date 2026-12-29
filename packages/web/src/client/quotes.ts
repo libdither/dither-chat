@@ -74,8 +74,8 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
       }
     }
     // The page is installed synchronously. Recheck unresolved notices after
-    // that, including targets that were absent before a live rejoin.
-    if (read && (r.hiddenNoticeQuotes || r.removedQuotes?.length)) {
+    // that, including visible targets discarded by a concurrent purge.
+    if (read && needed.size) {
       for (const refresh of read.joins) queueMicrotask(refresh);
     }
     for (const id of r.removedQuotes ?? []) take(id);
@@ -131,6 +131,8 @@ export function showKept(c: KeptPage) {
       supplied.push(entry);
     }
   }
+  // A live notice may have been saved before its original arrived.
+  for (const id of targets) quoted.watchNotice(id);
   if (redraw) timelineChanged();
   return (retained?: P.MessageView[]) => {
     // An ordinary page can replace only part of the saved window. Surviving

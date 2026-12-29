@@ -136,12 +136,12 @@ export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
     const end = events.at(-1);
     const at = framePosition(end?.t === 'sync' ? end : undefined, end?.t === 'sync.pending' ? end.seq : committedAt);
     const affected = retireRooms(events, at);
-    applyEventsBatch(events, at, affected);
+    applyEventsBatch(events, at, db.sync, affected);
     liveInbox(events);
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>) {
+function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, from: P.SyncPosition | null, affected?: ReturnType<typeof retireRooms>) {
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -187,8 +187,9 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
           if (!prev) joined = true;
-          if (!c.frozen && db.sync && at.seq > db.sync.seq) {
-            for (const v of c.vantages) if (prev?.frozen || !prev?.vantages.some(p => p.accountId === v.accountId))
+          if (!c.frozen && from && at.seq > from.seq) {
+            const history = ev.backfilled || (!prev?.lastMessage && c.lastMessage);
+            for (const v of c.vantages) if (history || prev?.frozen || !prev?.vantages.some(p => p.accountId === v.accountId))
               (gained ??= new Set()).add(v.accountId);
           }
           // A newly joined room may first arrive empty, then get its history in a later frame.
@@ -541,7 +542,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
     const id = key.slice(2);
     if (!timelines.has(key) && touchedConvs.has(id) && db.conversations.peekHas(id)) void loadTimeline(key);
   }
-  if (gained) refreshHiddenTargets(gained);
+  if (gained && from) refreshHiddenTargets(gained, from);
   for (const [key, last] of behind) {
     const t = timelines.get(key);
     if (t && !t.loading && !pageCovers(t, at.seq) && !regrouped.has(key) && !t.messages.some((m) => m.id === last)) void catchUp(key);
@@ -577,6 +578,8 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     const affected = retireRooms(r.events, at);
     resume?.apply(r, affected);
     const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
+    // A context or page opened during reconnect can still predate a join.
+    const from = db.sync;
     applySyncTo(db, { ...r, events: [], identities: [] });
     // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
     // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
@@ -586,7 +589,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
     if (resume) for (const batch of resume.batches) absorbIdentities(batch.identities);
-    applyEventsBatch(r.events, at);
+    applyEventsBatch(r.events, at, from);
     resumeInbox(r);
   });
 }

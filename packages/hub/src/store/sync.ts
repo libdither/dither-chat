@@ -203,9 +203,8 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     if (r) out.push({ t: 'space', space: host.spaceView(r), edges: host.edgesOfSpace(id) });
   }
   function pushConversation(conversation: P.ConversationView) {
-    // Only the simultaneous arrival of a live preview hides the backfill.
-    const last = conversation.lastMessage;
-    const backfilled = last && d.messages.has(last.id) && d.backfilled.has(conversation.id);
+    // Older rows can restore a notice target without changing the preview.
+    const backfilled = d.backfilled.has(conversation.id);
     out.push({ t: 'conversation', conversation, ...(backfilled ? { backfilled: true } : {}) });
   }
   if (d.conversations.size === 1) {

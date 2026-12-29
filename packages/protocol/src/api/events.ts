@@ -31,7 +31,7 @@ export type ClientEvent =
   | { t: 'person.removed'; id: HubId }
   | { t: 'space'; space: SpaceView; edges: SpaceEdgeView[] }
   | { t: 'space.removed'; id: HubId }
-  /** A delivered last message can share this frame with older history that wasn't sent. */
+  /** History arrived without individual message events, even if the preview stayed the same. */
   | { t: 'conversation'; conversation: ConversationView; backfilled?: true }
   | { t: 'conversation.removed'; id: HubId }
   | { t: 'message'; message: MessageView; identities: IdentityView[]; live: boolean; noticeQuotes?: MessageView[] }

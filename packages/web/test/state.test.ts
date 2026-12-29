@@ -4158,7 +4158,30 @@ for (const sibling of [true, false]) test('a detached stream page preserves a li
   expect(page.messages.slice(1)).toEqual(sibling ? [a, moved, b] : [a, b]);
 });
 
-for (const missing of [false, true]) test('a live join refreshes a delayed pin whose original was ' + (missing ? 'missing' : 'hidden'), async () => {
+for (const delivery of ['live', 'page', 'after restart']) test('a live pin picks up a later original · ' + delivery, async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [], loading: false, hasMore: false, fetchedAt: 1 });
+  state.applyEvents([messageEvent(pin), { t: 'sync', seq: 11 }]);
+  expect(state.quoted.noticeTarget(original.id)).toBeUndefined();
+  expect(state.quoted.sequence(original.id)).toBeUndefined();
+  if (delivery === 'after restart') {
+    const { showKept } = await import('../src/client/quotes.ts');
+    state.quoted.clear();
+    expect(state.quoted.tracks(original.id)).toBe(false);
+    showKept({ key, messages: [pin], identities: [], quoted: [], sync: state.db.sync! });
+  }
+  if (delivery !== 'page') state.applyEvents([messageEvent(original), { t: 'sync', seq: 12 }]);
+  else {
+    const { absorbQuotes } = await import('../src/client/quotes.ts');
+    absorbQuotes([{ seq: 12, messages: [original], identities: [], hasMore: false }]);
+  }
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+});
+
+for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnect']) test('a join refreshes a delayed pin whose original was ' + source, async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
   const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
@@ -4173,17 +4196,32 @@ for (const missing of [false, true]) test('a live join refreshes a delayed pin w
   };
   const opening = state.loadTimeline(key, false, { glance: true });
   await hub!.waitReq(r => r.path.startsWith(messagePath + '?'));
-  state.applyEvents([{ t: 'conversation', conversation: makeConv('destination') }, { t: 'sync', seq: 11 }]);
-  state.db.sync = { ...state.db.sync!, seq: 11 };
-  const before = missing ? { removedQuotes: [original.id] } : { hiddenNoticeQuotes: { [original.id]: ['acc_1'] } };
+  const destination = { ...makeConv('destination'), peerPersonId: null };
+  if (source === 'purged') state.db.conversations.set(destination.id, destination);
+  const join = { t: 'conversation' as const, conversation: destination };
+  const sync = { ...state.db.sync!, seq: 11 };
+  if (source === 'restricted before reconnect') {
+    const { applySync } = await import('../src/client/sync.ts');
+    state.quoted.hideNotice(original.id, ['acc_1'], 10);
+    applySync({ boot: 'boot-1', sync, events: [join], timelines: [], identities: [], quoted: [] });
+  } else {
+    state.applyEvents([
+      ...(source === 'purged' ? [{ t: 'conversation.removed' as const, id: destination.id }] : []),
+      join, { t: 'sync', seq: 11 },
+    ]);
+    state.db.sync = sync;
+  }
+  const before = source === 'missing' ? { removedQuotes: [original.id] } : source === 'hidden'
+    ? { hiddenNoticeQuotes: { [original.id]: ['acc_1'] } } : { quoted: [original] };
   answer.resolve(Response.json({ messages: [pin], identities: [], hasMore: false, seq: 10, ...before }));
   await opening;
-  await waitUntil(() => state.quoted.get(original.id)?.conversationId === original.conversationId);
+  await waitUntil(() => state.quoted.get(original.id)?.conversationId === original.conversationId
+    && !state.quoted.needsNoticeRefresh(original.id, 'acc_1'));
   expect(state.quoted.noticeTarget(original.id)).toEqual(original);
   expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);
 });
 
-for (const missing of [false, true]) test('a live join refreshes a pin and reply sharing a ' + (missing ? 'purged' : 'hidden') + ' target', async () => {
+for (const mode of ['purged', 'hidden', 'first history', 'older history']) test('a pin and reply recover their shared target · ' + mode, async () => {
   const { timelineRequest } = await import('../src/client/timelines.ts');
   state.applyBootstrap(makeBootstrap(10));
   const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
@@ -4195,7 +4233,7 @@ for (const missing of [false, true]) test('a live join refreshes a pin and reply
   state.timelines.set('c:other', { ...t, key: 'c:other', messages: [other] });
   state.timelines.set(key, t);
   state.quoted.apply(original.id, { ...original, conversationId: 'cnv_1' }, { seq: 8 });
-  if (missing) state.quoted.live(original.id, undefined, { seq: 9 });
+  if (mode !== 'hidden') state.quoted.live(original.id, undefined, { seq: 9 });
   else state.quoted.hideNotice(original.id, ['acc_1'], 9);
   expect(timelineRequest(t, 10).noticeQuoteAccounts).toEqual({ [original.id]: [] });
   const requests: P.SyncTimelineRequest[] = [];
@@ -4203,8 +4241,13 @@ for (const missing of [false, true]) test('a live join refreshes a pin and reply
     requests.push(...req.timelines!);
     return Response.json({ sync: { ...state.db.sync, seq: 11 }, events: [], timelines: [{ key: req.timelines![0]!.key, replace: false, messages: [] }], identities: [], quoted: [original] });
   };
-  const room = makeConv('destination');
-  state.applyEvents([{ t: 'conversation', conversation: room }, { t: 'sync', seq: 11 }]);
+  const room = makeConv('destination', 0, previewOf(original));
+  if (mode === 'first history') state.db.conversations.set(room.id, makeConv(room.id));
+  if (mode === 'older history') state.db.conversations.set(room.id, room);
+  state.applyEvents([
+    { t: 'conversation', conversation: room, ...(mode === 'older history' ? { backfilled: true as const } : {}) },
+    { t: 'sync', seq: 11 },
+  ]);
   await waitUntil(() => state.quoted.get(original.id)?.conversationId === room.id);
   expect(state.quoted.noticeTarget(original.id)).toEqual(original);
   expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);

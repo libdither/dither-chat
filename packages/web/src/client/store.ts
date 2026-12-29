@@ -94,10 +94,16 @@ class Quotes extends ObservableTable<string, P.MessageView> {
 
   // Losing a notice shortcut must not advance the shared reply's content position. Another
   // page can still supply a newer edit, even if it predates this observer's loss of access.
-  private hidden = new ObservableTable<string, Map<string, number>>();
+  private limits = new ObservableTable<string, Map<string, number>>();
+
+  // An empty map watches for a live notice's original without claiming
+  // the missing message was deleted or restricting any of its observers.
+  watchNotice(id: string) {
+    if (!this.tracks(id)) this.limits.set(id, new Map());
+  }
 
   tracks(id: string) {
-    return this.known(id) || this.hidden.peekHas(id);
+    return this.known(id) || this.limits.peekHas(id);
   }
 
   private restrict(m: P.MessageView, hidden?: Map<string, number>, seq = -1) {
@@ -116,9 +122,9 @@ class Quotes extends ObservableTable<string, P.MessageView> {
   }
 
   hideNotice(id: string, accounts: string[], seq: number) {
-    const hidden = new Map(this.hidden.peek(id));
+    const hidden = new Map(this.limits.peek(id));
     for (const a of accounts) hidden.set(a, Math.max(seq, hidden.get(a) ?? -1));
-    this.hidden.set(id, hidden);
+    this.limits.set(id, hidden);
     const m = this.peek(id);
     if (m) this.set(id, this.restrict(m, hidden, this.sequence(id)));
   }
@@ -127,7 +133,7 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     const cached = this.get(id);
     if (cached || this.positions.has(id)) return cached;
     const m = onPage?.(id);
-    return m && this.restrict(m, this.hidden.get(id));
+    return m && this.restrict(m, this.limits.get(id));
   }
 
   known(id: string) {
@@ -145,7 +151,7 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     if (!m) return super.delete(id);
     // A newer saved page can be withdrawn. Keep each observer's boundary for
     // any older copy that might then surface, even when this copy outranks it.
-    this.set(id, this.restrict(m, this.hidden.peek(id), at.seq));
+    this.set(id, this.restrict(m, this.limits.peek(id), at.seq));
     return true;
   }
 
@@ -163,12 +169,12 @@ class Quotes extends ObservableTable<string, P.MessageView> {
   }
 
   override delete(id: string) {
-    this.hidden.delete(id);
+    this.limits.delete(id);
     return this.withdrawSaved(id);
   }
 
   override clear() {
-    this.hidden.clear();
+    this.limits.clear();
     this.positions.clear();
     super.clear();
   }
