@@ -29,7 +29,9 @@ its current permissions and confirmations.
    available targets. It offers **Seen as** for multiple observations. It never combines their member lists.
    The pinned list and its cache validator also require an original visible to the selected account.
    If that account loses access, its open settings and pins disappear and late responses are ignored.
-   A frozen chat retains its own saved pins even after its live connection is gone.
+   The default profile can switch to another account that still belongs to the chat. A frozen chat retains
+   its own read-only pins. The open list removes expired originals and checks access to pins in other topics.
+   Combined chat and email pages check older saved notice targets against the chat journal on reopen.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the
    last known timer. A zero timer means off.
@@ -51,7 +53,8 @@ its current permissions and confirmations.
 | Feed networks and other integrations | Keep existing post, follow, notification, service and approval actions. A feed item never becomes a second timeline notice. |
 
 [Nearby changes](history.md#what-a-line-changed) keep their own evidence. Timing alone cannot tell us who changed
-a setting. Older messages still have their original body and usable references. In an older Signal direct chat
+a setting. A missed Signal group read leaves the next snapshot unattributed until a clean baseline is available.
+Older messages still have their original body and usable references. In an older Signal direct chat
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that
 scope on the hub. A matching live safety change or a reconnect clears the old digits and any pending

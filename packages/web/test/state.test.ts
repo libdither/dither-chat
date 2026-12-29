@@ -4238,6 +4238,18 @@ test('a pre-upgrade place profile cannot restore a pin visible only to another a
   }
 });
 
+test('a join does not request an inaccessible original already on the pin’s page', async () => {
+  const { refreshHiddenTargets } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const original = { ...head, systemObservers: [] };
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  state.timelines.set(key, { key, messages: [original, pin], loading: false, hasMore: false, fetchedAt: 1 });
+  state.quoted.apply(original.id, original, state.db.sync!);
+  refreshHiddenTargets(new Set(['acc_1']), state.db.sync!);
+  expect(state.timelines.get(key)!.from).toBeUndefined();
+});
+
 for (const missing of [true, false]) test('reconnect checks a confirmed pin only once · ' + (missing ? 'absent' : 'hidden'), async () => {
   const { applySync } = await import('../src/client/sync.ts');
   const { timelineResume } = await import('../src/client/timelines.ts');
@@ -4826,6 +4838,34 @@ for (const mode of ['purge', 'evict', 'jump', 'latest']) {
     expect(state.quoted.has(target.id)).toBe(false);
   });
 }
+
+for (const cursor of ['valid', 'refused', 'absent']) test('a mixed page checks older saved pins before keeping them · ' + cursor, async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mail'] } as P.MailChatView);
+  const key = 'p:per_alice';
+  const old = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: old.id });
+  const sync = cursor === 'absent' ? undefined : { ...state.db.sync!, seq: 3 };
+  const saved = { key, messages: [pin], identities: [], quoted: [old], sync };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = req => {
+    requests.push(...req.timelines!);
+    return Response.json(cursor === 'refused' ? { full: true } : {
+      sync: state.db.sync, events: [], timelines: [{ key, replace: false, messages: [] }], identities: [], removedQuotes: [old.id],
+    });
+  };
+  const mail = makeMsg('mail', 'mail', 'peer', 'New mail', 100, { network: 'email' });
+  hub!.routeHandler = (_, p) => p === '/api/chats/person:per_alice/messages'
+    ? Response.json({ messages: [mail], identities: [], hasMore: true, seq: 10 }) : null;
+  await state.loadTimeline(key, false, { glance: true });
+  expect(requests).toMatchObject(cursor === 'absent' ? [] : [{ key, seq: 3, noticeQuoteAccounts: { old: ['acc_1'] } }]);
+  expect(state.timelines.get(key)?.messages).toEqual(cursor === 'valid' ? [pin, mail] : [mail]);
+  expect(state.quoted.noticeTarget(old.id)).toBeUndefined();
+  expect(state.timelines.get(key)?.from).toBeUndefined();
+});
 
 for (const mode of ['mixed', 'legacy', 'refresh', 'stream purge']) {
   test(`a fresh page releases quotes of discarded saved replies and keeps older ones (${mode})`, async () => {

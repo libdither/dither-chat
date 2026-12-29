@@ -7,7 +7,7 @@
  */
 import { createHash } from 'node:crypto';
 import type * as P from '@dither-chat/protocol';
-import { visiblePins } from './about.ts';
+import { keptAboutRow, visiblePins } from './about.ts';
 import { ignoredOf } from './accountself.ts';
 import { clampDays, parseZone, type Zone } from './activitychart.ts';
 import { profileLinksOf } from './add.ts';
@@ -249,14 +249,7 @@ function placeEtag(
 ): string {
   const s = ctx.store;
   const db = s.db;
-  const aboutRow =
-    requestedAccount
-      ? (db
-          .query('SELECT account_id, fetched_at, data FROM about WHERE target_id = ? AND account_id = ? LIMIT 1')
-          .get(parsed.id, requestedAccount) as Row | null)
-      : (db
-          .query('SELECT account_id, fetched_at, data FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1')
-          .get(parsed.id, resolvedAccount ?? '') as Row | null);
+  const aboutRow = requestedAccount && requestedAccount !== resolvedAccount ? null : keptAboutRow(s, parsed.id, resolvedAccount);
   // Fingerprint resolved pinned messages so an edited, deleted, or newly pinned message invalidates the place ETag.
   let pinnedSig: unknown = null;
   if (aboutRow?.data) {

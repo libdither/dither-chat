@@ -373,6 +373,25 @@ test('an explicit account never falls back to another observer’s group setting
   await expect(abouts.get('conversation', chat, two)).rejects.toThrow('no longer');
 });
 
+test('a default profile uses the remaining account or a read-only archive after the last departure', async () => {
+  setup(two);
+  observe([change]);
+  const abouts = new Abouts({
+    store, online: id => id === one, pickAccount: id => store.vantageAccounts('conversation', id)[0] ?? null,
+    command: async () => { throw new Error('no network'); },
+  });
+  abouts.keep(chat, one, { fields: { name: { value: 'First account', canEdit: true } }, pinned: { messages: [], canEdit: true } });
+  store.ingest(store.account(one)!, { t: 'leave', kind: 'conversation', nativeId: 'chat' });
+  expect(abouts.keptView('conversation', chat)).toBeNull();
+  const offline = await abouts.get('conversation', chat);
+  expect(offline.accountId).toBe(two);
+  expect(offline.pinned).toBeUndefined();
+  store.ingest(store.account(two)!, { t: 'leave', kind: 'conversation', nativeId: 'chat' });
+  expect(abouts.keptView('conversation', chat)).toMatchObject({
+    canConfigure: false, fields: { name: { value: 'First account', canEdit: false } }, pinned: { canEdit: false },
+  });
+});
+
 test('an earlier observer with no shortcuts cannot inherit the removed account’s reference', () => {
   setup(two);
   observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });

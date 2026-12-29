@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { clearProfileCache, putProfileCached } from '../src/profilecache.ts';
+import { clearProfileCache, getProfileSync, putProfileCached } from '../src/profilecache.ts';
 import { createDom } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
 import { answers, asked, db, resetStateMock, stateMock } from './fixtures/state.ts';
@@ -17,7 +17,7 @@ afterEach(async () => {
 const target = { kind: 'conversation', id: 'chat' } as const;
 const about: P.AboutView = {
   target, network: 'signal', canConfigure: true, accountId: 'one', fields: {}, fetchedAt: 1, identities: [],
-  pinned: { messages: [{ id: 'private' } as P.MessageView], missing: 0, canEdit: true },
+  pinned: { messages: [{ id: 'private', conversationId: 'chat', seenVia: ['one'] } as P.MessageView], missing: 0, canEdit: true },
 };
 const bundle: P.PlaceProfileBundle = { kind: 'place', key: 'c:chat', accountId: 'one', about, fetchedAt: 1, etag: 'test' };
 const cacheKey = 'c:chat@one';
@@ -44,10 +44,10 @@ for (const loss of ['account', 'membership', 'empty bundle']) test('a scoped pro
     stateMock().metaRev.value++;
     await dom.flush();
     expect(dom.container.textContent).not.toContain('private');
+    live.resolve(about);
+    await dom.flush();
+    expect(dom.container.textContent).not.toContain('private');
     if (loss !== 'empty bundle') {
-      live.resolve(about);
-      await dom.flush();
-      expect(dom.container.textContent).not.toContain('private');
       await dom.mount(null);
       await dom.mount(<Pins account="one" />);
       expect(dom.container.textContent).not.toContain('private');
@@ -58,11 +58,97 @@ for (const loss of ['account', 'membership', 'empty bundle']) test('a scoped pro
   }
 });
 
+for (const loss of ['account', 'membership']) test('a default profile switches to a remaining account after losing ' + loss, async () => {
+  const dom = createDom();
+  try {
+    for (const id of ['one', 'two']) db.accounts.set(id, { id, network: 'signal' } as P.AccountView);
+    const chat = { id: 'chat', network: 'signal', vantages: [{ accountId: 'one' }, { accountId: 'two' }] } as P.ConversationView;
+    db.conversations.set(chat.id, chat);
+    const first = Promise.withResolvers<P.AboutView>();
+    const second = Promise.withResolvers<P.AboutView>();
+    const path = '/api/conversations/chat/about';
+    answers.set(path, () => first.promise);
+    await putProfileCached(bundle);
+    await dom.mount(<Pins />);
+    expect(dom.container.textContent).toBe('private');
+    answers.set(path, () => second.promise);
+    if (loss === 'account') db.accounts.delete('one');
+    else db.conversations.set(chat.id, { ...chat, vantages: chat.vantages.slice(1) });
+    stateMock().metaRev.value++;
+    await dom.flush();
+    first.resolve(about);
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    expect(asked).toEqual([path, path]);
+    await dom.mount(null);
+    await dom.mount(<Pins />);
+    expect(dom.container.textContent).toBe('empty');
+    second.resolve({ ...about, accountId: 'two', pinned: { ...about.pinned!, messages: [{ id: 'remaining', conversationId: 'chat', seenVia: ['two'] } as P.MessageView] } });
+    await dom.flush();
+    expect(dom.container.textContent).toBe('remaining');
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+for (const loss of ['expiry', 'deletion', 'visibility', 'move']) test('an open pin list retires the target on ' + loss + ' despite a late response', async () => {
+  const dom = createDom();
+  try {
+    db.accounts.set('one', { id: 'one', network: 'signal' } as P.AccountView);
+    db.conversations.set('chat', { id: 'chat', network: 'signal', vantages: [{ accountId: 'one' }] } as P.ConversationView);
+    const live = Promise.withResolvers<P.AboutView>();
+    answers.set('/api/conversations/chat/about?account=one', () => live.promise);
+    await putProfileCached(bundle, { cacheKey });
+    await dom.mount(<Pins account="one" />);
+    expect(dom.container.textContent).toBe('private');
+    const original = about.pinned!.messages[0]!;
+    const message = { ...original, deleted: loss === 'expiry', conversationId: loss === 'move' ? 'elsewhere' : 'chat',
+      systemObservers: loss === 'visibility' ? [] : ['one'] };
+    for (const hook of stateMock().eventHooks) hook(loss === 'deletion'
+      ? { t: 'message.deleted', id: original.id, conversationId: 'chat' }
+      : { t: 'message', live: true, message, identities: [] });
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    live.resolve(about);
+    await dom.flush();
+    await putProfileCached(bundle, { cacheKey });
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    expect(getProfileSync(cacheKey)).toMatchObject({ about: { pinned: { messages: [], missing: 1 } } });
+    answers.clear();
+    await dom.mount(null);
+    await dom.mount(<Pins account="one" />);
+    expect(dom.container.textContent).toBe('empty');
+  } finally {
+    await dom.cleanup();
+  }
+});
+
+test('a profile cannot keep a pin into another topic after losing access there', async () => {
+  const dom = createDom();
+  try {
+    db.accounts.set('one', { id: 'one', network: 'signal' } as P.AccountView);
+    const chat = { id: 'chat', network: 'signal', vantages: [{ accountId: 'one' }] } as P.ConversationView;
+    db.conversations.set('chat', chat);
+    db.conversations.set('topic', { ...chat, id: 'topic' });
+    const pin = { ...about.pinned!.messages[0]!, conversationId: 'topic' };
+    await putProfileCached({ ...bundle, about: { ...about, fetchedAt: Date.now(), pinned: { ...about.pinned!, messages: [pin] } } }, { cacheKey });
+    await dom.mount(<Pins account="one" />);
+    expect(dom.container.textContent).toBe('private');
+    db.conversations.delete('topic');
+    stateMock().metaRev.value++;
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+  } finally {
+    await dom.cleanup();
+  }
+});
+
 test('a frozen archive retains its read-only pins without a live account', async () => {
   const dom = createDom();
   try {
     db.conversations.set('chat', { id: 'chat', network: 'signal', vantages: [] as P.VantageView[], frozen: { at: 1, accountId: null, reason: 'removed' } } as P.ConversationView);
-    await putProfileCached({ ...bundle, about: { ...about, fetchedAt: Date.now(), pinned: { ...about.pinned!, canEdit: false } } });
+    await putProfileCached({ ...bundle, about: { ...about, canConfigure: false, fetchedAt: Date.now(), pinned: { ...about.pinned!, canEdit: false } } });
     await dom.mount(<Pins />);
     expect(dom.container.textContent).toBe('private');
     expect(asked).toEqual([]);

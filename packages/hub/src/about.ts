@@ -50,6 +50,15 @@ export class AboutError extends Error {
 
 export const caps = (store: Store, accountId: string): P.Capability[] => JSON.parse(store.account(accountId)?.capabilities ?? '[]');
 
+// Use the same account for the profile validator, settings and pins. Only a
+// read-only archive without a live vantage can use the last account's answer.
+export function keptAboutRow(store: Store, id: string, accountId: string | null) {
+  type Row = { data: string; fetched_at: number; account_id: string };
+  return accountId
+    ? store.one<Row>('SELECT data, fetched_at, account_id FROM about WHERE target_id = ? AND account_id = ?', id, accountId)
+    : store.one<Row>('SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY fetched_at DESC LIMIT 1', id);
+}
+
 export class Abouts {
   /** In-flight live About fetches, keyed by target+account so concurrent or background SWR asks deduplicate. */
   private asking = new Map<string, Promise<P.AboutView>>();
@@ -88,10 +97,10 @@ export class Abouts {
     if (requested && accountId !== requested) throw new AboutError(`That account is no longer in this ${kind}.`, 409);
     const name = accountId ? this.d.store.account(accountId)?.label : null;
     // A conversation the hub made (a feed, logged posts, a followed post): the network has no settings for it to ask.
-    if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!, !!requested);
+    if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!);
     if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
-      const k = opts?.swr ? this.kept(id, accountId, true) : null;
-      if (k && k.accountId === accountId) {
+      const k = opts?.swr ? this.kept(id, accountId) : null;
+      if (k) {
         const now = this.d.now?.() ?? Date.now();
         if (now - k.at >= ABOUT_FRESH_MS)
           void this.fetchLive(kind, id, t.network, accountId, t.nativeId)
@@ -101,7 +110,7 @@ export class Abouts {
       }
       // Only the live request is shared. A scoped caller must never inherit another account's cache.
       return this.fetchLive(kind, id, t.network, accountId, t.nativeId).catch((e: Error) =>
-        this.fallback(kind, id, t.network, accountId, `Could not ask ${NETWORK_META[t.network].name}: ${e.message}`, !!requested));
+        this.fallback(kind, id, t.network, accountId, `Could not ask ${NETWORK_META[t.network].name}: ${e.message}`));
     }
     const why = !accountId
       ? this.d.store.placeArchive(kind, id)
@@ -110,7 +119,7 @@ export class Abouts {
       : !this.d.online(accountId)
         ? `${NETWORK_META[t.network].name} · ${name} is not connected; this is what it said last.`
         : `This account's adapter cannot read settings yet.`;
-    return this.fallback(kind, id, t.network, accountId, why, !!requested);
+    return this.fallback(kind, id, t.network, accountId, why);
   }
 
   /** Resolve which of your accounts sees a conversation or space (pure, read-only). */
@@ -128,8 +137,12 @@ export class Abouts {
     const strict = opts?.strictAccount === true && !!requested;
     const accId = this.account(kind, id, requested);
     if (strict && accId !== requested) return null;
-    const k = this.kept(id, accId, strict);
+    const k = this.kept(id, accId);
     if (!k) return null;
+    if (!accId) {
+      const reason = `You left this ${kind}; showing what was kept.`;
+      return this.view(kind, id, t.network, k.accountId, readOnly(k.about, reason), k.at, reason, false, true);
+    }
     const live = this.d.online(k.accountId) && caps(this.d.store, k.accountId).includes('configure');
     return this.view(kind, id, t.network, k.accountId, k.about, k.at, undefined, live, opts?.readOnly === true);
   }
@@ -283,7 +296,7 @@ export class Abouts {
     // the conversation itself and are logged there.
     const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
     const prev = this.kept(targetId, accountId);
-    if (prev && prev.accountId === accountId) {
+    if (prev) {
       for (const [k, f] of Object.entries(about.fields) as [P.AboutKey, P.AboutSetting][]) {
         if (k === 'name' || k === 'topic' || k === 'avatar' || f.value === null) continue;
         const was = prev.about.fields[k]?.value;
@@ -302,18 +315,8 @@ export class Abouts {
     this.d.store.ingestAboutMembers(kind, targetId, accountId, about);
   }
 
-  private kept(targetId: string, accountId: string | null, strictAccount = false): { about: P.About; at: number; accountId: string } | null {
-    const r = strictAccount && accountId
-      ? this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
-          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? AND account_id = ? LIMIT 1',
-          targetId,
-          accountId,
-        )
-      : this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
-          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1',
-          targetId,
-          accountId ?? '',
-        );
+  private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {
+    const r = keptAboutRow(this.d.store, targetId, accountId);
     if (!r) return null;
     try {
       return { about: JSON.parse(r.data), at: r.fetched_at, accountId: r.account_id };
@@ -323,8 +326,8 @@ export class Abouts {
   }
 
   /** Nothing editable: the last answer kept, else the name, topic, picture and members the hub stores. */
-  private fallback(kind: Kind, id: string, network: P.Network, accountId: string | null, stale: string, strict: boolean): P.AboutView {
-    const k = this.kept(id, accountId, strict);
+  private fallback(kind: Kind, id: string, network: P.Network, accountId: string | null, stale: string): P.AboutView {
+    const k = this.kept(id, accountId);
     if (k) return this.view(kind, id, network, k.accountId, readOnly(k.about, stale), k.at, stale, false);
     const s = this.d.store;
     const row =

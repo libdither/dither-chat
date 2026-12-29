@@ -185,12 +185,15 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
   const fetchOnce = async (): Promise<number | null> => {
     // A kept copy needs only what changed since it was kept: messages after its newest, and edits inside it.
     const from = t.from;
-    // The hub's sync of timelines knows chat only: one with mail or their groups is asked for again.
-    const delta = !older && !!from && t.messages.length > 0 && !byPages(key);
-    const caught = delta ? await syncTimeline(t, from) : 'refused';
+    // A combined page also needs the mail endpoint. Check its saved chat
+    // notices against the journal before retaining any beyond the new window.
+    const pages = byPages(key);
+    const check = !older && t.messages.length > 0 && ((!pages && !!from) || (!!stale && noticeTargets(t.messages).size > 0));
+    const caught = check && from ? await syncTimeline(t, from) : 'refused';
     if (caught === 'failed' || !current()) return null;
     let got = t.messages.length;
-    if (caught === 'refused') {
+    if (caught === 'refused' || pages) {
+      const replace = check && caught === 'refused';
       const request = api<P.MessagePage & { conversationIds?: string[] }>(`${url}?limit=60${before ? `&before=${before}` : ''}`);
       const result = await readMessages(mail || kind === 'p' ? withMailMarks(request) : request);
       const { page } = result;
@@ -201,14 +204,14 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
       absorbIdentities(page.identities, quietIds ? { quietUnasked: true } : undefined);
       // Until the replacement arrives, the saved replies and their quotes still
       // belong together. A failed or superseded fetch may leave both in use.
-      if (delta) t.withdrawQuotes?.();
+      if (replace) t.withdrawQuotes?.();
       absorbQuotes([page], { key: t.key, read: result, quiet: true });
       reconcileRooms(t, page, result);
       const first = page.messages[0];
       if (stale) {
         // Keep live arrivals. A refused delta invalidates the entire saved page. Other page loads
         // replace just the returned range. mergeMessages puts the hub's current copies back below.
-        t.messages = t.messages.filter((m) => !stale!.has(m) || (!delta && page.hasMore && (!first || messageOrder(m, first) < 0)));
+        t.messages = t.messages.filter((m) => !stale!.has(m) || (!replace && page.hasMore && (!first || messageOrder(m, first) < 0)));
       }
       if (!older && !t.messages.length) t.pageSeq = page.seq;
       mergeMessages(t.messages, page.messages);
@@ -363,9 +366,7 @@ export function toLatest(key: string) {
  * A timeline whose pages carry mail, which the hub's sync of timelines does not. Non-mail DMs keep their `elsewhere`
  * rows in keptpages.ts so relaunches catch up through syncTimeline without a redundant full-page re-render.
  */
-export function byPages(key: string): boolean {
-  return holdsMail(key);
-}
+export const byPages = holdsMail;
 
 /** What they wrote elsewhere, by message: newer copies replace older ones. */
 function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView[]): P.ElsewhereView[] {
@@ -562,6 +563,9 @@ export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition
         if (!via || held?.length === 0) continue;
         const incoming = checked?.incoming.get(id);
         if (![...via].some(a => accounts.has(a) && !held?.includes(a) && !incoming?.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
+        // In-page originals travel as timeline rows. A quote request for
+        // this page cannot return them, even if their observer is missing.
+        if (t.messages.some(m => m.id === id && !isArrivedCopy(m))) continue;
         t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
         void resumeAfterLoad(t);
         break;
@@ -583,10 +587,10 @@ export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest
     key: t.key,
     seq,
     ...heldEnds(t.messages),
-    ...(refs.size ? { quoteIds: [...refs.keys()] } : {}),
-    ...(noticeQuoteAccounts ? { noticeQuoteAccounts } : {}),
-    ...(t.detached ? { newer: false } : {}),
-    ...(t.key.startsWith('p:') || t.key.startsWith('k:') ? { conversationIds: t.conversationIds ?? [] } : {}),
+    quoteIds: refs.size ? [...refs.keys()] : undefined,
+    noticeQuoteAccounts,
+    newer: t.detached ? false : undefined,
+    conversationIds: t.key.startsWith('p:') || t.key.startsWith('k:') ? t.conversationIds ?? [] : undefined,
   };
 }
 
