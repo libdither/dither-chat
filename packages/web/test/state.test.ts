@@ -718,6 +718,46 @@ function answerLocally(answer: (path: string, init?: RequestInit) => Response | 
   return { [Symbol.dispose]() { globalThis.fetch = request; } };
 }
 
+for (const hot of [true, false]) test('reopening a closed profile checks pins after ' + (hot ? 'an unpin in RAM' : 'a cross-topic deletion on disk'), async () => {
+  const { startProfileCache, clearProfileCache, getProfileSync, putProfileCached } = await import('../src/profilecache.ts');
+  const { loadProfileBundle } = await import('../src/profileloader.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  startProfileCache();
+  await clearProfileCache();
+  try {
+    const key = 'c:cnv_1';
+    const cacheKey = key + '@acc_1';
+    const original = makeMsg('original', hot ? 'cnv_1' : 'topic', 'peer', 'Pinned', 1, { pinned: true, seenVia: ['acc_1'] });
+    const about: P.AboutView = {
+      target: { kind: 'conversation', id: 'cnv_1' }, network: 'discord', accountId: 'acc_1', canConfigure: true,
+      fields: {}, identities: [], fetchedAt: Date.now(), pinned: { messages: [original], missing: 0, canEdit: true },
+    };
+    const bundle: P.PlaceProfileBundle = { kind: 'place', key, accountId: 'acc_1', about, syncSeq: 10, etag: 'old', fetchedAt: Date.now() };
+    await putProfileCached(bundle, { cacheKey, promoteRam: hot });
+    expect(!!getProfileSync(cacheKey)).toBe(hot);
+    if (hot) state.applyEvents([messageEvent({ ...original, pinned: undefined })]);
+    else {
+      const { applySync } = await import('../src/client/sync.ts');
+      applySync({ boot: 'boot-1', sync: { ...state.db.sync!, seq: 11 }, timelines: [], identities: [], quoted: [],
+        events: [{ t: 'message.deleted', id: original.id, conversationId: 'topic' }] });
+    }
+    const checks: (string | null)[] = [];
+    using _ = answerLocally((path, init) => {
+      if (!path.startsWith('/api/profiles/')) return;
+      checks.push(new Headers(init?.headers).get('if-none-match'));
+      return Response.json({ ...bundle, etag: 'new', syncSeq: 11, about: { ...about, pinned: { ...about.pinned!, messages: [] } } });
+    });
+    const previews: P.ProfileBundle[] = [];
+    const result = await loadProfileBundle(key, { accountId: 'acc_1', onCached: b => previews.push(b) });
+    expect(previews).toHaveLength(1);
+    expect(previews[0]).toMatchObject({ about: { accountId: 'acc_1', pinned: undefined } });
+    expect(checks).toEqual(['old']);
+    expect(result).toMatchObject({ about: { pinned: { messages: [] } } });
+  } finally {
+    await clearProfileCache();
+  }
+});
+
 async function reconnectFrom(seq: number) {
   const { syncSettled } = await import('../src/client/connection.ts');
   state.connect();
@@ -4838,6 +4878,24 @@ for (const mode of ['purge', 'evict', 'jump', 'latest']) {
     expect(state.quoted.has(target.id)).toBe(false);
   });
 }
+
+test('a mixed page checks older saved notices even without an original message', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mail'] } as P.MailChatView);
+  const key = 'p:per_alice';
+  const timer = makeMsg('timer', 'cnv_1', 'peer', 'Timer changed', 2, { kind: 'system', seenVia: ['acc_1'] });
+  const saved = { key, messages: [timer], identities: [], sync: { ...state.db.sync!, seq: 3 } };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const removed = { ...timer, deleted: true, body: '' };
+  hub!.syncHandler = () => Response.json({ sync: state.db.sync, events: [], timelines: [{ key, replace: false, messages: [removed] }], identities: [] });
+  const mail = makeMsg('mail', 'mail', 'peer', 'New mail', 100, { network: 'email' });
+  hub!.routeHandler = (_, p) => p === '/api/chats/person:per_alice/messages'
+    ? Response.json({ messages: [mail], identities: [], hasMore: true, seq: 10 }) : null;
+  await state.loadTimeline(key, false, { glance: true });
+  expect(state.timelines.get(key)?.messages).toEqual([removed, mail]);
+});
 
 for (const cursor of ['valid', 'refused', 'absent']) test('a mixed page checks older saved pins before keeping them · ' + cursor, async () => {
   state.connect();

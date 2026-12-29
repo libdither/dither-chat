@@ -79,7 +79,7 @@ export function absorbQuotes(answers: (Answer | P.MessagePage)[], options: {
       for (const refresh of read.joins) queueMicrotask(refresh);
     }
     for (const id of r.removedQuotes ?? []) take(id);
-    if (r.hiddenNoticeQuotes) for (const [id, accounts] of Object.entries(r.hiddenNoticeQuotes)) {
+    for (const [id, accounts] of Object.entries(r.hiddenNoticeQuotes ?? {})) {
       if (read?.live.has(id)) take(id);
       else {
         const current = quoted.peek(id);

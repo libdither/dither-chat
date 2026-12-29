@@ -103,7 +103,7 @@ export async function readMessages<T extends P.SyncResponse | P.MessagePage>(req
       for (const tl of r.timelines) for (const m of tl.messages) remember(m.id);
     } else for (const m of r.messages) remember(m.id);
     for (const id of r.removedQuotes ?? []) remember(id);
-    if (r.hiddenNoticeQuotes) for (const id of Object.keys(r.hiddenNoticeQuotes)) remember(id);
+    for (const id in r.hiddenNoticeQuotes) remember(id);
     return seq;
   }, joins);
   return { ...result, live, started, joins };

@@ -1,6 +1,6 @@
 import { afterEach, expect, mock, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { clearProfileCache, getProfileSync, putProfileCached } from '../src/profilecache.ts';
+import { clearProfileCache, getProfileSync, putProfileCached, subscribeProfile } from '../src/profilecache.ts';
 import { createDom } from './fixtures/dom.ts';
 import { phoneMock } from './fixtures/phone.ts';
 import { answers, asked, db, resetStateMock, stateMock } from './fixtures/state.ts';
@@ -17,7 +17,7 @@ afterEach(async () => {
 const target = { kind: 'conversation', id: 'chat' } as const;
 const about: P.AboutView = {
   target, network: 'signal', canConfigure: true, accountId: 'one', fields: {}, fetchedAt: 1, identities: [],
-  pinned: { messages: [{ id: 'private', conversationId: 'chat', seenVia: ['one'] } as P.MessageView], missing: 0, canEdit: true },
+  pinned: { messages: [{ id: 'private', conversationId: 'chat', seenVia: ['one'], pinned: true } as P.MessageView], missing: 0, canEdit: true },
 };
 const bundle: P.PlaceProfileBundle = { kind: 'place', key: 'c:chat', accountId: 'one', about, fetchedAt: 1, etag: 'test' };
 const cacheKey = 'c:chat@one';
@@ -91,7 +91,7 @@ for (const loss of ['account', 'membership']) test('a default profile switches t
   }
 });
 
-for (const loss of ['expiry', 'deletion', 'visibility', 'move']) test('an open pin list retires the target on ' + loss + ' despite a late response', async () => {
+for (const loss of ['expiry', 'deletion', 'visibility', 'move', 'unpin']) test('an open pin list retires the target on ' + loss + ' despite a late response', async () => {
   const dom = createDom();
   try {
     db.accounts.set('one', { id: 'one', network: 'signal' } as P.AccountView);
@@ -102,7 +102,7 @@ for (const loss of ['expiry', 'deletion', 'visibility', 'move']) test('an open p
     await dom.mount(<Pins account="one" />);
     expect(dom.container.textContent).toBe('private');
     const original = about.pinned!.messages[0]!;
-    const message = { ...original, deleted: loss === 'expiry', conversationId: loss === 'move' ? 'elsewhere' : 'chat',
+    const message = { ...original, pinned: loss === 'unpin' ? undefined : true, deleted: loss === 'expiry', conversationId: loss === 'move' ? 'elsewhere' : 'chat',
       systemObservers: loss === 'visibility' ? [] : ['one'] };
     for (const hook of stateMock().eventHooks) hook(loss === 'deletion'
       ? { t: 'message.deleted', id: original.id, conversationId: 'chat' }
@@ -114,12 +114,53 @@ for (const loss of ['expiry', 'deletion', 'visibility', 'move']) test('an open p
     await putProfileCached(bundle, { cacheKey });
     await dom.flush();
     expect(dom.container.textContent).toBe('empty');
-    expect(getProfileSync(cacheKey)).toMatchObject({ about: { pinned: { messages: [], missing: 1 } } });
+    expect(getProfileSync(cacheKey)).toMatchObject({ about: { pinned: { messages: [], missing: loss === 'unpin' ? 0 : 1 } } });
     answers.clear();
     await dom.mount(null);
     await dom.mount(<Pins account="one" />);
     expect(dom.container.textContent).toBe('empty');
   } finally {
+    await dom.cleanup();
+  }
+});
+
+for (const loss of ['expiry', 'deletion', 'unpin']) test('a cold profile remembers ' + loss + ' before the pin list arrives', async () => {
+  const dom = createDom();
+  const previous = globalThis.fetch;
+  try {
+    db.accounts.set('one', { id: 'one', network: 'signal' } as P.AccountView);
+    db.conversations.set('chat', { id: 'chat', network: 'signal', vantages: [{ accountId: 'one' }] } as P.ConversationView);
+    const pending = Promise.withResolvers<Response>();
+    const started = Promise.withResolvers<string>();
+    globalThis.fetch = ((input) => {
+      started.resolve(String(input));
+      return pending.promise;
+    }) as typeof fetch;
+    await dom.mount(<Pins account="one" />);
+    expect(await started.promise).toContain('/api/profiles/c:chat?');
+    expect(getProfileSync(cacheKey)).toBeUndefined();
+    const original = about.pinned!.messages[0]!;
+    const message = { ...original, deleted: loss === 'expiry', pinned: loss === 'unpin' ? undefined : true };
+    for (const hook of stateMock().eventHooks) hook(loss === 'deletion'
+      ? { t: 'message.deleted', id: original.id, conversationId: 'chat' }
+      : { t: 'message', live: true, message, identities: [] });
+    const late = { ...bundle, about: { ...about, fetchedAt: Date.now() } };
+    const published = Promise.withResolvers<P.ProfileBundle>();
+    const stop = subscribeProfile(cacheKey, b => published.resolve(b));
+    pending.resolve(Response.json(late));
+    const first = await published.promise;
+    stop();
+    await dom.flush();
+    const expected = { about: { pinned: { messages: [], missing: loss === 'unpin' ? 0 : 1 } } };
+    expect(dom.container.textContent).toBe('empty');
+    expect(first).toMatchObject(expected);
+    expect(getProfileSync(cacheKey)).toMatchObject(expected);
+    await putProfileCached(late, { cacheKey });
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    expect(getProfileSync(cacheKey)).toMatchObject(expected);
+  } finally {
+    globalThis.fetch = previous;
     await dom.cleanup();
   }
 });

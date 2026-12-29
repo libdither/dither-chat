@@ -266,6 +266,20 @@ test('bundle GETs perform zero SQLite writes under PRAGMA query_only = ON and ho
   expect(rGroupAfter.status).toBe(200);
   const bGroupAfter = (await rGroupAfter.json()) as P.PlaceProfileBundle;
   expect(bGroupAfter.about?.pinned?.messages[0]?.body).toBe('edited pinned text');
+
+  // A move between two places this account sees changes the destination, even
+  // if none of the original's content or the pinning place's settings changed.
+  const destination = hubId('cnv', 'discord', 'dm1');
+  store.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(destination, pinId);
+  try {
+    const moved = await fetch(`${base}/api/profiles/c:${groupConvId}?account=${discord.id}`, {
+      headers: { 'if-none-match': bGroupAfter.etag },
+    });
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as P.PlaceProfileBundle).about?.pinned?.messages[0]?.conversationId).toBe(destination);
+  } finally {
+    store.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(groupConvId, pinId);
+  }
 });
 
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {

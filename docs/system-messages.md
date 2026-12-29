@@ -30,8 +30,9 @@ its current permissions and confirmations.
    The pinned list and its cache validator also require an original visible to the selected account.
    If that account loses access, its open settings and pins disappear and late responses are ignored.
    The default profile can switch to another account that still belongs to the chat. A frozen chat retains
-   its own read-only pins. The open list removes expired originals and checks access to pins in other topics.
-   Combined chat and email pages check older saved notice targets against the chat journal on reopen.
+   its own read-only pins. Open lists drop removed and expired pins, including changes during the initial load.
+   Reopening a live profile checks older pins against the hub, including moves between topics.
+   Combined chat and email pages check older saved notices against the chat journal on reopen.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the
    last known timer. A zero timer means off.
@@ -53,7 +54,8 @@ its current permissions and confirmations.
 | Feed networks and other integrations | Keep existing post, follow, notification, service and approval actions. A feed item never becomes a second timeline notice. |
 
 [Nearby changes](history.md#what-a-line-changed) keep their own evidence. Timing alone cannot tell us who changed
-a setting. A missed Signal group read leaves the next snapshot unattributed until a clean baseline is available.
+a setting. Signal attributes group differences only from confirmed snapshots. A missed read, a local write
+or a tentative membership update needs a clean read before attribution resumes.
 Older messages still have their original body and usable references. In an older Signal direct chat
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that

@@ -1095,8 +1095,16 @@ function wireHooks(): void {
         markIdentityAndPersonDirty(ev.identity.id);
         break;
       case 'message':
-        if (ev.message.authorId) markIdentityAndPersonDirty(ev.message.authorId);
+      case 'message.deleted': {
+        if (ev.t === 'message' && ev.message.authorId) markIdentityAndPersonDirty(ev.message.authorId);
+        const id = ev.t === 'message' ? ev.message.id : ev.id;
+        // Hot entries can be reopened before this frame commits its journal
+        // position. Cold entries are checked against that position on read.
+        for (const [key, b] of ram) {
+          if (b.kind === 'place' && b.about?.pinned?.messages.some(m => m.id === id) && markKeyOrVariantsDirty(key)) scheduleIndexFlush();
+        }
         break;
+      }
       case 'conversation':
         if (markKeyOrVariantsDirty(`c:${ev.conversation.id}`)) scheduleIndexFlush();
         break;

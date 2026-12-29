@@ -260,7 +260,7 @@ function placeEtag(
         if (pinIds.length) {
           const pph = pinIds.map(() => '?').join(',');
           const pinMsgs = db
-            .query(`SELECT id, deleted, edited_ts, body, extra FROM message WHERE id IN (${pph}) ORDER BY id`)
+            .query(`SELECT id, conversation_id, deleted, edited_ts, body, extra FROM message WHERE id IN (${pph}) ORDER BY id`)
             .all(...pinIds);
           const pinReacts = db
             .query(`SELECT message_id, identity_id, key, style FROM reaction WHERE message_id IN (${pph}) ORDER BY message_id, identity_id, key, style`)
@@ -268,7 +268,7 @@ function placeEtag(
           const pinAtts = db
             .query(`SELECT id, message_id, url, name, alt, extra FROM attachment WHERE message_id IN (${pph}) ORDER BY message_id, position, id`)
             .all(...pinIds);
-          pinnedSig = [pinMsgs, pinReacts, pinAtts];
+          pinnedSig = [pinIds, pinMsgs, pinReacts, pinAtts];
         }
       }
     } catch {}

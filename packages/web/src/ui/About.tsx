@@ -11,7 +11,7 @@ import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, eventHooks, freshHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import { getProfileSync, patchProfileCached, subscribeProfile } from '../profilecache.ts';
-import { loadProfileBundle, profileCacheKey } from '../profileloader.ts';
+import { loadProfileBundle, profileCacheKey, profilePreview } from '../profileloader.ts';
 import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { noteTimer } from './Disappearing.tsx';
@@ -66,17 +66,15 @@ export function valueText(key: P.AboutKey, v: unknown): string {
 /** The choices a select offers for a setting, with the current value kept even when the network's list lacks it. */
 function choices(network: P.Network, key: P.AboutKey, current: unknown, options?: number[]): { value: string; label: string }[] {
   const r = ABOUT_RULES[network];
-  const nums = (xs: number[] | undefined) => [...new Set([...(xs ?? []), ...(typeof current === 'number' ? [current] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: durationLabel(n) }));
-  if (key === 'disappearing') return nums(r.disappearing);
-  if (key === 'slowMode') return nums(r.slowMode);
+  const numbers = (xs?: number[]) => [...new Set([...(xs ?? []), ...(typeof current === 'number' ? [current] : [])])]
+    .sort((a, b) => a - b).map(n => ({ value: String(n), label: valueText(key, n) }));
+  if (key === 'disappearing' || key === 'slowMode') return numbers(r[key]);
   // The place's own choices where they differ (a voice channel's bitrate by its server's boosts).
-  const own = (xs: number[] | undefined, fmt: (n: number) => string) => [...new Set([...(options ?? xs ?? []), ...(typeof current === 'number' ? [current] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: fmt(n) }));
-  if (key === 'autoArchive') return own(r.autoArchive, (n) => valueText(key, n));
-  if (key === 'userLimit') return own(r.userLimit, (n) => valueText(key, n));
-  if (key === 'bitrate') return own(r.bitrate, (n) => valueText(key, n));
-  if (key === 'editInfo' || key === 'addMembers') return (Object.keys(WHO_LABEL) as P.Who[]).map((w) => ({ value: w, label: WHO_LABEL[w] }));
-  if (key === 'joinRule') return (Object.keys(JOIN_RULE_LABEL) as P.JoinRule[]).map((w) => ({ value: w, label: JOIN_RULE_LABEL[w] }));
-  if (key === 'history') return (Object.keys(HISTORY_LABEL) as P.HistoryVisibility[]).map((w) => ({ value: w, label: HISTORY_LABEL[w] }));
+  if (key === 'autoArchive' || key === 'userLimit' || key === 'bitrate') return numbers(options ?? r[key]);
+  const labels = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
+  if (key === 'editInfo' || key === 'addMembers') return labels(WHO_LABEL);
+  if (key === 'joinRule') return labels(JOIN_RULE_LABEL);
+  if (key === 'history') return labels(HISTORY_LABEL);
   return [];
 }
 
@@ -86,15 +84,31 @@ const TOP: P.AboutKey[] = ['name', 'topic', 'avatar'];
 
 /** How recent a kept place About must be before opening the place skips asking the hub/network again. */
 const PLACE_ABOUT_FRESH_MS = 5 * 60_000;
+const UNAVAILABLE = 'Settings are unavailable on this account.';
 
 // A pin can refer to another topic. Its current conversation must still
 // be accessible, even when membership of the place itself hasn't changed.
-function filterPins(v: P.AboutView, keep: (m: P.MessageView) => boolean) {
+function filterPins(v: P.AboutView, keep: (m: P.MessageView) => boolean | 'unpinned') {
   const pins = v.pinned;
   if (!pins?.messages.length) return v;
-  const messages = pins.messages.filter(keep);
-  const lost = pins.messages.length - messages.length;
-  return lost ? { ...v, pinned: { ...pins, messages, missing: pins.missing + lost } } : v;
+  let missing = pins.missing;
+  const messages = pins.messages.filter(m => {
+    const result = keep(m);
+    if (!result) missing++;
+    return result === true;
+  });
+  return messages.length === pins.messages.length ? v : { ...v, pinned: { ...pins, messages, missing } };
+}
+
+// During an initial load even the IDs may be unknown. Retain only the
+// location, observer list and pin state, never a second copy of the body.
+type PinState = { conversationId?: string; observers?: string[]; pinned?: boolean; retired?: boolean };
+function keepPin(v: P.AboutView, pin: P.MessageView, current?: PinState) {
+  if (!current) return true;
+  if (current.conversationId !== pin.conversationId || (v.accountId && !current.observers?.includes(v.accountId))) return false;
+  // An explicit network list can include messages without any local pin
+  // event. Only a transition from a known pin establishes an unpin.
+  return pin.pinned && !current.pinned ? 'unpinned' : true;
 }
 
 /**
@@ -114,29 +128,37 @@ export function useAbout(target: AboutTarget, account?: string) {
   const accepts = (id?: string | null) => archive || (as ? id === as : id ? members.includes(id) : !members.length);
   const usable = (v: P.AboutView) => available && accepts(v.accountId) && (!archive || (!v.canConfigure && !v.pinned?.canEdit));
   const cached = () => {
-    const b = getProfileSync(cKey);
+    const b = profilePreview(getProfileSync(cKey), cKey);
     return available && b?.kind === 'place' && accepts(b.accountId) && (!b.about || usable(b.about)) ? b : null;
   };
   const syncHit = cached();
+  const full = syncHit?.coreOnly ? null : syncHit;
 
   const [view, setView] = useState<P.AboutView | null>(syncHit?.about ?? null);
-  const [changes, setChanges] = useState<P.ChangeView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.changes?.changes : undefined);
-  const [stories, setStories] = useState<P.StoryView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.stories : undefined);
-  const [bundleLoading, setBundleLoading] = useState<boolean>(!(syncHit && !syncHit.coreOnly));
+  const [changes, setChanges] = useState<P.ChangeView[] | undefined>(full?.changes?.changes);
+  const [stories, setStories] = useState<P.StoryView[] | undefined>(full?.stories);
+  const [bundleLoading, setBundleLoading] = useState<boolean>(!full);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const path = `/api/${target.kind === 'space' ? 'spaces' : 'conversations'}/${target.id}/about`;
   const scope = useMemo(() => ({
-    hidden: new Set<string>(),
+    pins: new Map<string, PinState>(),
     current: syncHit?.about ?? null,
   }), [cKey, archive, JSON.stringify(members)]);
   const activeScope = useRef(scope);
   activeScope.current = scope;
 
+  // Check before the loader publishes a bundle and again when receiving
+  // shared cache updates or live About replies that started elsewhere.
+  const reconcileAbout = (v: P.AboutView) => filterPins(v, pin => {
+    const current = scope.pins.get(pin.id);
+    const keep = keepPin(v, pin, current);
+    if (current && keep !== true) current.retired = true;
+    return keep;
+  });
   const show = (v: P.AboutView, persist = true) => {
     if (!usable(v) || activeScope.current !== scope) return;
-    // A late bundle or About reply must not restore a pin retired while it loaded.
-    const filtered = filterPins(v, m => !scope.hidden.has(m.id));
+    const filtered = reconcileAbout(v);
     if (filtered !== v) persist = true;
     v = filtered;
     scope.current = v;
@@ -150,8 +172,14 @@ export function useAbout(target: AboutTarget, account?: string) {
   useEffect(() => {
     let live = true;
     let liveAboutInFlight = false;
+    let loading = 1;
+    const loaded = () => {
+      // Once all pending reads settle, only original IDs in this view can
+      // be affected by ordinary updates. Keep known removals for late cache notifications.
+      if (--loading) return;
+      for (const [id, change] of scope.pins) if (!change.retired) scope.pins.delete(id);
+    };
     let revision = 0;
-    let latestAboutAt = 0;
     let pendingEvAt = 0;
     if (!available) {
       setView(null);
@@ -162,17 +190,18 @@ export function useAbout(target: AboutTarget, account?: string) {
     }
     setError(null);
     const initial = cached();
-    if (initial?.about) latestAboutAt = initial.about.fetchedAt;
     scope.current = initial?.about ?? null;
+    let latestAboutAt = scope.current?.fetchedAt ?? 0;
     setView(scope.current);
-    setChanges(initial && !initial.coreOnly ? initial.changes?.changes : undefined);
-    setStories(initial && !initial.coreOnly ? initial.stories : undefined);
-    setBundleLoading(!(initial && !initial.coreOnly));
+    const ready = initial?.coreOnly ? null : initial;
+    setChanges(ready?.changes?.changes);
+    setStories(ready?.stories);
+    setBundleLoading(!ready);
 
-    const applyBundle = (b: P.PlaceProfileBundle) => {
-      if (!accepts(b.accountId)) return;
+    const applyBundle = (b: P.ProfileBundle | string) => {
+      if (!live || typeof b === 'string' || b.kind !== 'place' || !accepts(b.accountId)) return null;
       if (b.about) {
-        if (b.about.fetchedAt > latestAboutAt) latestAboutAt = b.about.fetchedAt;
+        latestAboutAt = Math.max(latestAboutAt, b.about.fetchedAt);
         show(b.about, false);
       } else {
         revision++;
@@ -184,25 +213,28 @@ export function useAbout(target: AboutTarget, account?: string) {
         if (b.stories !== undefined) setStories(b.stories);
         setBundleLoading(false);
       }
+      return b.about;
     };
 
     const askLiveIfNeeded = (kept: P.AboutView | null) => {
       if (kept && usable(kept) && !kept.stale && Date.now() - kept.fetchedAt < PLACE_ABOUT_FRESH_MS) return;
       liveAboutInFlight = true;
+      loading++;
       const started = revision;
       api<P.AboutView>(`${path}${as ? `?account=${encodeURIComponent(as)}` : ''}`)
         .then((v) => {
           if (!live || started !== revision) return;
           if (!usable(v)) {
-            if (!kept) setError('Settings are unavailable on this account.');
+            if (!kept) setError(UNAVAILABLE);
             return;
           }
-          if (v.fetchedAt > latestAboutAt) latestAboutAt = v.fetchedAt;
+          latestAboutAt = Math.max(latestAboutAt, v.fetchedAt);
           show(v);
         })
         .catch((e: Error) => live && !kept && setError(e.message))
         .finally(() => {
           liveAboutInFlight = false;
+          loaded();
           if (live && pendingEvAt > latestAboutAt) {
             pendingEvAt = 0;
             refresh();
@@ -210,47 +242,36 @@ export function useAbout(target: AboutTarget, account?: string) {
         });
     };
 
-    void loadProfileBundle(key, {
-      accountId: as,
-      onCached: (b) => {
-        if (!live || b.kind !== 'place') return;
-        applyBundle(b);
-      },
-    }).then((res) => {
+    const options = { accountId: as, reconcileAbout };
+    void loadProfileBundle(key, { ...options, onCached: applyBundle }).then((res) => {
       if (!live) return;
       setBundleLoading(false);
-      if (typeof res === 'object' && res.kind === 'place') {
-        applyBundle(res);
-        askLiveIfNeeded(accepts(res.accountId) ? res.about : null);
-      } else {
-        askLiveIfNeeded(null);
-      }
-    });
+      askLiveIfNeeded(applyBundle(res));
+    }).finally(loaded);
 
-    const unsub = subscribeProfile(cKey, (b) => {
-      if (live && b.kind === 'place') applyBundle(b);
-    });
+    const unsub = subscribeProfile(cKey, applyBundle);
     const refresh = () => {
-      void loadProfileBundle(key, { accountId: as, force: true }).then((res) => {
-        if (live && typeof res === 'object' && res.kind === 'place') applyBundle(res);
-      });
+      loading++;
+      void loadProfileBundle(key, { ...options, force: true }).then(applyBundle).finally(loaded);
     };
     const refreshPins = () => {
-      if (!scope.current?.pinned) return;
+      if (!scope.current?.pinned && !loading && !scope.pins.size) return;
       revision++;
       refresh();
     };
     const onEv = (ev: P.ClientEvent) => {
       if (!live) return;
       const v = scope.current;
-      if (v?.pinned?.messages.length && (ev.t === 'message' || ev.t === 'message.deleted')) {
+      if (ev.t === 'message' || ev.t === 'message.deleted') {
         const id = ev.t === 'message' ? ev.message.id : ev.id;
-        const pin = v.pinned.messages.find(m => m.id === id);
-        if (pin && (ev.t === 'message.deleted' || ev.message.deleted || ev.message.conversationId !== pin.conversationId ||
-          (v.accountId && !noticeAccounts(ev.message).includes(v.accountId)))) {
-          scope.hidden.add(id);
-          show(v);
-        }
+        const held = v?.pinned?.messages.find(m => m.id === id);
+        const retired = scope.pins.get(id)?.retired;
+        if (!held && !loading && !retired) return;
+        const m = ev.t === 'message' && !ev.message.deleted ? ev.message : null;
+        const update: PinState = m ? { conversationId: m.conversationId, observers: noticeAccounts(m), pinned: m.pinned, retired } : { retired };
+        scope.pins.set(id, update);
+        if (held && v && keepPin(v, held, update) !== true) show(v);
+        if (retired && m?.pinned && !held) refresh();
         return;
       }
       if (ev.t !== 'about' || ev.targetKind !== target.kind || ev.targetId !== target.id) return;
@@ -288,7 +309,7 @@ export function useAbout(target: AboutTarget, account?: string) {
     }
   };
   if (!available) return { view: null, changes: undefined, stories: undefined, bundleLoading: false,
-    error: 'Settings are unavailable on this account.', busy, as, setAs, change, replace: show };
+    error: UNAVAILABLE, busy, as, setAs, change, replace: show };
   const visible = view && usable(view) ? filterPins(view, m => {
     if (m.deleted) return false;
     if (archive && m.conversationId === target.id) return true;

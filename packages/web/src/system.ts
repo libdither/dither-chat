@@ -39,9 +39,11 @@ export function announcementEvent(m: P.MessageView, chat: P.ConversationView | u
   if (visible(chat, { id: account, network: m.network })) return noticeRefs(m, account).eventId;
 }
 
+const signalDirect = (c: P.ConversationView) => c.network === 'signal' && c.shape === 'direct' && !c.nativeId?.startsWith('sms:');
+
 // The timeline, chat profile and deep link must agree about which account can read this number.
 export function canReadSafety(c: P.ConversationView | undefined, a: P.AccountView | undefined) {
-  return !!(a && c && visible(c, a) && c.network === 'signal' && c.shape === 'direct' && !c.nativeId?.startsWith('sms:')
+  return !!(a && c && visible(c, a) && signalDirect(c)
     && a.status === 'online' && a.capabilities.includes('safetyNumbers'));
 }
 
@@ -49,8 +51,9 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
   const { replyToId, threadId, eventId } = noticeRefs(m, a.id);
   const has = (cap: P.Capability) => a.capabilities.includes(cap);
   // Telegram sends forum-wide changes in a topic. That channel's own editor would rename the topic.
-  const forum = c.network === 'telegram' && c.spaceIds?.length === 1 ? x.space(c.spaceIds[0]!) : undefined;
-  const inForum = c.network === 'telegram' && !!c.spaceIds?.length;
+  const parents = c.network === 'telegram' ? c.spaceIds : undefined;
+  const inForum = !!parents?.length;
+  const forum = parents?.length === 1 ? x.space(parents[0]!) : undefined;
   const forumId = forum?.network === 'telegram' && !forum.frozen && forum.accountIds.includes(a.id) ? forum.id : undefined;
   const about = (section: AboutSection, label: string): NoticeLink => ({ to: 'about', section, label });
   const group = (section: AboutSection, label: string): NoticeLink[] => {
@@ -72,11 +75,11 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
   const add = (links: NoticeLink[], detail?: string, timer?: number) => {
     if (links.length || detail) parts.push({ links, detail, timer });
   };
-  let nearby = !!m.nearbyChanges?.includes(a.id) && !items.length;
+  const nearby = !!m.nearbyChanges?.includes(a.id) && (!items.length || items.some(i => i.kind === 'setting' || i.kind === 'group'));
   for (const item of items) {
     switch (item.kind) {
       case 'safety': {
-        if (a.network !== 'signal' || c.shape !== 'direct' || c.nativeId?.startsWith('sms:') || item.peer === a.selfIdentityId || !c.participantIds.includes(item.peer)) break;
+        if (!signalDirect(c) || item.peer === a.selfIdentityId || !c.participantIds.includes(item.peer)) break;
         const links: NoticeLink[] = !x.isSelf(item.peer) && canReadSafety(c, a) && x.person(item.peer)
           ? [{ to: 'safety', peer: item.peer, label: 'Review safety number' }] : [];
         add(links, item.event === 'changed' ? 'Changing phones or reinstalling Signal can change a safety number. Compare the current number with your contact before marking it verified.' : undefined);
@@ -87,7 +90,6 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
           'The original text is unavailable. Ask the sender to send it again.');
         break;
       case 'setting': {
-        nearby ||= !!m.nearbyChanges?.includes(a.id);
         const timer = item.field === 'disappearing' ? item.seconds : undefined;
         const label = ABOUT_LABEL[item.field];
         const rules = ABOUT_RULES[c.network];
@@ -98,7 +100,6 @@ function resolve(m: P.MessageView, c: P.ConversationView, a: P.AccountView, x: C
         break;
       }
       case 'group':
-        nearby ||= !!m.nearbyChanges?.includes(a.id);
         if (item.section === 'invite' && (c.network === 'gmessages' || c.network === 'x')) {
           add([], c.network === 'gmessages' ? 'Manage the group link in Google Messages on your phone.' : 'Manage the group link in X.');
         } else add(has('about') ? group(item.section, groups[item.section]) : group('info', 'Chat info'));

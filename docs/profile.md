@@ -669,8 +669,10 @@ come as one hub-local bundle kept in IndexedDB and warmed ahead of time.
   The client refetches place profiles cached before pins were scoped by account. It keeps the existing index
   and person profiles.
   Opening a profile reads RAM first, then IndexedDB, and falls back to a local shell built from `db` on a cold miss so
-  the header renders immediately; clean entries less than 5 minutes old skip the hub completely, while stale or dirty
-  entries revalidate conditionally with `If-None-Match`.
+  the header renders immediately. Clean entries less than 5 minutes old normally skip the hub. Stale or dirty
+  entries revalidate conditionally with `If-None-Match`. A pin can point into another topic, so when the journal
+  advances past a live place snapshot, the client shows cached settings but waits for that check before showing
+  the pins. Read-only archive pins remain available.
 - **Two-tier hub-only prefetching (`packages/web/src/profileprefetch.ts`)**: loaded lazily from `ahead.ts`, never
   touching external networks or `/media/` URLs in the background. Hovering (120 ms) or pressing down (40 ms) on a
   person/identity chip warms that profile; opening a DM warms the other person; and idle background batches

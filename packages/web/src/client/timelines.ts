@@ -11,7 +11,7 @@ import { evictTimelineRev, timelineChanged } from '../versions.ts';
 import { api } from '../api.ts';
 import { absorbIdentities, db, quoted, timelines, type Timeline, connected, unreachable } from '../store.ts';
 import { withMailMarks } from '../mail/feedback.ts';
-import { holdsMail, isMailPlace, mailPageUrl } from '../mail/chats.ts';
+import { holdsMail as byPages, isMailPlace, mailPageUrl } from '../mail/chats.ts';
 import { sized } from '../perf.ts';
 import { visibleTimelines } from './banners.ts';
 import { ws, isNavOffline, everConnected, openedAt, socketOpen, syncSettled, nudge } from './connection.ts';
@@ -188,7 +188,7 @@ async function fillTimeline(key: string, older: boolean, o: { glance?: boolean; 
     // A combined page also needs the mail endpoint. Check its saved chat
     // notices against the journal before retaining any beyond the new window.
     const pages = byPages(key);
-    const check = !older && t.messages.length > 0 && ((!pages && !!from) || (!!stale && noticeTargets(t.messages).size > 0));
+    const check = !older && t.messages.length && ((!pages && from) || (stale && t.messages.some(m => m.kind === 'system' || m.blast)));
     const caught = check && from ? await syncTimeline(t, from) : 'refused';
     if (caught === 'failed' || !current()) return null;
     let got = t.messages.length;
@@ -366,7 +366,7 @@ export function toLatest(key: string) {
  * A timeline whose pages carry mail, which the hub's sync of timelines does not. Non-mail DMs keep their `elsewhere`
  * rows in keptpages.ts so relaunches catch up through syncTimeline without a redundant full-page re-render.
  */
-export const byPages = holdsMail;
+export { byPages };
 
 /** What they wrote elsewhere, by message: newer copies replace older ones. */
 function mergeElsewhere(had: P.ElsewhereView[] | undefined, got: P.ElsewhereView[]): P.ElsewhereView[] {
@@ -479,6 +479,12 @@ function retryKept(t: Timeline, wait = 2000) {
   }, wait);
 }
 
+// A fresh object invalidates an in-flight read even at the same position.
+// Always cover the oldest gap, including a requested full reload (seq -1).
+function resumeFrom(t: Timeline, from: P.SyncPosition) {
+  t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
+}
+
 /** A request for older or newer history doesn't cover the rest of the page. Ask once its edges are known. */
 async function resumeAfterLoad(t: Timeline) {
   const from = t.from;
@@ -566,7 +572,7 @@ export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition
         // In-page originals travel as timeline rows. A quote request for
         // this page cannot return them, even if their observer is missing.
         if (t.messages.some(m => m.id === id && !isArrivedCopy(m))) continue;
-        t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
+        resumeFrom(t, from);
         void resumeAfterLoad(t);
         break;
       }
@@ -660,7 +666,7 @@ export function timelineResume(pos: P.SyncPosition) {
       if (timelines.get(t.key) !== t || needsMailPage(t)) continue;
       // Give this sync its own cursor. A preview missed in the meantime can
       // have asked for a full first page even if the inbox is further ahead.
-      t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
+      resumeFrom(t, from);
       if (affected?.has(original) || !request || t.loading) void resumeAfterLoad(t);
     }
     return confirmed;

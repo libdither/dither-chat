@@ -61,6 +61,17 @@ export function profileCacheKey(key: P.ProfileBundleKey, accountId?: string): st
   return key;
 }
 
+/** A pin's original can live in another topic. No event for this profile
+ * is required when the original moves, disappears or loses a timed pin.
+ * Keep cached settings visible, but wait for the hub to validate older pins. */
+export function profilePreview(b: P.ProfileBundle | undefined, cacheKey: string) {
+  if (b?.kind !== 'place' || !b.about?.pinned) return b;
+  const { kind, id } = b.about.target;
+  if (kind === 'conversation' ? db.conversations.peek(id)?.frozen : db.spaces.peek(id)?.frozen) return b;
+  if (!getProfileMeta(cacheKey)?.dirty && (!db.sync || (b.syncSeq ?? -1) >= db.sync.seq)) return b;
+  return { ...b, about: { ...b.about, pinned: undefined } };
+}
+
 /** Absorb missing identities carried inside a profile bundle without overwriting fresher live `db.identities`. */
 function absorbBundleIdentities(bundle: P.ProfileBundle): void {
   const list: P.IdentityView[] = [];
@@ -87,6 +98,8 @@ interface LoadProfileOpts {
   accountId?: string;
   days?: number;
   force?: boolean;
+  /** Apply live pin changes before publishing a response to disk or other views. */
+  reconcileAbout?: (about: P.AboutView) => P.AboutView;
   /** Keep in hot RAM LRU (default true on open/hover; false on bulk idle crawl). */
   promoteRam?: boolean;
   /** Pin in local storage (e.g. self profile). */
@@ -111,9 +124,10 @@ export async function loadProfileBundle(
   const rawCached = getProfileSync(cKey) ?? (await getProfileCached(cKey, { promoteRam: opts.promoteRam !== false }));
   const accountMismatch = rawCached?.kind === 'place' && !!opts.accountId && rawCached.accountId !== opts.accountId;
   const cached = rawCached && !accountMismatch ? rawCached : undefined;
-  if (cached) {
-    absorbBundleIdentities(cached);
-    opts.onCached?.(cached);
+  const preview = profilePreview(cached, cKey);
+  if (preview) {
+    absorbBundleIdentities(preview);
+    opts.onCached?.(preview);
   }
 
   const meta = getProfileMeta(cKey);
@@ -128,7 +142,7 @@ export async function loadProfileBundle(
 
   // If clean, fresh enough, and covers the requested detail level & timezone, skip the hub completely!
   if (
-    cached &&
+    cached && cached === preview &&
     !opts.force &&
     !meta?.dirty &&
     !needsUpgrade &&
@@ -174,12 +188,15 @@ export async function loadProfileBundle(
       const data = text ? JSON.parse(text) : null;
       if (!res.ok) {
         if (isLoginRefusal(res.status, data)) needLogin(!!data?.setup);
-        return cached ?? 'offline';
+        return preview ?? 'offline';
       }
       const bundle = sanitizeBundle(data as P.ProfileBundle);
       // Reject mismatched account responses defensively.
       if (opts.accountId && bundle.kind === 'place' && bundle.accountId !== opts.accountId) {
-        return cached ?? 'offline';
+        return preview ?? 'offline';
+      }
+      if (bundle.kind === 'place' && bundle.about && opts.reconcileAbout) {
+        bundle.about = opts.reconcileAbout(bundle.about);
       }
       absorbBundleIdentities(bundle);
       await putProfileCached(bundle, {
@@ -192,7 +209,7 @@ export async function loadProfileBundle(
       return bundle;
     } catch {
       // Offline or hub unreachable: gracefully stay on cached bundle if we have one.
-      return cached ?? 'offline';
+      return preview ?? 'offline';
     }
   })().finally(() => {
     inFlight.delete(flightKey);
