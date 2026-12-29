@@ -261,6 +261,7 @@ interface Tables {
     actor_id: string | null;
     at: number;
     account_id: string | null;
+    reassigned: number;
   };
   chat_route: {
     chat_id: string;
@@ -954,6 +955,7 @@ interface Tables {
     actor_id: string | null;
     at: number;
     account_id: string | null;
+    confirmed_at: number | null;
   };
   message_forget: {
     message_id: string;
@@ -963,6 +965,7 @@ interface Tables {
     message_id: string;
     account_id: string;
     mention: number | null;
+    system_json: string | null;
     read_ahead: number | null;
   };
   message_sent_here: {

@@ -27,7 +27,15 @@ type Purge = { at: FramePosition; removed: Removed };
 
 // Share each purge across only the reads already in flight. A request begun after
 // rejoining must see the new history, even when the same IDs are reused.
-const readers = new Map<number, Purge[]>();
+type Joins = Set<() => void>;
+const readers = new Map<number, { purges: Purge[]; joins?: Joins }>();
+
+/** A page in flight may be the first one to mention a hidden pin. Keep the
+ * pre-join cursor until it can decide whether it needs that refresh. */
+export function noteJoin(refresh: () => void) {
+  for (const { joins } of readers.values()) joins?.add(refresh);
+}
+
 let nextRead = 0;
 type Live = { message: P.MessageView; at: FramePosition; through: number };
 const destinations = new Map<string, Live>();
@@ -40,10 +48,10 @@ export function noteDestination(m: P.MessageView, at: FramePosition) {
   destinations.set(m.id, { message: m, at, through: nextRead });
 }
 
-export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number) {
+export async function pageRead<T>(request: Promise<T>, position?: (page: T) => number, joins?: Joins) {
   const during: Purge[] = [];
   const read = ++nextRead;
-  readers.set(read, during);
+  readers.set(read, { purges: during, joins });
   try {
     const page = await request;
     const seq = position?.(page) ?? -1;
@@ -80,6 +88,7 @@ export async function readMessages<T extends P.SyncResponse | P.MessagePage>(req
   const before = nextRead;
   const started = db.sync;
   const live = new Map<string, Live>();
+  const joins: Joins = new Set();
   const result = await pageRead(request, (r) => {
     if ('full' in r && r.full) return -1;
     const seq = 'sync' in r ? r.sync.seq : r.seq ?? -1;
@@ -94,9 +103,10 @@ export async function readMessages<T extends P.SyncResponse | P.MessagePage>(req
       for (const tl of r.timelines) for (const m of tl.messages) remember(m.id);
     } else for (const m of r.messages) remember(m.id);
     for (const id of r.removedQuotes ?? []) remember(id);
+    for (const id in r.hiddenNoticeQuotes) remember(id);
     return seq;
-  });
-  return { ...result, live, started };
+  }, joins);
+  return { ...result, live, started, joins };
 }
 
 /** Keep memory hits synchronous. A room that disappeared during the read cancels the open. */
@@ -168,7 +178,7 @@ export function retireRooms(events: P.ClientEvent[], at: FramePosition) {
   }
   forgetRooms(gone);
   const purge = { at, removed };
-  for (const read of readers.values()) read.push(purge);
+  for (const read of readers.values()) read.purges.push(purge);
   for (const [id, { message }] of destinations) {
     if (gone.has(message.conversationId)) {
       removed.ids.add(id);

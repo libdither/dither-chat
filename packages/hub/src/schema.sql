@@ -286,10 +286,33 @@ CREATE TABLE IF NOT EXISTS message_seen (
   -- On first delivery to this account: 0 ordinary, 1 addressed, 2 wildcard. -1 is still only a backup
   -- on this account, even if another one has received it. Older hubs stored only the shared flags (NULL).
   mention INTEGER,
+  system_json TEXT,                         -- validated system facts for this account only
   read_ahead INTEGER,                        -- this account read the message while its timestamp was still in the future
   PRIMARY KEY (message_id, account_id)
 );
 CREATE INDEX IF NOT EXISTS message_seen_account ON message_seen(account_id);
+CREATE TRIGGER IF NOT EXISTS clear_seen_system AFTER UPDATE OF deleted, kind, conversation_id ON message
+WHEN OLD.kind = 'system' AND (NEW.deleted = 1 OR NEW.kind <> 'system' OR OLD.conversation_id <> NEW.conversation_id)
+BEGIN
+  -- Moving clears targets without allowing the old shared columns to become shortcuts.
+  UPDATE message_seen SET system_json = CASE
+    WHEN NEW.deleted = 1 OR NEW.kind <> 'system' THEN NULL
+    WHEN system_json = 'null' THEN 'null'
+    ELSE '{"refs":{}}' END
+  WHERE message_id = NEW.id;
+END;
+
+-- An event announcement is ordinary text. Retire the event reference if the
+-- announcement goes away, and suppress the shared fallback after a move.
+CREATE TRIGGER IF NOT EXISTS clear_seen_blast AFTER UPDATE OF deleted, kind, conversation_id, extra ON message
+WHEN OLD.network IN ('luma', 'partiful') AND OLD.kind <> 'system' AND json_extract(OLD.extra, '$.blast') = 1
+  AND (NEW.deleted = 1 OR NEW.kind = 'system' OR json_extract(NEW.extra, '$.blast') IS NOT 1 OR OLD.conversation_id <> NEW.conversation_id)
+BEGIN
+  UPDATE message_seen SET system_json = CASE
+    WHEN NEW.deleted = 1 OR NEW.kind = 'system' OR json_extract(NEW.extra, '$.blast') IS NOT 1 THEN NULL
+    ELSE '{"refs":{}}' END
+  WHERE message_id = NEW.id;
+END;
 
 CREATE TABLE IF NOT EXISTS attachment (
   id         TEXT PRIMARY KEY,
@@ -925,8 +948,15 @@ CREATE TABLE IF NOT EXISTS change_log (
   new         TEXT,                       -- JSON
   actor_id    TEXT,                       -- identity that made the change
   at          INTEGER NOT NULL,
-  account_id  TEXT                        -- the account that saw it
+  account_id  TEXT,                       -- the observing account or its successor for retained media
+  reassigned  INTEGER NOT NULL DEFAULT 0  -- the successor did not supply this observation
 );
+-- A retained change may outlive the account that saw it, including during a code rollback.
+CREATE TRIGGER IF NOT EXISTS change_log_reassigned AFTER UPDATE OF account_id ON change_log
+WHEN OLD.account_id IS NOT NEW.account_id
+BEGIN
+  UPDATE change_log SET reassigned = 1 WHERE id = NEW.id;
+END;
 CREATE INDEX IF NOT EXISTS change_log_field_at ON change_log(field, at);
 CREATE INDEX IF NOT EXISTS change_log_target_at ON change_log(target_kind, target_id, at);
 CREATE INDEX IF NOT EXISTS change_log_target ON change_log(target_kind, target_id, field, at);
@@ -939,7 +969,8 @@ CREATE TABLE IF NOT EXISTS message_event (
   data       TEXT,                        -- JSON: edit { body } (the version before); unreact { key, style, cleared?, exact?, added?, addedExact? }
   actor_id   TEXT,
   at         INTEGER NOT NULL,
-  account_id TEXT
+  account_id TEXT,
+  confirmed_at INTEGER                    -- latest matching pin report folded into this history entry
 );
 CREATE INDEX IF NOT EXISTS message_event_msg ON message_event(message_id, kind, at);
 

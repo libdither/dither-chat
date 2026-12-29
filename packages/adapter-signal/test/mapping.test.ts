@@ -187,6 +187,8 @@ describe('incoming data messages', () => {
   });
 
   test('pin, poll', () => {
+    const pin = message(map('pin').events);
+    expect(pin.system?.items).toEqual([{ kind: 'pin', event: 'pinned', message: pin.replyTo }]);
     expect(message(map('pin').events)).toMatchObject({ kind: 'system', body: 'Alice Chen pinned a message.', replyTo: `${SAM}:${T + 14000}` });
     expect(message(map('poll').events)).toMatchObject({ kind: 'text', body: '📊 **Thursday or Friday?**\n• Thursday\n• Friday' });
   });
@@ -467,6 +469,17 @@ describe('contacts and groups', () => {
     const withSam = { ...group, members: [...group.members!, { number: '+15550161', uuid: SAM }] };
     expect(describeGroupChange(group, withSam, ALICE, SELF, names)).toBe('Alice added Sam.');
     expect(describeGroupChange(withSam, group, SAM, SELF, names)).toBe('Sam left the group.');
+    const joined: import('@dither-chat/protocol').SystemItem[] = [];
+    const left: import('@dither-chat/protocol').SystemItem[] = [];
+    const newer = { ...withSam, name: 'New group name', description: 'New description', members: [...withSam.members, { uuid: 'other' }] };
+    expect(describeGroupChange(group, newer, SAM, SELF, names, joined)).toBe('Sam joined the group.');
+    expect(joined).toEqual([{ kind: 'membership', event: 'joined', subjects: [SAM] }]);
+    expect(describeGroupChange(newer, group, SAM, SELF, names, left)).toBe('Sam left the group.');
+    expect(left).toEqual([{ kind: 'membership', event: 'left', subjects: [SAM] }]);
+    const local: import('@dither-chat/protocol').SystemItem[] = [];
+    expect(describeGroupChange(group, newer, SELF, SELF, names, local, { name: newer.name })).toBe('You renamed the group to “New group name”.');
+    expect(local).toEqual([{ kind: 'setting', field: 'name' }]);
+    expect(describeGroupChange(group, newer, SELF, SELF, names, [], { name: 'Overwritten' })).toBe('You updated the group.');
     expect(describeGroupChange(group, { ...group, name: 'Crew' }, SELF, SELF, names)).toBe('You renamed the group to “Crew”.');
     expect(describeGroupChange(group, { ...group, messageExpirationTime: 86400 }, ALICE, SELF, names)).toBe('Alice set disappearing messages to 1 day.');
     expect(describeGroupChange(undefined, group, ALICE, SELF, names)).toBe('Alice updated the group.');
@@ -557,4 +570,13 @@ describe('ids', () => {
     expect(parseConversation(`dm:${SAM}:${ALICE}`, SELF)).toBeNull(); // another account's 1:1
     expect(parseConversation('!room:matrix.org', SELF)).toBeNull();
   });
+});
+
+test('the member limit spans the whole update and keeps a count for a large second list', async () => {
+  const { systemFact } = await import('@dither-chat/protocol');
+  const members = Array.from({ length: 40 }, (_, i) => String(i));
+  const fact = systemFact([{ kind: 'membership', event: 'added', subjects: members },
+    { kind: 'membership', event: 'promoted', subjects: members.slice(0, 30) }]);
+  expect(fact.items[0]).toMatchObject({ subjects: members });
+  expect(fact.items[1]).toMatchObject({ subjects: 30 });
 });

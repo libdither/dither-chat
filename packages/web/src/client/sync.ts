@@ -15,7 +15,7 @@ import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, sharedTimeline, type FramePosition } from './history.ts';
 import { visibleTimelines } from './banners.ts';
-import { mailMoved, catchUp, loadTimeline, liveMessage, type timelineResume } from './timelines.ts';
+import { mailMoved, catchUp, loadTimeline, liveMessage, refreshHiddenTargets, type ConfirmedNotices, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -141,7 +141,11 @@ export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
   });
 }
 
-function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>) {
+function applyEventsBatch(
+  events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>,
+  replay?: { from: P.SyncPosition; confirmed?: ConfirmedNotices },
+) {
+  const from = replay?.from ?? db.sync;
   let threadsDirty = false;
   let accountsDirty = false;
   let presenceChanged = false;
@@ -152,6 +156,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
   const regrouped = new Map<string, boolean>();
   let delivered: Set<string> | undefined;
   let joined = false;
+  let gained: Set<string> | undefined;
   let list = false;
   let attention = false;
   let meta = false;
@@ -186,6 +191,13 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const c = ev.conversation;
           const prev = db.conversations.peek(c.id);
           if (!prev) joined = true;
+          if (!c.frozen && from && at.seq > from.seq) {
+            // The journal keeps the changed room, not the live backfill flag.
+            // A page opened during replay may still need its missing targets.
+            const history = replay || ev.backfilled || (!prev?.lastMessage && c.lastMessage);
+            for (const v of c.vantages) if (history || prev?.frozen || !prev?.vantages.some(p => p.accountId === v.accountId))
+              (gained ??= new Set()).add(v.accountId);
+          }
           // A newly joined room may first arrive empty, then get its history in a later frame.
           if (!prev?.lastMessage && c.lastMessage) {
             const t = sharedTimeline(c);
@@ -449,6 +461,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
         break;
       case 'message': {
         const m = ev.message;
+        for (const q of ev.noticeQuotes ?? []) if (quoted.live(q.id, q, at)) timelineChanged();
         noteDestination(m, at);
         const t = timelines.get('c:' + m.conversationId);
         const held = !!t && t.messages.some((x) => x.id === m.id);
@@ -466,7 +479,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
           const pt = timelines.get('p:' + conv.peerPersonId);
           if (pt) liveMessage(pt, m, at);
         }
-        if (quoted.known(m.id) && quoted.live(m.id, m, at)) timelineChanged();
+        if (quoted.tracks(m.id) && quoted.live(m.id, m, at)) timelineChanged();
         break;
       }
       case 'notify':
@@ -535,6 +548,7 @@ function applyEventsBatch(events: P.ClientEvent[], at: FramePosition, affected?:
     const id = key.slice(2);
     if (!timelines.has(key) && touchedConvs.has(id) && db.conversations.peekHas(id)) void loadTimeline(key);
   }
+  if (gained && from) refreshHiddenTargets(gained, from, replay?.confirmed);
   for (const [key, last] of behind) {
     const t = timelines.get(key);
     if (t && !t.loading && !pageCovers(t, at.seq) && !regrouped.has(key) && !t.messages.some((m) => m.id === last)) void catchUp(key);
@@ -568,8 +582,10 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
   batch(() => {
     const at = framePosition(r.sync);
     const affected = retireRooms(r.events, at);
-    resume?.apply(r, affected);
+    const confirmed = resume?.apply(r, affected);
     const was = { self: db.selfPersonId, provider: db.categoryProvider, manager: JSON.stringify(db.accountsManager ?? null), usage: JSON.stringify(db.reactionUsage) };
+    // A context or page opened during reconnect can still predate a join.
+    const from = db.sync;
     applySyncTo(db, { ...r, events: [], identities: [] });
     // Only what the sync's own fields changed (its identities via absorbIdentities, its events below): most change
     // nothing, and a 'meta' for every sync walked every server and worked out every level again (docs/perf.md).
@@ -579,7 +595,7 @@ export function applySync(r: Extract<P.SyncResponse, { sync: unknown }>, resume?
     if (JSON.stringify(db.accountsManager ?? null) !== was.manager) changed('list', new Set(), { accounts: true });
     absorbIdentities(r.identities);
     if (resume) for (const batch of resume.batches) absorbIdentities(batch.identities);
-    applyEventsBatch(r.events, at);
+    applyEventsBatch(r.events, at, undefined, from ? { from, confirmed } : undefined);
     resumeInbox(r);
   });
 }

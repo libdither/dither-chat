@@ -1,55 +1,51 @@
-/* A line like "Sam updated the group." said as what it did (SystemChanges.tsx): one line, cut short where it runs
-   long; a click lists each change below it. */
-.msg.system .sys-what {
-  flex: 0 1 auto;
-  min-width: 0;
-  /* Beside its time, not wrapped onto a row of its own. */
-  max-width: calc(100% - 10em);
-  padding: 0;
+.system :is(.sys-what, .sys-link) {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  min-height: 22px;
+  padding: 1px 4px;
   border: 0;
-  background: none;
-  color: inherit;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
   font: inherit;
+  font-weight: 500;
   text-align: left;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
-.msg.system .sys-what b {
-  font-weight: 600;
-  color: var(--text-dim);
-}
-.msg.system .sys-what q {
-  color: var(--text-dim);
-}
-.msg.system .sys-what:hover {
-  color: var(--text-dim);
-  text-decoration: underline dotted;
+.system .sys-link { color: var(--link); }
+.sys-changes .sys-link { margin-left: -4px; }
+.system :is(.sys-what, .sys-link):hover,
+.system .sys-link[aria-pressed="true"] {
+  background: var(--accent-soft);
+  text-decoration: underline;
   text-underline-offset: 3px;
 }
-.msg.system .sys-what[aria-expanded='true'] {
-  white-space: normal;
-}
-.sys-pic {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  object-fit: cover;
-  vertical-align: -3px;
-}
-.msg.system .sys-changes {
-  /* Below the line and its time. */
+.sys-what[aria-expanded="true"] svg { transform: rotate(90deg); }
+.sys-changes {
   order: 1;
   flex-basis: 100%;
-  margin: 2px 0 4px 18px;
-  padding: 6px 10px;
+  min-width: 0;
   max-width: 520px;
+  margin: 2px 0 6px;
+  padding: 3px 10px;
   border-left: 2px solid var(--border);
-  font-size: 12.5px;
+  color: var(--text-dim);
+  line-height: 1.5;
 }
-.msg.system .sys-changes .hist-item > span:not([class]) {
-  /* The words wrap beside the change's icon, not under it. */
+.sys-part {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  padding: 2px 0;
+}
+.sys-changes .hist-item > span:not([class]) {
   flex: 1 1 0;
   min-width: 0;
+}
+@media (pointer: coarse) {
+  .system :is(.sys-what, .sys-link) { min-height: 44px; }
 }

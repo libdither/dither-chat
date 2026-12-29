@@ -88,10 +88,10 @@ beforeAll(() => {
     }
   })();
   store.flush();
-  abouts = new Abouts({ ...deps });
+  abouts = new Abouts({ ...deps, now: () => clock });
   mod = new Moderation({
     ...deps,
-    keep: (k, i, n, a, ab) => (abouts.keep(i, a, ab), abouts.view(k, i, n, a, ab, Date.now(), undefined, true)),
+    keep: (...args) => abouts.keepView(...args),
     note: (_a, line) => notes.push(line),
     now: () => clock,
   });
@@ -248,7 +248,8 @@ describe('a Discord server you moderate', () => {
 
   test("others' messages and reactions, as Manage Messages allows", async () => {
     // libdither's general, where the main account is a Maintainer.
-    const id = (await Promise.all(store.db.query(`SELECT id FROM conversation WHERE network = 'discord' AND name = 'general'`).all().map(async (r: any) => ((await abouts.get('conversation', r.id, MAIN)).moderation?.remove?.can ? r.id : null)))).find(Boolean) as string;
+    const id = store.spaceDescendants(space('libdither')).convs.find(c => store.conversationView(c)?.name === 'general')!;
+    expect((await abouts.get('conversation', id, MAIN)).moderation?.remove?.can).toBe(true);
     const self = store.account(MAIN)!.self_identity;
     const msg = store.one<{ id: string }>('SELECT id FROM message WHERE conversation_id = ? AND author_id IS NOT ? LIMIT 1', id, self)!.id;
     expect(await mod.clearReactions(msg, { key: '👍' })).toEqual({ ok: true });

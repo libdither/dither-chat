@@ -124,6 +124,9 @@ export interface SyncTimelineRequest {
   seq: number;
   /** Distinct targets quoted by held replies but outside this window. */
   quoteIds?: HubId[];
+  /** Observers for external notice targets. An empty list means an ordinary reply
+   * also uses this target, so keep its preview even if the notice loses access. */
+  noticeQuoteAccounts?: Record<HubId, HubId[]>;
   /** The newest and oldest message held. */
   newest: number;
   oldest: number;
@@ -187,4 +190,6 @@ export type SyncResponse =
       quoted: MessageView[];
       /** Quoted IDs for which no message row remains. */
       removedQuotes?: HubId[];
+      /** Existing originals unavailable to the listed notice observers, as on a message page. */
+      hiddenNoticeQuotes?: Record<HubId, HubId[]>;
     };

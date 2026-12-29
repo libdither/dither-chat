@@ -6,6 +6,7 @@ import { parseSearch } from '@dither-chat/protocol';
 import type { TableRow } from './rows.generated.ts';
 import { query, CJK, editDistance, fold, likeEscape, markSnippet, searchKey, type Row, type SearchOptions } from './shared.ts';
 import type { Store } from '../store.ts';
+import { pinReports } from './pins.ts';
 
 type SearchHost = Pick<Store,
   | 'accountsNamed' | 'conversationsNamed' | 'db' | 'findPeople' | 'identitiesByIds' | 'identitiesNamed'
@@ -242,7 +243,7 @@ function searchFilters(host: SearchHost, q: P.SearchQuery) {
       args.push(h);
     }
   }
-  if (is.has('pinned')) where.push(`(SELECT e.kind FROM message_event e WHERE e.message_id = m.id AND e.kind IN ('pin', 'unpin') ORDER BY e.at DESC LIMIT 1) = 'pin'`);
+  if (is.has('pinned')) where.push(`(SELECT e.kind FROM ${pinReports} e WHERE e.message_id = m.id ORDER BY e.at DESC, e.id DESC LIMIT 1) = 'pin'`);
   if (is.has('edited')) where.push('m.edited_ts IS NOT NULL');
   return { where, args, filtered: where.length > 1 || gone !== 'm.deleted = 0' };
 }

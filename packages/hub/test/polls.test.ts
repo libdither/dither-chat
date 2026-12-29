@@ -218,6 +218,8 @@ describe('pins the hub saw', () => {
       store.ingest(sig, { t: 'pin', conversation: GROUP, message: `${ALICE}:${n}`, pinned: true, ts: T + at });
     }
     store.ingest(sig, { t: 'pin', conversation: GROUP, message: `${ALICE}:p2`, pinned: false, ts: T + 10 });
+    store.ingest(sig, { t: 'pin', conversation: GROUP, message: `${ALICE}:p2`, pinned: false, ts: T + 12 });
+    store.ingest(sig, { t: 'pin', conversation: GROUP, message: `${ALICE}:p2`, pinned: true, ts: T + 11 });
     expect(pinnedSeen(store, hubId('cnv', 'signal', GROUP))).toEqual([hubId('msg', 'signal', `${ALICE}:p3`), hubId('msg', 'signal', `${ALICE}:p1`)]);
   });
 });

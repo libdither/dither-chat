@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { Abouts } from '../src/about.ts';
 import { keepAbout } from '../src/people.ts';
 import { parseProfileKey } from '../src/profilebundle.ts';
 import { HubServer, mediaSigner } from '../src/server.ts';
@@ -266,6 +267,131 @@ test('bundle GETs perform zero SQLite writes under PRAGMA query_only = ON and ho
   expect(rGroupAfter.status).toBe(200);
   const bGroupAfter = (await rGroupAfter.json()) as P.PlaceProfileBundle;
   expect(bGroupAfter.about?.pinned?.messages[0]?.body).toBe('edited pinned text');
+
+  // A move between two places this account sees changes the destination, even
+  // if none of the original's content or the pinning place's settings changed.
+  const destination = hubId('cnv', 'discord', 'dm1');
+  store.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(destination, pinId);
+  try {
+    const moved = await fetch(`${base}/api/profiles/c:${groupConvId}?account=${discord.id}`, {
+      headers: { 'if-none-match': bGroupAfter.etag },
+    });
+    expect(moved.status).toBe(200);
+    expect(((await moved.json()) as P.PlaceProfileBundle).about?.pinned?.messages[0]?.conversationId).toBe(destination);
+  } finally {
+    store.db.query('UPDATE message SET conversation_id = ? WHERE id = ?').run(groupConvId, pinId);
+  }
+});
+
+for (const forum of [false, true]) test('a network-only pin respects removals during and after a ' + (forum ? 'forum' : 'group') + ' refresh', async () => {
+  const account = store.createAccount({ network: 'telegram', label: 'observer', color: '#999', adapter: 'telegram' });
+  store.ingest(account, { t: 'hello', network: 'telegram', version: '1', capabilities: ['about', 'configure'] });
+  const conversation = forum ? 'club/topic' : 'group';
+  const message = `${conversation}-agenda`;
+  if (forum) store.ingest(account, { t: 'space', space: { nativeId: 'club', kind: 'community', name: 'Club' } });
+  store.ingest(account, { t: 'conversation', conversation: { nativeId: conversation, shape: forum ? 'channel' : 'group',
+    ...(forum ? { spaces: [{ nativeId: 'club', position: '1' }] } : {}) } });
+  store.ingest(account, { t: 'message', live: false, message: { nativeId: message, conversation, author: 'peer', ts: 1, body: 'Agenda' } });
+  const id = forum ? hubId('spc', 'telegram', 'club') : hubId('cnv', 'telegram', conversation);
+  const kind = forum ? 'space' : 'conversation';
+  const listed: P.About = { fields: { name: { value: 'Club', canEdit: true } }, pinned: { messages: [message], canEdit: true } };
+  let now = 10;
+  let writing = Promise.withResolvers<void>();
+  let edited = Promise.withResolvers<P.About>();
+  let answer = Promise.resolve(listed);
+  const profiles = new Abouts({
+    store, now: () => now, online: () => true, pickAccount: () => account.id,
+    command: <T>(_account: string, cmd: { t: string }) => {
+      if (cmd.t !== 'configure') return answer as Promise<T>;
+      writing.resolve();
+      return edited.promise as Promise<T>;
+    },
+  });
+  const refresh = () => profiles.get(kind, id, account.id);
+  const unpin = (ts = ++now) => store.ingest(account, { t: 'pin', conversation, message, pinned: false, ts });
+  const read = async (etag = '') => {
+    srv.flush();
+    const response = await fetch(`${base}/api/profiles/${forum ? 's' : 'c'}:${id}?account=${account.id}`, { headers: { 'if-none-match': etag } });
+    expect(response.status).toBe(200);
+    return await response.json() as P.PlaceProfileBundle;
+  };
+  if (!forum) {
+    // The member picker stores About directly, even if no profile is open.
+    answer = Promise.resolve({ ...listed, pinned: { ...listed.pinned!, observedAt: now + 100 } });
+    await profiles.candidates(id, account.id);
+    expect(profiles.keptView(kind, id, account.id)?.pinned?.observedAt).toBe(now);
+    answer = Promise.resolve(listed);
+  }
+  await refresh();
+  const before = await read();
+  expect(before.about?.pinned?.messages).toHaveLength(1);
+  expect(before.about?.pinned?.messages[0]?.pinned).toBeUndefined();
+  const delayed = Promise.withResolvers<P.About>();
+  answer = delayed.promise;
+  now++;
+  const pending = refresh();
+  unpin();
+  now++;
+  delayed.resolve(listed);
+  expect((await pending).pinned).toMatchObject({ messages: [], missing: 0 });
+  const after = await read(before.etag);
+  expect(after.about?.pinned).toMatchObject({ messages: [], missing: 0 });
+  now++;
+  expect((await refresh()).pinned?.messages).toHaveLength(1);
+  const restored = await read(after.etag);
+  expect(restored.about?.pinned?.messages).toHaveLength(1);
+  unpin();
+  expect((await read(restored.etag)).about?.pinned?.messages).toHaveLength(0);
+
+  // A second unpin arrives before the network list that could confirm
+  // the intervening re-pin. Coalescing the history must not lose the state.
+  const relisted = Promise.withResolvers<P.About>();
+  answer = relisted.promise;
+  now++;
+  const inFlight = refresh();
+  unpin();
+  const removedAt = now;
+  now++;
+  relisted.resolve(listed);
+  expect((await inFlight).pinned).toMatchObject({ messages: [], missing: 0 });
+  expect((await read()).about?.pinned?.messages).toHaveLength(0);
+  expect(store.messageView(hubId('msg', 'telegram', message))?.unpinnedAt).toBe(removedAt);
+
+  // A concurrent read can confirm a re-pin. The completed edit wins for
+  // settings, but an unpin during the write wins in either delivery order.
+  for (const late of [false, true]) {
+    const name = late ? 'Chess club' : 'Book club';
+    writing = Promise.withResolvers<void>();
+    edited = Promise.withResolvers<P.About>();
+    const started = ++now;
+    const change = profiles.configure(kind, id, { key: 'name', value: name }, account.id);
+    await writing.promise;
+    now++;
+    expect((await refresh()).pinned?.messages).toHaveLength(1);
+    const removed = ++now;
+    if (!late) unpin(removed);
+    now++;
+    edited.resolve({ ...listed, fields: { name: { value: name, canEdit: true } } });
+    const saved = await change;
+    expect(saved).toMatchObject({ fetchedAt: now, fields: { name: { value: name } }, pinned: { observedAt: started } });
+    expect(saved.pinned?.messages).toHaveLength(late ? 1 : 0);
+    const etag = late ? (await read()).etag : '';
+    if (late) unpin(removed);
+    expect((await read(etag)).about).toMatchObject({ fields: { name: { value: name } }, pinned: { messages: [], missing: 0 } });
+  }
+
+  // An adapter can reuse an older list on a later request. That isn't a
+  // re-pin, even for history deduplication when the same unpin is replayed.
+  const count = () => store.one<{ n: number }>("SELECT COUNT(*) AS n FROM message_event WHERE message_id = ? AND kind = 'unpin'", hubId('msg', 'telegram', message))!.n;
+  const beforeReplay = count();
+  now++;
+  unpin();
+  expect(count()).toBe(beforeReplay);
+  answer = Promise.resolve({ ...listed, pinned: { ...listed.pinned!, observedAt: before.about!.fetchedAt } });
+  now++;
+  expect((await refresh()).pinned?.messages).toHaveLength(0);
+  unpin();
+  expect(count()).toBe(beforeReplay);
 });
 
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {

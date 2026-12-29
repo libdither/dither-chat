@@ -57,7 +57,7 @@ client from before it gets the whole list once.
 ## `POST /api/sync` (`packages/hub/src/sync.ts`)
 
 ```
-{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds?, quoteIds? }] }
+{ v, epoch, since, timelines: [{ key: 'c:<conversation>' | 'p:<person>' | 'k:<channel>', seq, newest, newestId?, oldest, oldestId?, newer?, conversationIds?, quoteIds?, noticeQuoteAccounts? }] }
 ```
 
 The hub returns `{ full: true, reason }` for another version or epoch, a position older than the floor or ahead of
@@ -84,12 +84,29 @@ the journal, or changes still waiting for the journal. A successful response car
 - `selfPersonId`, `categoryProvider`, and `reactionUsage` (only when messages changed), the identities the messages
   name, and the messages their replies quote.
 - A held reply can quote a message outside the loaded window. The client sends each such target once per
-  window in `quoteIds`, at most 40 for a saved page. For a delta the hub checks each target by ID against the
+  window in `quoteIds`. For targets used by system notices, the optional `noticeQuoteAccounts` map names the
+  accounts that supplied each reference. An empty list marks a target also quoted by an ordinary reply.
+  Its preview remains available while its notice link still depends on access. For a notice alone the hub checks that at
+  least one saw the original on the network and still sees its chat, as on first load and live delivery.
+  For a delta the hub checks each target by ID against the
   oldest requesting cursor. An edit or deletion comes back in `quoted` even when the reply itself did not
-  change. An absent row comes back by ID in `removedQuotes`. If the inbox or another page already carries
-  the message, the client uses that copy. A replacement uses the replies in its new window.
+  change. An absent row comes back by ID in `removedQuotes`. If an original still exists but has moved
+  out of view, `hiddenNoticeQuotes` names the affected observers. Their shortcuts disappear at that
+  journal position. A different observer's link and ordinary reply previews stay independent.
+  The hub rechecks notice targets when their conversation changes. A join or history import refreshes
+  held notices whose original was missing or hidden from that account. A page in flight during a join
+  checks from the position before the join once its rows are installed, including across reconnects.
+  Reconnect checks unresolved links for accounts in changed rooms because a history import can leave
+  the preview unchanged. Checks apply to each target and observer covered by the request or its answer.
+  A pin loaded while reconnecting still gets a check. A missing target already checked for that observer
+  needs no second request. A notice received before its original can use a later live or page copy, even
+  after a restart. A live notice carries an observed deletion so an older saved quote cannot restore the link.
+  Live moves stay on a delayed channel page when both topics belong to that channel.
+  The client orders originals on the same page as a notice against other saved and live copies by journal position.
+  An unconfirmed saved page can be withdrawn, so it cannot erase an older visibility boundary.
+  A replacement uses the replies in its new window.
   Each batch keeps its own position. Ordinary chat pages also return the journal `seq` at the read, with
-  `quoted` and `removedQuotes` for targets outside the page. This lets a fresh page update a preview saved
+  `quoted`, `removedQuotes` and `hiddenNoticeQuotes` for targets outside the page. This lets a fresh page update a preview saved
   ahead of the bootstrap without advancing the inbox cursor or undoing a newer change to the same quote.
   A room purge withdraws the old copy at the purge position. A later message can fill that quote again,
   and replaying the purge leaves any newer copy from a reconnect batch intact.
@@ -532,6 +549,10 @@ catch-up brings each thing that changes with it in full. A snapshot that still f
 page starts from the hub (main.tsx). Until 2026-11-30 the version was a hash of every file in `packages/protocol`,
 which threw every device's snapshot away at 37 of the 134 merges in the week before, for comments and optional fields.
 
+Version 2 reloads the inbox and pages from the hub once. Version 1 could count a backup copy as
+an account that saw a pinned message on the network. A delta with no changes cannot correct that
+distinction. The new snapshot keeps the account restrictions supplied by the hub.
+
 ## Kept pages
 
 The newest 40 messages of each conversation (or person's chat) opened most recently, or fetched ahead
@@ -592,9 +613,9 @@ may still show its old copy.
   by that page cannot undo it. The cache discards the old bytes and saves surviving open pages again.
   A room can return empty and receive its history in a later frame. When the hub reports that history,
   the client checks the first page after pending loads finish, even if another thread has a newer message.
-  A reconnect delta that already supplied the message keeps the loaded scrollback. If a live message and
-  older history arrive together, the conversation event carries `backfilled: true` so a new route can
-  fetch the missing rows. A room still on screen opens again if its old page was discarded.
+  A reconnect delta that already supplied the message keeps the loaded scrollback. A conversation event
+  carries `backfilled: true` for history received without individual message events, even when the preview
+  stays the same. A room still on screen opens again if its old page was discarded.
   Chats with mail use the combined page. If reconnect replaces only the chat rows, the client keeps
   the email and loads older messages from the newer of the two incomplete ranges.
   Reads without a journal position exclude rooms purged while they were in flight.

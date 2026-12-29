@@ -9,11 +9,11 @@ import { askConfirm } from '../confirm.ts';
 import { api, db, metaRev, toast } from '../state.ts';
 import { Card } from './ProfileShell.tsx';
 
-export function ResetSessionCard({ conv }: { conv: P.ConversationView }) {
+export function ResetSessionCard({ conv, accountId }: { conv: P.ConversationView; accountId?: string }) {
   metaRev.value; // its accounts' capabilities and whether they are online
   const [busy, setBusy] = useState(false);
-  if (conv.shape !== 'direct') return null;
-  const account = conv.vantages.map((v) => db.accounts.get(v.accountId)).find((a) => a?.capabilities.includes('resetSession'));
+  if (conv.shape !== 'direct' || (conv.network === 'signal' && conv.nativeId?.startsWith('sms:'))) return null;
+  const account = conv.vantages.filter(v => !accountId || v.accountId === accountId).map((v) => db.accounts.get(v.accountId)).find((a) => a?.capabilities.includes('resetSession'));
   if (!account) return null;
   const reset = async () => {
     const ok = await askConfirm({
@@ -33,7 +33,7 @@ export function ResetSessionCard({ conv }: { conv: P.ConversationView }) {
     }
   };
   return (
-    <Card title="Secure session" icon="lock">
+    <Card title="Secure session" icon="lock" class="pf-session">
       <button class="btn ghost small" disabled={busy || account.status !== 'online'} onClick={() => void reset()}>
         Reset secure session
       </button>

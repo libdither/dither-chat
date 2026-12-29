@@ -5,6 +5,7 @@
  *
  * Timelines, the inbox, notifications and pending sends are state.ts's: they react to events but are not this.
  */
+import { originalSources } from '@dither-chat/protocol';
 import { batch } from '@preact/signals';
 import { ObservableTable } from './client/observable-table.ts';
 import type * as P from '@dither-chat/protocol';
@@ -529,11 +530,14 @@ export function streamChannelOf(db: Pick<Db, 'conversations'>, convId: string): 
 }
 
 /** One dependency per target, except where the page already carries the message. */
+export function externalQuoteSources(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
+  const refs = originalSources(messages, skip);
+  if (refs.size) for (const m of messages) if (!skip?.(m)) refs.delete(m.id);
+  return refs;
+}
+
 export function externalQuoteIds(messages: P.MessageView[], skip?: (m: P.MessageView) => boolean) {
-  const ids = new Set<string>();
-  for (const m of messages) if (m.replyToId && !skip?.(m)) ids.add(m.replyToId);
-  if (ids.size) for (const m of messages) if (!skip?.(m)) ids.delete(m.id);
-  return ids;
+  return new Set(externalQuoteSources(messages, skip).keys());
 }
 
 // A message trimmed off the saved tail may be a quote. Remember just those

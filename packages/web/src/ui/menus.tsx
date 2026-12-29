@@ -397,7 +397,8 @@ function selectableBody(m: P.MessageView, fallback: string) {
 function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, palette = false, onQuote?: (id: string) => void, nav: Navigation = browserNavigation): MenuEntry[] {
   const scope = reactionScope(m.conversationId);
   const self = isSelfIdentity(m.authorId);
-  const thread = m.threadId ? db.conversations.get(m.threadId) : null;
+  // Notice shortcuts are validated by the account-aware timeline resolver.
+  const thread = m.kind !== 'system' && m.threadId ? db.conversations.get(m.threadId) : null;
   const original = m.forward?.messageId && m.forward.conversationId ? m.forward : null;
   const text = m.forward?.text ?? m.body;
   const live = !m.deleted && m.kind !== 'system';
@@ -455,7 +456,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
       },
       { label: 'Copy Message Link', icon: 'link', hint: 'L', track: 'copy link', run: () => copy(messageLink(m), 'Link copied') },
       canMarkUnread(m, self) && { label: 'Mark Unread', icon: 'mail', hint: 'U', track: 'mark unread', run: () => void markUnreadFrom(m) },
-      m.replyToId && {
+      m.kind !== 'system' && m.replyToId && {
         label: 'Go to Replied Message',
         icon: 'chevronUp',
         track: 'go to replied',

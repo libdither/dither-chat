@@ -32,7 +32,9 @@ import { sized } from './perf.ts';
  * the inbox or a kept page renamed or removed, given a new meaning, or newly read as always there. Not for an added
  * field the code takes as optional (an older hub leaves it out too) or anything the catch-up brings again.
  */
-const SNAPSHOT_VERSION = 1;
+// A v1 message's seenVia can include backup-only observers. An empty
+// catch-up would never replace those stored notice targets.
+const SNAPSHOT_VERSION = 2;
 const SCHEMA = `v${SNAPSHOT_VERSION}`;
 
 /**

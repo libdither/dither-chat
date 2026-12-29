@@ -6,6 +6,8 @@
  * after the newest it has, and the ones it has that changed (edits, deletions, reactions, triage). A timeline too far
  * behind (more new messages than a page, or older than the journal) gets the newest page to replace what it holds.
  */
+import { addOriginal, originalSources } from '@dither-chat/protocol';
+import { resolveOriginals } from './store/system.ts';
 import type * as P from '@dither-chat/protocol';
 import { INBOX_DAYS, INBOX_LIMITS, MAX_SYNC_TIMELINES } from '@dither-chat/protocol';
 import type { Attention } from './attention.ts';
@@ -73,6 +75,8 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
   }
 
   const held = new Map<string, number>();
+  const sources: P.OriginalSources = new Map();
+  const noticeTargets = new Set<string>();
   for (const t of (Array.isArray(req.timelines) ? req.timelines : []).slice(0, MAX_SYNC_TIMELINES)) {
     if (typeof t?.key !== 'string' || !/^[cpk]:[\w-]+$/.test(t.key)) continue;
     const tl = timeline(store, t);
@@ -80,25 +84,46 @@ export function syncResponse(ctx: SyncContext, req: P.SyncRequest, now = Date.no
     msgs.push(...tl.messages);
     // A replacement supplies its own replies below. Shared targets need just the oldest cursor.
     if (!tl.replace && Array.isArray(t.quoteIds)) for (const id of t.quoteIds) {
-      if (typeof id === 'string') held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
+      if (typeof id !== 'string') continue;
+      held.set(id, Math.min(t.seq, held.get(id) ?? t.seq));
+      const accounts = t.noticeQuoteAccounts?.[id];
+      // A shared preview is unscoped, but its notice still needs access changes.
+      if (Array.isArray(accounts)) noticeTargets.add(id);
+      if (!Array.isArray(accounts) || !accounts.length) addOriginal(sources, id);
+      else for (const a of accounts) if (typeof a === 'string' && a) addOriginal(sources, id, a);
     }
   }
 
   const have = new Set(msgs.map((m) => m.id));
-  const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !have.has(m.replyToId)) want.add(m.replyToId);
+  const want = originalSources(msgs);
+  for (const id of have) want.delete(id);
   // The reply itself need not have changed. Probe the target and its journal row by ID,
   // including messages physically removed since the page was saved.
   if (held.size) {
-    const targets = store.raw<{ id: string }>(
-      `SELECT q.key AS id FROM json_each(?) q
+    // Gaining access to a moved original changes its conversation, even if
+    // the message itself is untouched. Only notice links depend on that access.
+    const targets = store.raw<{ id: string; changed: number | null }>(
+      `SELECT q.key AS id, (c.seq > q.value OR m.id IS NULL) AS changed FROM json_each(?) q
        LEFT JOIN sync_change c ON c.kind = 'message' AND c.id = q.key
        LEFT JOIN message m ON m.id = q.key
-       WHERE c.seq > q.value OR m.id IS NULL`, JSON.stringify(Object.fromEntries(held)),
+       LEFT JOIN sync_change v ON v.kind = 'conversation' AND v.id = m.conversation_id
+       WHERE changed OR v.seq > q.value`, JSON.stringify(Object.fromEntries(held)),
     );
-    for (const { id } of targets) if (!have.has(id)) want.add(id);
+    // A new reference may share an unchanged original with an older reply or a different
+    // observer's notice. Consider all those sources before invalidating the shared preview.
+    const refresh = new Set(want.keys());
+    for (const { id, changed } of targets) if (changed || noticeTargets.has(id)) refresh.add(id);
+    for (const id of refresh) if (!have.has(id)) {
+      const accounts = sources.get(id);
+      if (accounts === null) addOriginal(want, id);
+      else if (accounts) for (const a of accounts) addOriginal(want, id, a);
+    }
   }
-  if (want.size) Object.assign(out, store.quoteTargets(want));
+  if (want.size) {
+    const { ids, hiddenNoticeQuotes } = resolveOriginals(store.db, want, { refresh: true });
+    if (hiddenNoticeQuotes) out.hiddenNoticeQuotes = hiddenNoticeQuotes;
+    if (ids.size) Object.assign(out, store.quoteTargets(ids));
+  }
   out.identities = store.identitiesOf([...msgs, ...out.quoted]);
   return out;
 }

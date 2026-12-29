@@ -164,9 +164,11 @@ export interface AboutView extends Omit<About, 'members' | 'pinned' | 'fields' |
   /** A space's members your accounts have seen, with the adversarial `members` setting on. */
   coverage?: MemberCoverageView;
   pinned?: {
+    /** When the list was read, if earlier than the profile itself. Defaults to fetchedAt. */
+    observedAt?: number;
     /** Pinned messages the hub has, newest pin first. */
     messages: MessageView[];
-    /** Pinned messages the hub has not stored. */
+    /** Reported pins with no visible original for this account. */
     missing: number;
     canEdit: boolean;
     reason?: string;

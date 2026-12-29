@@ -10,6 +10,7 @@ import * as P from '@dither-chat/protocol';
 import type * as M from '@dither-chat/protocol/mail-iface';
 import { hubId } from '@dither-chat/protocol/ids';
 import type { Store } from '../store.ts';
+import { pageReferences, windowAfter, windowBefore } from '../store/messages.ts';
 import { parseCursor } from '../chats.ts';
 import { scoreElsewhere } from '../elsewhere.ts';
 import { AWAITS_MS, excerptOf } from '../rungs.ts';
@@ -365,8 +366,9 @@ export function chatMailContext(hub: MailHub, places: MailPlaces, chat: Store, t
  * A person's chat (GET /api/chats/person:<id>/messages): their chat timeline and their mail with you alone, merged by
  * `(ts, id)` under one cursor, `limit` over both; and what they wrote in threads with others in the page's range.
  */
-export function personPage(hub: MailHub, places: MailPlaces, chat: Store, personId: string, before: Cursor | null, limit: number, now = Date.now()): P.MessagePage {
-  const chats = chat.personTimeline(personId, before, limit);
+export function personPage(hub: MailHub, places: MailPlaces, chat: Store, personId: string, before: Cursor | null, limit: number, now = Date.now()): P.MessagePage & { conversationIds: string[] } {
+  const directs = chat.personDirects(personId);
+  const chats = windowBefore(chat, directs, before, limit);
   const placed = places.personPlaced(personId);
   const sortedPlaced = [...placed.values()].sort((a, b) => b.row.last_at - a.row.last_at);
   const threads = sortedPlaced.map((p) => p.row.id as string);
@@ -376,21 +378,22 @@ export function personPage(hub: MailHub, places: MailPlaces, chat: Store, person
   const all = [...chats.messages, ...mail.messages].sort(newer);
   const messages = all.slice(0, limit).reverse();
   const hasMore = chats.hasMore || page.hasMore || all.length > limit;
+  const refs = pageReferences(chat, messages.filter(m => !m.mail));
   const identities = new Map<string, P.IdentityView>();
-  for (const i of [...chats.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
+  for (const i of [...refs.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
   // The range this page stands for: from its oldest message (the start, on the last page) up to where the newer page
   // began (now, on the newest), so the pages' ranges meet without a gap or an overlap.
   const lo = hasMore && messages.length ? messages[0].ts : 0;
   const hi = before ? before.ts : Number.MAX_SAFE_INTEGER;
   const elsewhere = elsewhereIn(hub, places, chat, personId, new Set(threads), lo, hi, now);
   for (const i of elsewhere.identities) if (!identities.has(i.id)) identities.set(i.id, i);
-  return { ...chats, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
+  return { ...refs, seq: chats.seq, conversationIds: directs, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
 }
 
 /** Newer page of a person's unified chat (chat + 1-on-1 mail) after `after` (`?after=`). */
 export function personPageAfter(hub: MailHub, places: MailPlaces, chat: Store, personId: string, after: Cursor, limit: number, now = Date.now()): P.MessagePage & { conversationIds: string[] } {
   const directs = chat.personDirects(personId);
-  const chats = chat.mergedTimelineAfter(directs, after, limit);
+  const chats = windowAfter(chat, directs, after, limit);
   const placed = places.personPlaced(personId);
   const threads = [...placed.values()].map((p) => p.row.id as string);
   const page = mailRowsAfter(hub, threads, after, limit, true);
@@ -398,13 +401,14 @@ export function personPageAfter(hub: MailHub, places: MailPlaces, chat: Store, p
   const all = [...chats.messages, ...mail.messages].sort(older);
   const messages = all.slice(0, limit);
   const hasMore = chats.hasMore || page.hasMore || all.length > limit;
+  const refs = pageReferences(chat, messages.filter(m => !m.mail));
   const identities = new Map<string, P.IdentityView>();
-  for (const i of [...chats.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
+  for (const i of [...refs.identities, ...mail.identities]) if (!identities.has(i.id)) identities.set(i.id, i);
   const lo = after.ts;
   const hi = hasMore && messages.length ? messages[messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
   const elsewhere = elsewhereIn(hub, places, chat, personId, new Set(threads), lo, hi, now);
   for (const i of elsewhere.identities) if (!identities.has(i.id)) identities.set(i.id, i);
-  return { ...chats, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
+  return { ...refs, seq: chats.seq, conversationIds: directs, messages, identities: [...identities.values()], hasMore, elsewhere: elsewhere.items };
 }
 
 /** Context window around a chat or mail message inside a person's unified chat (`?around=`). */
@@ -435,7 +439,6 @@ export function personPageContext(
   if (chatRow && directs.includes(chatRow.conversation_id as string)) {
     anchor = { ts: chatRow.ts as number, id: chatRow.id as string };
     anchorMsg = chat.messageViews([chatRow])[0]!;
-    addIdents(chat.identitiesOf([anchorMsg]));
   } else {
     const mailRow = hub.store.db.query('SELECT * FROM mail_message WHERE id = ? AND draft = 0').get(messageId) as Row | null;
     if (mailRow && threadSet.has(mailRow.thread_id as string)) {
@@ -456,14 +459,14 @@ export function personPageContext(
   }
   if (!anchor || !anchorMsg) return null;
 
-  const prevChat = chat.mergedTimeline(directs, anchor, around);
+  const prevChat = windowBefore(chat, directs, anchor, around);
   const prevMailPage = mailRows(hub, threads, anchor, around, true, lastAtByThread);
   const prevMail = mailViews(hub, places, chat, prevMailPage.rows, placed, prevMailPage.via);
   const prevAll = [...prevChat.messages, ...prevMail.messages].sort(newer);
   const prevMsgs = prevAll.slice(0, around).reverse();
   const hasMore = prevChat.hasMore || prevMailPage.hasMore || prevAll.length > around;
 
-  const nextChat = chat.mergedTimelineAfter(directs, anchor, around);
+  const nextChat = windowAfter(chat, directs, anchor, around);
   const nextMailPage = mailRowsAfter(hub, threads, anchor, around, true);
   const nextMail = mailViews(hub, places, chat, nextMailPage.rows, placed, nextMailPage.via);
   const nextAll = [...nextChat.messages, ...nextMail.messages].sort(older);
@@ -471,35 +474,23 @@ export function personPageContext(
   const hasNewer = nextChat.hasMore || nextMailPage.hasMore || nextAll.length > around;
 
   const messages = [...prevMsgs, anchorMsg, ...nextMsgs];
-  addIdents(prevChat.identities);
+  const refs = pageReferences(chat, messages.filter(m => !m.mail));
+  addIdents(refs.identities);
   addIdents(prevMail.identities);
-  addIdents(nextChat.identities);
   addIdents(nextMail.identities);
-
-  const quotedMap = new Map<string, P.MessageView>();
-  for (const q of [...(prevChat.quoted ?? []), ...(nextChat.quoted ?? [])]) quotedMap.set(q.id, q);
-  if (anchorMsg.replyToId && !messages.some((m) => m.id === anchorMsg!.replyToId) && !quotedMap.has(anchorMsg.replyToId)) {
-    const q = chat.messageView(anchorMsg.replyToId);
-    if (q) {
-      quotedMap.set(q.id, q);
-      addIdents(chat.identitiesOf([q]));
-    }
-  }
-  const removedQuotes = [...new Set([...(prevChat.removedQuotes ?? []), ...(nextChat.removedQuotes ?? [])])];
 
   const lo = hasMore && messages.length ? messages[0]!.ts : 0;
   const hi = hasNewer && messages.length ? messages[messages.length - 1]!.ts : Number.MAX_SAFE_INTEGER;
   const elsewhere = elsewhereIn(hub, places, chat, personId, threadSet, lo, hi, now);
   addIdents(elsewhere.identities);
   return {
+    ...refs,
     messages,
     identities: [...identities.values()],
     hasMore,
     hasNewer,
     seq: prevChat.seq ?? nextChat.seq,
     conversationIds: directs,
-    ...(quotedMap.size ? { quoted: [...quotedMap.values()] } : {}),
-    ...(removedQuotes.length ? { removedQuotes } : {}),
     elsewhere: elsewhere.items,
   };
 }

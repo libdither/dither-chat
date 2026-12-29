@@ -87,8 +87,11 @@ function makeMsg(id: string, authorId: string, body: string, ts: number, extra: 
     reactions: [],
     attachments: [],
     embeds: [],
+    threadId: null,
+    seenVia: ['acc_1'],
+    triage: null,
     ...extra,
-  } as unknown as P.MessageView;
+  };
 }
 
 beforeEach(() => {
@@ -841,7 +844,8 @@ test('ElsewhereRows defaults to By time and groups messages from the same group 
   const MIN = 60_000;
   const H = 60 * MIN;
   const DAY = 24 * H;
-  const now = Date.now();
+  // Keep the three recent messages on the same day even just after midnight.
+  const now = new Date().setHours(12, 0, 0, 0);
   const runId = crypto.randomUUID().slice(0, 8);
   const person = { id: `peer_ew_${runId}`, name: 'Maren Lind' } as P.PersonView;
   const mk = (place: string, title: string, ts: number, id: string, excerpt: string): P.ElsewhereView => ({

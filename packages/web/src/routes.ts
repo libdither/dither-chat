@@ -1,5 +1,8 @@
 /** The app's addresses: a route and the hash that names it. Pure, so tests can import it; state.ts keeps the live route. */
 
+export type AboutSection = import('@dither-chat/protocol').AboutKey | 'info' | 'members' | 'pins' | 'invite' | 'permissions' | 'session';
+export type SafetyFocus = { peer: string; accountId: string; conversationId: string };
+
 export type Route =
   /**
    * `mail`: a list of mail shown in the inbox's place (docs/mail.md "Mail as chats"): Updates, Everything, Starred, Sent,
@@ -15,7 +18,7 @@ export type Route =
   /** graph: the people graph (graph/GraphView.tsx) in place of a thread. */
   | { view: 'people'; person?: string; graph?: boolean; same?: boolean }
   /** A profile page (docs/profile.md): a person, an identity not merged into one, or a conversation or space. */
-  | { view: 'profile'; person?: string; identity?: string; conv?: string; space?: string }
+  | { view: 'profile'; person?: string; identity?: string; conv?: string; space?: string; section?: AboutSection; account?: string; safety?: SafetyFocus }
   | { view: 'spaces' }
   | { view: 'space'; space: string; conv?: string }
   | { view: 'folder'; folder: string; conv?: string; person?: string }
@@ -51,15 +54,21 @@ export function parseHash(h = location.hash): Route {
   const [path, query] = h.replace(/^#\/?/, '').split('?');
   const p = path.split('/').filter(Boolean).map(decodeURIComponent);
   const q = new URLSearchParams(query ?? '');
+  const peer = q.get('safety');
+  const accountId = q.get('as');
+  const conversationId = q.get('chat');
+  const safety = peer && accountId && conversationId ? { safety: { peer, accountId, conversationId } } : {};
+  const section = q.get('section');
   switch (p[0]) {
     case 'people':
       return p[1] === 'graph' && !p[2] ? { view: 'people', graph: true } : p[1] === 'same' && !p[2] ? { view: 'people', same: true } : { view: 'people', person: p[1] };
     case 'p':
-      return { view: 'profile', person: p[1] };
+      return { view: 'profile', person: p[1], ...safety };
     case 'i':
-      return { view: 'profile', identity: p[1] };
+      return { view: 'profile', identity: p[1], ...safety };
     case 'about':
-      return p[1] === 's' ? { view: 'profile', space: p[2] } : { view: 'profile', conv: p[2] };
+      return { view: 'profile', ...(p[1] === 's' ? { space: p[2] } : { conv: p[2] }),
+        ...(section && /^[A-Za-z]+$/.test(section) ? { section: section as AboutSection } : {}), ...(accountId ? { account: accountId } : {}) };
     // The Groups list joined the inbox; its links still open the same conversation there.
     case 'groups':
       return { view: 'inbox', conv: p[1] === 'c' ? p[2] : undefined };
@@ -121,10 +130,19 @@ export function href(r: Route): string {
     }
     case 'people':
       return r.person ? `#/people/${e(r.person)}` : r.graph ? '#/people/graph' : r.same ? '#/people/same' : '#/people';
-    case 'profile':
-      if (r.conv) return `#/about/c/${e(r.conv)}`;
-      if (r.space) return `#/about/s/${e(r.space)}`;
-      return r.person ? `#/p/${e(r.person)}` : `#/i/${e(r.identity ?? '')}`;
+    case 'profile': {
+      const path = r.space ? `#/about/s/${e(r.space)}` : r.conv ? `#/about/c/${e(r.conv)}` : r.person ? `#/p/${e(r.person)}` : `#/i/${e(r.identity ?? '')}`;
+      const q = new URLSearchParams();
+      if (r.conv || r.space) {
+        if (r.section) q.set('section', r.section);
+        if (r.account) q.set('as', r.account);
+      } else if (r.safety) {
+        q.set('safety', r.safety.peer);
+        q.set('as', r.safety.accountId);
+        q.set('chat', r.safety.conversationId);
+      }
+      return q.size ? path + '?' + q : path;
+    }
     case 'spaces':
       return '#/spaces';
     case 'space':

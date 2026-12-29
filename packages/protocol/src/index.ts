@@ -1,6 +1,7 @@
 export * from './brands.ts';
 export * from './ontology.ts';
 export * from './adapter.ts';
+export { systemFact, type SystemItem, type SystemFact } from './system.ts';
 export * from './compose.ts';
 export * from './api.ts';
 export * from './search.ts';

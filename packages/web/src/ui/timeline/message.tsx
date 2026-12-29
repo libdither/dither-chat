@@ -3,6 +3,9 @@ import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
 import { useState } from 'preact/hooks';
 import { callDisplay, clock, fullTime, gap, since } from '../../format.ts';
+import { postKey } from '../../feed.ts';
+import { singleEventAccount } from '../../eventAccount.ts';
+import { announcementEvent } from '../../system.ts';
 import { gifLinkOf } from '../../gifs.ts';
 import { convById, isMailPlace } from '../../mail/chats.ts';
 import { historyOnMenu, openHistory } from '../../messageHistory.ts';
@@ -40,6 +43,20 @@ import { MsgActionsSlot } from './actions.tsx';
 import { Attachments, Embeds, MediaFold, PlainGif } from './attachments.tsx';
 import { Body, Edited, Moved, PendingBody, SystemLine } from './body.tsx';
 import { ShiftWorthPill } from './header.tsx';
+
+function Announcement({ m }: { m: P.MessageView }) {
+  const nav = useNavigation();
+  const event = () => announcementEvent(m, db.conversations.get(m.conversationId), singleEventAccount(m.network));
+  return (
+    <span class="msg-blast">
+      <Icon name="announcement" size={12} /> Announcement to every guest
+      {event() && <button type="button" class="msg-event-link" onClick={() => {
+        const id = event();
+        if (id) nav.go({ view: 'feed', post: postKey(m.network, id) });
+      }}>View event</button>}
+    </span>
+  );
+}
 
 /**
  * A deleted or disappeared message the hub kept (docs/history.md): one short line in grey, so the eye passes over it.
@@ -157,7 +174,7 @@ function OriginInline({ m, cue }: { m: P.MessageView; cue: 'inline-platform' | '
  * draws them; `run`, the messages whose pictures this one draws after its own, when it ends a run of them; `absorbed`,
  * a message of a run whose pictures the run's last message draws.
  */
-export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
+export const MessageItem = memo(function MessageItem({ m, opened, grouped, onReply, onQuote, highlight, editing: isEditing, referenced, onUnshade, target, onPage, thread, who, whoIdent, net, tag, onTag, pictures, run, absorbed, chipRun, subject, quoteAbove, cameSince, saving, deleting, originCue }: { m: P.MessageView; opened: boolean; grouped: boolean; onReply: (m: P.MessageView) => void; onQuote: (id: string) => void; highlight: boolean; editing?: boolean; referenced?: boolean; onUnshade?: (id: string) => void; target: P.MessageView | null; onPage?: (id: string) => P.MessageView | undefined; thread: P.ConversationView | null; who?: string; whoIdent?: string; net?: boolean; tag?: boolean; onTag?: (convId: string) => void; pictures: PictureLayout; run?: P.MessageView[]; absorbed?: boolean; chipRun?: P.MessageView[]; subject?: boolean; quoteAbove?: boolean; cameSince?: boolean; saving?: string; deleting?: boolean; originCue?: OriginCue }) {
   const nav = useNavigation();
   if (counting) rendered('MessageItem');
   identitiesRev.value;
@@ -216,7 +233,8 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
   if (m.kind === 'system')
     return (
       <div class={`msg system${highlight ? ' flash' : ''}${deleting ? ' deleting' : ''}`} id={`m-${m.id}`} {...menuProps}>
-        <Icon name="chevronRight" size={12} /> <SystemLine m={m} /> <span class="msg-time">{clock(m.ts)}</span>
+        <SystemLine m={m} onPage={onPage} /> <span class="msg-time">{clock(m.ts)}</span>
+        {!m.deleted && !!m.attachments.length && <Attachments m={m} layout={pictures} />}
         {deleting && <span class="msg-edited msg-inflight">Deleting…</span>}
         <ReactionBar m={m} />
       </div>
@@ -356,12 +374,7 @@ export const MessageItem = memo(function MessageItem({ m, opened, grouped, onRep
           </ForwardCardLazy>
         ) : (
           <>
-            {/* An event host's blast to every guest (docs/events.md): an announcement, marked as one. */}
-            {m.blast && (
-              <span class="msg-blast">
-                <Icon name="announcement" size={12} /> Announcement to every guest
-              </span>
-            )}
+            {m.blast && <Announcement m={m} />}
             <RichHead m={m} />
             <StoryReplyLine m={m} />
             {m.poll ? <PollCardLazy m={m} fallback={<Body m={m} />} /> : gif ? null : <Body m={m.contacts ? withoutCardLines(m) : m} tail={ticks} />}

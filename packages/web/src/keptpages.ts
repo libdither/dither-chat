@@ -9,6 +9,7 @@
  * least recently used go first past MAX_PAGES or MAX_PAGES_CHARS. Nothing here is ever sent anywhere.
  */
 import type * as P from '@dither-chat/protocol';
+import { addSystemIdentities } from '@dither-chat/protocol';
 import { externalQuoteIds, quoteSlots } from './syncmodel.ts';
 
 /** Pages kept, most recently used first. 60 served 80% of a week's opens in a replay, 40 77.5%, 12 60.5% (docs/perf.md). */
@@ -106,9 +107,13 @@ function keptPage(key: string, t: LiveTimeline, identities: Map<string, P.Identi
   const people = new Set<string>();
   for (const m of messages) {
     if (m.authorId) people.add(m.authorId);
+    addSystemIdentities(people, m);
     for (const r of m.reactions) for (const i of r.identityIds) people.add(i);
   }
-  for (const q of quoted) if (q.authorId) people.add(q.authorId);
+  for (const q of quoted) {
+    if (q.authorId) people.add(q.authorId);
+    addSystemIdentities(people, q);
+  }
   const ids: P.IdentityView[] = [];
   for (const id of people) {
     const i = identities.get(id);

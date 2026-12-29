@@ -1,9 +1,11 @@
 /** Triage pending/pruning queue, bootstrap assembly and dirty flush. */
 import type * as P from '@dither-chat/protocol';
+import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { pendingLinks, requestViews } from '../add.ts';
 import { postAuthors } from '../feed.ts';
 import type { TableRow } from './rows.generated.ts';
+import { resolveOriginals } from './system.ts';
 import { query, edgeView } from './shared.ts';
 import type { Store } from '../store.ts';
 
@@ -12,7 +14,7 @@ type SyncHost = Pick<Store,
   | 'bumpGraph' | 'categories' | 'categoryProvider' | 'conversationView' | 'conversationViews' | 'db'
   | 'dirty' | 'edgesOfSpace' | 'folders' | 'identitiesByIds' | 'identitiesOf' | 'identityView'
   | 'isSelf' | 'messageViews' | 'personView' | 'placeCategories' | 'placePrefs' | 'presenceNow'
-  | 'reactionUsage' | 'rules' | 'selfIdentities' | 'spaceView' | 'threadPartsOf'
+  | 'quoteTargets' | 'reactionUsage' | 'rules' | 'selfIdentities' | 'spaceView' | 'threadPartsOf'
 >;
 
 // ------------------------------------------------------------ triage queue & pruning
@@ -163,6 +165,7 @@ export function bootstrap(host: SyncHost, opts: { edgesInConversations?: boolean
 function identityIdsInMessage(m: P.MessageView): Set<string> {
   const ids = new Set<string>();
   if (m.authorId) ids.add(m.authorId);
+  addSystemIdentities(ids, m);
   for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
   for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
   if (m.body.includes('<@')) {
@@ -200,9 +203,8 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     if (r) out.push({ t: 'space', space: host.spaceView(r), edges: host.edgesOfSpace(id) });
   }
   function pushConversation(conversation: P.ConversationView) {
-    // Only the simultaneous arrival of a live preview hides the backfill.
-    const last = conversation.lastMessage;
-    const backfilled = last && d.messages.has(last.id) && d.backfilled.has(conversation.id);
+    // Older rows can restore a notice target without changing the preview.
+    const backfilled = d.backfilled.has(conversation.id);
     out.push({ t: 'conversation', conversation, ...(backfilled ? { backfilled: true } : {}) });
   }
   if (d.conversations.size === 1) {
@@ -221,10 +223,26 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
     const ids = [...d.messages.keys()];
     const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify(ids));
     const views = host.messageViews(rows);
+    // Pages and resume already include these originals. A live pin or poll can point
+    // outside every timeline on this device. Use one batched read for the whole flush.
+    const refs = originalSources(views, m => m.kind !== 'system');
+    const { ids: targets, allowed } = resolveOriginals(host.db, refs);
+    const originals = new Map(targets.size ? host.quoteTargets(targets).quoted.map(q => [q.id, q]) : []);
+    function emit(m: P.MessageView, identities: P.IdentityView[]) {
+      const noticeQuotes: P.MessageView[] = [];
+      if (m.kind === 'system' && originals.size) {
+        for (const [id, accounts] of originalSources([m])) {
+          const original = originals.get(id);
+          if (original && allowed(id, accounts)) noticeQuotes.push(original);
+        }
+      }
+      out.push({ t: 'message', message: m, identities, live: d.messages.get(m.id) ?? false,
+        ...(noticeQuotes.length ? { noticeQuotes } : {}) });
+    }
     // Fetch all identities referenced across the flushed message batch in one SQL query instead of 1 query per message.
     if (views.length === 1) {
       const m = views[0]!;
-      out.push({ t: 'message', message: m, identities: host.identitiesOf([m]), live: d.messages.get(m.id) ?? false });
+      emit(m, host.identitiesOf([m]));
     } else if (views.length > 1) {
       const allIdns = new Map(host.identitiesOf(views).map((i) => [i.id, i]));
       for (const m of views) {
@@ -234,7 +252,7 @@ export function flush(host: SyncHost, all = false): P.ClientEvent[] {
           const v = allIdns.get(iid);
           if (v) idns.push(v);
         }
-        out.push({ t: 'message', message: m, identities: idns, live: d.messages.get(m.id) ?? false });
+        emit(m, idns);
       }
     }
   }

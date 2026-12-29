@@ -185,7 +185,23 @@ export interface ReactionUsage {
   emoji?: CustomEmojiView;
 }
 
+export interface SystemRefs {
+  replyToId?: HubId;
+  threadId?: HubId;
+  eventId?: string;
+}
+
 export interface MessageView {
+  /** When backups supplied copies, only these accounts can link to or from this message in a notice. */
+  systemObservers?: HubId[];
+  /** Per-observer references. An empty list explicitly disables the shared legacy shortcuts. */
+  systemRefs?: (SystemRefs & { account: HubId })[];
+  /** Accounts with nearby chat history. Time alone does not attribute a change to this line. */
+  nearbyChanges?: HubId[];
+  /** Observations disabled by a conflicting replay, scoped to the observer. */
+  systemConflicts?: HubId[];
+  /** An account's view of the same system message can differ from another's. */
+  system?: { account: HubId; event: import('../system.ts').SystemFact<HubId>; partial?: true }[];
   id: HubId;
   conversationId: HubId;
   network: Network;
@@ -216,10 +232,14 @@ export interface MessageView {
   movedAt?: number;
   /** An event host's announcement to every guest (extra.ts blast; docs/events.md "Conversations"). */
   blast?: true;
+  /** Native event for a host announcement or service message, on event networks only. */
+  eventId?: string;
   /** Other things that happened to it the hub kept: reactions taken back, pins (docs/history.md). Reaction times are on `reactions`. */
   events?: number;
   /** Pinned, as the last pin or unpin the hub saw says. */
   pinned?: boolean;
+  /** Latest observed state is an unpin. An absent flag alone says nothing about a network pin list. */
+  unpinnedAt?: number;
   /** Your own messages: how many people it reached, read and played, and the latest of those. */
   receipts?: { delivered: number; read: number; played: number; latest: { identityId: HubId; state: ReceiptState; at: number } };
   /** Something is wrong with this message's encryption, e.g. it came in the clear in an encrypted room. */
@@ -360,6 +380,8 @@ export interface MessagePage {
   /** Targets outside the page, and IDs with no remaining message row. */
   quoted?: MessageView[];
   removedQuotes?: HubId[];
+  /** Original ID to observers that can no longer use it for a notice. Other previews stay valid. */
+  hiddenNoticeQuotes?: Record<HubId, HubId[]>;
   messages: MessageView[];
   identities: IdentityView[];
   hasMore: boolean;
@@ -385,4 +407,67 @@ export function inboxGroup(d: TriageView['decision'] | null | undefined): keyof 
 export interface InboxPage {
   items: InboxItem[];
   identities: IdentityView[];
+}
+
+/** Same identity dependencies for pages, individual events in a batch, and saved timelines. */
+export function addSystemIdentities(ids: Set<string>, m: MessageView): void {
+  for (const observation of m.system ?? []) for (const part of observation.event.items) {
+    if (part.actor) ids.add(part.actor);
+    if (part.kind === 'safety') ids.add(part.peer);
+    if (part.kind === 'contact') ids.add(part.person);
+    if (part.kind === 'membership' && Array.isArray(part.subjects)) for (const who of part.subjects) ids.add(who);
+  }
+}
+
+export function noticeAccounts(m: MessageView): HubId[] {
+  return m.systemObservers ?? m.seenVia;
+}
+
+// Old hubs did not record who supplied a shortcut. Only a sole observer is unambiguous.
+export function noticeRefs(m: MessageView, account: HubId): SystemRefs {
+  if (!noticeAccounts(m).includes(account)) return {};
+  if (m.systemRefs) return m.systemRefs.find(r => r.account === account) ?? {};
+  if (m.seenVia.length !== 1 || m.seenVia[0] !== account || m.systemConflicts?.length) return {};
+  return { replyToId: m.replyToId ?? undefined, threadId: m.threadId ?? undefined, eventId: m.eventId };
+}
+
+// A pin or poll may identify its original by a reply, an explicit target or both.
+export function noticeOriginal(message: HubId | undefined, replyToId: HubId | undefined) {
+  if (message && replyToId && message !== replyToId) return;
+  return message ?? replyToId;
+}
+
+// Ordinary replies use the unified inbox. Notice-only targets require a matching observer.
+export type OriginalSources = Map<HubId, Set<HubId> | null>;
+
+export function addOriginal(refs: OriginalSources, id: HubId, account?: HubId) {
+  if (!account) refs.set(id, null);
+  else if (!refs.has(id)) refs.set(id, new Set([account]));
+  else refs.get(id)?.add(account);
+}
+
+export function originalSources(messages: MessageView[], skip?: (m: MessageView) => boolean): OriginalSources {
+  const refs: OriginalSources = new Map();
+  for (const m of messages) {
+    if (skip?.(m)) continue;
+    if (m.kind !== 'system') {
+      if (m.replyToId) addOriginal(refs, m.replyToId);
+      continue;
+    }
+    if (m.deleted) continue;
+    for (const account of noticeAccounts(m)) {
+      if (m.systemConflicts?.includes(account)) continue;
+      const { replyToId } = noticeRefs(m, account);
+      const items = m.system?.find(o => o.account === account)?.event.items ?? [];
+      let independent = true;
+      for (const item of items) {
+        if (item.kind !== 'pin' && item.kind !== 'pollEnded') continue;
+        independent = false;
+        const original = noticeOriginal(item.message, replyToId);
+        if (original) addOriginal(refs, original, account);
+      }
+      if (independent && replyToId) addOriginal(refs, replyToId, account);
+    }
+  }
+  return refs;
 }

@@ -252,6 +252,9 @@ describe('more like Discord', () => {
     store.ingest(d, { t: 'pin', conversation: 'off', message: 'pin1', pinned: true, ts: 52_000 });
     store.ingest(d, { t: 'pin', conversation: 'off', message: 'pin2', pinned: true, ts: 52_000 });
     store.ingest(d, { t: 'pin', conversation: 'off', message: 'pin2', pinned: false, ts: 53_000 });
+    // A repeated removal still wins over a pin delivered out of order.
+    store.ingest(d, { t: 'pin', conversation: 'off', message: 'pin2', pinned: false, ts: 53_002 });
+    store.ingest(d, { t: 'pin', conversation: 'off', message: 'pin2', pinned: true, ts: 53_001 });
     expect(find('rules is:pinned')).toEqual(['pin1']);
     expect(find('pinned:true')).toEqual(['pin1']);
   });

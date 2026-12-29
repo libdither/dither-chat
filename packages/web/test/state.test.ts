@@ -708,6 +708,70 @@ test('a wake racing a silent socket preserves the network signal that started th
   expect(await back.promise).toMatchObject({ reason: 'network', networkChange: true, attempts: 1, via: 'post', posts: 1 });
 });
 
+// Answer just the selected requests in process. Socket frames and other requests still use the mock hub.
+function answerLocally(answer: (path: string, init?: RequestInit) => Response | undefined) {
+  const request = globalThis.fetch;
+  globalThis.fetch = ((input, init) => {
+    const response = answer(String(input), init);
+    return response ? Promise.resolve(response) : request(input, init);
+  }) as typeof fetch;
+  return { [Symbol.dispose]() { globalThis.fetch = request; } };
+}
+
+for (const hot of [true, false]) test('reopening a closed profile checks pins after ' + (hot ? 'an unpin in RAM' : 'a cross-topic deletion on disk'), async () => {
+  const { startProfileCache, clearProfileCache, getProfileSync, putProfileCached } = await import('../src/profilecache.ts');
+  const { loadProfileBundle } = await import('../src/profileloader.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  startProfileCache();
+  await clearProfileCache();
+  try {
+    const key = 'c:cnv_1';
+    const cacheKey = key + '@acc_1';
+    const original = makeMsg('original', hot ? 'cnv_1' : 'topic', 'peer', 'Pinned', 1, { pinned: true, seenVia: ['acc_1'] });
+    const about: P.AboutView = {
+      target: { kind: 'conversation', id: 'cnv_1' }, network: 'discord', accountId: 'acc_1', canConfigure: true,
+      fields: {}, identities: [], fetchedAt: Date.now(), pinned: { messages: [original], missing: 0, canEdit: true },
+    };
+    const bundle: P.PlaceProfileBundle = { kind: 'place', key, accountId: 'acc_1', about, syncSeq: 10, etag: 'old', fetchedAt: Date.now() };
+    await putProfileCached(bundle, { cacheKey, promoteRam: hot });
+    expect(!!getProfileSync(cacheKey)).toBe(hot);
+    if (hot) state.applyEvents([messageEvent({ ...original, pinned: undefined })]);
+    else {
+      const { applySync } = await import('../src/client/sync.ts');
+      applySync({ boot: 'boot-1', sync: { ...state.db.sync!, seq: 11 }, timelines: [], identities: [], quoted: [],
+        events: [{ t: 'message.deleted', id: original.id, conversationId: 'topic' }] });
+    }
+    const checks: (string | null)[] = [];
+    using _ = answerLocally((path, init) => {
+      if (!path.startsWith('/api/profiles/')) return;
+      checks.push(new Headers(init?.headers).get('if-none-match'));
+      return Response.json({ ...bundle, etag: 'new', syncSeq: 11, about: { ...about, pinned: { ...about.pinned!, messages: [] } } });
+    });
+    const previews: P.ProfileBundle[] = [];
+    const result = await loadProfileBundle(key, { accountId: 'acc_1', onCached: b => previews.push(b) });
+    expect(previews).toHaveLength(1);
+    expect(previews[0]).toMatchObject({ about: { accountId: 'acc_1', pinned: undefined } });
+    expect(checks).toEqual(['old']);
+    expect(result).toMatchObject({ about: { pinned: { messages: [] } } });
+    if (!hot) {
+      const { advanceSyncSeq } = await import('../src/store.ts');
+      advanceSyncSeq(12);
+      const validated: string[] = [];
+      using _unchanged = answerLocally(path => {
+        if (!path.startsWith('/api/profiles/')) return;
+        validated.push(path);
+        return new Response(null, { status: 304 });
+      });
+      await loadProfileBundle(key, { accountId: 'acc_1' });
+      const latest = await loadProfileBundle(key, { accountId: 'acc_1' });
+      expect(latest).toMatchObject({ etag: 'new', about: { pinned: { messages: [] } } });
+      expect(validated).toHaveLength(1);
+    }
+  } finally {
+    await clearProfileCache();
+  }
+});
+
 async function reconnectFrom(seq: number) {
   const { syncSettled } = await import('../src/client/connection.ts');
   state.connect();
@@ -721,13 +785,14 @@ test('reconnect batches distinct opened rooms with the visible page first and ed
   await waitUntil(() => state.loaded.value && state.connected.value);
   const keys: string[] = [];
   const retained: number[][] = [];
-  hub!.routeHandler = (_, path) => {
-    const id = path.match(/^\/api\/conversations\/(room\d+)\/messages$/)?.[1];
-    if (!id) return null;
+  // Load all 102 pages in order without a network round trip for every fixture.
+  using _pages = answerLocally((path) => {
+    const id = path.match(/^\/api\/conversations\/(room\d+)\/messages(?:\?|$)/)?.[1];
+    if (!id) return;
     const msg = makeMsg(id, id, 'peer', 'original', 1, { replyToId: 'quote_' + id });
     const tail = makeMsg('tail_' + id, id, 'peer', 'newer', 2);
     return Response.json({ messages: [msg, tail], identities: [], quoted: [{ ...msg, id: msg.replyToId, replyToId: null }], hasMore: false });
-  };
+  });
   for (let cycle = 0; cycle < 3; cycle++) {
     for (let i = 0; i < 34; i++) {
       const key = 'c:room' + keys.length;
@@ -1199,6 +1264,37 @@ test('opening the second chat during a refused prefetch keeps the new page and f
   await waitUntil(() => !waits.value.has(key));
 });
 
+for (const older of [true, false]) test('network history restores a notice target ' + (older ? 'backfilled after a miss' : 'outside the new page'), async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const key = 'c:cnv_1';
+  const original = makeMsg('original', 'cnv_1', 'peer', 'Original', 100, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 3000, {
+    kind: 'system', seenVia: ['acc_1'],
+    system: [{ account: 'acc_1', event: { v: 1, items: [{ kind: 'pin', event: 'pinned', message: original.id }] } }],
+  });
+  if (older) {
+    state.timelines.set(key, { key, messages: [pin], hasMore: true, loading: false, fetchedAt: 1 });
+    state.quoted.apply(original.id, undefined, { seq: 10 });
+  }
+  let fetched = false;
+  hub!.routeHandler = (_method, path, body) => {
+    if (path === '/api/conversations/cnv_1/history' && (body as { beforeTs?: number }).beforeTs === (older ? pin.ts : undefined)) {
+      fetched = true;
+      return Response.json({ count: 1, done: true });
+    }
+    if (path !== messagePath) return null;
+    if (!fetched) return Response.json({ seq: 10, messages: older ? [] : [head], identities: [], hasMore: false });
+    return Response.json({ seq: 11, messages: older ? [original] : [head, pin], quoted: older ? [] : [original], identities: [], hasMore: false });
+  };
+  await state.loadTimeline(key, older);
+  if (!older) await waitUntil(() => !waits.value.has(key));
+  expect(fetched).toBe(true);
+  expect(state.timelines.get(key)?.messages.map(m => m.id)).toEqual(older ? ['original', 'pin'] : ['head', 'pin']);
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(state.quoted.sequence(original.id)).toBe(11);
+});
+
 test('jumping to a message retires the loading bar for the page it replaced', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
@@ -1272,16 +1368,26 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     await persistNow();
     const inbox = { sync: { ...state.db.sync!, seq: 11 }, boot: 'test', events: [], timelines: [], identities: [], quoted: [] };
     if (!split) hub!.resume = inbox;
-    const pending = Promise.withResolvers<Response>();
-    hub!.routeHandler = (_, path, body) => {
-      if (path !== '/api/sync') return null;
-      const req = body as P.SyncRequest;
+    const asked = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<Uint8Array>();
+    let requests = 0;
+    using _sync = answerLocally((path, init) => {
+      if (path !== '/api/sync') return;
+      requests++;
+      const req = JSON.parse(String(init?.body)) as P.SyncRequest;
       if (req.since !== undefined) return Response.json({ ...inbox, timelines: req.timelines?.map(({ key }) => ({ key, messages: [], replace: false })) });
-      return pending.promise;
-    };
+      // Hold the body after headers arrive so a slow frame cannot trigger a second request.
+      return new Response(new ReadableStream({
+        async pull(controller) {
+          if (req.timelines?.[0]?.key === 'c:cnv_1') asked.resolve();
+          controller.enqueue(await pending.promise);
+          controller.close();
+        },
+      }, { highWaterMark: 0 }), { headers: { 'content-type': 'application/json' } });
+    });
     state.connect();
     const socket = await hub!.waitWs();
-    await hub!.waitReq((r) => r.path === '/api/sync' && (r.body as P.SyncRequest).timelines?.[0]?.key === 'c:cnv_1');
+    await asked.promise;
     const { ws } = await import('../src/client/connection.ts');
     // An earlier move must not take the new copy out of its room before the purge is replayed.
     socket.send(JSON.stringify([messageEvent({ ...head, conversationId: 'before' }), { t: 'sync', seq: 12 }]));
@@ -1314,7 +1420,7 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     const commit: P.ClientEvent[] = [...(same ? removed : []), ...back, { t: 'sync', seq: 14 }];
     if (!later) await send(commit);
     expect(state.db.sync!.seq).toBe(10);
-    pending.resolve(Response.json({ ...inbox, sync: { ...inbox.sync, seq: 14 }, timelines: fresh }));
+    pending.resolve(new TextEncoder().encode(JSON.stringify({ ...inbox, sync: { ...inbox.sync, seq: 14 }, timelines: fresh })));
     await syncSettled();
     if (later) {
       if (mode === 'page first') {
@@ -1333,7 +1439,7 @@ for (const mode of ['socket', 'split', 'same frame', 'unnumbered', 'commit later
     }
     expect(state.quoted.peek(dm.id)).toEqual(dm);
     expect(state.quoted.peek(reply.id)).toEqual(reply);
-    expect(hub!.requests.filter(r => r.path === '/api/sync')).toHaveLength(split ? 2 : 1);
+    expect(requests).toBe(split ? 2 : 1);
     await persistNow();
     pages.clear();
     await resetSnapshotForTest();
@@ -2705,7 +2811,7 @@ for (const offline of [true, false]) {
     using clock = inboxClock();
     const alert = ranked('saved', 'push', 1, clock.due(7));
     const snapshot = {
-      schema: 'v1', savedAt: clock.now, bootstrap: JSON.stringify(makeBootstrap(10)),
+      schema: pages.schema, savedAt: clock.now, bootstrap: JSON.stringify(makeBootstrap(10)),
       rest: JSON.stringify({ inbox: [alert], identities: [], quoted: [] }),
     };
     const reads: string[] = [];
@@ -4103,6 +4209,245 @@ for (const delta of [true, false]) {
   });
 }
 
+for (const sibling of [true, false]) test('a detached stream page preserves a live move ' + (sibling ? 'between sibling topics' : 'out of the stream'), async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const topic = (id: string, parentId: string) => ({ ...makeConv(id), shape: 'thread' as const, parentId, peerPersonId: null });
+  state.db.conversations.set('old', topic('old', 'channel'));
+  state.db.conversations.set('next', topic('next', sibling ? 'channel' : 'elsewhere'));
+  const key = 'k:channel';
+  const row = (id: string, ts: number) => makeMsg(id, 'old', 'peer', id, ts);
+  const page = { key, messages: [row('first', 1)], loading: false, hasMore: true, detached: true, fetchedAt: 1 };
+  state.timelines.set(key, page);
+  const deferred = Promise.withResolvers<Response>();
+  const path = '/api/conversations/channel/stream';
+  hub!.routeHandler = (_, url) => url === path ? deferred.promise : null;
+  const paging = state.loadNewer(key);
+  await hub!.waitReq(r => r.path.startsWith(path + '?after='));
+  const original = row('moved', 3);
+  const moved = { ...original, conversationId: 'next' };
+  state.applyEvents([messageEvent(moved), { t: 'sync', seq: 11 }]);
+  const a = row('a', 2);
+  const b = row('b', 4);
+  deferred.resolve(Response.json({ seq: 10, messages: [a, original, b], identities: [], hasMore: true }));
+  await paging;
+  expect(page.messages.slice(1)).toEqual(sibling ? [a, moved, b] : [a, b]);
+});
+
+for (const delivery of ['live', 'page', 'after restart']) test('a live pin picks up a later original · ' + delivery, async () => {
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  state.timelines.set(key, { key, messages: [], loading: false, hasMore: false, fetchedAt: 1 });
+  state.applyEvents([messageEvent(pin), { t: 'sync', seq: 11 }]);
+  expect(state.quoted.noticeTarget(original.id)).toBeUndefined();
+  expect(state.quoted.sequence(original.id)).toBeUndefined();
+  if (delivery === 'after restart') {
+    const { showKept } = await import('../src/client/quotes.ts');
+    state.quoted.clear();
+    expect(state.quoted.tracks(original.id)).toBe(false);
+    showKept({ key, messages: [pin], identities: [], quoted: [], sync: state.db.sync! });
+  }
+  if (delivery !== 'page') state.applyEvents([messageEvent(original), { t: 'sync', seq: 12 }]);
+  else {
+    const { absorbQuotes } = await import('../src/client/quotes.ts');
+    absorbQuotes([{ seq: 12, messages: [original], identities: [], hasMore: false }]);
+  }
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+});
+
+test('a live pin with a deleted original cannot jump to an older saved copy', async () => {
+  const { absorbQuotes, showKept } = await import('../src/client/quotes.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const removed = { ...original, deleted: true, body: '' };
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  absorbQuotes([{ messages: [removed], identities: [], hasMore: false, seq: 12 }]);
+  state.timelines.set(key, { key, messages: [removed], loading: false, hasMore: false, fetchedAt: 1 });
+  state.applyEvents([{ t: 'message', message: pin, identities: [], live: true, noticeQuotes: [removed] }, { t: 'sync', seq: 13 }]);
+  showKept({ key: 'p:per_alice', messages: [pin], identities: [], quoted: [original], sync: { ...state.db.sync!, seq: 10 } });
+  expect(state.quoted.noticeTarget(original.id)).toEqual(removed);
+});
+
+test('a pre-upgrade place profile cannot restore a pin visible only to another account', async () => {
+  const { clearProfileCache, getProfileCached } = await import('../src/profilecache.ts');
+  const { openAppDb, PROFILES_STORE } = await import('../src/idb.ts');
+  await clearProfileCache();
+  const db = await openAppDb();
+  const tx = db.transaction(PROFILES_STORE, 'readwrite');
+  const profiles = tx.objectStore(PROFILES_STORE);
+  const key = 'c:cnv_1@acc_1';
+  const schema = 'pb1';
+  const meta = { bytes: 100, checkedAt: Date.now(), at: Date.now(), hits: 0 };
+  const about = { accountId: 'acc_1', pinned: { messages: [{ ...head, seenVia: ['other'] }] } };
+  profiles.put({ schema, entries: [[key, meta], ['p:peer', meta]] }, '#index');
+  profiles.put({ schema, key, data: JSON.stringify({ kind: 'place', key: 'c:cnv_1', accountId: 'acc_1', about }) }, key);
+  profiles.put({ schema, key: 'p:peer', data: JSON.stringify({ kind: 'person', key: 'p:peer', profile: {} }) }, 'p:peer');
+  try {
+    expect((await getProfileCached('p:peer'))?.key).toBe('p:peer');
+    expect(await getProfileCached(key)).toBeUndefined();
+  } finally {
+    await clearProfileCache();
+  }
+});
+
+test('a join does not request an inaccessible original already on the pin’s page', async () => {
+  const { refreshHiddenTargets } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const original = { ...head, systemObservers: [] };
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  state.timelines.set(key, { key, messages: [original, pin], loading: false, hasMore: false, fetchedAt: 1 });
+  state.quoted.apply(original.id, original, state.db.sync!);
+  refreshHiddenTargets(new Set(['acc_1']), state.db.sync!);
+  expect(state.timelines.get(key)!.from).toBeUndefined();
+});
+
+for (const missing of [true, false]) test('reconnect checks a confirmed pin only once · ' + (missing ? 'absent' : 'hidden'), async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  const { syncSettled } = await import('../src/client/connection.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: 'old' });
+  state.timelines.set(key, { key, messages: [pin], loading: false, hasMore: false, fetchedAt: 1 });
+  const room = makeConv('other', 0, previewOf(head));
+  state.db.conversations.set(room.id, room);
+  const resume = timelineResume(state.db.sync!);
+  expect(resume.requests).toMatchObject([{ key, seq: 10, quoteIds: ['old'] }]);
+  const sync = { ...state.db.sync!, seq: 11 };
+  const answer = { boot: 'boot-1', sync, timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [],
+    ...(missing ? { removedQuotes: ['old'] } : { hiddenNoticeQuotes: { old: ['acc_1'] } }) };
+  let repeats = 0;
+  using _sync = answerLocally(path => {
+    if (path !== '/api/sync') return;
+    repeats++;
+    return Response.json({ ...answer, events: [] });
+  });
+  applySync({ ...answer, events: [{ t: 'conversation', conversation: makeConv(room.id, 1, room.lastMessage) }] }, resume);
+  await syncSettled();
+  expect(repeats).toBe(0);
+  expect(state.timelines.get(key)!.from).toBeUndefined();
+});
+
+for (const first of ['history', 'reconnect', 'other account']) test('reconnect checks a pin added to an open timeline mid-request · ' + first, async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  const { readMessages } = await import('../src/client/history.ts');
+  const { absorbQuotes } = await import('../src/client/quotes.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const original = makeMsg('old', 'other', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const t = { key, messages: [head], loading: false, hasMore: true, fetchedAt: 1 };
+  const shared = first === 'other account';
+  if (shared) t.messages.unshift({ ...pin, id: 'earlier', seenVia: ['two'] });
+  state.timelines.set(key, t);
+  const resume = timelineResume(state.db.sync!);
+  expect(resume.requests[0]?.noticeQuoteAccounts).toEqual(shared ? { old: ['two'] } : undefined);
+  const sync = { ...state.db.sync!, seq: 11 };
+  const answer = { boot: 'boot-1', sync, timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [] };
+  const reconnect = () => applySync({ ...answer, events: [{ t: 'conversation', conversation: makeConv('other') }] }, resume);
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = req => {
+    requests.push(...req.timelines!);
+    return Response.json({ ...answer, events: [], quoted: [original] });
+  };
+  const history = Promise.withResolvers<P.MessagePage>();
+  const read = readMessages(history.promise);
+  if (first === 'reconnect') reconnect();
+  history.resolve({ messages: [pin], identities: [], hasMore: false, seq: 10, hiddenNoticeQuotes: { old: ['acc_1'] } });
+  const result = await read;
+  absorbQuotes([result.page], { key, read: result });
+  t.messages.unshift(pin);
+  if (first !== 'reconnect') reconnect();
+  await waitUntil(() => state.quoted.get('old')?.id === original.id);
+  expect(requests).toMatchObject([{ key, seq: 10, noticeQuoteAccounts: { old: shared ? ['acc_1', 'two'] : ['acc_1'] } }]);
+});
+
+test('a pre-upgrade page cannot restore a backup-only original as a notice target', () => {
+  const key = 'c:cnv_1';
+  const original = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const text = JSON.stringify({ key, messages: [pin], identities: [], quoted: [original] });
+  pages.adopt([{ schema: 'v1', key, text }]);
+  expect(cachedTimeline(key)).toBeUndefined();
+});
+
+for (const source of ['missing', 'hidden', 'purged', 'restricted before reconnect', 'backfilled during reconnect']) test('a delayed pin recovers an original that was ' + source, async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  const answer = Promise.withResolvers<Response>();
+  hub!.routeHandler = (_, path) => path === messagePath ? answer.promise : null;
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = (req) => {
+    requests.push(...req.timelines!);
+    return Response.json({ sync: { ...state.db.sync, seq: 11 }, events: [], timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [original] });
+  };
+  const opening = state.loadTimeline(key, false, { glance: true });
+  await hub!.waitReq(r => r.path.startsWith(messagePath + '?'));
+  const backfilled = source === 'backfilled during reconnect';
+  const destination = { ...makeConv('destination', 0, previewOf(head)), peerPersonId: null };
+  if (source === 'purged' || backfilled) state.db.conversations.set(destination.id, destination);
+  const join = { t: 'conversation' as const, conversation: destination };
+  const sync = { ...state.db.sync!, seq: 11 };
+  if (source === 'restricted before reconnect' || backfilled) {
+    const { applySync } = await import('../src/client/sync.ts');
+    if (!backfilled) state.quoted.hideNotice(original.id, ['acc_1'], 10);
+    applySync({ boot: 'boot-1', sync, events: [join], timelines: [], identities: [], quoted: [] });
+  } else {
+    state.applyEvents([
+      ...(source === 'purged' ? [{ t: 'conversation.removed' as const, id: destination.id }] : []),
+      join, { t: 'sync', seq: 11 },
+    ]);
+    state.db.sync = sync;
+  }
+  const before = backfilled || source === 'missing' ? { removedQuotes: [original.id] } : source === 'hidden'
+    ? { hiddenNoticeQuotes: { [original.id]: ['acc_1'] } } : { quoted: [original] };
+  answer.resolve(Response.json({ messages: [pin], identities: [], hasMore: false, seq: 10, ...before }));
+  await opening;
+  await waitUntil(() => state.quoted.get(original.id)?.conversationId === original.conversationId
+    && !state.quoted.needsNoticeRefresh(original.id, 'acc_1'));
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);
+});
+
+for (const mode of ['purged', 'hidden', 'first history', 'older history']) test('a pin and reply recover their shared target · ' + mode, async () => {
+  const { timelineRequest } = await import('../src/client/timelines.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('moved', 'destination', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  const t = { key, messages: [pin, { ...head, replyToId: original.id }], loading: false, hasMore: false, fetchedAt: 1 };
+  // An earlier open page references the same original through a different observer.
+  const other = { ...pin, id: 'other-pin', conversationId: 'other', seenVia: ['two'] };
+  state.timelines.set('c:other', { ...t, key: 'c:other', messages: [other] });
+  state.timelines.set(key, t);
+  state.quoted.apply(original.id, { ...original, conversationId: 'cnv_1' }, { seq: 8 });
+  if (mode !== 'hidden') state.quoted.live(original.id, undefined, { seq: 9 });
+  else state.quoted.hideNotice(original.id, ['acc_1'], 9);
+  expect(timelineRequest(t, 10).noticeQuoteAccounts).toEqual({ [original.id]: [] });
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = (req) => {
+    requests.push(...req.timelines!);
+    return Response.json({ sync: { ...state.db.sync, seq: 11 }, events: [], timelines: [{ key: req.timelines![0]!.key, replace: false, messages: [] }], identities: [], quoted: [original] });
+  };
+  const room = makeConv('destination', 0, previewOf(original));
+  if (mode === 'first history') state.db.conversations.set(room.id, makeConv(room.id));
+  if (mode === 'older history') state.db.conversations.set(room.id, room);
+  state.applyEvents([
+    { t: 'conversation', conversation: room, ...(mode === 'older history' ? { backfilled: true as const } : {}) },
+    { t: 'sync', seq: 11 },
+  ]);
+  await waitUntil(() => state.quoted.get(original.id)?.conversationId === room.id);
+  expect(state.quoted.noticeTarget(original.id)).toEqual(original);
+  expect(requests).toMatchObject([{ key, seq: 10, quoteIds: [original.id] }]);
+});
+
 test('a kept reply checks each external quote once, even when no reply changed', async () => {
   state.connect();
   await waitUntil(() => state.connected.value && state.loaded.value);
@@ -4547,6 +4892,52 @@ for (const mode of ['purge', 'evict', 'jump', 'latest']) {
     expect(state.quoted.has(target.id)).toBe(false);
   });
 }
+
+test('a mixed page checks older saved notices even without an original message', async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mail'] } as P.MailChatView);
+  const key = 'p:per_alice';
+  const timer = makeMsg('timer', 'cnv_1', 'peer', 'Timer changed', 2, { kind: 'system', seenVia: ['acc_1'] });
+  const saved = { key, messages: [timer], identities: [], sync: { ...state.db.sync!, seq: 3 } };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const removed = { ...timer, deleted: true, body: '' };
+  hub!.syncHandler = () => Response.json({ sync: state.db.sync, events: [], timelines: [{ key, replace: false, messages: [removed] }], identities: [] });
+  const mail = makeMsg('mail', 'mail', 'peer', 'New mail', 100, { network: 'email' });
+  hub!.routeHandler = (_, p) => p === '/api/chats/person:per_alice/messages'
+    ? Response.json({ messages: [mail], identities: [], hasMore: true, seq: 10 }) : null;
+  await state.loadTimeline(key, false, { glance: true });
+  expect(state.timelines.get(key)?.messages).toEqual([removed, mail]);
+});
+
+for (const cursor of ['valid', 'refused', 'absent']) test('a mixed page checks older saved pins before keeping them · ' + cursor, async () => {
+  state.connect();
+  await waitUntil(() => state.connected.value && state.loaded.value);
+  const id = 'email:account:peer';
+  state.db.mail.chats.set(id, { id, personId: 'per_alice', threadIds: ['mail'] } as P.MailChatView);
+  const key = 'p:per_alice';
+  const old = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: old.id });
+  const sync = cursor === 'absent' ? undefined : { ...state.db.sync!, seq: 3 };
+  const saved = { key, messages: [pin], identities: [], quoted: [old], sync };
+  pages.adopt([{ schema: pages.schema, key, text: JSON.stringify(saved) }]);
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = req => {
+    requests.push(...req.timelines!);
+    return Response.json(cursor === 'refused' ? { full: true } : {
+      sync: state.db.sync, events: [], timelines: [{ key, replace: false, messages: [] }], identities: [], removedQuotes: [old.id],
+    });
+  };
+  const mail = makeMsg('mail', 'mail', 'peer', 'New mail', 100, { network: 'email' });
+  hub!.routeHandler = (_, p) => p === '/api/chats/person:per_alice/messages'
+    ? Response.json({ messages: [mail], identities: [], hasMore: true, seq: 10 }) : null;
+  await state.loadTimeline(key, false, { glance: true });
+  expect(requests).toMatchObject(cursor === 'absent' ? [] : [{ key, seq: 3, noticeQuoteAccounts: { old: ['acc_1'] } }]);
+  expect(state.timelines.get(key)?.messages).toEqual(cursor === 'valid' ? [pin, mail] : [mail]);
+  expect(state.quoted.noticeTarget(old.id)).toBeUndefined();
+  expect(state.timelines.get(key)?.from).toBeUndefined();
+});
 
 for (const mode of ['mixed', 'legacy', 'refresh', 'stream purge']) {
   test(`a fresh page releases quotes of discarded saved replies and keeps older ones (${mode})`, async () => {

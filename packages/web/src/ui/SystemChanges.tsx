@@ -1,118 +1,130 @@
-/**
- * What a line like "Sam updated the group." did (docs/history.md "What a line changed"), on any network: the line
- * says it, from the chat's own History rows around it (GET /api/messages/:id/changes), as "Sam changed the
- * description to “Sunday lunch at 1”". Long values are cut short; a click on the line lists each change in full,
- * before and after. A line with no change kept around it stays as the network said it. Loaded with the first system
- * line a chat shows (Timeline.tsx SystemLine).
- */
+/** One message, with optional navigation or disclosure. Only an expanded line reads history. */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_KEYS, ABOUT_LABEL } from '@dither-chat/protocol';
-import { type ComponentChildren, Fragment } from 'preact';
-import { useEffect, useState } from 'preact/hooks';
-import { loadChanges } from '../history.ts';
-import { authorName } from '../model.ts';
-import { metaRev } from '../state.ts';
-import { Change, settingValue } from './HistoryCard.tsx';
+import { durationLabel } from '@dither-chat/protocol';
+import type { ComponentChildren } from 'preact';
+import { useEffect, useId, useState } from 'preact/hooks';
+import { postKey } from '../feed.ts';
+import { singleEventAccount } from '../eventAccount.ts';
+import { loadChanges, retention } from '../history.ts';
+import { logoutHooks } from '../login.ts';
+import { identityName } from '../model.ts';
+import { onBootstrapReset } from '../versions.ts';
+import { db, eventHooks, isSelfIdentity, metaRev, quoted } from '../state.ts';
+import { planNotice, type NoticeLink } from '../system.ts';
+import { useTimer } from './Disappearing.tsx';
+import { Change } from './HistoryCard.tsx';
+import { Icon } from './icons.tsx';
+import { useNavigation } from './navigation.tsx';
 import './SystemChanges.css';
 
-/** The hub keeps looking for a line's changes this long after it (Store SYSTEM_TAIL), and a little more. */
-const SETTLING = 130_000;
-/** A value in the line is cut to this many characters; the list has it whole. */
-const CLIP = 60;
-
-/** Each line's changes, once asked; a line still settling asks again. */
-const asked = new Map<string, Promise<P.ChangeView[]>>();
-const changesOf = (id: string, fresh: boolean) => {
-  let p = fresh ? undefined : asked.get(id);
-  if (!p) {
-    p = loadChanges(`/api/messages/${id}/changes`).then((c) => [...c].reverse());
-    p.catch(() => asked.delete(id));
-    asked.set(id, p);
-  }
-  return p;
-};
-
-/** Lines whose changes are listed, by message: a row drawn again (the chat still coming in) stays open. */
+// Virtualized rows remount while scrolling. Keep only a bounded set of disclosure IDs.
 const opened = new Set<string>();
+logoutHooks.add(() => opened.clear());
+onBootstrapReset(() => opened.clear());
+eventHooks.add(ev => {
+  if (ev.t === 'retention' || ev.t === 'account.removed' || ev.t === 'conversation.removed') opened.clear();
+});
 
-const clip = (v: unknown) => {
-  const s = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : v === null || v === undefined ? '' : JSON.stringify(v);
-  return s.length > CLIP ? `${s.slice(0, CLIP - 1).trimEnd()}…` : s;
-};
-const quote = (v: unknown) => <q>{clip(v)}</q>;
-const NOUN: Record<string, string> = { name: 'name', topic: 'description', avatar: 'picture', banner: 'banner' };
-
-/** One change as words after the line's subject: "changed the description to “…”", "added Ann". */
-function phrase(c: P.ChangeView, subject: string | undefined): ComponentChildren {
-  if (c.field === 'member') {
-    const self = !c.identityId || c.identityId === subject;
-    if (c.new !== null) return self ? 'joined' : <>added <b>{authorName(c.identityId)}</b></>;
-    return self ? 'left' : <>removed <b>{authorName(c.identityId)}</b></>;
-  }
-  if (c.field === 'role') {
-    const r = (c.new ?? c.old) as { role: string };
-    return c.new !== null ? <>gave <b>{authorName(c.identityId)}</b> the role <b>{r.role}</b></> : <>took the role <b>{r.role}</b> from <b>{authorName(c.identityId)}</b></>;
-  }
-  if (c.field === 'avatar' || c.field === 'banner') {
-    const pic = typeof c.new === 'string' && <img class="sys-pic" src={c.new} alt="" loading="lazy" />;
-    return c.new ? <>{c.old ? 'changed' : 'set'} the {NOUN[c.field]} {pic}</> : `removed the ${NOUN[c.field]}`;
-  }
-  if (c.field === 'name') return c.new ? <>renamed it {quote(c.new)}</> : 'removed the name';
-  if ((ABOUT_KEYS as readonly string[]).includes(c.field) && !NOUN[c.field])
-    return <>set {ABOUT_LABEL[c.field as P.AboutKey].toLowerCase()} to <b>{clip(settingValue(c.field as P.AboutKey, c.new))}</b></>;
-  const noun = NOUN[c.field] ?? c.field;
-  if (c.new === null || c.new === '') return `removed the ${noun}`;
-  return <>{c.old ? 'changed' : 'set'} the {noun} to {quote(c.new)}</>;
-}
-
-/** "a", "a and b", "a, b and c". */
-function list(parts: ComponentChildren[]) {
-  return parts.map((p, i) => (
-    <Fragment key={i}>
-      {i === 0 ? '' : i === parts.length - 1 ? ' and ' : ', '}
-      {p}
-    </Fragment>
-  ));
-}
-
-/** The line in words from its changes, or `children` (the network's own words) where none were kept. */
-export function SystemChanges({ m, children }: { m: P.MessageView; children: ComponentChildren }) {
-  const settling = Date.now() - m.ts < SETTLING;
-  // A line just arrived: its changes may come after it (Signal reads the group again), so ask again as names and
-  // settings arrive, until the hub's window has passed.
-  const meta = settling ? metaRev.value : 0;
-  const [changes, setChanges] = useState<P.ChangeView[] | null>(null);
-  const [open, setOpenState] = useState(opened.has(m.id));
-  const setOpen = (o: boolean) => (o ? opened.add(m.id) : opened.delete(m.id), setOpenState(o));
+function Nearby({ m, account }: { m: P.MessageView; account: string }) {
+  const [changes, set] = useState<P.ChangeView[] | null>();
+  const policy = retention.value;
   useEffect(() => {
     let live = true;
-    changesOf(m.id, settling).then(
-      (c) => live && setChanges(c),
-      () => {},
+    set(undefined);
+    void loadChanges(`/api/messages/${m.id}/changes?account=${encodeURIComponent(account)}`).then(
+      list => live && set(list.reverse()), () => live && set(null),
     );
-    return () => void (live = false);
-  }, [m.id, meta]);
-
-  if (!changes?.length) return <>{children}</>;
-  const subject = m.authorId ?? changes.find((c) => c.actorId)?.actorId;
-  const said = list(changes.map((c) => phrase(c, subject)));
+    return () => { live = false; };
+  }, [m, account, policy]);
+  if (!changes?.length) return <span>{changes === undefined ? 'Checking history…' : changes === null ? 'History unavailable.' : 'No nearby changes kept.'}</span>;
   return (
     <>
-      <button class="sys-what" aria-expanded={open} title={`${m.body}\n${open ? 'Hide' : 'Show'} each change`} onClick={() => setOpen(!open)}>
-        {subject ? (
-          <>
-            <b>{authorName(subject)}</b> {said}
-          </>
-        ) : (
-          <>The chat: {said}</>
-        )}
+      <b>Nearby changes</b>
+      <ol class="hist-list">{changes.map(c => <Change key={c.id} c={c} network={m.network} expanded />)}</ol>
+    </>
+  );
+}
+
+function CurrentTimer({ chat, account }: { chat: string; account: string }) {
+  const timer = useTimer(db.conversations.get(chat), account);
+  return timer?.accountId === account ? <span>Last known · {durationLabel(timer.value)}</span> : null;
+}
+
+export function SystemChanges({ m, onPage, children }: { m: P.MessageView; onPage?: (id: string) => P.MessageView | undefined; children: ComponentChildren }) {
+  metaRev.value;
+  const nav = useNavigation();
+  const id = useId();
+  const [selected, select] = useState<string>();
+  const context = {
+    chat: (cid: string) => db.conversations.get(cid),
+    space: (id: string) => db.spaces.get(id),
+    isSelf: isSelfIdentity,
+    eventAccount: singleEventAccount,
+    account: (aid: string) => db.accounts.get(aid),
+    person: (iid: string) => db.identities.get(iid) ? identityName(iid) : undefined,
+    message: (mid: string) => quoted.noticeTarget(mid, onPage),
+  };
+  const plan = planNotice(m, context);
+  const key = JSON.stringify([m.conversationId, m.id, plan.mode === 'choose' ? plan.accounts : plan.mode === 'plain' ? null : plan.account]);
+  const [expanded, setExpanded] = useState(() => opened.has(key) ? key : null);
+  const open = expanded === key;
+  if (plan.mode === 'plain') return <>{children}</>;
+  const link = (l: NoticeLink, account: string, index = 0) => {
+    const visit = () => {
+      switch (l.to) {
+        case 'message': return nav.openMessage(l.chat, l.message);
+        case 'profile': return nav.openProfile(l.peer);
+        case 'chat': {
+          const c = db.conversations.get(l.chat);
+          if (c) nav.openConv(c);
+          return;
+        }
+        case 'safety': {
+          const person = db.identities.get(l.peer)?.personId;
+          return nav.go({ view: 'profile', ...(person ? { person } : { identity: l.peer }),
+            safety: { peer: l.peer, accountId: account, conversationId: m.conversationId } });
+        }
+        case 'event':
+          if (singleEventAccount(m.network) === account) nav.go({ view: 'feed', post: postKey(m.network, l.event) });
+          return;
+        case 'account': return nav.go({ view: 'accounts', account });
+        case 'about': return nav.go({ view: 'profile', ...(l.space ? { space: l.space } : { conv: m.conversationId }), section: l.section, account });
+      }
+    };
+    return <button key={JSON.stringify([account, index, l])} type="button" class="sys-link" onClick={visit}>{l.label}</button>;
+  };
+  if (plan.mode === 'open') return <>{children}{link(plan.link, plan.account)}</>;
+  const toggle = () => {
+    if (open) opened.delete(key);
+    else {
+      if (opened.size >= 128) opened.delete(opened.values().next().value!);
+      opened.add(key);
+    }
+    setExpanded(open ? null : key);
+  };
+  const choice = plan.mode === 'choose' && selected && plan.accounts.includes(selected) ? selected : undefined;
+  const detail = choice ? planNotice(m, context, choice) : plan;
+  return (
+    <>
+      {children}
+      <button type="button" class="sys-what" aria-expanded={open} aria-controls={open ? id : undefined} onClick={toggle}>
+        <Icon name="chevronRight" size={12} />{plan.mode === 'choose' ? 'Seen as' : plan.parts.length ? 'Details' : 'Nearby changes'}
       </button>
       {open && (
-        <ol class="hist-list sys-changes">
-          {changes.map((c) => (
-            <Change key={c.id} c={c} network={m.network} expanded />
+        <div id={id} class="sys-changes">
+          {plan.mode === 'choose' && <div class="sys-part">{plan.accounts.map(a =>
+            <button key={a} type="button" class="sys-link" aria-pressed={choice === a} onClick={() => select(a)}>{db.accounts.get(a)?.label}</button>)}</div>}
+          {detail.mode === 'plain' && 'No details available on this account.'}
+          {detail.mode === 'open' && link(detail.link, detail.account)}
+          {detail.mode === 'expand' && detail.parts.map((part, index) => (
+            <div key={detail.account + index} class="sys-part">
+              {part.detail && <span>{part.detail}</span>}
+              {part.timer !== undefined && <CurrentTimer chat={m.conversationId} account={detail.account} />}
+              {part.links.map((l, i) => link(l, detail.account, i))}
+            </div>
           ))}
-        </ol>
+          {detail.mode === 'expand' && detail.nearby && <Nearby key={detail.account} m={m} account={detail.account} />}
+        </div>
       )}
     </>
   );

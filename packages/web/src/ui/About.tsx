@@ -5,13 +5,14 @@
  * (PlaceProfile.tsx, docs/profile.md).
  */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, WHO_LABEL } from '@dither-chat/protocol';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { ABOUT_LABEL, ABOUT_RULES, HISTORY_LABEL, JOIN_RULE_LABEL, noticeAccounts, WHO_LABEL } from '@dither-chat/protocol';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { valueText } from '../aboutValues.ts';
 import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
-import { absorbIdentities, api, db, eventHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
+import { absorbIdentities, api, db, eventHooks, freshHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
 import { getProfileSync, patchProfileCached, subscribeProfile } from '../profilecache.ts';
-import { loadProfileBundle, profileCacheKey } from '../profileloader.ts';
+import { loadProfileBundle, profileCacheKey, profilePreview } from '../profileloader.ts';
 import { Avatar } from './bits.tsx';
 import { groups, Menuable, type MenuEntry, type MenuSpec } from './menuState.tsx';
 import { noteTimer } from './Disappearing.tsx';
@@ -24,8 +25,6 @@ import './About.css';
 export type AboutTarget = { kind: 'conversation' | 'space'; id: string };
 
 
-const BOOL_ON: Partial<Record<P.AboutKey, string>> = { nsfw: 'Age-restricted', announceOnly: 'Only admins', joinApproval: 'Admins approve', encrypted: 'On' };
-const BOOL_OFF: Partial<Record<P.AboutKey, string>> = { nsfw: 'No', announceOnly: 'Everyone', joinApproval: 'No', encrypted: 'Off' };
 const HINT: Partial<Record<P.AboutKey, string>> = {
   autoArchive: 'New threads hide themselves after this long without a message.',
   userLimit: 'How many can be in it at once.',
@@ -38,45 +37,18 @@ const HINT: Partial<Record<P.AboutKey, string>> = {
   encrypted: 'Once on, it cannot be turned off.',
 };
 
-/** A setting's value in words. */
-export function valueText(key: P.AboutKey, v: unknown): string {
-  if (v === null || v === undefined) return 'Unknown';
-  switch (key) {
-    case 'disappearing':
-    case 'slowMode':
-      return durationLabel(v as number);
-    case 'autoArchive':
-      return durationLabel((v as number) * 60);
-    case 'userLimit':
-      return v ? `${v} people` : 'No limit';
-    case 'bitrate':
-      return `${Math.round((v as number) / 1000)} kbps`;
-    case 'editInfo':
-    case 'addMembers':
-      return WHO_LABEL[v as P.Who];
-    case 'joinRule':
-      return JOIN_RULE_LABEL[v as P.JoinRule];
-    case 'history':
-      return HISTORY_LABEL[v as P.HistoryVisibility];
-    default:
-      return typeof v === 'boolean' ? (v ? BOOL_ON[key] : BOOL_OFF[key]) ?? (v ? 'On' : 'Off') : String(v);
-  }
-}
-
 /** The choices a select offers for a setting, with the current value kept even when the network's list lacks it. */
 function choices(network: P.Network, key: P.AboutKey, current: unknown, options?: number[]): { value: string; label: string }[] {
   const r = ABOUT_RULES[network];
-  const nums = (xs: number[] | undefined) => [...new Set([...(xs ?? []), ...(typeof current === 'number' ? [current] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: durationLabel(n) }));
-  if (key === 'disappearing') return nums(r.disappearing);
-  if (key === 'slowMode') return nums(r.slowMode);
+  const numbers = (xs?: number[]) => [...new Set([...(xs ?? []), ...(typeof current === 'number' ? [current] : [])])]
+    .sort((a, b) => a - b).map(n => ({ value: String(n), label: valueText(key, n) }));
+  if (key === 'disappearing' || key === 'slowMode') return numbers(r[key]);
   // The place's own choices where they differ (a voice channel's bitrate by its server's boosts).
-  const own = (xs: number[] | undefined, fmt: (n: number) => string) => [...new Set([...(options ?? xs ?? []), ...(typeof current === 'number' ? [current] : [])])].sort((a, b) => a - b).map((n) => ({ value: String(n), label: fmt(n) }));
-  if (key === 'autoArchive') return own(r.autoArchive, (n) => valueText(key, n));
-  if (key === 'userLimit') return own(r.userLimit, (n) => valueText(key, n));
-  if (key === 'bitrate') return own(r.bitrate, (n) => valueText(key, n));
-  if (key === 'editInfo' || key === 'addMembers') return (Object.keys(WHO_LABEL) as P.Who[]).map((w) => ({ value: w, label: WHO_LABEL[w] }));
-  if (key === 'joinRule') return (Object.keys(JOIN_RULE_LABEL) as P.JoinRule[]).map((w) => ({ value: w, label: JOIN_RULE_LABEL[w] }));
-  if (key === 'history') return (Object.keys(HISTORY_LABEL) as P.HistoryVisibility[]).map((w) => ({ value: w, label: HISTORY_LABEL[w] }));
+  if (key === 'autoArchive' || key === 'userLimit' || key === 'bitrate') return numbers(options ?? r[key]);
+  const labels = (values: Record<string, string>) => Object.entries(values).map(([value, label]) => ({ value, label }));
+  if (key === 'editInfo' || key === 'addMembers') return labels(WHO_LABEL);
+  if (key === 'joinRule') return labels(JOIN_RULE_LABEL);
+  if (key === 'history') return labels(HISTORY_LABEL);
   return [];
 }
 
@@ -86,140 +58,231 @@ const TOP: P.AboutKey[] = ['name', 'topic', 'avatar'];
 
 /** How recent a kept place About must be before opening the place skips asking the hub/network again. */
 const PLACE_ABOUT_FRESH_MS = 5 * 60_000;
+const UNAVAILABLE = 'Settings are unavailable on this account.';
+
+// A pin can refer to another topic. Its current conversation must still
+// be accessible, even when membership of the place itself hasn't changed.
+function filterPins(v: P.AboutView, keep: (m: P.MessageView) => boolean | 'unpinned') {
+  const pins = v.pinned;
+  if (!pins?.messages.length) return v;
+  let missing = pins.missing;
+  const messages = pins.messages.filter(m => {
+    const result = keep(m);
+    if (!result) missing++;
+    return result === true;
+  });
+  return messages.length === pins.messages.length ? v : { ...v, pinned: { ...pins, messages, missing } };
+}
+
+// During an initial load even the IDs may be unknown. Retain only the
+// location, observer list and pin state, never a second copy of the body.
+type PinState = { conversationId?: string; observers?: string[]; pinned?: boolean; unpinnedAt?: number; retired?: boolean };
+function keepPin(v: P.AboutView, pin: P.MessageView, current?: PinState) {
+  if (!current) return true;
+  if (current.conversationId !== pin.conversationId || (v.accountId && !current.observers?.includes(v.accountId))) return false;
+  // A network list can predate our first pin event. Only a newer unpin
+  // overrides that list. Older hubs only signal a transition out of pinned.
+  if (pin.pinned && !current.pinned) return 'unpinned';
+  return current.unpinnedAt !== undefined && current.unpinnedAt >= (v.pinned?.observedAt ?? v.fetchedAt) ? 'unpinned' : true;
+}
 
 /**
  * A place's About, served immediately from the local profile cache (RAM/IndexedDB) and revalidated in the background
  * through one of your accounts (`as` picks which), plus a way to change one setting through it.
  */
-export function useAbout(target: AboutTarget) {
+export function useAbout(target: AboutTarget, account?: string) {
   const key = `${target.kind === 'space' ? 's' : 'c'}:${target.id}` as P.ProfileBundleKey;
-  const [as, setAs] = useState<string | undefined>(undefined);
+  const [as, setAs] = useState<string | undefined>(account);
   const cKey = profileCacheKey(key, as);
-  const syncHit = (() => {
-    const b = getProfileSync(cKey);
-    return b?.kind === 'place' && (!as || b.accountId === as) ? b : null;
-  })();
+  // A default route can switch accounts after a departure. A route opened
+  // for a specific account cannot. Only an archive can show a former member's view.
+  const place = target.kind === 'space' ? db.spaces.get(target.id) : db.conversations.get(target.id);
+  const members = (place && ('vantages' in place ? place.vantages.map(v => v.accountId) : place.accountIds))?.filter(id => db.accounts.has(id)) ?? [];
+  const archive = !as && !!place?.frozen;
+  const available = !as || members.includes(as);
+  const accepts = (id?: string | null) => archive || (as ? id === as : id ? members.includes(id) : !members.length);
+  const usable = (v: P.AboutView) => available && accepts(v.accountId) && (!archive || (!v.canConfigure && !v.pinned?.canEdit));
+  const cached = () => {
+    const b = profilePreview(getProfileSync(cKey), cKey);
+    return available && b?.kind === 'place' && accepts(b.accountId) && (!b.about || usable(b.about)) ? b : null;
+  };
+  const syncHit = cached();
+  const full = syncHit?.coreOnly ? null : syncHit;
 
   const [view, setView] = useState<P.AboutView | null>(syncHit?.about ?? null);
-  const [changes, setChanges] = useState<P.ChangeView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.changes?.changes : undefined);
-  const [stories, setStories] = useState<P.StoryView[] | undefined>(syncHit && !syncHit.coreOnly ? syncHit.stories : undefined);
-  const [bundleLoading, setBundleLoading] = useState<boolean>(!(syncHit && !syncHit.coreOnly));
+  const [changes, setChanges] = useState<P.ChangeView[] | undefined>(full?.changes?.changes);
+  const [stories, setStories] = useState<P.StoryView[] | undefined>(full?.stories);
+  const [bundleLoading, setBundleLoading] = useState<boolean>(!full);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const path = `/api/${target.kind === 'space' ? 'spaces' : 'conversations'}/${target.id}/about`;
-  const activeScopeRef = useRef(`${cKey}|${as ?? ''}`);
-  activeScopeRef.current = `${cKey}|${as ?? ''}`;
+  const scope = useMemo(() => ({
+    pins: new Map<string, PinState>(),
+    current: syncHit?.about ?? null,
+  }), [cKey, archive, JSON.stringify(members)]);
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
 
-  const show = (v: P.AboutView, persist = true, expectedScope = activeScopeRef.current) => {
-    if (activeScopeRef.current !== expectedScope) return;
-    if (as && v.accountId !== as) return;
+  // Check before the loader publishes a bundle and again when receiving
+  // shared cache updates or live About replies that started elsewhere.
+  const reconcileAbout = (v: P.AboutView) => filterPins(v, pin => {
+    const current = scope.pins.get(pin.id);
+    const keep = keepPin(v, pin, current);
+    if (current && keep !== true) current.retired = true;
+    return keep;
+  });
+  // A successful fresh read supersedes earlier removals. A change delivered
+  // during that read has its own object and still wins over the response.
+  const beginRefresh = () => {
+    const before = new Map(scope.pins);
+    return (v: P.AboutView) => {
+      for (const [id, state] of before) if (scope.pins.get(id) === state) scope.pins.delete(id);
+      return reconcileAbout(v);
+    };
+  };
+  const show = (v: P.AboutView, persist = true) => {
+    if (!usable(v) || activeScope.current !== scope) return;
+    const filtered = reconcileAbout(v);
+    if (filtered !== v) persist = true;
+    v = filtered;
+    scope.current = v;
     if (v.identities?.length) absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
     if (!v.stale) noteTimer(v);
     setView(v);
     if (persist) {
-      void patchProfileCached(cKey, (cur) => (cur.kind === 'place' ? { ...cur, accountId: v.accountId, about: v } : null));
+      void patchProfileCached(cKey, (cur) => activeScope.current === scope && cur.kind === 'place' ? { ...cur, accountId: v.accountId, about: v, etag: '' } : null);
     }
   };
   useEffect(() => {
     let live = true;
     let liveAboutInFlight = false;
-    let latestAboutAt = 0;
+    let loading = 1;
+    const loaded = () => {
+      // Once all pending reads settle, only original IDs in this view can
+      // be affected by ordinary updates. Keep known removals for late cache notifications.
+      if (--loading) return;
+      for (const [id, change] of scope.pins) if (!change.retired) scope.pins.delete(id);
+    };
+    let revision = 0;
     let pendingEvAt = 0;
-    const scope = `${cKey}|${as ?? ''}`;
+    if (!available) {
+      setView(null);
+      setChanges(undefined);
+      setStories(undefined);
+      setBundleLoading(false);
+      return;
+    }
     setError(null);
-    const hit = getProfileSync(cKey);
-    const initial = hit?.kind === 'place' && (!as || hit.accountId === as) ? hit : null;
-    if (initial?.about) latestAboutAt = initial.about.fetchedAt;
-    setView(initial?.about ?? null);
-    setChanges(initial && !initial.coreOnly ? initial.changes?.changes : undefined);
-    setStories(initial && !initial.coreOnly ? initial.stories : undefined);
-    setBundleLoading(!(initial && !initial.coreOnly));
+    const initial = cached();
+    scope.current = initial?.about ?? null;
+    let latestAboutAt = scope.current?.fetchedAt ?? 0;
+    setView(scope.current);
+    const ready = initial?.coreOnly ? null : initial;
+    setChanges(ready?.changes?.changes);
+    setStories(ready?.stories);
+    setBundleLoading(!ready);
 
-    const applyBundle = (b: P.PlaceProfileBundle) => {
-      if (as && b.accountId !== as) return;
+    const applyBundle = (b: P.ProfileBundle | string) => {
+      if (!live || typeof b === 'string' || b.kind !== 'place' || !accepts(b.accountId)) return null;
       if (b.about) {
-        if (b.about.fetchedAt > latestAboutAt) latestAboutAt = b.about.fetchedAt;
-        show(b.about, false, scope);
+        latestAboutAt = Math.max(latestAboutAt, b.about.fetchedAt);
+        show(b.about, false);
+      } else {
+        revision++;
+        scope.current = null;
+        setView(null);
       }
       if (!b.coreOnly) {
         if (b.changes) setChanges(b.changes.changes);
         if (b.stories !== undefined) setStories(b.stories);
         setBundleLoading(false);
       }
+      return b.about;
     };
 
     const askLiveIfNeeded = (kept: P.AboutView | null) => {
-      if (kept && !kept.stale && Date.now() - kept.fetchedAt < PLACE_ABOUT_FRESH_MS && (!as || kept.accountId === as)) return;
+      if (kept && usable(kept) && !kept.stale && Date.now() - kept.fetchedAt < PLACE_ABOUT_FRESH_MS) return;
       liveAboutInFlight = true;
+      loading++;
+      const started = revision;
       api<P.AboutView>(`${path}${as ? `?account=${encodeURIComponent(as)}` : ''}`)
         .then((v) => {
-          if (!live) return;
-          if (as && v.accountId !== as) return;
-          if (v.fetchedAt > latestAboutAt) latestAboutAt = v.fetchedAt;
-          show(v, true, scope);
+          if (!live || started !== revision) return;
+          if (!usable(v)) {
+            if (!kept) setError(UNAVAILABLE);
+            return;
+          }
+          latestAboutAt = Math.max(latestAboutAt, v.fetchedAt);
+          show(v);
         })
         .catch((e: Error) => live && !kept && setError(e.message))
         .finally(() => {
           liveAboutInFlight = false;
+          loaded();
           if (live && pendingEvAt > latestAboutAt) {
             pendingEvAt = 0;
-            void loadProfileBundle(key, { accountId: as, force: true }).then((res) => {
-              if (live && typeof res === 'object' && res.kind === 'place') applyBundle(res);
-            });
+            refresh();
           }
         });
     };
 
-    void loadProfileBundle(key, {
-      accountId: as,
-      onCached: (b) => {
-        if (!live || b.kind !== 'place') return;
-        applyBundle(b);
-      },
-    }).then((res) => {
+    void loadProfileBundle(key, { accountId: as, reconcileAbout, onCached: applyBundle }).then((res) => {
       if (!live) return;
       setBundleLoading(false);
-      if (typeof res === 'object' && res.kind === 'place') {
-        applyBundle(res);
-        askLiveIfNeeded(res.about);
-      } else {
-        askLiveIfNeeded(null);
-      }
-    });
+      askLiveIfNeeded(applyBundle(res));
+    }).finally(loaded);
 
-    const unsub = subscribeProfile(cKey, (b) => {
-      if (live && b.kind === 'place' && (!as || b.accountId === as)) applyBundle(b);
-    });
+    const unsub = subscribeProfile(cKey, applyBundle);
+    const refresh = () => {
+      revision++;
+      loading++;
+      void loadProfileBundle(key, { accountId: as, reconcileAbout: beginRefresh(), force: true }).then(applyBundle).finally(loaded);
+    };
+    const refreshPins = () => {
+      if (!scope.current?.pinned && !loading && !scope.pins.size) return;
+      refresh();
+    };
     const onEv = (ev: P.ClientEvent) => {
-      if (!live || ev.t !== 'about' || ev.targetKind !== target.kind || ev.targetId !== target.id) return;
+      if (!live) return;
+      const v = scope.current;
+      if (ev.t === 'message' || ev.t === 'message.deleted') {
+        const id = ev.t === 'message' ? ev.message.id : ev.id;
+        const held = v?.pinned?.messages.find(m => m.id === id);
+        const retired = scope.pins.get(id)?.retired;
+        if (!held && !loading && !retired) return;
+        const m = ev.t === 'message' && !ev.message.deleted ? ev.message : null;
+        const update: PinState = m ? { conversationId: m.conversationId, observers: noticeAccounts(m), pinned: m.pinned, unpinnedAt: m.unpinnedAt, retired } : { retired };
+        scope.pins.set(id, update);
+        if (held && v && keepPin(v, held, update) !== true) show(v);
+        if (retired && m?.pinned && !held) refresh();
+        return;
+      }
+      if (ev.t !== 'about' || ev.targetKind !== target.kind || ev.targetId !== target.id) return;
       if (liveAboutInFlight) {
         if (ev.at > pendingEvAt) pendingEvAt = ev.at;
         return;
       }
-      if (latestAboutAt >= ev.at) return;
-      void loadProfileBundle(key, { accountId: as, force: true }).then((res) => {
-        if (live && typeof res === 'object' && res.kind === 'place') applyBundle(res);
-      });
+      if (latestAboutAt < ev.at) refresh();
     };
     eventHooks.add(onEv);
+    freshHooks.add(refreshPins);
 
     return () => {
       live = false;
       unsub();
       eventHooks.delete(onEv);
+      freshHooks.delete(refreshPins);
     };
-  }, [key, cKey, path, as]);
+  }, [scope]);
 
   const change = async (c: P.AboutChange, what?: string) => {
-    if (busy) return false;
-    // Never send a mutation through the wrong account while switching "Seen as".
-    if (as && view?.accountId !== as) return false;
-    const scope = activeScopeRef.current;
-    const accountId = as ?? view?.accountId;
+    if (busy || !view || !usable(view) || archive || activeScope.current !== scope) return false;
+    const accountId = view.accountId;
     setBusy(c.key);
+    const accept = beginRefresh();
     try {
       const v = await api<P.AboutView>(path, { body: { change: c, ...(accountId ? { accountId } : {}) } });
-      show(v, true, scope);
+      show(accept(v));
       if (what) toast({ kind: 'info', title: what, body: '' }, 2500);
       return true;
     } catch (e) {
@@ -229,7 +292,15 @@ export function useAbout(target: AboutTarget) {
       setBusy(null);
     }
   };
-  return { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace: show };
+  if (!available) return { view: null, changes: undefined, stories: undefined, bundleLoading: false,
+    error: UNAVAILABLE, busy, as, setAs, change, replace: show };
+  const visible = view && usable(view) ? filterPins(view, m => {
+    if (m.deleted) return false;
+    if (archive && m.conversationId === target.id) return true;
+    const chat = db.conversations.get(m.conversationId);
+    return !!view.accountId && noticeAccounts(m).includes(view.accountId) && !!chat?.vantages.some(v => v.accountId === view.accountId);
+  }) : null;
+  return { view: visible, changes, stories, bundleLoading, error, busy, as, setAs, change, replace: show };
 }
 
 /** The settings a network has here, beyond name, description and picture, that this About carries. */
@@ -387,7 +458,6 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
       </label>
     );
   } else {
-    const opts = choices(network, k, s.value, s.options);
     control = (
       <Picker
         id={id}
@@ -397,7 +467,7 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
         placeholder={s.value === null ? 'Unknown' : undefined}
         value={s.value === null ? '' : String(s.value)}
         onChange={(v) => onChange(NUMERIC.includes(k) ? Number(v) : v)}
-        options={opts.map((o) => ({ value: String(o.value), label: o.label }))}
+        options={choices(network, k, s.value, s.options)}
       />
     );
   }
@@ -523,7 +593,7 @@ export function PinnedSection({ p, network, onOpen, onUnpin }: { p: NonNullable<
           )}
         </div>
       ))}
-      {p.missing > 0 && <p class="det-note">{p.missing === 1 ? 'One pinned message is' : `${p.missing} pinned messages are`} older than what the hub has.</p>}
+      {p.missing > 0 && <p class="det-note">{p.missing === 1 ? 'One pinned message is' : `${p.missing} pinned messages are`} unavailable on this account.</p>}
       {!p.canEdit && p.reason && total > 0 && <Locked s={{ value: null, canEdit: false, reason: p.reason }} />}
     </section>
   );

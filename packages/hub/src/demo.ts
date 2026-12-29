@@ -57,6 +57,7 @@ const SERVERS = (process.env.DITHER_DEMO_SCENARIO ?? '').split(',').includes('se
 const CROWD = (process.env.DITHER_DEMO_SCENARIO ?? '').split(',').includes('crowd');
 // DITHER_DEMO_SCENARIO=zulip adds a made-up Zulip organization, its channels as forums of topics (demo-zulip.ts, demoZulipOn).
 // DITHER_DEMO_SCENARIO=clocks adds a group of friends abroad, six weeks of messages on their own hours (demo-clocks.ts).
+const NOTICES = (process.env.DITHER_DEMO_SCENARIO ?? '').split(',').includes('notices');
 const named = (plain: string, username: string) => (MULTI_ACCOUNT || SERVERS ? username : plain);
 
 const DEMO_ACCOUNTS: { key: AccKey; id: string; network: P.Network; label: string; color: string }[] = [
@@ -494,6 +495,7 @@ const DEMO_EMOJI: P.CustomEmojiFact[] = [
 ];
 
 interface MsgOpts {
+  system?: P.SystemFact;
   reply?: number;
   react?: Record<string, P.IdentityFact[]>;
   /** Reactions as Discord reports them: totals, super reactions, custom emoji. */
@@ -924,6 +926,13 @@ const CONVS: DemoConv[] = [
       [DAY + 60, S.sam, 'lmk when the matrix bridge thing is ready, I want to try it'],
       [DAY + 50, S.self, 'soon™. doing a hub + PWA instead of bridges'],
       [DAY + 49, S.sam, 'ooh fancy'],
+      ...(NOTICES ? [
+        [36, S.self, 'Your safety number with Sam has changed.', { kind: 'system', system: { v: 1, items: [{ kind: 'safety', event: 'changed', peer: S.sam.nativeId }] } }],
+        [28, S.sam, 'Meet by the south entrance at six?'],
+        [26, S.self, 'You pinned a message.', { kind: 'system', reply: 4, system: { v: 1, items: [{ kind: 'pin', event: 'pinned', message: sdm(S.sam).nativeId + '~4' }] } }],
+        [22, S.sam, 'Sam set disappearing messages to one day.', { kind: 'system', system: { v: 1, items: [{ kind: 'setting', field: 'disappearing', seconds: 86400 }] } }],
+        [18, S.self, 'You reset the secure session.', { kind: 'system', system: { v: 1, items: [{ kind: 'session', event: 'reset' }] } }],
+      ] as Msg[] : []),
     ],
   },
   { acc: ['sig'], fact: sdm(S.theo), msgs: [[3 * H, S.theo, 'found a belay device in my car, yours?']], unread: 1 },
@@ -1952,6 +1961,7 @@ function networkMessages(c: DemoConv, network: P.Network, ago: (min: number) => 
     ts: ago(min),
     body,
     kind: o.kind ?? (o.att?.length ? 'media' : 'text'),
+    ...(o.system ? { system: o.system } : {}),
     ...(o.att ? { attachments: o.att } : {}),
   }));
   const k = parseInt(h('a' + c.fact.nativeId).toString('hex').slice(0, 6), 16);
@@ -2376,7 +2386,9 @@ class DemoAdapter implements InprocAdapter {
     }
     if (conv && (this.network === 'signal' || this.network === 'whatsapp') && change.key !== 'pin') {
       const what = change.key === 'invite' ? (change.op === 'create' ? 'reset the group link' : 'turned off the group link') : `changed ${P_ABOUT_LABEL[change.key].toLowerCase()}`;
-      this.emit({ t: 'message', live: false, message: { nativeId: `${target.nativeId}~cfg-${Date.now()}`, conversation: target.nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', body: `You ${what}.` } });
+      this.emit({ t: 'message', live: false, message: { nativeId: `${target.nativeId}~cfg-${Date.now()}`, conversation: target.nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', body: `You ${what}.`,
+        system: { v: 1, items: [change.key === 'invite' ? { kind: 'group', section: 'invite' } :
+          { kind: 'setting', field: change.key, ...(change.key === 'disappearing' ? { seconds: change.value } : {}) }] } } });
     }
     return this.about(target);
   }
@@ -2410,7 +2422,8 @@ class DemoAdapter implements InprocAdapter {
     }
     if (this.network === 'signal' && (added.length || invited.length)) {
       const names = [...added, ...invited].map((id) => known.find((i) => i.nativeId === id)?.displayName ?? id).join(', ');
-      this.emit({ t: 'message', live: false, message: { nativeId: `${target.nativeId}~add-${Date.now()}`, conversation: target.nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', body: `You added ${names}.` } });
+      this.emit({ t: 'message', live: false, message: { nativeId: `${target.nativeId}~add-${Date.now()}`, conversation: target.nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', body: `You added ${names}.`,
+        system: { v: 1, items: [{ kind: 'membership', event: 'added', subjects: [...added, ...invited] }] } } });
     }
     return { added, ...(invited.length ? { invited } : {}), ...(failed.length ? { failed } : {}), about: this.about(target) };
   }
@@ -2449,7 +2462,7 @@ class DemoAdapter implements InprocAdapter {
     ADMIN_IN[this.key].push(nativeId);
     this.emit({ t: 'conversation', conversation: fact });
     if (this.network === 'signal' || this.network === 'telegram')
-      this.emit({ t: 'message', live: false, message: { nativeId: `${nativeId}~made`, conversation: nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', body: `You created the group${name ? ` "${name}"` : ''}.` } });
+      this.emit({ t: 'message', live: false, message: { nativeId: `${nativeId}~made`, conversation: nativeId, author: this.self.nativeId, ts: Date.now(), kind: 'system', system: { v: 1, items: [{ kind: 'group', section: 'info' }] }, body: `You created the group${name ? ` "${name}"` : ''}.` } });
     return { conversation: nativeId, added, ...(invited.length ? { invited } : {}), ...(failed.length ? { failed } : {}), ...(this.network === 'telegram' ? { notes: ['Telegram made it a basic group'] } : {}) };
   }
 
@@ -2611,6 +2624,7 @@ class DemoAdapter implements InprocAdapter {
             editedTs: o.edited ? ago(min) + 60_000 : undefined,
             kind: o.kind ?? (o.att?.length ? 'media' : 'text'),
             body,
+            system: o.system,
             replyTo: o.reply !== undefined ? ids[o.reply] : undefined,
             threadRoot: o.thread,
             mentionsSelf: body.includes(`<@${this.self.nativeId}>`),

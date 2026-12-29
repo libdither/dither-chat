@@ -31,6 +31,8 @@ type PeopleCommand =
   | { t: 'block'; target: { kind: 'identity' | 'conversation'; nativeId: string }; unblock?: true }
   | { t: 'setContact'; who: string; nickname?: string; note?: string };
 
+interface SafetyScope { accountId: string; conversationId: string }
+
 interface ProfileAskOpts {
   force?: boolean;
   /** Return any active kept profile immediately and refresh asynchronously in the background when stale. */
@@ -236,12 +238,36 @@ export class People {
     return { id, label: s.account(id)!.label, native: n.nativeId, network: n.network };
   }
 
+  private safetyAccount(identityId: string, scope: SafetyScope) {
+    const { accountId, conversationId } = scope;
+    if (typeof accountId !== 'string' || typeof conversationId !== 'string') throw fail('Choose a Signal chat and account', 400);
+    const s = this.d.store;
+    const n = s.nativeOf('identity', identityId);
+    const peer = s.one<Row>(`SELECT 1 FROM conversation c JOIN participant p ON p.conversation_id = c.id
+      JOIN vantage v ON v.target_kind = 'conversation' AND v.target_id = c.id
+      JOIN account a ON a.id = v.account_id AND a.network = c.network
+      WHERE c.id = ? AND c.shape = 'direct' AND c.network = 'signal' AND c.native_id NOT LIKE 'sms:%' AND a.id = ? AND a.enabled = 1
+        AND p.identity_id = ? AND p.identity_id <> a.self_identity`, conversationId, accountId, identityId);
+    if (!peer || s.isSelf(identityId) || n?.network !== 'signal' || /^(tel|mailto):/.test(n.nativeId)) throw fail('This account and contact do not share that Signal chat', 404);
+    if (!this.d.online(accountId) || !caps(s, accountId).includes('safetyNumbers')) throw fail('Safety numbers are unavailable on this account', 409);
+    return { id: accountId, native: n.nativeId, network: n.network };
+  }
+
+  /** Never satisfy this read from the general profile cache or another account's pending request. */
+  async readSafety(identityId: string, scope: SafetyScope) {
+    const acc = this.safetyAccount(identityId, scope);
+    const about = await this.d.command<P.PersonAbout>(acc.id, { t: 'profile', who: acc.native }, 20_000);
+    this.safetyAccount(identityId, scope);
+    if (!about?.safety) throw fail('No safety number is available yet', 409);
+    return this.view(identityId, acc.id, { safety: about.safety }, Date.now(), undefined);
+  }
+
   /**
    * Mark your safety number with someone verified (the digits the owner compared) or clear the mark (capability
    * 'safetyNumbers'). The answer is their profile, kept as a fresh one.
    */
-  async verify(identityId: string, b: { safetyNumber?: unknown; clear?: unknown }): Promise<P.PersonAboutView> {
-    const acc = this.ableFor(identityId, 'safetyNumbers', 'Safety numbers');
+  async verify(identityId: string, b: { safetyNumber?: unknown; clear?: unknown }, scope?: SafetyScope): Promise<P.PersonAboutView> {
+    const acc = scope ? this.safetyAccount(identityId, scope) : this.ableFor(identityId, 'safetyNumbers', 'Safety numbers');
     const clear = b.clear === true;
     if (!clear && typeof b.safetyNumber !== 'string') throw fail('safetyNumber: the digits you compared', 400);
     let about: P.PersonAbout;
@@ -250,6 +276,7 @@ export class People {
     } catch (e) {
       throw fail((e as Error).message, 409);
     }
+    if (scope) this.safetyAccount(identityId, scope);
     this.d.note?.(acc.id, `[people] ${clear ? 'cleared the verified mark of' : 'verified'} a safety number`);
     this.keep(identityId, acc.id, acc.network, about);
     return this.view(identityId, acc.id, about, Date.now(), undefined);

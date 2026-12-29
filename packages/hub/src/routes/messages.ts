@@ -137,9 +137,9 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     return page ? ok(page) : bad('no such message', 404);
   });
 
-  router.get(/^\/api\/messages\/([\w-]+)\/changes$/, ({ match, ctx, ok, bad }) => {
+  router.get(/^\/api\/messages\/([\w-]+)\/changes$/, ({ match, ctx, ok, bad, url }) => {
     const s = ctx.store;
-    const changes = s.messageChanges(match[1]!);
+    const changes = s.messageChanges(match[1]!, url.searchParams.get('account') ?? undefined);
     if (!changes) return bad('no such message', 404);
     const named = new Set(changes.flatMap((c) => [c.identityId, c.actorId].filter((x): x is string => !!x)));
     return ok({ changes, identities: s.identitiesByIds(named) });
@@ -288,6 +288,8 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     const accountId = ctx.pickAccount(match[1]!);
     if (!conv || !accountId || isFeed(s.db, match[1]!)) return ok({ count: 0, done: true });
     const r = await ctx.sup.command(accountId, { t: 'history', conversation: conv.nativeId, beforeTs: b.beforeTs, limit: b.limit ?? 50 }, 60_000).catch((e) => ({ error: String(e.message) }));
+    // The next page must order any backfilled originals after earlier visibility decisions.
+    if (!s.dirty.empty) ctx.flush();
     return ok(r ?? { count: 0, done: true });
   });
 

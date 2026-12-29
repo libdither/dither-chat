@@ -1,6 +1,6 @@
 import type * as P from '@dither-chat/protocol';
 import type { ComponentChildren } from 'preact';
-import { useMemo } from 'preact/hooks';
+import { useMemo, useState } from 'preact/hooks';
 import { fullTime } from '../../format.ts';
 import { inviteRef } from '../../invites.ts';
 import { isJumbo, renderMarkdown } from '../../markdown.ts';
@@ -39,14 +39,11 @@ export function useMdContext(network: P.Network) {
 
 const systemChunk = lazyChunk(() => import('../SystemChanges.tsx'));
 
-/**
- * A line like "Someone updated the group.": once its chunk is here, it says what the line did, from the chat's History on
- * any network, and a click lists each change (SystemChanges.tsx). The chunk loads with the first such line shown.
- */
-export function SystemLine({ m }: { m: P.MessageView }) {
+// Keep the original sentence visible while the notice renderer loads.
+export function SystemLine({ m, onPage }: { m: P.MessageView; onPage?: (id: string) => P.MessageView | undefined }) {
   const { mod: chunk } = systemChunk.use();
   return chunk ? (
-    <chunk.SystemChanges m={m}>
+    <chunk.SystemChanges key={m.id} m={m} onPage={onPage}>
       <Body m={m} />
     </chunk.SystemChanges>
   ) : (
@@ -221,10 +218,12 @@ export function Edited({ m }: { m: P.MessageView }) {
 
 /** "(moved)": moved here from another topic (Zulip), when it says in its tooltip. */
 export function Moved({ m }: { m: P.MessageView }) {
+  const [open, setOpen] = useState(false);
+  const when = 'Moved here ' + fullTime(m.movedAt!);
   return (
-    <span class="msg-edited msg-moved" title={`Moved here ${fullTime(m.movedAt!)}`}>
-      (moved)
-    </span>
+    <button type="button" class="msg-edited msg-moved" title={when} aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? when : '(moved)'}
+    </button>
   );
 }
 

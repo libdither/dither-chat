@@ -662,13 +662,19 @@ come as one hub-local bundle kept in IndexedDB and warmed ahead of time.
   (10 minutes for people, 5 minutes for places), the client still triggers `/api/identities/:id/about` (or `/about` on a
   place) to let the hub ask the network via SWR. When the hub stores an updated `about` record, it emits
   `{ t: 'about', targetKind, targetId, at }` on `/api/live` and journals it in `sync_change` (docs/sync.md), so every
-  open device marks that profile dirty and picks up the update without polling.
+  open device marks that profile dirty and picks up the update without polling. For a chat or space, the
+  client checks the default profile and each account’s **Seen as** profile separately. A recent read on
+  one account cannot leave an older profile on another account marked fresh.
 - **Persistent cache (`packages/web/src/profilecache.ts`, `packages/web/src/idb.ts`)**: stored in IndexedDB (`dither-chat`
   v3, object store `profiles`, gzip-compressed via `CompressionStream` for records >= 512 bytes), paired with a bounded
   20-entry RAM LRU (`profilesHeld` in `memory.ts`) and a compact metadata `#index` updated transactionally across tabs.
+  The client refetches place profiles cached before pins were scoped by account. It keeps the existing index
+  and person profiles.
   Opening a profile reads RAM first, then IndexedDB, and falls back to a local shell built from `db` on a cold miss so
-  the header renders immediately; clean entries less than 5 minutes old skip the hub completely, while stale or dirty
-  entries revalidate conditionally with `If-None-Match`.
+  the header renders immediately. Clean entries less than 5 minutes old normally skip the hub. Stale or dirty
+  entries revalidate conditionally with `If-None-Match`. A pin can point into another topic, so when the journal
+  advances past a live place snapshot, the client shows cached settings but waits for that check before showing
+  the pins. Read-only archive pins remain available.
 - **Two-tier hub-only prefetching (`packages/web/src/profileprefetch.ts`)**: loaded lazily from `ahead.ts`, never
   touching external networks or `/media/` URLs in the background. Hovering (120 ms) or pressing down (40 ms) on a
   person/identity chip warms that profile; opening a DM warms the other person; and idle background batches

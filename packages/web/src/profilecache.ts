@@ -19,6 +19,11 @@ import { db, eventHooks, retention } from './store.ts';
 
 const PROFILE_CACHE_SCHEMA = 'pb1';
 const PROFILE_INDEX_KEY = '#index';
+// A pb1 place can include pins observed only by another account. Keep the
+// existing index for eviction and person profiles, but refetch old places.
+function recordSchema(key: string) {
+  return key.startsWith('c:') || key.startsWith('s:') ? 'pb2' : PROFILE_CACHE_SCHEMA;
+}
 /** Hot parsed bundles kept in RAM so revisiting a profile or hovering is 0 ms synchronous without leaking memory. */
 const MAX_RAM_PROFILES = 20;
 /** Compress records above this byte threshold when CompressionStream is available (~4–5× smaller). */
@@ -188,12 +193,15 @@ export class ProfileIndex {
     for (const m of this.map.values()) m.dirty = true;
   }
 
-  markClean(key: string, now: number, etag?: string): boolean {
+  markClean(key: string, now: number, etag?: string, seq?: number): boolean {
     const m = this.map.get(key);
     if (!m) return false;
     delete m.dirty;
     m.checkedAt = now;
     if (etag) m.etag = etag;
+    // A 304 validated this exact snapshot through at least the cursor
+    // at request start. Later frames still require a check on reopen.
+    if (seq !== undefined && (m.syncSeq ?? -1) < seq) m.syncSeq = seq;
     return true;
   }
 
@@ -358,15 +366,15 @@ async function encodeRecord(key: string, bundle: P.ProfileBundle): Promise<{ rec
       const [, buf] = await Promise.all([writeP, readP]);
       const compressed = new Uint8Array(buf);
       if (compressed.byteLength < raw.byteLength) {
-        return { rec: { schema: PROFILE_CACHE_SCHEMA, key, data: compressed, gz: true }, bytes: compressed.byteLength };
+        return { rec: { schema: recordSchema(key), key, data: compressed, gz: true }, bytes: compressed.byteLength };
       }
     } catch {}
   }
-  return { rec: { schema: PROFILE_CACHE_SCHEMA, key, data: json }, bytes: raw.byteLength };
+  return { rec: { schema: recordSchema(key), key, data: json }, bytes: raw.byteLength };
 }
 
 async function decodeRecord(rec: ProfileRecord): Promise<P.ProfileBundle | null> {
-  if (!rec || rec.schema !== PROFILE_CACHE_SCHEMA) return null;
+  if (!rec || rec.schema !== recordSchema(rec.key)) return null;
   try {
     if (rec.gz && rec.data instanceof Uint8Array) {
       if (!hasCompression()) return null;
@@ -875,12 +883,12 @@ export function putProfileCached(
 }
 
 /** Mark a cached profile clean after a 304 Not Modified response, guarding against concurrent invalidations. */
-export function markProfileClean(key: string, etag?: string, expectedGen?: number, expectedDirtyRev?: number): void {
+export function markProfileClean(key: string, etag?: string, expectedGen?: number, expectedDirtyRev?: number, seq?: number): void {
   if (expectedGen !== undefined && expectedGen !== cacheGen) return;
   if (expectedDirtyRev !== undefined && getDirtyRev(key) !== expectedDirtyRev) return;
   localDirtyKeys.delete(key);
   localCleanKeys.add(key);
-  if (index.markClean(key, Date.now(), etag)) scheduleIndexFlush(key);
+  if (index.markClean(key, Date.now(), etag, seq)) scheduleIndexFlush(key);
 }
 
 /** Optimistically patch a cached profile (serialized per key; preserves existing dirty state). */
@@ -1023,29 +1031,29 @@ export async function clearProfileCache(): Promise<boolean> {
 
 // ------------------------------------------------------------------ passive invalidation from live/sync events
 
-function markKeyOrVariantsDirty(baseKey: string): boolean {
-  bumpDirtyRev(baseKey);
+function markKeyOrVariantsDirty(baseKey: string, aboutAt?: number): boolean {
   if (!hydrated) {
+    bumpDirtyRev(baseKey);
     pendingDirty.add(baseKey);
     return false;
   }
   let moved = false;
-  if (index.has(baseKey)) {
-    localDirtyKeys.add(baseKey);
-    localCleanKeys.delete(baseKey);
-    dirtyMetaKeys.add(baseKey);
-    if (index.markDirty(baseKey)) moved = true;
-  }
-  const prefix = `${baseKey}@`;
-  for (const k of index.keys()) {
-    if (k.startsWith(prefix)) {
-      bumpDirtyRev(k);
-      localDirtyKeys.add(k);
-      localCleanKeys.delete(k);
-      dirtyMetaKeys.add(k);
-      if (index.markDirty(k)) moved = true;
+  const mark = (key: string) => {
+    // The default profile and each Seen as profile age independently.
+    if (aboutAt !== undefined) {
+      const b = ram.get(key);
+      if (b?.kind === 'place' && b.about && b.about.fetchedAt >= aboutAt) return;
     }
-  }
+    bumpDirtyRev(key);
+    if (!index.has(key)) return;
+    localDirtyKeys.add(key);
+    localCleanKeys.delete(key);
+    dirtyMetaKeys.add(key);
+    if (index.markDirty(key)) moved = true;
+  };
+  mark(baseKey);
+  const prefix = `${baseKey}@`;
+  for (const k of index.keys()) if (k.startsWith(prefix)) mark(k);
   return moved;
 }
 
@@ -1078,9 +1086,7 @@ function wireHooks(): void {
           if (moved) scheduleIndexFlush();
         } else if (ev.targetKind === 'conversation' || ev.targetKind === 'space') {
           const base = `${ev.targetKind === 'space' ? 's' : 'c'}:${ev.targetId}`;
-          const b = ram.get(base);
-          const already = b?.kind === 'place' && b.about && b.about.fetchedAt >= ev.at;
-          if (!already && markKeyOrVariantsDirty(base)) scheduleIndexFlush();
+          if (markKeyOrVariantsDirty(base, ev.at)) scheduleIndexFlush();
         }
         break;
       case 'person':
@@ -1090,8 +1096,16 @@ function wireHooks(): void {
         markIdentityAndPersonDirty(ev.identity.id);
         break;
       case 'message':
-        if (ev.message.authorId) markIdentityAndPersonDirty(ev.message.authorId);
+      case 'message.deleted': {
+        if (ev.t === 'message' && ev.message.authorId) markIdentityAndPersonDirty(ev.message.authorId);
+        const id = ev.t === 'message' ? ev.message.id : ev.id;
+        // Hot entries can be reopened before this frame commits its journal
+        // position. Cold entries are checked against that position on read.
+        for (const [key, b] of ram) {
+          if (b.kind === 'place' && b.about?.pinned?.messages.some(m => m.id === id) && markKeyOrVariantsDirty(key)) scheduleIndexFlush();
+        }
         break;
+      }
       case 'conversation':
         if (markKeyOrVariantsDirty(`c:${ev.conversation.id}`)) scheduleIndexFlush();
         break;

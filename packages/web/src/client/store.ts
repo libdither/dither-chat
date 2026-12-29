@@ -1,6 +1,6 @@
 /** Client data and local edits. Creating a store requires no browser, socket or persistent storage. */
 import { batch, signal } from '@preact/signals';
-import { DEFAULT_RETENTION } from '@dither-chat/protocol';
+import { DEFAULT_RETENTION, noticeAccounts } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { diffRules, emptyDb, identityShown, prefKey, putIdentity, type Db, type TimelineCopy } from '../syncmodel.ts';
 import { createVersions, type ScopedChanges } from '../versions.ts';
@@ -90,14 +90,58 @@ export function spaceConvIdsInto(target: Pick<Db, 'children' | 'threads'>, space
 /** Quote positions belong to the ID, so a local edit keeps its position. A
  * missing row keeps just its position until it reappears or the store resets. */
 class Quotes extends ObservableTable<string, P.MessageView> {
-  private positions = new Map<string, Pick<P.SyncPosition, 'seq'>>();
+  private positions = new ObservableTable<string, Pick<P.SyncPosition, 'seq'>>();
+
+  // Losing a notice shortcut must not advance the shared reply's content position. Another
+  // page can still supply a newer edit, even if it predates this observer's loss of access.
+  private limits = new ObservableTable<string, Map<string, number>>();
+
+  // An empty map watches for a live notice's original without claiming
+  // the missing message was deleted or restricting any of its observers.
+  watchNotice(id: string) {
+    if (!this.tracks(id)) this.limits.set(id, new Map());
+  }
+
+  tracks(id: string) {
+    return this.known(id) || this.limits.peekHas(id);
+  }
+
+  private restrict(m: P.MessageView, hidden?: Map<string, number>, seq = -1) {
+    if (!hidden?.size) return m;
+    const via = noticeAccounts(m);
+    const systemObservers = via.filter(a => seq > (hidden.get(a) ?? -Infinity));
+    return systemObservers.length === via.length ? m : { ...m, systemObservers };
+  }
+
+  // Kept previews can carry a restricted observer list across a restart.
+  needsNoticeRefresh(id: string, account: string) {
+    const m = this.peek(id);
+    // A purge records absence to block older copies. A fresh read after a
+    // rejoin can still restore a backfilled original at a newer position.
+    return !m || (!m.deleted && !noticeAccounts(m).includes(account));
+  }
+
+  hideNotice(id: string, accounts: string[], seq: number) {
+    const hidden = new Map(this.limits.peek(id));
+    for (const a of accounts) hidden.set(a, Math.max(seq, hidden.get(a) ?? -1));
+    this.limits.set(id, hidden);
+    const m = this.peek(id);
+    if (m) this.set(id, this.restrict(m, hidden, this.sequence(id)));
+  }
+
+  noticeTarget(id: string, onPage?: (id: string) => P.MessageView | undefined) {
+    const cached = this.get(id);
+    if (cached || this.positions.has(id)) return cached;
+    const m = onPage?.(id);
+    return m && this.restrict(m, this.limits.get(id));
+  }
 
   known(id: string) {
-    return this.peekHas(id) || this.positions.has(id);
+    return this.peekHas(id) || this.positions.peekHas(id);
   }
 
   sequence(id: string) {
-    return this.positions.get(id)?.seq;
+    return this.positions.peek(id)?.seq;
   }
 
   apply(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
@@ -105,24 +149,32 @@ class Quotes extends ObservableTable<string, P.MessageView> {
     if ((this.sequence(id) ?? -1) > at.seq) return false;
     this.positions.set(id, at);
     if (!m) return super.delete(id);
-    this.set(id, m);
+    // A newer saved page can be withdrawn. Keep each observer's boundary for
+    // any older copy that might then surface, even when this copy outranks it.
+    this.set(id, this.restrict(m, this.limits.peek(id), at.seq));
     return true;
   }
 
   /** A page at this position already covers the entire commit. The live
    * frames in that commit share one object and still apply in order. */
   live(id: string, m: P.MessageView | undefined, at: Pick<P.SyncPosition, 'seq'>) {
-    const previous = this.positions.get(id);
+    const previous = this.positions.peek(id);
     if (previous !== at && previous?.seq === at.seq) return false;
     return this.apply(id, m, at);
   }
 
-  override delete(id: string) {
+  withdrawSaved(id: string) {
     this.positions.delete(id);
     return super.delete(id);
   }
 
+  override delete(id: string) {
+    this.limits.delete(id);
+    return this.withdrawSaved(id);
+  }
+
   override clear() {
+    this.limits.clear();
     this.positions.clear();
     super.clear();
   }

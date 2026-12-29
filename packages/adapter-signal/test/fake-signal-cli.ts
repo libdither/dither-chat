@@ -178,6 +178,7 @@ if (sub === 'daemon') {
   // Changes persist in the fake-*.json files, so a re-read (and a restarted daemon) sees them.
   const save = (name: string, list: unknown) => writeFileSync(join(config, name), JSON.stringify(list));
   const fail = (message: string, code = -1) => Object.assign(new Error(message), { code });
+  let missingGroup: string | undefined;
   const updateGroup = (params: any) => {
     const all = groups();
     if (!params?.groupId) {
@@ -228,6 +229,10 @@ if (sub === 'daemon') {
           return { recipient: r, number: r, uuid: c?.uuid ?? (r === '+15550199' ? 'f00d0000-1111-4aaa-8bbb-000000000099' : null), isRegistered: !!c || r === '+15550199' };
         });
       case 'listGroups': {
+        if (missingGroup && params?.groupId?.includes(missingGroup)) {
+          missingGroup = undefined;
+          return [];
+        }
         const ids: string[] | undefined = params?.groupId ? [].concat(params.groupId) : undefined;
         return groups().filter((g: any) => !ids || ids.includes(g.id));
       }
@@ -239,8 +244,11 @@ if (sub === 'daemon') {
         if (params?.message === 'FAIL') throw Object.assign(new Error('Failed to send message'), { code: -1 });
         return { timestamp: nextTs(), results: [{ recipientAddress: { uuid: 'a11ce000-2222-4ccc-9ddd-000000000002', number: '+15550137' }, type: 'SUCCESS' }] };
       }
-      case 'updateGroup':
-        return updateGroup(params);
+      case 'updateGroup': {
+        const result = updateGroup(params);
+        if (existsSync(join(config, 'fake-miss-after-write'))) missingGroup = params.groupId;
+        return result;
+      }
       case 'updateContact':
         return updateContact(params);
       case 'sendSyncRequest':

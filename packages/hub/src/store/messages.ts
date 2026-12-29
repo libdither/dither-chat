@@ -3,6 +3,7 @@
  * domain module extracted from `Store`.
  */
 import type * as P from '@dither-chat/protocol';
+import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
 import { BELOW_DAYS, canonicalReactionKey, inboxGroup, INBOX_LIMITS, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { eraseVoice, voiceKept } from '../callstate.ts';
@@ -13,7 +14,9 @@ import { extraView, withNote } from '../msgextra.ts';
 import { pollSeen, pollViews } from '../polls.ts';
 import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra } from '../rich.ts';
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
+import { noticeEvent, observeSystem, preserveNoticeRefs, resolveOriginals, systemView } from './system.ts';
 import { applyRead } from './reads.ts';
+import { latestPins } from './pins.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
 import {
@@ -56,10 +59,13 @@ function forgotten(host: MessagesHost, id: string): boolean {
 }
 
 // Only the first network delivery to an account can add to its unread count.
-function recordSeen(host: MessagesHost, id: string, accountId: string, mention: number): boolean {
-  return host.db.query(`INSERT INTO message_seen (message_id, account_id, mention) VALUES (?, ?, ?)
-    ON CONFLICT (message_id, account_id) DO UPDATE SET mention = excluded.mention WHERE message_seen.mention = -1`)
-    .run(id, accountId, mention).changes > 0;
+function recordSeen(host: MessagesHost, id: string, accountId: string, mention: number, existingNotice = false): boolean {
+  // After an account is removed, the shared message may outlive every previous observer.
+  // Give each new observer its own empty references, even if the delivery is a move.
+  return host.db.query(`INSERT INTO message_seen (message_id, account_id, mention, system_json) VALUES (?, ?, ?, ?)
+    ON CONFLICT (message_id, account_id) DO UPDATE SET mention = excluded.mention, system_json = excluded.system_json
+    WHERE message_seen.mention = -1`)
+    .run(id, accountId, mention, existingNotice ? '{"refs":{}}' : null).changes > 0;
 }
 
 export function ingestMessage(
@@ -75,6 +81,13 @@ export function ingestMessage(
     for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
   }
   if (erased) return null;
+  // Event announcements stay ordinary text, but their destination belongs to the observer.
+  const eventNetwork = acc.network === 'luma' || acc.network === 'partiful';
+  const previous = old && eventNetwork ? json<{ blast?: boolean; event?: unknown }>(old.extra, {}) : undefined;
+  const wasBlast = previous?.blast === true && old?.kind !== 'system';
+  const isBlast = eventNetwork && f.kind !== 'system' && f.extra?.blast === true;
+  if (old && !f.moved && (old.kind === 'system' || f.kind === 'system' || wasBlast || isBlast)
+    && old.conversation_id !== hubId('cnv', acc.network, f.conversation)) return null;
   const cid = host.ensureConversation(acc, f.conversation);
   // Upgrade old backup copies lazily, before the first network delivery clears the shared imported
   // flag. This also covers imports made during a code rollback, without a scan at every startup.
@@ -159,6 +172,8 @@ export function ingestMessage(
     host.dirty.conversations.add(old.conversation_id as string);
     host.journal.movedOut(old.conversation_id as string);
   }
+  if (old?.kind === 'system' && (moved || kind !== 'system')) refreshNeighbours(host, old.conversation_id, old.ts, id);
+  if (!importing && kind === 'system' && (moved || old?.kind !== 'system' || old.imported)) refreshNeighbours(host, cid, old?.ts ?? f.ts, id);
   let attsChanged = false;
   if (f.attachments) {
     const incoming = f.attachments.map((a, i) => ({
@@ -219,9 +234,19 @@ export function ingestMessage(
     pollChanged = rowChanged;
   }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
+  const blast = isBlast || (wasBlast && !nextExtra && kind !== 'system');
+  const notice = kind === 'system' || blast;
+  if (old && !moved && !old.imported && notice && (blast ? wasBlast : old.kind === 'system')) {
+    preserveNoticeRefs(host.db, old, noticeEvent(old.network, previous?.event));
+  }
   // The shared message combines all accounts' mentions. Keep the original contribution for each account.
-  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll);
+  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll, !!old && notice);
 
+  // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
+  const replacing = old && !newForAccount && (old.imported || old.kind !== 'system');
+  const evidence = blast || replacing || f.system || f.replyTo || f.threadRoot || f.extra?.event;
+  const enriched = !importing && !moved && notice && !!evidence
+    && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
   if (conv.last_message_at == null || f.ts > conv.last_message_at || (f.ts === conv.last_message_at && id > (conv.last_message_id ?? ''))) {
@@ -249,7 +274,11 @@ export function ingestMessage(
   const changed = !existed || rowChanged || editsAdded || moved || attsChanged || rxnChanged || pollChanged || newForAccount;
   if (changed && newLastId === id) convChanged = true;
   if (changed || convChanged) host.dirty.conversations.add(cid);
-  if (live || late || (existed && changed)) host.dirty.messages.set(id, live || (late && !existed));
+  if (live || late || (existed && (changed || enriched))) {
+    const replay = existed && kind === 'system' && !newForAccount;
+    const notify = (live && !replay) || (late && !existed);
+    host.dirty.messages.set(id, notify || !!host.dirty.messages.get(id));
+  }
   else if (!existed) host.dirty.backfilled.add(cid);
   if (arrival) host.onLiveMessage?.(id, cid, f.ts, recovered);
   return !existed && (live || late) && !fromSelf ? id : null;
@@ -513,6 +542,21 @@ export function undoImport(host: MessagesHost, sourceSha: string): { removed: nu
 
 // ------------------------------------------------------------ history, receipts, status, presence, members
 
+// Inserting a nearer line or losing the previous one changes which notice can display a
+// retained change. The window is asymmetric. A closer line can cut off a change even
+// when the change falls just outside that line's own window.
+function refreshNeighbours(host: MessagesHost, chat: string, ts: number, except: string) {
+  const span = 2 * Math.max(SYSTEM_LEAD, SYSTEM_TAIL);
+  const rows = query<{ id: string }>(host.db, `SELECT m.id FROM message m
+    WHERE m.conversation_id = ? AND m.ts BETWEEN ? AND ? AND m.id <> ?
+      AND m.kind = 'system' AND m.deleted = 0 AND m.imported = 0
+      AND EXISTS (SELECT 1 FROM change_log c WHERE c.target_kind = 'conversation' AND c.target_id = m.conversation_id
+        AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
+        AND abs(c.at - ?) <= abs(c.at - m.ts))`)
+    .all(chat, ts - span, ts + span, except, SYSTEM_LEAD, SYSTEM_TAIL, ts);
+  for (const row of rows) if (!host.dirty.messages.has(row.id)) host.dirty.messages.set(row.id, false);
+}
+
 export function logChange(
   host: MessagesHost,
   kind: P.ChangeView['target']['kind'],
@@ -529,11 +573,23 @@ export function logChange(
   const n = now === undefined || now === null ? null : JSON.stringify(now);
   if (o === n) return;
   writeTx(host.db, () => {
+    const refresh = (time: number) => {
+      if (kind !== 'conversation' || ['status', 'presence', 'voice'].includes(field)) return;
+      // A group refresh can follow its notice. Reproject nearby lines without changing live arrivals.
+      const rows = query<{ id: string }>(host.db, `SELECT id FROM message WHERE conversation_id = ?
+        AND ts BETWEEN ? AND ? AND kind = 'system' AND deleted = 0 AND imported = 0`).all(id, time - SYSTEM_TAIL, time + SYSTEM_LEAD);
+      for (const row of rows) if (!host.dirty.messages.has(row.id)) host.dirty.messages.set(row.id, false);
+    };
     const recent = (oo: string | null, nn: string | null, within: number) =>
-      query<TableRow<'change_log', 'id'>>(host.db, 'SELECT id FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within);
+      query<TableRow<'change_log', 'id' | 'at'>>(host.db, 'SELECT id, at FROM change_log WHERE target_kind = ? AND target_id = ? AND field = ? AND old IS ? AND new IS ? AND at > ? ORDER BY at DESC LIMIT 1').get(kind, id, field, oo, nn, at - within);
     if (recent(o, n, 10 * 60_000)) return;
     const back = field === 'status' || field === 'member' || field === 'role' ? null : recent(n, o, 86_400_000);
-    if (back) return void host.db.query('DELETE FROM change_log WHERE id = ?').run(back.id);
+    if (back) {
+      host.db.query('DELETE FROM change_log WHERE id = ?').run(back.id);
+      refresh(back.at);
+      return;
+    }
+    refresh(at);
     host.db.query('INSERT INTO change_log (target_kind, target_id, field, old, new, actor_id, at, account_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(kind, id, field, o, n, actorId ?? null, at, accountId);
     let cap: number | null = null;
     if (kind === 'identity') cap = field === 'status' ? 100 : query<TableRow<'identity', 'person_id'>>(host.db, 'SELECT person_id FROM identity WHERE id = ?').get(id)?.person_id ? null : 20;
@@ -646,10 +702,39 @@ export function forgetMembers(host: MessagesHost, spaceId: string): void {
 
 export function messageEvent(host: MessagesHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
   const d = data === undefined ? null : JSON.stringify(data);
-  const dup = host.db
-    .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')
-    .get(messageId, kind, d, actorId, at - 10 * 60_000);
-  if (dup) return;
+  if (kind === 'pin' || kind === 'unpin') {
+    // Compare with the preceding transition at the event's own time. This
+    // catches historical replays without losing rapid pin/unpin sequences.
+    const last = query<TableRow<'message_event', 'id' | 'at' | 'kind' | 'data' | 'actor_id'>>(host.db,
+      `SELECT id, CASE WHEN confirmed_at <= ? THEN confirmed_at ELSE at END AS at, kind, data, actor_id
+       FROM message_event WHERE message_id = ? AND kind IN ('pin', 'unpin')
+       AND at <= ? ORDER BY at DESC, id DESC LIMIT 1`).get(at, messageId, at);
+    if (last?.kind === kind && last.data === d && last.actor_id === actorId && last.at > at - 10 * 60_000) {
+      // A new network list can confirm a re-pin between two unpins even
+      // when the network never emitted the corresponding pin event.
+      if (last.at === at) return;
+      if (kind === 'pin' || !host.db.query(
+        `SELECT 1 FROM message m JOIN conversation c ON c.id = m.conversation_id
+         JOIN (SELECT target_id, data, COALESCE(json_extract(data, '$.pinned.observedAt'), fetched_at) AS pins_at FROM about) a
+           ON a.target_id IN (c.id, c.parent_id) OR a.target_id IN (
+           SELECT parent_id FROM space_edge WHERE child_kind = 'conversation' AND child_id IN (c.id, c.parent_id)
+         )
+         JOIN json_each(a.data, '$.pinned.messages') p
+         WHERE m.id = ? AND a.pins_at > ? AND a.pins_at <= ? AND p.value = m.native_id LIMIT 1`
+      ).get(messageId, last.at, at)) {
+        // Keep a single history entry, but do not let a late snapshot undo
+        // this observation or a historical replay move it backwards.
+        const updated = host.db.query('UPDATE message_event SET confirmed_at = ? WHERE id = ? AND (confirmed_at IS NULL OR confirmed_at < ?)').run(at, last.id, at);
+        if (updated.changes) host.dirty.messages.set(messageId, true);
+        return;
+      }
+    }
+  } else {
+    const dup = host.db
+      .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')
+      .get(messageId, kind, d, actorId, at - 10 * 60_000);
+    if (dup) return;
+  }
   host.db.query('INSERT INTO message_event (message_id, kind, data, actor_id, at, account_id) VALUES (?, ?, ?, ?, ?, ?)').run(messageId, kind, d, actorId, at, accountId);
   host.dirty.messages.set(messageId, true);
 }
@@ -679,8 +764,9 @@ function clearMessageCopies(host: MessagesHost, idsJson: string) {
 }
 
 export function goneMessage(host: MessagesHost, acc: AccountRow, id: string, how: 'deleted' | 'disappeared'): void {
-  const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts FROM message WHERE id = ?').get(id);
+  const m = query<TableRow<'message', 'conversation_id' | 'author_id' | 'deleted' | 'ts' | 'kind'>>(host.db, 'SELECT conversation_id, author_id, deleted, ts, kind FROM message WHERE id = ?').get(id);
   if (!m || m.deleted) return;
+  if (m.kind === 'system') refreshNeighbours(host, m.conversation_id, m.ts, id);
   invalidateRemovedMessage(host, m.conversation_id, id);
   const keep = host.keeps(how === 'disappeared' ? 'disappearing' : 'deleted', acc) && !(how === 'deleted' && host.isSelf(m.author_id));
   if (keep) host.db.query('UPDATE message SET deleted = 1, gone_how = ?, gone_at = ? WHERE id = ?').run(how, Date.now(), id);
@@ -702,7 +788,7 @@ export function changes(
   host: MessagesHost,
   targets: { kind: P.ChangeView['target']['kind']; id: string }[],
   limit = 100,
-  pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; from?: number; to?: number } = {},
+  pick: { fields?: string[]; except?: string[]; rolesOf?: string[]; account?: string; from?: number; to?: number } = {},
 ): P.ChangeView[] {
   if (!targets.length) return [];
   const args: (string | number)[] = [];
@@ -712,12 +798,14 @@ export function changes(
   if (fields.length) args.push(fields.length === 1 ? fields[0] : JSON.stringify(fields));
   const not = pick.except?.length ? ` AND field NOT IN (SELECT value FROM json_each(?))` : '';
   if (pick.except?.length) args.push(JSON.stringify(pick.except));
+  const scope = pick.account ? ' AND account_id = ? AND reassigned = 0' : '';
+  if (pick.account) args.push(pick.account);
   const spanClause = `${pick.from !== undefined ? ' AND at >= ?' : ''}${pick.to !== undefined ? ' AND at <= ?' : ''}`;
   if (pick.from !== undefined) args.push(pick.from);
   if (pick.to !== undefined) args.push(pick.to);
   args.push(limit);
   // One ordered range per target, plus the roles they were given in groups if requested.
-  const tail = `${watched}${only}${not}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`;
+  const tail = `${watched}${only}${not}${scope}${spanClause} ORDER BY at DESC, id DESC LIMIT ?`;
   const byTarget = host.db.query(`SELECT * FROM change_log WHERE target_kind = ? AND target_id = ?${tail}`);
   const found = new Map<number, Row>();
   for (const t of targets) {
@@ -752,17 +840,18 @@ export function changes(
   });
 }
 
-export function messageChanges(host: MessagesHost, id: string): P.ChangeView[] | null {
-  const m = query<TableRow<'message', 'conversation_id' | 'ts' | 'kind'>>(host.db, 'SELECT conversation_id, ts, kind FROM message WHERE id = ?').get(id);
+export function messageChanges(host: MessagesHost, id: string, account?: string): P.ChangeView[] | null {
+  const m = query<TableRow<'message', 'conversation_id' | 'ts' | 'kind' | 'deleted' | 'imported'>>(host.db, 'SELECT conversation_id, ts, kind, deleted, imported FROM message WHERE id = ?').get(id);
   if (!m) return null;
-  if (m.kind !== 'system') return [];
+  if (m.kind !== 'system' || m.deleted || m.imported) return [];
+  if (account && !host.db.query('SELECT 1 FROM message_seen WHERE message_id = ? AND account_id = ? AND mention IS NOT -1').get(id, account)) return [];
   const near = (op: '<' | '>') =>
-    (host.db.query(`SELECT ${op === '<' ? 'MAX' : 'MIN'}(ts) AS ts FROM message WHERE conversation_id = ? AND kind = 'system' AND ts ${op} ?`).get(m.conversation_id, m.ts) as Row | null)?.ts as number | null;
+    (host.db.query(`SELECT ${op === '<' ? 'MAX' : 'MIN'}(ts) AS ts FROM message WHERE conversation_id = ? AND kind = 'system' AND deleted = 0 AND imported = 0 AND ts ${op} ?`).get(m.conversation_id, m.ts) as Row | null)?.ts as number | null;
   const prev = near('<');
   const next = near('>');
   const from = Math.max(m.ts - SYSTEM_LEAD, prev !== null ? Math.floor((prev + m.ts) / 2) + 1 : -Infinity);
   const to = Math.min(m.ts + SYSTEM_TAIL, next !== null ? Math.floor((m.ts + next) / 2) : Infinity);
-  return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { from, to, except: ['status', 'presence', 'voice'] });
+  return changes(host, [{ kind: 'conversation', id: m.conversation_id }], 50, { account, from, to, except: ['status', 'presence', 'voice'] });
 }
 
 function isTrackableSelf(host: MessagesHost, r: Row, extra: Record<string, unknown>): boolean {
@@ -1244,19 +1333,38 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
   const A = by(atts);
   const R = by(reacts);
   const S = by(seen);
+  // One indexed existence check in the page query batch, never a request per mounted line.
+  const nearby = new Map<string, string[]>();
+  const eligible = rows.filter(r => r.kind === 'system' && !r.deleted && !r.imported);
+  if (eligible.length) {
+    const matches = query<{ id: string; account_id: string }>(host.db, `SELECT m.id, s.account_id FROM message m
+      JOIN message_seen s ON s.message_id = m.id WHERE m.id IN (SELECT value FROM json_each(?))
+      AND s.mention IS NOT -1
+      AND EXISTS (SELECT 1 FROM change_log c WHERE c.target_kind = 'conversation' AND c.target_id = m.conversation_id
+        AND c.at BETWEEN m.ts - ? AND m.ts + ? AND c.field NOT IN ('status','voice','presence')
+        AND c.account_id = s.account_id AND c.reassigned = 0
+        -- Same nearest-line midpoint as messageChanges. Ties go to the earlier timestamp.
+        AND NOT EXISTS (SELECT 1 FROM message n WHERE n.conversation_id = m.conversation_id AND n.kind = 'system' AND n.deleted = 0 AND n.imported = 0
+          AND n.ts BETWEEN min(m.ts, 2*c.at - m.ts) AND max(m.ts, 2*c.at - m.ts - 1) AND n.ts <> m.ts)
+      ) ORDER BY s.account_id`)
+      .all(JSON.stringify(eligible.map(r => r.id)), SYSTEM_LEAD, SYSTEM_TAIL);
+    for (const row of matches) {
+      const accounts = nearby.get(row.id) ?? [];
+      accounts.push(row.account_id);
+      nearby.set(row.id, accounts);
+    }
+  }
   const RT = by(tallies);
-  const evRows = host.db.query(`SELECT message_id, kind, COUNT(*) AS n, MAX(at) AS last FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
+  const evRows = host.db.query(`SELECT message_id, kind, COUNT(*) AS n FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
   const E = new Map<string, number>();
   const EV = new Map<string, number>();
-  const PIN = new Map<string, { at: number; pinned: boolean }>();
+  const pinIds = new Set<string>();
   for (const e of evRows) {
     if (e.kind === 'edit') E.set(e.message_id, e.n);
     else EV.set(e.message_id, (EV.get(e.message_id) ?? 0) + e.n);
-    if (e.kind === 'pin' || e.kind === 'unpin') {
-      const cur = PIN.get(e.message_id);
-      if (!cur || e.last > cur.at) PIN.set(e.message_id, { at: e.last, pinned: e.kind === 'pin' });
-    }
+    if (e.kind === 'pin' || e.kind === 'unpin') pinIds.add(e.message_id);
   }
+  const pins = latestPins(host.db, [...pinIds]);
   const MAX_PREV_BODIES = 4;
   const PREV = new Map<string, string>();
   const PREVS = new Map<string, string[]>();
@@ -1293,7 +1401,10 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
 
   return rows.map((r) => {
     const sealed = !!r.deleted && !unseal;
-    const seenVia = (S.get(r.id) ?? []).map((s) => s.account_id as string);
+    const copies = S.get(r.id) ?? [];
+    const seenVia = copies.map(s => s.account_id);
+    // Backup copies are part of history, but cannot authorize either end of a notice link.
+    const observers = r.imported ? [] : copies.some(s => s.mention === -1) ? copies.filter(s => s.mention !== -1) : copies;
     const rx = new Map<string, { ids: string[]; at?: Record<string, number>; seenAt?: Record<string, number> }>();
     for (const x of R.get(r.id) ?? []) {
       const k = `${x.style}|${x.key}`;
@@ -1302,11 +1413,13 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       if (x.at != null) (x.at_exact ? (e.at ??= {}) : (e.seenAt ??= {}))[x.identity_id] = x.at;
     }
     const t = T.get(r.id);
-    const extra = json<StoredExtra & { encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(sealed ? null : r.extra, {});
+    const extra = json<StoredExtra & { event?: unknown; encryptionWarning?: string; forward?: P.ForwardFact; feed?: unknown; post?: P.PostFact }>(sealed ? null : r.extra, {});
     const encryptionWarning = extra.encryptionWarning;
     const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
+    const notice = r.kind === 'system' || (extras.blast && (r.network === 'luma' || r.network === 'partiful'));
+    const facts = notice && !r.deleted ? systemView(observers, copies.length) : undefined;
     const fi = extra.feed ? feedItemOf(extra) : null;
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;
@@ -1317,6 +1430,9 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       isTrackableSelf(host, r, extra as Record<string, unknown>) &&
       !sentHere.has(r.id as string) &&
       !host.isPendingSend(r.id as string);
+    const pin = pins.get(r.id);
+    // Only a sole legacy observer can rely on the shared event column.
+    const eventId = facts && !facts.systemRefs && !facts.systemConflicts && noticeEvent(r.network, extra.event);
     return {
       ...(encryptionWarning ? { encryptionWarning } : {}),
       ...(forward ? { forward } : {}),
@@ -1334,6 +1450,9 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       ...(r.arrived_live ? { liveSeq: r.arrival_seq } : {}),
       editedTs: r.edited_ts,
       kind: r.kind,
+      ...facts,
+      ...(eventId ? { eventId } : {}),
+      ...(nearby.has(r.id) ? { nearbyChanges: nearby.get(r.id) } : {}),
       body: sealed ? '' : r.body,
       replyToId: r.reply_to_id,
       threadId: r.thread_id,
@@ -1344,7 +1463,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       ...(!sealed && PREV.has(r.id) ? { prevBody: PREV.get(r.id) } : {}),
       ...(!sealed && PREVS.has(r.id) ? { prevBodies: PREVS.get(r.id) } : {}),
       ...(EV.get(r.id) ? { events: EV.get(r.id) } : {}),
-      ...(PIN.get(r.id)?.pinned ? { pinned: true } : {}),
+      ...(pin?.kind === 'pin' ? { pinned: true } : pin ? { unpinnedAt: pin.at } : {}),
       ...(RC.get(r.id) ? { receipts: RC.get(r.id) } : {}),
       attachments: (sealed ? [] : (A.get(r.id) ?? [])).map((a) =>
         withNote(
@@ -1385,6 +1504,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
         })
         .filter((x) => x.count > 0),
       seenVia,
+      ...(r.imported || observers.length !== copies.length ? { systemObservers: observers.map(s => s.account_id).sort() } : {}),
       triage: t ? triageView(t) : null,
       ...(marks.has(r.id) ? { replyMark: marks.get(r.id) } : {}),
     };
@@ -1433,6 +1553,7 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
   const ids = new Set<string>();
   for (const m of msgs) {
     if (m.authorId) ids.add(m.authorId);
+    addSystemIdentities(ids, m);
     for (const r of m.reactions) for (const i of r.identityIds) ids.add(i);
     for (const p of m.shared ?? []) for (const a of postAuthors(p)) ids.add(a);
   }
@@ -1446,6 +1567,17 @@ export function identitiesOf(host: MessagesHost, msgs: P.MessageView[]): P.Ident
 
 export type MessageCursor = { ts: number; id: string | null };
 
+// Resolve against the final window. Merging another source (mail) can push a target
+// off the page, or trim the referring line itself.
+export function pageReferences(host: MessagesHost, msgs: P.MessageView[]) {
+  const refs = originalSources(msgs);
+  for (const m of msgs) refs.delete(m.id);
+  const { ids, hiddenNoticeQuotes } = resolveOriginals(host.db, refs, { refresh: true });
+  const targets = ids.size ? quoteTargets(host, ids) : undefined;
+  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
+  return { identities, ...targets, ...(hiddenNoticeQuotes && { hiddenNoticeQuotes }) };
+}
+
 /** Read the targets once and report any that disappeared, including undone imports. */
 export function quoteTargets(host: MessagesHost, ids: ReadonlySet<string>) {
   const rows = query<TableRow<'message'>>(host.db, `SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?))`).all(JSON.stringify([...ids]));
@@ -1455,21 +1587,20 @@ export function quoteTargets(host: MessagesHost, ids: ReadonlySet<string>) {
   return { quoted, removedQuotes: [...ids].filter((id) => !found.has(id)) };
 }
 
-export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
-  if (!convs.length) return { messages: [], identities: [], hasMore: false };
+export function windowBefore(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number) {
+  if (!convs.length) return { messages: [], hasMore: false };
   const ts = before?.ts ?? Number.MAX_SAFE_INTEGER;
   const range = before?.id ? '(ts, id) < (?, ?)' : 'ts < ?';
   const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts DESC, id DESC LIMIT ?`);
   const rows = newestMessages(convs, limit + 1, (id) => q.all(id, ts, ...(before?.id ? [before.id] : []), limit + 1) as Row[]);
   const hasMore = rows.length > limit;
   const page = rows.slice(0, limit).reverse();
-  const msgs = messageViews(host, page);
-  const inPage = new Set(page.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
-  return { messages: msgs, identities, hasMore, seq: host.journal?.seq, ...targets };
+  return { messages: messageViews(host, page), hasMore, seq: host.journal?.seq };
+}
+
+export function messages(host: MessagesHost, convs: string[], before: MessageCursor | null, limit: number): P.MessagePage {
+  const page = windowBefore(host, convs, before, limit);
+  return { ...page, ...pageReferences(host, page.messages) };
 }
 
 export function postActivity(host: MessagesHost, network: P.Network, postId: string, limit = 1000): P.MessagePage {
@@ -1545,33 +1676,26 @@ export function messageContext(host: MessagesHost, messageId: string, around: nu
   const newer = oldestMessages(scope, around + 1, (id) => newerQ.all(id, t.ts, t.id, around + 1) as Row[]);
   const rows = [...older.slice(0, around).reverse(), t, ...newer.slice(0, around)];
   const msgs = messageViews(host, rows);
-  const inPage = new Set(rows.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
   return {
     messages: msgs,
-    identities,
+    ...pageReferences(host, msgs),
     hasMore: older.length > around,
     hasNewer: newer.length > around,
     seq: host.journal?.seq,
-    ...targets,
     ...(convs ? { conversationIds: convs } : {}),
   };
 }
 
-export function messagesAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number): P.MessagePage {
-  if (!convs.length) return { messages: [], identities: [], hasMore: false };
+export function windowAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number) {
+  if (!convs.length) return { messages: [], hasMore: false };
   const range = after.id ? '(ts, id) > (?, ?)' : 'ts > ?';
   const q = host.db.query(`SELECT * FROM message WHERE conversation_id = ? AND ${range} ORDER BY ts, id LIMIT ?`);
   const rows = oldestMessages(convs, limit + 1, (id) => q.all(id, after.ts, ...(after.id ? [after.id] : []), limit + 1) as Row[]);
   const page = rows.slice(0, limit);
-  const msgs = messageViews(host, page);
-  const inPage = new Set(page.map((p) => p.id as string));
-  const want = new Set<string>();
-  for (const m of msgs) if (m.replyToId && !inPage.has(m.replyToId)) want.add(m.replyToId);
-  const targets = want.size ? quoteTargets(host, want) : undefined;
-  const identities = identitiesOf(host, targets ? [...msgs, ...targets.quoted] : msgs);
-  return { messages: msgs, identities, hasMore: rows.length > limit, seq: host.journal?.seq, ...targets };
+  return { messages: messageViews(host, page), hasMore: rows.length > limit, seq: host.journal?.seq };
+}
+
+export function messagesAfter(host: MessagesHost, convs: string[], after: MessageCursor, limit: number): P.MessagePage {
+  const page = windowAfter(host, convs, after, limit);
+  return { ...page, ...pageReferences(host, page.messages) };
 }

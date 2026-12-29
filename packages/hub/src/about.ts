@@ -11,6 +11,8 @@ import type { Attempt } from './attempts.ts';
 import { lockedModeration, moderationView } from './moderation.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
 import type { Store } from './store.ts';
+import { latestPins, pinReports } from './store/pins.ts';
+import { visibleOriginals } from './store/system.ts';
 
 interface AboutDeps {
   store: Store;
@@ -49,11 +51,24 @@ export class AboutError extends Error {
 
 export const caps = (store: Store, accountId: string): P.Capability[] => JSON.parse(store.account(accountId)?.capabilities ?? '[]');
 
+// Use the same account for the profile validator, settings and pins. Only a
+// read-only archive without a live vantage can use the last account's answer.
+export function keptAboutRow(store: Store, id: string, accountId: string | null) {
+  type Row = { data: string; fetched_at: number; account_id: string };
+  return accountId
+    ? store.one<Row>('SELECT data, fetched_at, account_id FROM about WHERE target_id = ? AND account_id = ?', id, accountId)
+    : store.one<Row>('SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY fetched_at DESC LIMIT 1', id);
+}
+
 export class Abouts {
   /** In-flight live About fetches, keyed by target+account so concurrent or background SWR asks deduplicate. */
   private asking = new Map<string, Promise<P.AboutView>>();
 
   constructor(private d: AboutDeps) {}
+
+  private get now() {
+    return this.d.now?.() ?? Date.now();
+  }
 
   private target(kind: Kind, id: string): { network: P.Network; nativeId: string } | null {
     return this.d.store.nativeOf(kind, id);
@@ -71,13 +86,9 @@ export class Abouts {
     const live = this.asking.get(key);
     if (live) return live;
     const p = (async () => {
-      try {
-        const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
-        this.keep(id, accountId, about);
-        return this.view(kind, id, network, accountId, about, this.d.now?.() ?? Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
-      } catch (e) {
-        return this.fallback(kind, id, network, accountId, `Could not ask ${NETWORK_META[network].name}: ${(e as Error).message}`);
-      }
+      const started = this.now;
+      const about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind, nativeId } }, 30_000);
+      return this.keepView(kind, id, network, accountId, about, started, 'read');
     })().finally(() => this.asking.delete(key));
     this.asking.set(key, p);
     return p;
@@ -88,20 +99,22 @@ export class Abouts {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
     const accountId = this.account(kind, id, requested);
+    if (requested && accountId !== requested) throw new AboutError(`That account is no longer in this ${kind}.`, 409);
     const name = accountId ? this.d.store.account(accountId)?.label : null;
     // A conversation the hub made (a feed, logged posts, a followed post): the network has no settings for it to ask.
     if (kind === 'conversation' && isFeed(this.d.store.db, id)) return this.fallback(kind, id, t.network, accountId, feedRefusalFor(this.d.store.db, id)!);
     if (accountId && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
       const k = opts?.swr ? this.kept(id, accountId) : null;
-      if (k && k.accountId === accountId) {
-        const now = this.d.now?.() ?? Date.now();
-        if (now - k.at >= ABOUT_FRESH_MS)
+      if (k) {
+        if (this.now - k.at >= ABOUT_FRESH_MS)
           void this.fetchLive(kind, id, t.network, accountId, t.nativeId)
             .then(() => this.d.changed?.())
             .catch(() => {});
         return this.view(kind, id, t.network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
       }
-      return this.fetchLive(kind, id, t.network, accountId, t.nativeId);
+      // Only the live request is shared. A scoped caller must never inherit another account's cache.
+      return this.fetchLive(kind, id, t.network, accountId, t.nativeId).catch((e: Error) =>
+        this.fallback(kind, id, t.network, accountId, `Could not ask ${NETWORK_META[t.network].name}: ${e.message}`));
     }
     const why = !accountId
       ? this.d.store.placeArchive(kind, id)
@@ -126,9 +139,14 @@ export class Abouts {
     const t = this.target(kind, id);
     if (!t) throw new AboutError(`no such ${kind}`, 404);
     const strict = opts?.strictAccount === true && !!requested;
-    const accId = strict ? requested! : this.account(kind, id, requested);
-    const k = this.kept(id, accId, strict);
+    const accId = this.account(kind, id, requested);
+    if (strict && accId !== requested) return null;
+    const k = this.kept(id, accId);
     if (!k) return null;
+    if (!accId) {
+      const reason = `You left this ${kind}; showing what was kept.`;
+      return this.view(kind, id, t.network, k.accountId, readOnly(k.about, reason), k.at, reason, false, true);
+    }
     const live = this.d.online(k.accountId) && caps(this.d.store, k.accountId).includes('configure');
     return this.view(kind, id, t.network, k.accountId, k.about, k.at, undefined, live, opts?.readOnly === true);
   }
@@ -151,17 +169,18 @@ export class Abouts {
     if (change.key === 'avatar' && !caps(this.d.store, accountId).includes('setPicture')) throw new AboutError(`Changing the picture isn't built for ${acc.label} on ${NETWORK_META[t.network].name} yet.`, 409);
     const target = { kind, nativeId: t.nativeId };
     // Never on a stale answer: what this account may do can have changed since the panel opened.
+    const readAt = this.now;
     const fresh = await this.d.command<P.About>(accountId, { t: 'about', target }, 30_000).catch((e: Error) => {
       throw new AboutError(`Could not ask ${NETWORK_META[t.network].name}: ${e.message}`, 502);
     });
     const refusal = refusalOf(fresh, change);
     if (refusal) throw new AboutError(refusal, 403);
+    const writeAt = this.now;
     const after = await this.d.command<P.About>(accountId, { t: 'configure', target, change }, 60_000).catch((e: Error) => {
       throw new AboutError(e.message, 502);
     });
     const about = after && typeof after === 'object' && 'fields' in after ? after : fresh;
-    this.keep(id, accountId, about);
-    return this.view(kind, id, t.network, accountId, about, Date.now(), undefined, true);
+    return this.keepView(kind, id, t.network, accountId, about, about === fresh ? readAt : writeAt);
   }
 
   /**
@@ -177,8 +196,9 @@ export class Abouts {
     if (!accountId) throw new AboutError('None of your accounts is in this conversation.', 409);
     let about = this.kept(id, accountId)?.about ?? null;
     if (!about && this.d.online(accountId) && caps(this.d.store, accountId).includes('about')) {
+      const started = this.now;
       about = await this.d.command<P.About>(accountId, { t: 'about', target: { kind: 'conversation', nativeId: t.nativeId } }, 30_000).catch(() => null);
-      if (about) this.keep(id, accountId, about);
+      if (about) about = this.keep(id, accountId, about, started).about;
     }
     const adding = about?.adding;
     const who: P.AddWho = adding?.who ?? 'known';
@@ -225,10 +245,11 @@ export class Abouts {
     if (!this.d.online(accountId)) throw new AboutError(`${net} · ${acc.label} is not connected`, 409);
     const target = { kind: 'conversation' as const, nativeId: t.nativeId };
     // Never on a stale answer: who may add, and how many fit, can have changed since the panel opened.
+    const readAt = this.now;
     const fresh = await this.d.command<P.About>(accountId, { t: 'about', target }, 30_000).catch((e: Error) => {
       throw new AboutError(`Could not ask ${net}: ${e.message}`, 502);
     });
-    this.keep(id, accountId, fresh);
+    this.keep(id, accountId, fresh, readAt);
     const adding = fresh.adding;
     if (!adding?.can) throw new AboutError(adding?.reason ?? 'You cannot add people here.', 403);
     const inIt = new Set((fresh.members?.list ?? []).map((m) => m.id));
@@ -237,7 +258,7 @@ export class Abouts {
     if (adding.room !== undefined && todo.length > adding.room) throw new AboutError(adding.room ? `Only ${adding.room} more fit here` : 'There is no room for anyone else', 409);
     // One slot each, all or none.
     const db = this.d.store.db;
-    const at = this.d.now?.() ?? Date.now();
+    const at = this.now;
     let taken = 0;
     for (; taken < todo.length; taken++) {
       const p = takePace(db, acc, 'members', at);
@@ -270,19 +291,33 @@ export class Abouts {
     );
     let about: P.AboutView | null = null;
     if (r.about && typeof r.about === 'object' && 'fields' in r.about) {
-      this.keep(id, accountId, r.about);
-      about = this.view('conversation', id, t.network, accountId, r.about, Date.now(), undefined, caps(this.d.store, accountId).includes('configure'));
+      about = this.keepView('conversation', id, t.network, accountId, r.about, at);
     }
     return { accountId, added, invited, failed, about };
   }
 
-  /** Keep this account's About of a place (moderation.ts keeps the one a change answers with). */
-  keep(targetId: string, accountId: string, about: P.About) {
+  /** A completed edit can supersede a background read started during that edit.
+   * Keep the original pin read time, even for unpins delivered after the edit. */
+  keepView(kind: Kind, id: string, network: P.Network, accountId: string, about: P.About, started: number, source: 'read' | 'edit' = 'edit') {
+    const k = this.keep(id, accountId, about, source === 'read' ? started : this.now, started);
+    return this.view(kind, id, network, accountId, k.about, k.at, undefined, caps(this.d.store, accountId).includes('configure'));
+  }
+
+  /** Use the start of a read for the live reply, cache and validator. A late
+   * network read cannot replace a newer answer or undo an intervening unpin. */
+  keep(targetId: string, accountId: string, about: P.About, at = this.now, started = at) {
+    // Member lookups also keep an About. No adapter clock can advance the
+    // pin list past the start of the request that returned it.
+    if (about.pinned && (started < at || about.pinned.observedAt !== undefined)) {
+      const observedAt = Math.min(started, about.pinned.observedAt ?? started);
+      about = { ...about, pinned: { ...about.pinned, observedAt } };
+    }
     // Settings that changed since this account last said (docs/history.md). Name, description and picture come with
     // the conversation itself and are logged there.
     const kind = this.d.store.one<{ n: number }>('SELECT 1 AS n FROM space WHERE id = ?', targetId) ? 'space' : 'conversation';
     const prev = this.kept(targetId, accountId);
-    if (prev && prev.accountId === accountId) {
+    if (prev && prev.at > at) return prev;
+    if (prev) {
       for (const [k, f] of Object.entries(about.fields) as [P.AboutKey, P.AboutSetting][]) {
         if (k === 'name' || k === 'topic' || k === 'avatar' || f.value === null) continue;
         const was = prev.about.fields[k]?.value;
@@ -290,7 +325,6 @@ export class Abouts {
         this.d.store.logChange(kind, targetId, k, String(was), String(f.value), accountId);
       }
     }
-    const at = this.d.now?.() ?? Date.now();
     this.d.store.db
       .query('INSERT INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, account_id) DO UPDATE SET data = excluded.data, fetched_at = excluded.fetched_at')
       .run(targetId, accountId, JSON.stringify(about), at);
@@ -299,20 +333,11 @@ export class Abouts {
     const native = this.d.store.nativeOf(kind, targetId);
     if (native) recordAboutInvite(this.d.store, kind, targetId, native.network, about);
     this.d.store.ingestAboutMembers(kind, targetId, accountId, about);
+    return { about, at, accountId };
   }
 
-  private kept(targetId: string, accountId: string | null, strictAccount = false): { about: P.About; at: number; accountId: string } | null {
-    const r = strictAccount && accountId
-      ? this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
-          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? AND account_id = ? LIMIT 1',
-          targetId,
-          accountId,
-        )
-      : this.d.store.one<{ data: string; fetched_at: number; account_id: string }>(
-          'SELECT data, fetched_at, account_id FROM about WHERE target_id = ? ORDER BY (account_id = ?) DESC, fetched_at DESC LIMIT 1',
-          targetId,
-          accountId ?? '',
-        );
+  private kept(targetId: string, accountId: string | null): { about: P.About; at: number; accountId: string } | null {
+    const r = keptAboutRow(this.d.store, targetId, accountId);
     if (!r) return null;
     try {
       return { about: JSON.parse(r.data), at: r.fetched_at, accountId: r.account_id };
@@ -361,11 +386,9 @@ export class Abouts {
     };
     let pinned: P.AboutView['pinned'];
     if (about.pinned) {
-      const ids = about.pinned.messages.map((n) => hubId('msg', network, n));
-      // Pins the hub saw that a network without a readable list could not name (polls.ts sits beside: docs/polls.md).
-      if (!about.pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
+      const { ids, missing } = visiblePins(s, kind, id, network, accountId, about.pinned, fetchedAt);
       const found = ids.map((m) => s.messageView(m)).filter((m): m is P.MessageView => !!m && !m.deleted);
-      pinned = { messages: found, missing: ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
+      pinned = { observedAt: about.pinned.observedAt, messages: found, missing: missing + ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
     }
     const coverage = kind === 'space' && s.one<{ n: number }>(`SELECT 1 AS n FROM space WHERE id = ? AND kind = 'community'`, id) ? s.memberCoverage(id) : undefined;
     const adding = addingOf(s, kind, id, network, accountId, about.adding, stale);
@@ -509,13 +532,36 @@ export function recordAboutInvite(store: Store, kind: 'space' | 'conversation', 
   return null;
 }
 
+// A network list can predate our first pin event. A later unpin removes
+// the entry altogether. It is not a missing or inaccessible original.
+function reportedPins(s: Store, network: P.Network, messages: string[], started: number) {
+  const ids = messages.map(n => hubId('msg', network, n));
+  const changes = latestPins(s.db, ids);
+  return messages.filter((_, i) => {
+    const change = changes.get(ids[i]!);
+    return change?.kind !== 'unpin' || change.at < started;
+  });
+}
+
+// Use the same set for the list and its cache validator. Only the network's own list can
+// report missing pins. A pin inferred from local history requires a visible original.
+export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned, fetchedAt: number) {
+  const reported = reportedPins(s, network, pinned.messages, pinned.observedAt ?? fetchedAt).map(n => hubId('msg', network, n));
+  const ids = [...reported];
+  if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
+  if (!accountId || !ids.length) return { ids, missing: 0 };
+  const { visible } = visibleOriginals(s.db, ids, { archive: kind === 'conversation' ? id : undefined });
+  return { ids: ids.filter(m => visible(m, accountId)), missing: reported.filter(m => !visible(m, accountId)).length };
+}
+
 /** Messages of a conversation the hub last saw pinned (their latest pin or unpin event is a pin), newest pin first. */
 export function pinnedSeen(s: { db: { query(sql: string): { all(...a: unknown[]): unknown[] } } }, conversationId: string): string[] {
   const rows = s.db
     .query(
-      `SELECT e.message_id, MAX(e.at) AS at, (SELECT e2.kind FROM message_event e2 WHERE e2.message_id = e.message_id AND e2.kind IN ('pin', 'unpin') ORDER BY e2.at DESC, e2.rowid DESC LIMIT 1) AS last
-       FROM message_event e JOIN message m ON m.id = e.message_id
-       WHERE m.conversation_id = ? AND e.kind IN ('pin', 'unpin') GROUP BY e.message_id ORDER BY at DESC LIMIT 50`,
+      `SELECT e.message_id, MAX(e.at) AS at, (SELECT e2.kind FROM ${pinReports} e2
+         WHERE e2.message_id = e.message_id ORDER BY e2.at DESC, e2.id DESC LIMIT 1) AS last
+       FROM ${pinReports} e JOIN message m ON m.id = e.message_id
+       WHERE m.conversation_id = ? GROUP BY e.message_id ORDER BY at DESC LIMIT 50`,
     )
     .all(conversationId) as { message_id: string; last: string }[];
   return rows.filter((r) => r.last === 'pin').map((r) => r.message_id);
