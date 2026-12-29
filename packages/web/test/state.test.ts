@@ -4202,6 +4202,55 @@ for (const delivery of ['live', 'page', 'after restart']) test('a live pin picks
   expect(state.quoted.noticeTarget(original.id)).toEqual(original);
 });
 
+test('a pre-upgrade place profile cannot restore a pin visible only to another account', async () => {
+  const { clearProfileCache, getProfileCached } = await import('../src/profilecache.ts');
+  const { openAppDb, PROFILES_STORE } = await import('../src/idb.ts');
+  await clearProfileCache();
+  const db = await openAppDb();
+  const tx = db.transaction(PROFILES_STORE, 'readwrite');
+  const profiles = tx.objectStore(PROFILES_STORE);
+  const key = 'c:cnv_1@acc_1';
+  const schema = 'pb1';
+  const meta = { bytes: 100, checkedAt: Date.now(), at: Date.now(), hits: 0 };
+  const about = { accountId: 'acc_1', pinned: { messages: [{ ...head, seenVia: ['other'] }] } };
+  profiles.put({ schema, entries: [[key, meta], ['p:peer', meta]] }, '#index');
+  profiles.put({ schema, key, data: JSON.stringify({ kind: 'place', key: 'c:cnv_1', accountId: 'acc_1', about }) }, key);
+  profiles.put({ schema, key: 'p:peer', data: JSON.stringify({ kind: 'person', key: 'p:peer', profile: {} }) }, 'p:peer');
+  try {
+    expect((await getProfileCached('p:peer'))?.key).toBe('p:peer');
+    expect(await getProfileCached(key)).toBeUndefined();
+  } finally {
+    await clearProfileCache();
+  }
+});
+
+for (const missing of [true, false]) test('reconnect checks a confirmed pin only once · ' + (missing ? 'absent' : 'hidden'), async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  const { syncSettled } = await import('../src/client/connection.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: 'old' });
+  state.timelines.set(key, { key, messages: [pin], loading: false, hasMore: false, fetchedAt: 1 });
+  const room = makeConv('other', 0, previewOf(head));
+  state.db.conversations.set(room.id, room);
+  const resume = timelineResume(state.db.sync!);
+  expect(resume.requests).toMatchObject([{ key, seq: 10, quoteIds: ['old'] }]);
+  const sync = { ...state.db.sync!, seq: 11 };
+  const answer = { boot: 'boot-1', sync, timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [],
+    ...(missing ? { removedQuotes: ['old'] } : { hiddenNoticeQuotes: { old: ['acc_1'] } }) };
+  let repeats = 0;
+  using _sync = answerLocally(path => {
+    if (path !== '/api/sync') return;
+    repeats++;
+    return Response.json({ ...answer, events: [] });
+  });
+  applySync({ ...answer, events: [{ t: 'conversation', conversation: makeConv(room.id, 1, room.lastMessage) }] }, resume);
+  await syncSettled();
+  expect(repeats).toBe(0);
+  expect(state.timelines.get(key)!.from).toBeUndefined();
+});
+
 test('a pre-upgrade page cannot restore a backup-only original as a notice target', () => {
   const key = 'c:cnv_1';
   const original = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });

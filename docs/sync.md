@@ -97,7 +97,8 @@ the journal, or changes still waiting for the journal. A successful response car
   held notices whose original was missing or hidden from that account. A page in flight during a join
   checks from the position before the join once its rows are installed, including across reconnects.
   Reconnect checks unresolved links for accounts in changed rooms because a history import can leave
-  the preview unchanged. A notice received before its original can use a later live or page copy,
+  the preview unchanged. A timeline already checked through the inbox position needs no second request,
+  even if a target remains missing or hidden. A notice received before its original can use a later live or page copy,
   even after a restart.
   Live moves stay on a delayed channel page when both topics belong to that channel.
   The client orders originals on the same page as a notice against other saved and live copies by journal position.

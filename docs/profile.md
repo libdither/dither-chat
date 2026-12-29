@@ -666,6 +666,8 @@ come as one hub-local bundle kept in IndexedDB and warmed ahead of time.
 - **Persistent cache (`packages/web/src/profilecache.ts`, `packages/web/src/idb.ts`)**: stored in IndexedDB (`dither-chat`
   v3, object store `profiles`, gzip-compressed via `CompressionStream` for records >= 512 bytes), paired with a bounded
   20-entry RAM LRU (`profilesHeld` in `memory.ts`) and a compact metadata `#index` updated transactionally across tabs.
+  The client refetches place profiles cached before pins were scoped by account. It keeps the existing index
+  and person profiles.
   Opening a profile reads RAM first, then IndexedDB, and falls back to a local shell built from `db` on a cold miss so
   the header renders immediately; clean entries less than 5 minutes old skip the hub completely, while stale or dirty
   entries revalidate conditionally with `If-None-Match`.

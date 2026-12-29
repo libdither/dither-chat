@@ -18,7 +18,8 @@ its current permissions and confirmations.
 3. The hub records a separate observation on each account's existing message_seen row. A backup alone never
    supplies an account choice, a link or its target. Reply, thread and event references belong to their source account.
    A legacy reference is usable only with a single observer. Removing one account never transfers a shared
-   reference to another.
+   reference to another. Luma and Partiful announcements keep their ordinary text and reply handling.
+   Only the event link uses the account's observation, including when another account is removed.
    A matching replay can fill missing fields or previously unknown items in their original positions.
    Incompatible targets on one account disable that observation,
    including legacy shortcuts. A metadata update quietly replaces the message, preserving a live

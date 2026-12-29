@@ -302,6 +302,18 @@ BEGIN
   WHERE message_id = NEW.id;
 END;
 
+-- An event announcement is ordinary text. Retire the event reference if the
+-- announcement goes away, and suppress the shared fallback after a move.
+CREATE TRIGGER IF NOT EXISTS clear_seen_blast AFTER UPDATE OF deleted, kind, conversation_id, extra ON message
+WHEN OLD.network IN ('luma', 'partiful') AND OLD.kind <> 'system' AND json_extract(OLD.extra, '$.blast') = 1
+  AND (NEW.deleted = 1 OR NEW.kind = 'system' OR json_extract(NEW.extra, '$.blast') IS NOT 1 OR OLD.conversation_id <> NEW.conversation_id)
+BEGIN
+  UPDATE message_seen SET system_json = CASE
+    WHEN NEW.deleted = 1 OR NEW.kind = 'system' OR json_extract(NEW.extra, '$.blast') IS NOT 1 THEN NULL
+    ELSE '{"refs":{}}' END
+  WHERE message_id = NEW.id;
+END;
+
 CREATE TABLE IF NOT EXISTS attachment (
   id         TEXT PRIMARY KEY,
   message_id TEXT NOT NULL REFERENCES message(id) ON DELETE CASCADE,

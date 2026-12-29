@@ -544,15 +544,17 @@ export async function catchUp(key: string, firstPage = false) {
 
 // A live join can make a moved target reachable without touching the message.
 // Use the cursor before the join and the page that actually observed the notice.
-export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition) {
-  const refresh = () => refreshNotices(accounts, from);
+export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition, confirmed?: WeakSet<Timeline>) {
+  const refresh = () => refreshNotices(accounts, from, confirmed);
   noteJoin(refresh);
   refresh();
 }
 
-function refreshNotices(accounts: Set<string>, from: P.SyncPosition) {
+function refreshNotices(accounts: Set<string>, from: P.SyncPosition, confirmed?: WeakSet<Timeline>) {
   if (db.sync?.epoch !== from.epoch) return;
   for (const t of timelines.values()) {
+    // A missing target can be a current answer. Only recheck pages the reconnect missed.
+    if (confirmed?.has(t)) continue;
     for (const [id, via] of noticeTargets(t.messages)) {
       if (!via || ![...via].some(a => accounts.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
       t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
@@ -616,6 +618,7 @@ export function timelineResume(pos: P.SyncPosition) {
       if (pending.get(t.key)?.t !== original) capture(t, true);
     }
     const now = Date.now();
+    const confirmed = new WeakSet<Timeline>();
     const answers = [r, ...batches];
     absorbQuotes(answers, { requests });
     for (const answer of answers) {
@@ -630,6 +633,7 @@ export function timelineResume(pos: P.SyncPosition) {
         syncing.delete(page.t);
         applyTimeline(page.t, tl, answer.sync.seq);
         confirmPage(page.t);
+        if (answer.sync.seq >= r.sync.seq) confirmed.add(page.t);
         page.t.fetchedAt = now;
         pending.delete(tl.key);
       }
@@ -643,6 +647,7 @@ export function timelineResume(pos: P.SyncPosition) {
       t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
       if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
     }
+    return confirmed;
   }
   return { requests, batches, apply };
 }

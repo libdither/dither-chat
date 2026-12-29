@@ -80,7 +80,12 @@ export function ingestMessage(
     for (const t of host.taps) if (t.accountId === acc.id && t.conversation === f.conversation) t.seen.set(f.nativeId, { ts: f.ts, fresh: !existed });
   }
   if (erased) return null;
-  if (old && !f.moved && (old.kind === 'system' || f.kind === 'system')
+  // Event announcements stay ordinary text, but their destination belongs to the observer.
+  const eventNetwork = acc.network === 'luma' || acc.network === 'partiful';
+  const previous = old && eventNetwork ? json<{ blast?: boolean; event?: unknown }>(old.extra, {}) : undefined;
+  const wasBlast = previous?.blast === true && old?.kind !== 'system';
+  const isBlast = eventNetwork && f.kind !== 'system' && f.extra?.blast === true;
+  if (old && !f.moved && (old.kind === 'system' || f.kind === 'system' || wasBlast || isBlast)
     && old.conversation_id !== hubId('cnv', acc.network, f.conversation)) return null;
   const cid = host.ensureConversation(acc, f.conversation);
   // Upgrade old backup copies lazily, before the first network delivery clears the shared imported
@@ -228,15 +233,18 @@ export function ingestMessage(
     pollChanged = rowChanged;
   }
   if (!existed) host.ingested.set(cid, Math.min(host.ingested.get(cid) ?? Infinity, f.ts));
-  if (!moved && !old?.imported && old?.kind === 'system' && kind === 'system') {
-    preserveNoticeRefs(host.db, old, noticeEvent(old.network, json<{ event?: unknown }>(old.extra, {}).event));
+  const blast = isBlast || (wasBlast && !nextExtra && kind !== 'system');
+  const notice = kind === 'system' || blast;
+  if (old && !moved && !old.imported && notice && (blast ? wasBlast : old.kind === 'system')) {
+    preserveNoticeRefs(host.db, old, noticeEvent(old.network, previous?.event));
   }
   // The shared message combines all accounts' mentions. Keep the original contribution for each account.
-  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll, !!old && kind === 'system');
+  const newForAccount = recordSeen(host, id, acc.id, importing ? -1 : mentionsSelf + mentionsAll, !!old && notice);
 
   // Imports have no authority over live actions. A backfill can quietly enrich an existing line.
   const replacing = old && !newForAccount && (old.imported || old.kind !== 'system');
-  const enriched = !importing && !moved && kind === 'system' && !!(replacing || f.system || f.replyTo || f.threadRoot || f.extra?.event)
+  const evidence = blast || replacing || f.system || f.replyTo || f.threadRoot || f.extra?.event;
+  const enriched = !importing && !moved && notice && !!evidence
     && observeSystem(host.db, id, acc.id, acc.network, f, newForAccount);
   let convChanged = !existed || moved;
   let newLastId = conv.last_message_id as string | null;
@@ -1382,7 +1390,8 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
     const forward = sealed ? null : sentForwards.get(r.id) ?? (extra.forward ? forwardView(host, r.network, extra.forward) : null);
     const rich = sealed ? undefined : richView(extra, r.network, r.body, linkedMessage);
     const { notes, ...extras } = r.extra && !sealed ? messageExtraView(host, r, extra as Record<string, unknown>, seenVia[0]) : {};
-    const facts = r.kind === 'system' && !r.deleted ? systemView(observers, copies.length) : undefined;
+    const notice = r.kind === 'system' || (extras.blast && (r.network === 'luma' || r.network === 'partiful'));
+    const facts = notice && !r.deleted ? systemView(observers, copies.length) : undefined;
     const fi = extra.feed ? feedItemOf(extra) : null;
     const feed = fi ? feedView(fi, r.network, (u) => host.media(u, seenVia[0])) : null;
     const post = extra.post && typeof extra.post === 'object' && typeof extra.post.id === 'string' ? postView({ ...extra.post, text: r.body }, r.network, (u) => host.media(u, seenVia[0])) : null;
@@ -1393,7 +1402,8 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       isTrackableSelf(host, r, extra as Record<string, unknown>) &&
       !sentHere.has(r.id as string) &&
       !host.isPendingSend(r.id as string);
-    const eventId = !r.deleted && observers.length > 0 && (r.kind === 'system' || extras.blast) && noticeEvent(r.network, extra.event);
+    // Only a sole legacy observer can rely on the shared event column.
+    const eventId = facts && !facts.systemRefs && !facts.systemConflicts && noticeEvent(r.network, extra.event);
     return {
       ...(encryptionWarning ? { encryptionWarning } : {}),
       ...(forward ? { forward } : {}),

@@ -356,7 +356,8 @@ export function deleteAccountImpl(host: AccountDeleteHost, id: string): void {
       // Include old shared notices that predate per-account evidence, even if no one has replayed them.
       notices = query<{ message_id: string }>(db, `SELECT s.message_id FROM message_seen s
         JOIN message m ON m.id = s.message_id
-        WHERE s.account_id = ? AND m.kind = 'system' AND m.deleted = 0
+        WHERE s.account_id = ? AND m.deleted = 0
+          AND (m.kind = 'system' OR (m.network IN ('luma', 'partiful') AND json_extract(m.extra, '$.blast') = 1))
           AND (s.system_json IS NOT NULL OR EXISTS (SELECT 1 FROM message_seen other
             WHERE other.message_id = s.message_id AND other.account_id <> s.account_id))`).all(id);
       // After the cascade, a sole remaining observer would appear to own the shared legacy

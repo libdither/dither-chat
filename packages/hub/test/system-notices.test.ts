@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { noticeRefs } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { Abouts } from '../src/about.ts';
 import { People } from '../src/people.ts';
@@ -122,6 +123,51 @@ test('account observations stay separate and removal refreshes shared lines', ()
   store.deleteAccount(one);
   expect(view().system).toEqual([{ account: two, event: { v: 1, items: [{ kind: 'membership', event: 'invited', subjects: 1 }] } }]);
   expect(store.dirty.messages.get(id)).toBe(false);
+});
+
+for (const network of ['luma', 'partiful'] as const) for (const legacy of [false, true]) {
+  test(network + ' announcement links belong to the observer even after account removal · ' + (legacy ? 'legacy' : 'new'), () => {
+    const mid = hubId('msg', network, 'blast');
+    const send = (account: string, event?: string) => store.ingest(store.account(account)!, { t: 'message', live: false, message: {
+      ...fact, nativeId: 'blast', conversation: 'event:demo', kind: 'text', extra: { blast: true, event },
+    } });
+    for (const account of ['reader', 'sender']) {
+      store.createAccount({ id: account, network, label: account, color: '#abc', adapter: network });
+      send(account, account === 'sender' ? 'demo' : undefined);
+    }
+    store.flush();
+    if (legacy) store.db.query('UPDATE message_seen SET system_json = NULL WHERE message_id = ?').run(mid);
+    else expect(noticeRefs(store.messageView(mid)!, 'sender').eventId).toBe('demo');
+    expect(noticeRefs(store.messageView(mid)!, 'reader').eventId).toBeUndefined();
+    store.deleteAccount('sender');
+    expect(noticeRefs(store.messageView(mid)!, 'reader').eventId).toBeUndefined();
+    expect(store.dirty.messages.get(mid)).toBe(false);
+    send('reader', 'demo');
+    expect(noticeRefs(store.messageView(mid)!, 'reader').eventId).toBe('demo');
+    expect(store.messageView(mid)!.kind).toBe('text');
+  });
+}
+
+test('a legacy announcement keeps its own link until the announcement moves or becomes ordinary text', () => {
+  const network = 'luma';
+  const mid = hubId('msg', network, 'blast');
+  const send = (account: string, conversation: string, extra: P.MessageFact['extra'], moved = false) =>
+    store.ingest(store.account(account)!, { t: 'message', live: false, message: {
+      ...fact, nativeId: 'blast', kind: 'text', conversation, extra, moved,
+    } });
+  for (const id of ['reader', 'sender']) store.createAccount({ id, network, label: id, color: '#abc', adapter: network });
+  send('sender', 'origin', { blast: true, event: 'demo' });
+  store.db.query('UPDATE message_seen SET system_json = NULL WHERE message_id = ?').run(mid);
+  send('reader', 'origin', { blast: true });
+  expect(noticeRefs(store.messageView(mid)!, 'sender').eventId).toBe('demo');
+  expect(noticeRefs(store.messageView(mid)!, 'reader').eventId).toBeUndefined();
+  send('sender', 'destination', { blast: true, event: 'demo' }, true);
+  expect(noticeRefs(store.messageView(mid)!, 'sender').eventId).toBeUndefined();
+  send('sender', 'destination', { blast: true, event: 'next' });
+  expect(noticeRefs(store.messageView(mid)!, 'sender').eventId).toBe('next');
+  send('sender', 'destination', { blast: false });
+  send('sender', 'destination', { blast: true });
+  expect(noticeRefs(store.messageView(mid)!, 'sender').eventId).toBeUndefined();
 });
 
 test('history has its own account and nearest timestamp, removed messages stay inactive on replay', () => {

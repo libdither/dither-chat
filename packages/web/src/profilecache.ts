@@ -19,6 +19,11 @@ import { db, eventHooks, retention } from './store.ts';
 
 const PROFILE_CACHE_SCHEMA = 'pb1';
 const PROFILE_INDEX_KEY = '#index';
+// A pb1 place can include pins observed only by another account. Keep the
+// existing index for eviction and person profiles, but refetch old places.
+function recordSchema(key: string) {
+  return key.startsWith('c:') || key.startsWith('s:') ? 'pb2' : PROFILE_CACHE_SCHEMA;
+}
 /** Hot parsed bundles kept in RAM so revisiting a profile or hovering is 0 ms synchronous without leaking memory. */
 const MAX_RAM_PROFILES = 20;
 /** Compress records above this byte threshold when CompressionStream is available (~4–5× smaller). */
@@ -358,15 +363,15 @@ async function encodeRecord(key: string, bundle: P.ProfileBundle): Promise<{ rec
       const [, buf] = await Promise.all([writeP, readP]);
       const compressed = new Uint8Array(buf);
       if (compressed.byteLength < raw.byteLength) {
-        return { rec: { schema: PROFILE_CACHE_SCHEMA, key, data: compressed, gz: true }, bytes: compressed.byteLength };
+        return { rec: { schema: recordSchema(key), key, data: compressed, gz: true }, bytes: compressed.byteLength };
       }
     } catch {}
   }
-  return { rec: { schema: PROFILE_CACHE_SCHEMA, key, data: json }, bytes: raw.byteLength };
+  return { rec: { schema: recordSchema(key), key, data: json }, bytes: raw.byteLength };
 }
 
 async function decodeRecord(rec: ProfileRecord): Promise<P.ProfileBundle | null> {
-  if (!rec || rec.schema !== PROFILE_CACHE_SCHEMA) return null;
+  if (!rec || rec.schema !== recordSchema(rec.key)) return null;
   try {
     if (rec.gz && rec.data instanceof Uint8Array) {
       if (!hasCompression()) return null;

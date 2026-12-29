@@ -105,8 +105,9 @@ export function noticeEvent(network: string, value: unknown) {
 // Scope a sole legacy observer's evidence before a replay can add another observer or overwrite
 // the shared pointers. Multiple observers, backups, conflicts and already scoped rows stay untouched.
 export function preserveNoticeRefs(db: Database, m: TableRow<'message'>, eventId?: string) {
-  if (!m.reply_to_id && !m.thread_id && !eventId) return;
-  const refs: SystemRefs = { replyToId: m.reply_to_id ?? undefined, threadId: m.thread_id ?? undefined, eventId };
+  const system = m.kind === 'system';
+  if (!eventId && !(system && (m.reply_to_id || m.thread_id))) return;
+  const refs: SystemRefs = system ? { replyToId: m.reply_to_id ?? undefined, threadId: m.thread_id ?? undefined, eventId } : { eventId };
   db.query(`UPDATE message_seen SET system_json = ?
     WHERE message_id = ? AND mention IS NOT -1 AND system_json IS NULL
       AND (SELECT count(*) FROM message_seen WHERE message_id = ?) = 1`).run(JSON.stringify({ refs }), m.id, m.id);
@@ -125,12 +126,13 @@ export function observeSystem(db: Database, id: string, account: string, network
     if (refs[key] && refs[key] !== value) conflict = true;
     refs[key] = value;
   }
-  if (ref(fact.replyTo)) record('replyToId', hubId('msg', network, fact.replyTo));
-  if (ref(fact.threadRoot)) record('threadId', hubId('cnv', network, fact.threadRoot));
+  const system = fact.kind === 'system';
+  if (system && ref(fact.replyTo)) record('replyToId', hubId('msg', network, fact.replyTo));
+  if (system && ref(fact.threadRoot)) record('threadId', hubId('cnv', network, fact.threadRoot));
   const event = noticeEvent(network, fact.extra?.event);
   if (event) record('eventId', event);
 
-  let next = decode(network, fact);
+  let next = system ? decode(network, fact) : undefined;
   if (prev.event) {
     const known = { ...prev, event: prev.event };
     if (!next || covers(known, next)) next = known;
