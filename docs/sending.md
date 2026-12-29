@@ -191,6 +191,10 @@ Taking the link previews off a message, where the network lets you (capability `
 `POST /api/messages/:id/remove-previews`). The hub's copy keeps none once the network said yes: it drops them from
 the stored message itself, since an edit can come back with no extra at all and would leave them (`dropPreviews`).
 
+Hover over an expanded preview or use Tab to reveal the trash button on its right. Click it or press Enter to
+remove **all previews on that message** for everyone. The text and links stay. The fold handle on the left only
+collapses the preview for you. On touch screens, hold the message and choose **More** to find the same removal action.
+
 - **Remove Embeds** on your own Discord message with link previews: the patch the client's own button sends (`flags`
   with `SUPPRESS_EMBEDS` added to the flags the message has; a message the client has not loaded is read first, as
   jumping to it does). The message comes again without its previews. There is no way back, as in Discord. A moderator
