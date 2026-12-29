@@ -28,6 +28,7 @@ export const CHAT_COMMON_ENTRIES = [
   'src/polls.ts',
   // Timeline and the notice and profile panels already load chat-common.
   // Share the destination checks without adding two preload requests.
+  'src/aboutValues.ts',
   'src/eventAccount.ts',
   'src/system.ts',
   'src/camera.ts',

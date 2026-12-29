@@ -753,6 +753,20 @@ for (const hot of [true, false]) test('reopening a closed profile checks pins af
     expect(previews[0]).toMatchObject({ about: { accountId: 'acc_1', pinned: undefined } });
     expect(checks).toEqual(['old']);
     expect(result).toMatchObject({ about: { pinned: { messages: [] } } });
+    if (!hot) {
+      const { advanceSyncSeq } = await import('../src/store.ts');
+      advanceSyncSeq(12);
+      const validated: string[] = [];
+      using _unchanged = answerLocally(path => {
+        if (!path.startsWith('/api/profiles/')) return;
+        validated.push(path);
+        return new Response(null, { status: 304 });
+      });
+      await loadProfileBundle(key, { accountId: 'acc_1' });
+      const latest = await loadProfileBundle(key, { accountId: 'acc_1' });
+      expect(latest).toMatchObject({ etag: 'new', about: { pinned: { messages: [] } } });
+      expect(validated).toHaveLength(1);
+    }
   } finally {
     await clearProfileCache();
   }

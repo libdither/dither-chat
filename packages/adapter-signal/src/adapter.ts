@@ -113,8 +113,8 @@ export class SignalAdapter {
   private groupRefreshing = new Set<string>();
   // A saved or missed snapshot can span several senders' changes. Only a fresh
   // group read can establish the baseline for attributing the next update.
-  private groupBaselines = new WeakSet<SigGroup>();
-  private groupWrites = new Map<string, { pending: number; finished: number }>();
+  private groupBaselines = new WeakMap<SigGroup, number>();
+  private groupVersions = new Map<string, { pending: number; revision: number }>();
   private groupRevision = 0;
   private pendingGroupUpdates = new Map<string, SeenMessage | null>();
   private seenKeys = new Set<string>();
@@ -444,16 +444,24 @@ export class SignalAdapter {
     this.debouncedSnapshot = setTimeout(() => void this.snapshot(), delay);
   }
 
-  /** Only an actual read begun after the last local write can identify
-   * the next sender's changes. applyGroup also accepts provisional rosters. */
+  private groupVersion(id: string) {
+    let state = this.groupVersions.get(id);
+    if (!state) this.groupVersions.set(id, state = { pending: 0, revision: 0 });
+    return state;
+  }
+
+  // The daemon handles RPCs concurrently. A full snapshot can finish after a
+  // newer single-group read. Order reads by when they started, not by delivery.
   private async listGroups(rpc: RpcClient, timeout: number, id?: string) {
-    const started = this.groupRevision;
+    const started = ++this.groupRevision;
     const groups = await rpc.call<SigGroup[]>('listGroups', id ? { groupId: [id] } : {}, timeout) ?? [];
-    for (const g of groups) {
-      const write = this.groupWrites.get(g.id);
-      if (!write || (!write.pending && write.finished <= started)) this.groupBaselines.add(g);
-    }
-    return groups;
+    return groups.filter(g => {
+      const state = this.groupVersions.get(g.id);
+      if (state && (state.pending || state.revision > started)) return false;
+      if (!id && this.pendingGroupUpdates.has(g.id)) return false;
+      this.groupBaselines.set(g, started);
+      return true;
+    });
   }
 
   /**
@@ -461,6 +469,11 @@ export class SignalAdapter {
    * Admins made or unmade since the last read become role events, by whoever's group update `cause` was.
    */
   private applyGroup(g: SigGroup, cause?: GroupCause) {
+    const state = this.groupVersion(g.id);
+    // Provisional rosters also retire older reads, without becoming a baseline.
+    const revision = this.groupBaselines.get(g) ?? ++this.groupRevision;
+    if (revision < state.revision) return;
+    state.revision = revision;
     if (g.isMember === false && !this.knownGroups.has(g.id)) return; // pending invitations, groups left long ago
     const before = this.state.groups.get(g.id);
     this.emitFact({ t: 'conversation', conversation: groupConversation(g, { avatarUrl: this.groupAvatar(g.id) }) });
@@ -617,6 +630,7 @@ export class SignalAdapter {
       if (m.timer !== undefined) this.timers.set(m.conversation, m.timer);
       if (m.expiresInSeconds) this.trackExpiry(m, m.expiresInSeconds, m.author === self ? Date.now() : undefined);
       if (m.groupUpdate) {
+        this.groupVersion(m.groupUpdate).revision = ++this.groupRevision;
         const pending = this.pendingGroupUpdates;
         pending.set(m.groupUpdate, pending.has(m.groupUpdate) ? null : m);
       }
@@ -780,9 +794,8 @@ export class SignalAdapter {
     if (typeof id === 'string') {
       const before = this.state.groups.get(id);
       if (before) this.groupBaselines.delete(before);
-      write = this.groupWrites.get(id) ?? { pending: 0, finished: 0 };
+      write = this.groupVersion(id);
       write.pending++;
-      this.groupWrites.set(id, write);
     }
     try {
       const r = await this.rpc.call<T>(method, params, timeoutMs);
@@ -797,7 +810,7 @@ export class SignalAdapter {
       // Even a lost reply can follow a successful write.
       if (write) {
         write.pending--;
-        write.finished = ++this.groupRevision;
+        write.revision = ++this.groupRevision;
       }
     }
   }
@@ -1242,7 +1255,7 @@ export class SignalAdapter {
     this.knownGroups.clear();
     this.timers.clear();
     this.pendingGroupUpdates.clear();
-    this.groupWrites.clear();
+    this.groupVersions.clear();
     const { number: _n, aci: _a, linkedAt: _l, ...rest } = this.host.secret();
     this.host.saveSecret(rest);
     this.account = null;

@@ -16,6 +16,7 @@ import { attachmentExtra, attachmentRich, embedViews, richView, type StoredExtra
 import { activityPeopleKept, eraseActivityPeople } from '../surfaces.ts';
 import { noticeEvent, observeSystem, preserveNoticeRefs, resolveOriginals, systemView } from './system.ts';
 import { applyRead } from './reads.ts';
+import { latestPins } from './pins.ts';
 import { deletePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
 import {
@@ -701,10 +702,17 @@ export function forgetMembers(host: MessagesHost, spaceId: string): void {
 
 export function messageEvent(host: MessagesHost, messageId: string, kind: P.MessageEventView['kind'], data: unknown, actorId: string | null, accountId: string | null, at = Date.now()): void {
   const d = data === undefined ? null : JSON.stringify(data);
-  const dup = host.db
-    .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')
-    .get(messageId, kind, d, actorId, at - 10 * 60_000);
-  if (dup) return;
+  if (kind === 'pin' || kind === 'unpin') {
+    // A second pin following an unpin is a real transition even within
+    // the history deduplication window. Do suppress replay of the same event.
+    const last = latestPins(host.db, [messageId]).get(messageId);
+    if (last?.kind === kind && last.at === at) return;
+  } else {
+    const dup = host.db
+      .query('SELECT 1 FROM message_event WHERE message_id = ? AND kind = ? AND data IS ? AND actor_id IS ? AND at > ?')
+      .get(messageId, kind, d, actorId, at - 10 * 60_000);
+    if (dup) return;
+  }
   host.db.query('INSERT INTO message_event (message_id, kind, data, actor_id, at, account_id) VALUES (?, ?, ?, ?, ?, ?)').run(messageId, kind, d, actorId, at, accountId);
   host.dirty.messages.set(messageId, true);
 }
@@ -1325,18 +1333,16 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
     }
   }
   const RT = by(tallies);
-  const evRows = host.db.query(`SELECT message_id, kind, COUNT(*) AS n, MAX(at) AS last FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
+  const evRows = host.db.query(`SELECT message_id, kind, COUNT(*) AS n FROM message_event WHERE message_id IN (SELECT value FROM json_each(?)) GROUP BY message_id, kind`).all(idsJson) as Row[];
   const E = new Map<string, number>();
   const EV = new Map<string, number>();
-  const PIN = new Map<string, { at: number; pinned: boolean }>();
+  const pinIds = new Set<string>();
   for (const e of evRows) {
     if (e.kind === 'edit') E.set(e.message_id, e.n);
     else EV.set(e.message_id, (EV.get(e.message_id) ?? 0) + e.n);
-    if (e.kind === 'pin' || e.kind === 'unpin') {
-      const cur = PIN.get(e.message_id);
-      if (!cur || e.last > cur.at) PIN.set(e.message_id, { at: e.last, pinned: e.kind === 'pin' });
-    }
+    if (e.kind === 'pin' || e.kind === 'unpin') pinIds.add(e.message_id);
   }
+  const pins = latestPins(host.db, [...pinIds]);
   const MAX_PREV_BODIES = 4;
   const PREV = new Map<string, string>();
   const PREVS = new Map<string, string[]>();
@@ -1402,6 +1408,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       isTrackableSelf(host, r, extra as Record<string, unknown>) &&
       !sentHere.has(r.id as string) &&
       !host.isPendingSend(r.id as string);
+    const pin = pins.get(r.id);
     // Only a sole legacy observer can rely on the shared event column.
     const eventId = facts && !facts.systemRefs && !facts.systemConflicts && noticeEvent(r.network, extra.event);
     return {
@@ -1434,7 +1441,7 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
       ...(!sealed && PREV.has(r.id) ? { prevBody: PREV.get(r.id) } : {}),
       ...(!sealed && PREVS.has(r.id) ? { prevBodies: PREVS.get(r.id) } : {}),
       ...(EV.get(r.id) ? { events: EV.get(r.id) } : {}),
-      ...(PIN.get(r.id)?.pinned ? { pinned: true } : {}),
+      ...(pin?.kind === 'pin' ? { pinned: true } : pin ? { unpinnedAt: pin.at } : {}),
       ...(RC.get(r.id) ? { receipts: RC.get(r.id) } : {}),
       attachments: (sealed ? [] : (A.get(r.id) ?? [])).map((a) =>
         withNote(

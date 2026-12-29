@@ -31,7 +31,9 @@ its current permissions and confirmations.
    If that account loses access, its open settings and pins disappear and late responses are ignored.
    The default profile can switch to another account that still belongs to the chat. A frozen chat retains
    its own read-only pins. Open lists drop removed and expired pins, including changes during the initial load.
-   Reopening a live profile checks older pins against the hub, including moves between topics.
+   An explicit unpin can also remove a pin first seen in Telegram's list. Reopening a live profile checks older
+   pins against the hub, including moves between topics. A reconnect requests a new list even if an older request
+   is pending. The new list can restore a re-pinned message.
    Combined chat and email pages check older saved notices against the chat journal on reopen.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the
@@ -55,7 +57,8 @@ its current permissions and confirmations.
 
 [Nearby changes](history.md#what-a-line-changed) keep their own evidence. Timing alone cannot tell us who changed
 a setting. Signal attributes group differences only from confirmed snapshots. A missed read, a local write
-or a tentative membership update needs a clean read before attribution resumes.
+or a tentative membership update needs a clean read before attribution resumes. An older group snapshot
+cannot overwrite a more recent read of that group.
 Older messages still have their original body and usable references. In an older Signal direct chat
 with a known peer, the chat profile also offers **Review safety number**. Imported SMS chats are excluded. The dedicated profile route binds the
 identity, direct conversation and account even after a person merge. Both reading and verifying recheck that

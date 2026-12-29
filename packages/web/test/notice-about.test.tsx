@@ -165,6 +165,95 @@ for (const loss of ['expiry', 'deletion', 'unpin']) test('a cold profile remembe
   }
 });
 
+// Simulate a reconnect for this newly mounted profile only. Other modules
+// also register startup hooks for independent endpoints, such as activities.
+async function openForReconnect(dom: ReturnType<typeof createDom>) {
+  const { freshHooks } = stateMock();
+  const existing = new Set(freshHooks);
+  await dom.mount(<Pins account="one" />);
+  const added = [...freshHooks].filter(hook => !existing.has(hook));
+  expect(added).toHaveLength(1);
+  return added[0]!;
+}
+
+test('an explicit Telegram unpin removes a network-only pin, but a later confirmed re-pin is visible', async () => {
+  const dom = createDom();
+  const previous = globalThis.fetch;
+  try {
+    db.accounts.set('one', { id: 'one', network: 'telegram' } as P.AccountView);
+    db.conversations.set('chat', { id: 'chat', network: 'telegram', vantages: [{ accountId: 'one' }] } as P.ConversationView);
+    const original = { ...about.pinned!.messages[0]!, pinned: undefined };
+    const fetchedAt = Date.now();
+    const view: P.AboutView = { ...about, network: 'telegram', fetchedAt, pinned: { ...about.pinned!, messages: [original] } };
+    await putProfileCached({ ...bundle, about: view }, { cacheKey });
+    const reconnect = await openForReconnect(dom);
+    const update = (message: P.MessageView) => {
+      for (const hook of stateMock().eventHooks) hook({ t: 'message', live: true, message, identities: [] });
+    };
+    update(original);
+    await dom.flush();
+    expect(dom.container.textContent).toBe('private');
+    const removed = { ...original, unpinnedAt: fetchedAt + 1 };
+    update(removed);
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    expect(getProfileSync(cacheKey)).toMatchObject({ about: { pinned: { messages: [], missing: 0 } } });
+    const restored = { ...bundle, etag: 'restored', about: { ...view, fetchedAt: fetchedAt + 2 } };
+    globalThis.fetch = (async (_input) => Response.json(restored)) as typeof fetch;
+    reconnect();
+    await dom.flush();
+    expect(dom.container.textContent).toBe('private');
+    // An edit can carry the old unpin even after a newer network list.
+    update(removed);
+    await dom.flush();
+    expect(dom.container.textContent).toBe('private');
+    expect(getProfileSync(cacheKey)).toMatchObject({ etag: 'restored', about: { pinned: { messages: [{ id: original.id }], missing: 0 } } });
+  } finally {
+    globalThis.fetch = previous;
+    await dom.cleanup();
+  }
+});
+
+for (const late of [true, false]) test('a reconnect replaces an in-flight pin list, older response arrives ' + (late ? 'last' : 'first'), async () => {
+  const dom = createDom();
+  const previous = globalThis.fetch;
+  try {
+    db.accounts.set('one', { id: 'one', network: 'signal' } as P.AccountView);
+    db.conversations.set('chat', { id: 'chat', network: 'signal', vantages: [{ accountId: 'one' }] } as P.ConversationView);
+    const old = Promise.withResolvers<Response>();
+    const current = Promise.withResolvers<Response>();
+    const paths: string[] = [];
+    globalThis.fetch = ((input) => {
+      paths.push(String(input));
+      return paths.length === 1 ? old.promise : current.promise;
+    }) as typeof fetch;
+    const reconnect = await openForReconnect(dom);
+    expect(paths).toHaveLength(1);
+    reconnect();
+    await dom.flush();
+    expect(paths).toHaveLength(2);
+    const stale = { ...bundle, syncSeq: 10, about: { ...about, fetchedAt: Date.now() } };
+    const fresh = { ...bundle, syncSeq: 11, etag: 'new', about: { ...about, fetchedAt: Date.now(), pinned: { ...about.pinned!, messages: [] } } };
+    if (!late) {
+      old.resolve(Response.json(stale));
+      await dom.flush();
+      expect(getProfileSync(cacheKey)).toBeUndefined();
+      expect(dom.container.textContent).toBe('empty');
+    }
+    current.resolve(Response.json(fresh));
+    await dom.flush();
+    expect(getProfileSync(cacheKey)).toMatchObject(fresh);
+    if (late) old.resolve(Response.json(stale));
+    await dom.flush();
+    expect(dom.container.textContent).toBe('empty');
+    expect(getProfileSync(cacheKey)).toMatchObject(fresh);
+    expect(paths).toHaveLength(2);
+  } finally {
+    globalThis.fetch = previous;
+    await dom.cleanup();
+  }
+});
+
 test('a profile cannot keep a pin into another topic after losing access there', async () => {
   const dom = createDom();
   try {

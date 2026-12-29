@@ -44,7 +44,7 @@
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },
     "shell.bytes": { "budget": 1916928, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
-    "shell.gzip": { "budget": 602112, "reason": "Include interactive system message controls, the notice resolver and scoped profile links in the offline shell" },
+    "shell.gzip": { "budget": 598016, "reason": "Restore .avatar-presence.at-top rule so status dots sit clear of network badges" },
     "lazy.maxJs.bytes": { "budget": 570368, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
     "lazy.maxJs.gzip": { "budget": 189440, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },
     "lazy.maxCss.bytes": { "budget": 48128, "reason": "Baseline for offline shell, largest lazy chunks and worker assets in the production build" },

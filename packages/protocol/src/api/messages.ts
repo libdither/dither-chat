@@ -238,6 +238,8 @@ export interface MessageView {
   events?: number;
   /** Pinned, as the last pin or unpin the hub saw says. */
   pinned?: boolean;
+  /** Latest observed state is an unpin. An absent flag alone says nothing about a network pin list. */
+  unpinnedAt?: number;
   /** Your own messages: how many people it reached, read and played, and the latest of those. */
   receipts?: { delivered: number; read: number; played: number; latest: { identityId: HubId; state: ReceiptState; at: number } };
   /** Something is wrong with this message's encryption, e.g. it came in the clear in an encrypted room. */

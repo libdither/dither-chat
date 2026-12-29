@@ -11,7 +11,7 @@ import { ago, fullTime } from '../format.ts';
 import { loadChanges, presenceText, retention } from '../history.ts';
 import { identityLabel, convTitle, netName } from '../model.ts';
 import { db, go, metaRev, openProfile, rev } from '../state.ts';
-import { valueText } from './About.tsx';
+import { valueText } from '../aboutValues.ts';
 import { Avatar, NetGlyph } from './bits.tsx';
 import { Icon } from './icons.tsx';
 import { Card } from './ProfileShell.tsx';

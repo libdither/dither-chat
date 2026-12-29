@@ -5,8 +5,9 @@
  * (PlaceProfile.tsx, docs/profile.md).
  */
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, noticeAccounts, WHO_LABEL } from '@dither-chat/protocol';
+import { ABOUT_LABEL, ABOUT_RULES, HISTORY_LABEL, JOIN_RULE_LABEL, noticeAccounts, WHO_LABEL } from '@dither-chat/protocol';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { valueText } from '../aboutValues.ts';
 import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, eventHooks, freshHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
@@ -24,8 +25,6 @@ import './About.css';
 export type AboutTarget = { kind: 'conversation' | 'space'; id: string };
 
 
-const BOOL_ON: Partial<Record<P.AboutKey, string>> = { nsfw: 'Age-restricted', announceOnly: 'Only admins', joinApproval: 'Admins approve', encrypted: 'On' };
-const BOOL_OFF: Partial<Record<P.AboutKey, string>> = { nsfw: 'No', announceOnly: 'Everyone', joinApproval: 'No', encrypted: 'Off' };
 const HINT: Partial<Record<P.AboutKey, string>> = {
   autoArchive: 'New threads hide themselves after this long without a message.',
   userLimit: 'How many can be in it at once.',
@@ -37,31 +36,6 @@ const HINT: Partial<Record<P.AboutKey, string>> = {
   joinApproval: 'People with the link wait for an admin to let them in.',
   encrypted: 'Once on, it cannot be turned off.',
 };
-
-/** A setting's value in words. */
-export function valueText(key: P.AboutKey, v: unknown): string {
-  if (v === null || v === undefined) return 'Unknown';
-  switch (key) {
-    case 'disappearing':
-    case 'slowMode':
-      return durationLabel(v as number);
-    case 'autoArchive':
-      return durationLabel((v as number) * 60);
-    case 'userLimit':
-      return v ? `${v} people` : 'No limit';
-    case 'bitrate':
-      return `${Math.round((v as number) / 1000)} kbps`;
-    case 'editInfo':
-    case 'addMembers':
-      return WHO_LABEL[v as P.Who];
-    case 'joinRule':
-      return JOIN_RULE_LABEL[v as P.JoinRule];
-    case 'history':
-      return HISTORY_LABEL[v as P.HistoryVisibility];
-    default:
-      return typeof v === 'boolean' ? (v ? BOOL_ON[key] : BOOL_OFF[key]) ?? (v ? 'On' : 'Off') : String(v);
-  }
-}
 
 /** The choices a select offers for a setting, with the current value kept even when the network's list lacks it. */
 function choices(network: P.Network, key: P.AboutKey, current: unknown, options?: number[]): { value: string; label: string }[] {
@@ -102,13 +76,14 @@ function filterPins(v: P.AboutView, keep: (m: P.MessageView) => boolean | 'unpin
 
 // During an initial load even the IDs may be unknown. Retain only the
 // location, observer list and pin state, never a second copy of the body.
-type PinState = { conversationId?: string; observers?: string[]; pinned?: boolean; retired?: boolean };
+type PinState = { conversationId?: string; observers?: string[]; pinned?: boolean; unpinnedAt?: number; retired?: boolean };
 function keepPin(v: P.AboutView, pin: P.MessageView, current?: PinState) {
   if (!current) return true;
   if (current.conversationId !== pin.conversationId || (v.accountId && !current.observers?.includes(v.accountId))) return false;
-  // An explicit network list can include messages without any local pin
-  // event. Only a transition from a known pin establishes an unpin.
-  return pin.pinned && !current.pinned ? 'unpinned' : true;
+  // A network list can predate our first pin event. Only a newer unpin
+  // overrides that list. Older hubs only signal a transition out of pinned.
+  if (pin.pinned && !current.pinned) return 'unpinned';
+  return current.unpinnedAt !== undefined && current.unpinnedAt >= v.fetchedAt ? 'unpinned' : true;
 }
 
 /**
@@ -156,6 +131,15 @@ export function useAbout(target: AboutTarget, account?: string) {
     if (current && keep !== true) current.retired = true;
     return keep;
   });
+  // A successful fresh read supersedes earlier removals. A change delivered
+  // during that read has its own object and still wins over the response.
+  const beginRefresh = () => {
+    const before = new Map(scope.pins);
+    return (v: P.AboutView) => {
+      for (const [id, state] of before) if (scope.pins.get(id) === state) scope.pins.delete(id);
+      return reconcileAbout(v);
+    };
+  };
   const show = (v: P.AboutView, persist = true) => {
     if (!usable(v) || activeScope.current !== scope) return;
     const filtered = reconcileAbout(v);
@@ -242,8 +226,7 @@ export function useAbout(target: AboutTarget, account?: string) {
         });
     };
 
-    const options = { accountId: as, reconcileAbout };
-    void loadProfileBundle(key, { ...options, onCached: applyBundle }).then((res) => {
+    void loadProfileBundle(key, { accountId: as, reconcileAbout, onCached: applyBundle }).then((res) => {
       if (!live) return;
       setBundleLoading(false);
       askLiveIfNeeded(applyBundle(res));
@@ -251,12 +234,12 @@ export function useAbout(target: AboutTarget, account?: string) {
 
     const unsub = subscribeProfile(cKey, applyBundle);
     const refresh = () => {
+      revision++;
       loading++;
-      void loadProfileBundle(key, { ...options, force: true }).then(applyBundle).finally(loaded);
+      void loadProfileBundle(key, { accountId: as, reconcileAbout: beginRefresh(), force: true }).then(applyBundle).finally(loaded);
     };
     const refreshPins = () => {
       if (!scope.current?.pinned && !loading && !scope.pins.size) return;
-      revision++;
       refresh();
     };
     const onEv = (ev: P.ClientEvent) => {
@@ -268,7 +251,7 @@ export function useAbout(target: AboutTarget, account?: string) {
         const retired = scope.pins.get(id)?.retired;
         if (!held && !loading && !retired) return;
         const m = ev.t === 'message' && !ev.message.deleted ? ev.message : null;
-        const update: PinState = m ? { conversationId: m.conversationId, observers: noticeAccounts(m), pinned: m.pinned, retired } : { retired };
+        const update: PinState = m ? { conversationId: m.conversationId, observers: noticeAccounts(m), pinned: m.pinned, unpinnedAt: m.unpinnedAt, retired } : { retired };
         scope.pins.set(id, update);
         if (held && v && keepPin(v, held, update) !== true) show(v);
         if (retired && m?.pinned && !held) refresh();
@@ -296,9 +279,10 @@ export function useAbout(target: AboutTarget, account?: string) {
     if (busy || !view || !usable(view) || archive || activeScope.current !== scope) return false;
     const accountId = view.accountId;
     setBusy(c.key);
+    const accept = beginRefresh();
     try {
       const v = await api<P.AboutView>(path, { body: { change: c, ...(accountId ? { accountId } : {}) } });
-      show(v);
+      show(accept(v));
       if (what) toast({ kind: 'info', title: what, body: '' }, 2500);
       return true;
     } catch (e) {
@@ -474,7 +458,6 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
       </label>
     );
   } else {
-    const opts = choices(network, k, s.value, s.options);
     control = (
       <Picker
         id={id}
@@ -484,7 +467,7 @@ export function SettingRow({ network, k, s, busy, onChange }: { network: P.Netwo
         placeholder={s.value === null ? 'Unknown' : undefined}
         value={s.value === null ? '' : String(s.value)}
         onChange={(v) => onChange(NUMERIC.includes(k) ? Number(v) : v)}
-        options={opts.map((o) => ({ value: String(o.value), label: o.label }))}
+        options={choices(network, k, s.value, s.options)}
       />
     );
   }

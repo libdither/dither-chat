@@ -282,6 +282,32 @@ test('bundle GETs perform zero SQLite writes under PRAGMA query_only = ON and ho
   }
 });
 
+test('a network-only pin yields to an external unpin until a newer list confirms it again', async () => {
+  const account = store.createAccount({ network: 'telegram', label: 'observer', color: '#999', adapter: 'telegram' });
+  const conversation = 'club';
+  store.ingest(account, { t: 'conversation', conversation: { nativeId: conversation, shape: 'group', name: 'Club' } });
+  store.ingest(account, { t: 'message', live: false, message: { nativeId: 'agenda', conversation, author: 'peer', ts: 1, body: 'Agenda' } });
+  const id = hubId('cnv', 'telegram', conversation);
+  const snapshot = (at: number) => store.db.query('INSERT OR REPLACE INTO about (target_id, account_id, data, fetched_at) VALUES (?, ?, ?, ?)')
+    .run(id, account.id, JSON.stringify({ fields: {}, pinned: { messages: ['agenda'], canEdit: true } }), at);
+  const read = async (etag = '') => {
+    srv.flush();
+    const response = await fetch(`${base}/api/profiles/c:${id}?account=${account.id}`, { headers: { 'if-none-match': etag } });
+    expect(response.status).toBe(200);
+    return await response.json() as P.PlaceProfileBundle;
+  };
+  snapshot(10);
+  const before = await read();
+  expect(before.about?.pinned?.messages).toHaveLength(1);
+  expect(before.about?.pinned?.messages[0]?.pinned).toBeUndefined();
+  store.ingest(account, { t: 'pin', conversation, message: 'agenda', pinned: false, ts: 11 });
+  const after = await read(before.etag);
+  expect(after.about?.pinned).toMatchObject({ messages: [], missing: 0 });
+  snapshot(12);
+  const restored = await read(after.etag);
+  expect(restored.about?.pinned?.messages).toHaveLength(1);
+});
+
 test('POST /api/profiles/batch rejects oversized batches explicitly', async () => {
   const items = Array.from({ length: 45 }, (_, i) => ({ key: `p:per_${i}` }));
   const r = await fetch(`${base}/api/profiles/batch`, {

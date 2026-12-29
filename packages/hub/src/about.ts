@@ -11,6 +11,7 @@ import type { Attempt } from './attempts.ts';
 import { lockedModeration, moderationView } from './moderation.ts';
 import { feedRefusalFor, isFeed } from './feed.ts';
 import type { Store } from './store.ts';
+import { latestPins } from './store/pins.ts';
 import { visibleOriginals } from './store/system.ts';
 
 interface AboutDeps {
@@ -365,7 +366,7 @@ export class Abouts {
     };
     let pinned: P.AboutView['pinned'];
     if (about.pinned) {
-      const { ids, missing } = visiblePins(s, kind, id, network, accountId, about.pinned);
+      const { ids, missing } = visiblePins(s, kind, id, network, accountId, about.pinned, fetchedAt);
       const found = ids.map((m) => s.messageView(m)).filter((m): m is P.MessageView => !!m && !m.deleted);
       pinned = { messages: found, missing: missing + ids.length - found.length, canEdit: about.pinned.canEdit, ...(about.pinned.reason ? { reason: about.pinned.reason } : {}) };
     }
@@ -513,8 +514,15 @@ export function recordAboutInvite(store: Store, kind: 'space' | 'conversation', 
 
 // Use the same set for the list and its cache validator. Only the network's own list can
 // report missing pins. A pin inferred from local history requires a visible original.
-export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned) {
-  const reported = pinned.messages.map(n => hubId('msg', network, n));
+export function visiblePins(s: Store, kind: Kind, id: string, network: P.Network, accountId: string | null, pinned: P.AboutPinned, fetchedAt: number) {
+  // A network list can predate our first pin event. A later unpin removes
+  // the entry altogether. It is not a missing or inaccessible original.
+  const networkIds = pinned.messages.map(n => hubId('msg', network, n));
+  const changes = latestPins(s.db, networkIds);
+  const reported = networkIds.filter(mid => {
+    const change = changes.get(mid);
+    return change?.kind !== 'unpin' || change.at < fetchedAt;
+  });
   const ids = [...reported];
   if (!pinned.complete && kind === 'conversation') for (const m of pinnedSeen(s, id)) if (!ids.includes(m)) ids.push(m);
   if (!accountId || !ids.length) return { ids, missing: 0 };

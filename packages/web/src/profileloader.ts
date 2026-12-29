@@ -55,9 +55,11 @@ function clientTimeZone(): { tz?: string; offset?: number; label: string } {
   return { offset, label: `off:${offset}` };
 }
 
+const isPlace = (key: P.ProfileBundleKey) => key.startsWith('c:') || key.startsWith('s:');
+
 /** Cache storage key: place views requested for a specific "Seen as" account are scoped by accountId. */
 export function profileCacheKey(key: P.ProfileBundleKey, accountId?: string): string {
-  if (accountId && (key.startsWith('c:') || key.startsWith('s:'))) return `${key}@${accountId}`;
+  if (accountId && isPlace(key)) return `${key}@${accountId}`;
   return key;
 }
 
@@ -68,7 +70,9 @@ export function profilePreview(b: P.ProfileBundle | undefined, cacheKey: string)
   if (b?.kind !== 'place' || !b.about?.pinned) return b;
   const { kind, id } = b.about.target;
   if (kind === 'conversation' ? db.conversations.peek(id)?.frozen : db.spaces.peek(id)?.frozen) return b;
-  if (!getProfileMeta(cacheKey)?.dirty && (!db.sync || (b.syncSeq ?? -1) >= db.sync.seq)) return b;
+  const meta = getProfileMeta(cacheKey);
+  const checked = meta?.etag === b.etag ? meta.syncSeq : undefined;
+  if (!meta?.dirty && (!db.sync || (checked ?? b.syncSeq ?? -1) >= db.sync.seq)) return b;
   return { ...b, about: { ...b.about, pinned: undefined } };
 }
 
@@ -90,8 +94,15 @@ function absorbBundleIdentities(bundle: P.ProfileBundle): void {
   if (list.length) absorbIdentities(list, { overwrite: false, quietUnasked: true });
 }
 
-/** Single-flight deduplication for open/hover fetches. */
-const inFlight = new Map<string, Promise<P.ProfileBundle | 'notFound' | 'offline'>>();
+/** Open and hover can share a read. A later refresh supersedes it, including
+ * for callers already awaiting the old result. */
+type ProfileResult = P.ProfileBundle | 'notFound' | 'offline';
+interface Flight {
+  promise: Promise<ProfileResult>;
+  stamp: string;
+  next?: Promise<ProfileResult>;
+}
+const inFlight = new Map<string, Flight>();
 
 interface LoadProfileOpts {
   coreOnly?: boolean;
@@ -113,7 +124,7 @@ interface LoadProfileOpts {
 export async function loadProfileBundle(
   key: P.ProfileBundleKey,
   opts: LoadProfileOpts & { onCached?: (b: P.ProfileBundle) => void } = {},
-): Promise<P.ProfileBundle | 'notFound' | 'offline'> {
+): Promise<ProfileResult> {
   const days = opts.days ?? preferredActivityDays();
   const z = clientTimeZone();
   const coreOnly = opts.coreOnly === true;
@@ -121,9 +132,9 @@ export async function loadProfileBundle(
   const cKey = profileCacheKey(key, opts.accountId);
 
   // Fast path: check RAM LRU synchronously, else point-read IDB.
-  const rawCached = getProfileSync(cKey) ?? (await getProfileCached(cKey, { promoteRam: opts.promoteRam !== false }));
-  const accountMismatch = rawCached?.kind === 'place' && !!opts.accountId && rawCached.accountId !== opts.accountId;
-  const cached = rawCached && !accountMismatch ? rawCached : undefined;
+  const promoteRam = opts.promoteRam !== false;
+  let cached = getProfileSync(cKey) ?? await getProfileCached(cKey, { promoteRam });
+  if (cached?.kind === 'place' && opts.accountId && cached.accountId !== opts.accountId) cached = undefined;
   const preview = profilePreview(cached, cKey);
   if (preview) {
     absorbBundleIdentities(preview);
@@ -155,12 +166,13 @@ export async function loadProfileBundle(
 
   const flightKey = `${cKey}|${coreOnly ? 'c' : 'f'}|${days}|${z.label}`;
   const live = inFlight.get(flightKey);
-  if (live) return live;
-
   const startGen = getCacheGen();
   const startDirtyRev = getDirtyRev(cKey);
+  const seq = isPlace(key) ? db.sync?.seq : undefined;
+  const stamp = `${startGen}/${startDirtyRev}/${seq}`;
+  if (!opts.force && live?.stamp === stamp) return live.promise;
 
-  const p = (async (): Promise<P.ProfileBundle | 'notFound' | 'offline'> => {
+  async function read(): Promise<ProfileResult> {
     const qs = new URLSearchParams();
     if (coreOnly) qs.set('core', '1');
     else {
@@ -170,15 +182,15 @@ export async function loadProfileBundle(
     }
     if (opts.accountId) qs.set('account', opts.accountId);
     const url = `/api/profiles/${key.slice(0, 2)}${encodeURIComponent(key.slice(2))}?${qs.toString()}`;
-    const canConditional = !!cached && !needsUpgrade && !chartMismatch && !opts.force;
     const headers: Record<string, string> = {};
-    if (canConditional && cached.etag) headers['if-none-match'] = cached.etag;
+    if (!needsUpgrade && !chartMismatch && !opts.force && cached?.etag) headers['if-none-match'] = cached.etag;
 
     try {
       const { res, text } = await hubFetch(url, { method: 'GET', headers });
       if (startGen !== getCacheGen()) return 'offline';
+      if (flight.next) return flight.next;
       if (res.status === 304 && cached) {
-        markProfileClean(cKey, res.headers.get('etag') ?? cached.etag, startGen, startDirtyRev);
+        markProfileClean(cKey, res.headers.get('etag') ?? cached.etag, startGen, startDirtyRev, seq);
         return cached;
       }
       if (res.status === 404) {
@@ -202,7 +214,7 @@ export async function loadProfileBundle(
       await putProfileCached(bundle, {
         cacheKey: cKey,
         pinned,
-        promoteRam: opts.promoteRam !== false,
+        promoteRam,
         expectedGen: startGen,
         expectedDirtyRev: startDirtyRev,
       });
@@ -211,12 +223,15 @@ export async function loadProfileBundle(
       // Offline or hub unreachable: gracefully stay on cached bundle if we have one.
       return preview ?? 'offline';
     }
-  })().finally(() => {
-    inFlight.delete(flightKey);
+  }
+  const promise = read().then(result => flight.next ?? result).finally(() => {
+    if (!flight.next) inFlight.delete(flightKey);
   });
 
-  inFlight.set(flightKey, p);
-  return p;
+  const flight: Flight = { promise, stamp };
+  if (live) live.next = promise;
+  inFlight.set(flightKey, flight);
+  return promise;
 }
 
 /**

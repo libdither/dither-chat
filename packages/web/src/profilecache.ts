@@ -193,12 +193,15 @@ export class ProfileIndex {
     for (const m of this.map.values()) m.dirty = true;
   }
 
-  markClean(key: string, now: number, etag?: string): boolean {
+  markClean(key: string, now: number, etag?: string, seq?: number): boolean {
     const m = this.map.get(key);
     if (!m) return false;
     delete m.dirty;
     m.checkedAt = now;
     if (etag) m.etag = etag;
+    // A 304 validated this exact snapshot through at least the cursor
+    // at request start. Later frames still require a check on reopen.
+    if (seq !== undefined && (m.syncSeq ?? -1) < seq) m.syncSeq = seq;
     return true;
   }
 
@@ -880,12 +883,12 @@ export function putProfileCached(
 }
 
 /** Mark a cached profile clean after a 304 Not Modified response, guarding against concurrent invalidations. */
-export function markProfileClean(key: string, etag?: string, expectedGen?: number, expectedDirtyRev?: number): void {
+export function markProfileClean(key: string, etag?: string, expectedGen?: number, expectedDirtyRev?: number, seq?: number): void {
   if (expectedGen !== undefined && expectedGen !== cacheGen) return;
   if (expectedDirtyRev !== undefined && getDirtyRev(key) !== expectedDirtyRev) return;
   localDirtyKeys.delete(key);
   localCleanKeys.add(key);
-  if (index.markClean(key, Date.now(), etag)) scheduleIndexFlush(key);
+  if (index.markClean(key, Date.now(), etag, seq)) scheduleIndexFlush(key);
 }
 
 /** Optimistically patch a cached profile (serialized per key; preserves existing dirty state). */

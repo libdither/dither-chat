@@ -256,7 +256,8 @@ function placeEtag(
     try {
       const parsedAbout = JSON.parse(aboutRow.data as string) as P.About;
       if (parsedAbout.pinned) {
-        const { ids: pinIds } = visiblePins(s, parsed.kind, parsed.id, row.network, aboutRow.account_id, parsedAbout.pinned);
+        const { ids: pinIds, missing } = visiblePins(s, parsed.kind, parsed.id, row.network, aboutRow.account_id, parsedAbout.pinned, aboutRow.fetched_at);
+        pinnedSig = missing;
         if (pinIds.length) {
           const pph = pinIds.map(() => '?').join(',');
           const pinMsgs = db
@@ -268,7 +269,7 @@ function placeEtag(
           const pinAtts = db
             .query(`SELECT id, message_id, url, name, alt, extra FROM attachment WHERE message_id IN (${pph}) ORDER BY message_id, position, id`)
             .all(...pinIds);
-          pinnedSig = [pinIds, pinMsgs, pinReacts, pinAtts];
+          pinnedSig = [missing, pinIds, pinMsgs, pinReacts, pinAtts];
         }
       }
     } catch {}

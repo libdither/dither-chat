@@ -14,7 +14,8 @@ import { AUTOMATIC, channelsUnder, convTitle, deepLink, effectiveLevel, heldHere
 import { api, db, go, href, isSelfIdentity, markRead, openMessage, rev, setRule } from '../state.ts';
 import { AccountChip, Empty, variantIcon } from './bits.tsx';
 import { copy } from './menuState.tsx';
-import { EditableText, InviteSection, MembersSection, PinnedSection, RulesList, SettingRow, settingKeys, useAbout, valueText, type AboutTarget } from './About.tsx';
+import { valueText } from '../aboutValues.ts';
+import { EditableText, InviteSection, MembersSection, PinnedSection, RulesList, SettingRow, settingKeys, useAbout, type AboutTarget } from './About.tsx';
 import { openPalette } from './Palette.tsx';
 import { HistoryCard } from './HistoryCard.tsx';
 import { retention, setShowIn } from '../history.ts';

@@ -212,12 +212,22 @@ describe('pins, roles, statuses, receipts, reactions taken back', () => {
     expect(msg(id).events).toBe(1);
     store.ingest(sig, { t: 'pin', conversation: 'g1', message: `m${n}`, pinned: false, by: 'ann', ts: 6000 });
     expect(msg(id).pinned).toBeUndefined();
+    expect(msg(id).unpinnedAt).toBe(6000);
     const h = store.messageHistory(id)!;
     expect(h.events.map((e) => [e.kind, e.actorId])).toEqual([
       ['pin', hubId('idn', 'signal', 'bob')],
       ['unpin', hubId('idn', 'signal', 'ann')],
     ]);
     expect(h.identities.map((i) => i.displayName).sort()).toEqual(['ANN', 'BOB']);
+  });
+
+  test('a quick re-pin and unpin are ordered even in the same millisecond', () => {
+    const id = say(sig, 'g1', 'Check the list');
+    for (const pinned of [true, false, true, false]) {
+      store.ingest(sig, { t: 'pin', conversation: 'g1', message: `m${n}`, pinned, ts: 7000 });
+      expect(!!msg(id).pinned).toBe(pinned);
+      expect(msg(id).unpinnedAt).toBe(pinned ? undefined : 7000);
+    }
   });
 
   test('history sent again (a phone re-syncing) counts once', () => {
