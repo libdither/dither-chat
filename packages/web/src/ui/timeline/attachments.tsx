@@ -15,6 +15,7 @@ import { openAttachment } from '../fileopen.tsx';
 import { Icon } from '../icons.tsx';
 import { AttachmentNote, played } from '../MessageExtras.tsx';
 import { openViewer, Pictures } from '../Pictures.tsx';
+import { RemovePreview } from '../RemovePreview.tsx';
 import { EmbedVideo, Sound, Veil, veiled, Voice } from '../rich/parts.tsx';
 import { isSticker, Sticker } from '../Sticker.tsx';
 import { Video } from '../Video.tsx';
@@ -178,14 +179,19 @@ const withNote = (a: P.AttachmentView, el: ComponentChildren) =>
   );
 
 /** A Discord GIF drawn as just the GIF: a looping silent video (a picture in the demo world). */
-export function PlainGif({ e }: { e: P.EmbedView }) {
+export function PlainGif({ e, m }: { e: P.EmbedView; m: P.MessageView }) {
   const v = e.video!;
   const ratio = v.width && v.height ? `${v.width} / ${v.height}` : undefined;
   const label = e.title ?? 'GIF';
-  return v.url.startsWith('data:image/') ? (
-    <img class="plain-gif" src={v.url} alt={label} style={ratio ? { aspectRatio: ratio } : undefined} />
-  ) : (
-    <video class="plain-gif" src={v.url} autoplay loop muted playsInline preload="auto" aria-label={label} style={ratio ? { aspectRatio: ratio } : undefined} />
+  return (
+    <div class="embed-host embed-gif">
+      <RemovePreview m={m} />
+      {v.url.startsWith('data:image/') ? (
+        <img class="plain-gif" src={v.url} alt={label} style={ratio ? { aspectRatio: ratio } : undefined} />
+      ) : (
+        <video class="plain-gif" src={v.url} autoplay loop muted playsInline preload="auto" aria-label={label} style={ratio ? { aspectRatio: ratio } : undefined} />
+      )}
+    </div>
   );
 }
 
@@ -198,7 +204,8 @@ export function Embeds({ m, collapsible }: { m: P.MessageView; collapsible?: boo
       {m.embeds.map((e, idx) => {
         const accent = e.color && /^#[0-9a-f]{6}$/i.test(e.color) ? e.color : undefined;
         const card = (
-          <div class="embed" style={accent ? { borderLeftColor: accent } : undefined}>
+          <div class="embed embed-host" style={accent ? { borderLeftColor: accent } : undefined}>
+            <RemovePreview m={m} />
             {(e.provider || e.author) && (
               <small class="embed-by">
                 {e.authorIcon && <img class="embed-icon" src={e.authorIcon} alt="" loading="lazy" onError={(ev) => ev.currentTarget.remove()} />}

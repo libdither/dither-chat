@@ -83,8 +83,8 @@ export function reactionContext(conversationId: string): Promise<P.ReactionConte
       return;
     }
     entry.known = v;
-    // Only this conversation's reaction controls redraw when its reaction scope changes, never the rest of the app.
-    if (scopeOf(v) !== drawn) reactionScopeChanged(conversationId);
+    // The moderator's preview button also depends on this reply, even when reactions stay the same.
+    if (scopeOf(v) !== drawn || !!v.moderation?.embeds !== !!prev?.moderation?.embeds) reactionScopeChanged(conversationId);
   });
   return value;
 }
