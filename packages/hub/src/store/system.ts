@@ -199,10 +199,12 @@ export function visibleOriginals(db: Database, ids: string[], { archive, include
 export function resolveOriginals(db: Database, refs: OriginalSources, { refresh = false } = {}) {
   const scoped: string[] = [];
   for (const [id, accounts] of refs) if (accounts) scoped.push(id);
-  const { visible, missing } = visibleOriginals(db, scoped, { includeDeleted: refresh });
+  // A live notice can be the first reference to a deleted original. Its
+  // tombstone must precede any older saved quote the client opens later.
+  const { visible, missing } = visibleOriginals(db, scoped, { includeDeleted: true });
   const allowed = (id: string, accounts: Set<string> | null) => !accounts || [...accounts].some(a => visible(id, a));
   // A page or reconnect replaces cached originals. quoteTargets will report physical
-  // removals, and return observed tombstones for soft deletions. A live link needs neither.
+  // removals as well as observed tombstones for soft deletions.
   const ids = refresh ? missing : new Set<string>();
   let hiddenNoticeQuotes: Record<HubId, HubId[]> | undefined;
   for (const [id, accounts] of refs) {

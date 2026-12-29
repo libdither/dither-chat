@@ -9,13 +9,13 @@ import { applyTyping } from '../typers.ts';
 import { applyPlanEvent, calendarFromBootstrap, loadPlans } from '../plans.ts';
 import { api } from '../api.ts';
 import { liveInbox, loadChatInbox, resumeInbox } from './inbox.ts';
-import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, quoted, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress, type Timeline } from '../store.ts';
+import { absorbIdentities, db, eventHooks, inbox, loaded, mailTriage, noteRulesFromHub, quoted, spaceConvIdsInto, timelines, noticesBoot, typing, readProgress } from '../store.ts';
 import { applyCalls, applyVoice } from '../ringing.ts';
 import { closeCleared } from '../shade.ts';
 import { readHere, onNotify } from './navigation.ts';
 import { noteDestination, retireRooms, sharedTimeline, type FramePosition } from './history.ts';
 import { visibleTimelines } from './banners.ts';
-import { mailMoved, catchUp, loadTimeline, liveMessage, refreshHiddenTargets, type timelineResume } from './timelines.ts';
+import { mailMoved, catchUp, loadTimeline, liveMessage, refreshHiddenTargets, type ConfirmedNotices, type timelineResume } from './timelines.ts';
 import { setHubSends } from './sends.ts';
 import { requestBootstrap, ws, hubStopping } from './connection.ts';
 
@@ -143,7 +143,7 @@ export function applyEvents(events: P.ClientEvent[], committedAt?: number) {
 
 function applyEventsBatch(
   events: P.ClientEvent[], at: FramePosition, affected?: ReturnType<typeof retireRooms>,
-  replay?: { from: P.SyncPosition; confirmed?: WeakSet<Timeline> },
+  replay?: { from: P.SyncPosition; confirmed?: ConfirmedNotices },
 ) {
   const from = replay?.from ?? db.sync;
   let threadsDirty = false;

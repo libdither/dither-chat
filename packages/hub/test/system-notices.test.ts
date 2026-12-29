@@ -613,6 +613,15 @@ test('pages, context and reconnect require the observer that named the target to
   expect(store.messages(chat, null, 1).removedQuotes).toEqual([target]);
 });
 
+test('a late live pin carries an observed deletion ahead of older saved quotes', () => {
+  observe(undefined, one, { kind: 'text', nativeId: 'old', ts: at - 1 });
+  store.ingest(store.account(one)!, { t: 'delete', conversation: 'chat', nativeId: 'old' });
+  store.flush();
+  observe([{ kind: 'pin', event: 'pinned', message: 'old' }], one, {}, true);
+  const ev = store.flush().find(e => e.t === 'message' && e.message.id === id);
+  expect(ev?.t === 'message' && ev.noticeQuotes).toMatchObject([{ id: hubId('msg', 'signal', 'old'), deleted: true }]);
+});
+
 test('losing the target chat removes the shortcut from a live notice in another chat', () => {
   observe(undefined, one, { kind: 'text', nativeId: 'old', conversation: 'other', ts: at - 1 });
   store.flush();

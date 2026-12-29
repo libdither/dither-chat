@@ -4202,6 +4202,20 @@ for (const delivery of ['live', 'page', 'after restart']) test('a live pin picks
   expect(state.quoted.noticeTarget(original.id)).toEqual(original);
 });
 
+test('a live pin with a deleted original cannot jump to an older saved copy', async () => {
+  const { absorbQuotes, showKept } = await import('../src/client/quotes.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const original = makeMsg('old', 'cnv_1', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const removed = { ...original, deleted: true, body: '' };
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const key = 'c:cnv_1';
+  absorbQuotes([{ messages: [removed], identities: [], hasMore: false, seq: 12 }]);
+  state.timelines.set(key, { key, messages: [removed], loading: false, hasMore: false, fetchedAt: 1 });
+  state.applyEvents([{ t: 'message', message: pin, identities: [], live: true, noticeQuotes: [removed] }, { t: 'sync', seq: 13 }]);
+  showKept({ key: 'p:per_alice', messages: [pin], identities: [], quoted: [original], sync: { ...state.db.sync!, seq: 10 } });
+  expect(state.quoted.noticeTarget(original.id)).toEqual(removed);
+});
+
 test('a pre-upgrade place profile cannot restore a pin visible only to another account', async () => {
   const { clearProfileCache, getProfileCached } = await import('../src/profilecache.ts');
   const { openAppDb, PROFILES_STORE } = await import('../src/idb.ts');
@@ -4249,6 +4263,41 @@ for (const missing of [true, false]) test('reconnect checks a confirmed pin only
   await syncSettled();
   expect(repeats).toBe(0);
   expect(state.timelines.get(key)!.from).toBeUndefined();
+});
+
+for (const first of ['history', 'reconnect', 'other account']) test('reconnect checks a pin added to an open timeline mid-request · ' + first, async () => {
+  const { applySync } = await import('../src/client/sync.ts');
+  const { timelineResume } = await import('../src/client/timelines.ts');
+  const { readMessages } = await import('../src/client/history.ts');
+  const { absorbQuotes } = await import('../src/client/quotes.ts');
+  state.applyBootstrap(makeBootstrap(10));
+  const key = 'c:cnv_1';
+  const original = makeMsg('old', 'other', 'peer', 'Original', 1, { seenVia: ['acc_1'] });
+  const pin = makeMsg('pin', 'cnv_1', 'peer', 'Pinned', 2, { kind: 'system', seenVia: ['acc_1'], replyToId: original.id });
+  const t = { key, messages: [head], loading: false, hasMore: true, fetchedAt: 1 };
+  const shared = first === 'other account';
+  if (shared) t.messages.unshift({ ...pin, id: 'earlier', seenVia: ['two'] });
+  state.timelines.set(key, t);
+  const resume = timelineResume(state.db.sync!);
+  expect(resume.requests[0]?.noticeQuoteAccounts).toEqual(shared ? { old: ['two'] } : undefined);
+  const sync = { ...state.db.sync!, seq: 11 };
+  const answer = { boot: 'boot-1', sync, timelines: [{ key, replace: false, messages: [] }], identities: [], quoted: [] };
+  const reconnect = () => applySync({ ...answer, events: [{ t: 'conversation', conversation: makeConv('other') }] }, resume);
+  const requests: P.SyncTimelineRequest[] = [];
+  hub!.syncHandler = req => {
+    requests.push(...req.timelines!);
+    return Response.json({ ...answer, events: [], quoted: [original] });
+  };
+  const history = Promise.withResolvers<P.MessagePage>();
+  const read = readMessages(history.promise);
+  if (first === 'reconnect') reconnect();
+  history.resolve({ messages: [pin], identities: [], hasMore: false, seq: 10, hiddenNoticeQuotes: { old: ['acc_1'] } });
+  const result = await read;
+  absorbQuotes([result.page], { key, read: result });
+  t.messages.unshift(pin);
+  if (first !== 'reconnect') reconnect();
+  await waitUntil(() => state.quoted.get('old')?.id === original.id);
+  expect(requests).toMatchObject([{ key, seq: 10, noticeQuoteAccounts: { old: shared ? ['acc_1', 'two'] : ['acc_1'] } }]);
 });
 
 test('a pre-upgrade page cannot restore a backup-only original as a notice target', () => {

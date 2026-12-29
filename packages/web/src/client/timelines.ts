@@ -542,26 +542,34 @@ export async function catchUp(key: string, firstPage = false) {
   }
 }
 
+// A timeline can gain older rows while a reconnect is in flight. Only
+// the targets and observers in the request or its answer were checked.
+export type ConfirmedNotices = WeakMap<Timeline, {
+  held?: P.SyncTimelineRequest['noticeQuoteAccounts'];
+  incoming: P.OriginalSources;
+}>;
+
 // A live join can make a moved target reachable without touching the message.
 // Use the cursor before the join and the page that actually observed the notice.
-export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition, confirmed?: WeakSet<Timeline>) {
-  const refresh = () => refreshNotices(accounts, from, confirmed);
+export function refreshHiddenTargets(accounts: Set<string>, from: P.SyncPosition, confirmed?: ConfirmedNotices) {
+  const refresh = () => {
+    if (db.sync?.epoch !== from.epoch) return;
+    for (const t of timelines.values()) {
+      const checked = confirmed?.get(t);
+      for (const [id, via] of noticeTargets(t.messages)) {
+        const held = checked?.held?.[id];
+        // A mixed reply and notice requested the original for all observers.
+        if (!via || held?.length === 0) continue;
+        const incoming = checked?.incoming.get(id);
+        if (![...via].some(a => accounts.has(a) && !held?.includes(a) && !incoming?.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
+        t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
+        void resumeAfterLoad(t);
+        break;
+      }
+    }
+  };
   noteJoin(refresh);
   refresh();
-}
-
-function refreshNotices(accounts: Set<string>, from: P.SyncPosition, confirmed?: WeakSet<Timeline>) {
-  if (db.sync?.epoch !== from.epoch) return;
-  for (const t of timelines.values()) {
-    // A missing target can be a current answer. Only recheck pages the reconnect missed.
-    if (confirmed?.has(t)) continue;
-    for (const [id, via] of noticeTargets(t.messages)) {
-      if (!via || ![...via].some(a => accounts.has(a) && quoted.needsNoticeRefresh(id, a))) continue;
-      t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
-      void resumeAfterLoad(t);
-      break;
-    }
-  }
 }
 
 export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest {
@@ -588,7 +596,7 @@ export function timelineRequest(t: Timeline, seq: number): P.SyncTimelineRequest
  */
 export function timelineResume(pos: P.SyncPosition) {
   const generation = pageGeneration;
-  const pending = new Map<string, { t: Timeline; from: P.SyncPosition; deferred: boolean }>();
+  const pending = new Map<string, { t: Timeline; from: P.SyncPosition; request?: P.SyncTimelineRequest }>();
   const reset: Timeline[] = [];
   const visible = visibleTimelines();
   const first: P.SyncTimelineRequest[] = [];
@@ -599,8 +607,9 @@ export function timelineResume(pos: P.SyncPosition) {
     // The inbox and pages are saved separately. The page must cover every purge
     // replayed by the inbox, even when the page was saved more recently.
     const from = saved.seq < pos.seq ? saved : pos;
-    pending.set(t.key, { t, from, deferred });
-    if (!deferred) (visible.has(t.key) ? first : rest).push(timelineRequest(t, from.seq));
+    const request = deferred ? undefined : timelineRequest(t, from.seq);
+    pending.set(t.key, { t, from, request });
+    if (request) (visible.has(t.key) ? first : rest).push(request);
   }
   for (const t of timelines.values()) {
     if (!(t.fetchedAt || t.from) || needsMailPage(t)) continue;
@@ -618,13 +627,13 @@ export function timelineResume(pos: P.SyncPosition) {
       if (pending.get(t.key)?.t !== original) capture(t, true);
     }
     const now = Date.now();
-    const confirmed = new WeakSet<Timeline>();
+    const confirmed: ConfirmedNotices = new WeakMap();
     const answers = [r, ...batches];
     absorbQuotes(answers, { requests });
     for (const answer of answers) {
       for (const tl of answer.timelines) {
         const page = pending.get(tl.key);
-        if (!page || page.deferred || page.t.loading) continue;
+        if (!page?.request || page.t.loading) continue;
         // Only a full replacement covers the room that came back under the old ID.
         if (tl.replace) page.t = affected?.get(page.t) ?? page.t;
         if (timelines.get(tl.key) !== page.t) continue;
@@ -633,19 +642,22 @@ export function timelineResume(pos: P.SyncPosition) {
         syncing.delete(page.t);
         applyTimeline(page.t, tl, answer.sync.seq);
         confirmPage(page.t);
-        if (answer.sync.seq >= r.sync.seq) confirmed.add(page.t);
+        if (answer.sync.seq >= r.sync.seq) confirmed.set(page.t, {
+          held: tl.replace ? undefined : page.request.noticeQuoteAccounts,
+          incoming: noticeTargets(tl.messages),
+        });
         page.t.fetchedAt = now;
         pending.delete(tl.key);
       }
     }
     for (const t of reset) if (timelines.get(t.key) === t) void reload(t.key, true);
-    for (const { t: original, from, deferred } of pending.values()) {
+    for (const { t: original, from, request } of pending.values()) {
       const t = affected?.get(original) ?? original;
       if (timelines.get(t.key) !== t || needsMailPage(t)) continue;
       // Give this sync its own cursor. A preview missed in the meantime can
       // have asked for a full first page even if the inbox is further ahead.
       t.from = { ...from, seq: Math.min(from.seq, t.from?.seq ?? from.seq) };
-      if (affected?.has(original) || deferred || t.loading) void resumeAfterLoad(t);
+      if (affected?.has(original) || !request || t.loading) void resumeAfterLoad(t);
     }
     return confirmed;
   }

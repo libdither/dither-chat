@@ -28,6 +28,7 @@ its current permissions and confirmations.
 4. The [web resolver](../packages/web/src/system.ts) uses the visible conversation, account, capabilities and
    available targets. It offers **Seen as** for multiple observations. It never combines their member lists.
    The pinned list and its cache validator also require an original visible to the selected account.
+   If that account loses access, its open settings and pins disappear and late responses are ignored.
    A frozen chat retains its own saved pins even after its live connection is gone.
    Unavailable targets, stale references and deleted messages lose their actions. The [timeline](../packages/web/src/ui/SystemChanges.tsx)
    fetches retained changes on expansion only. It labels the timer reported by a notice separately from the

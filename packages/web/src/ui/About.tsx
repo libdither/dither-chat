@@ -6,7 +6,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { ABOUT_LABEL, ABOUT_RULES, durationLabel, HISTORY_LABEL, JOIN_RULE_LABEL, WHO_LABEL } from '@dither-chat/protocol';
-import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { authorName, identityName, plainBody } from '../model.ts';
 import { askConfirm } from '../confirm.ts';
 import { absorbIdentities, api, db, eventHooks, isSelfIdentity, metaRev, openProfile, toast } from '../state.ts';
@@ -95,7 +95,13 @@ export function useAbout(target: AboutTarget, account?: string) {
   const key = `${target.kind === 'space' ? 's' : 'c'}:${target.id}` as P.ProfileBundleKey;
   const [as, setAs] = useState<string | undefined>(account);
   const cKey = profileCacheKey(key, as);
+  // Explicit account routes must still have access. Unscoped profiles can
+  // also display a frozen archive after its last live account leaves.
+  const available = !as || (db.accounts.has(as) && (target.kind === 'space'
+    ? !!db.spaces.get(target.id)?.accountIds.includes(as)
+    : !!db.conversations.get(target.id)?.vantages.some(v => v.accountId === as)));
   const syncHit = (() => {
+    if (!available) return null;
     const b = getProfileSync(cKey);
     return b?.kind === 'place' && (!as || b.accountId === as) ? b : null;
   })();
@@ -107,11 +113,12 @@ export function useAbout(target: AboutTarget, account?: string) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const path = `/api/${target.kind === 'space' ? 'spaces' : 'conversations'}/${target.id}/about`;
-  const activeScopeRef = useRef(`${cKey}|${as ?? ''}`);
-  activeScopeRef.current = `${cKey}|${as ?? ''}`;
+  const scope = useMemo(() => ({ cKey, available }), [cKey, available]);
+  const activeScope = useRef(scope);
+  activeScope.current = scope;
 
-  const show = (v: P.AboutView, persist = true, expectedScope = activeScopeRef.current) => {
-    if (activeScopeRef.current !== expectedScope) return;
+  const show = (v: P.AboutView, persist = true) => {
+    if (!available || activeScope.current !== scope) return;
     if (as && v.accountId !== as) return;
     if (v.identities?.length) absorbIdentities(v.identities, { overwrite: false, quietUnasked: true });
     if (!v.stale) noteTimer(v);
@@ -125,7 +132,13 @@ export function useAbout(target: AboutTarget, account?: string) {
     let liveAboutInFlight = false;
     let latestAboutAt = 0;
     let pendingEvAt = 0;
-    const scope = `${cKey}|${as ?? ''}`;
+    if (!available) {
+      setView(null);
+      setChanges(undefined);
+      setStories(undefined);
+      setBundleLoading(false);
+      return;
+    }
     setError(null);
     const hit = getProfileSync(cKey);
     const initial = hit?.kind === 'place' && (!as || hit.accountId === as) ? hit : null;
@@ -139,8 +152,8 @@ export function useAbout(target: AboutTarget, account?: string) {
       if (as && b.accountId !== as) return;
       if (b.about) {
         if (b.about.fetchedAt > latestAboutAt) latestAboutAt = b.about.fetchedAt;
-        show(b.about, false, scope);
-      }
+        show(b.about, false);
+      } else if (as) setView(null);
       if (!b.coreOnly) {
         if (b.changes) setChanges(b.changes.changes);
         if (b.stories !== undefined) setStories(b.stories);
@@ -159,7 +172,7 @@ export function useAbout(target: AboutTarget, account?: string) {
             return;
           }
           if (v.fetchedAt > latestAboutAt) latestAboutAt = v.fetchedAt;
-          show(v, true, scope);
+          show(v);
         })
         .catch((e: Error) => live && !kept && setError(e.message))
         .finally(() => {
@@ -211,18 +224,17 @@ export function useAbout(target: AboutTarget, account?: string) {
       unsub();
       eventHooks.delete(onEv);
     };
-  }, [key, cKey, path, as]);
+  }, [key, cKey, path, as, available]);
 
   const change = async (c: P.AboutChange, what?: string) => {
-    if (busy) return false;
+    if (busy || !available || activeScope.current !== scope) return false;
     // Never send a mutation through the wrong account while switching "Seen as".
     if (as && view?.accountId !== as) return false;
-    const scope = activeScopeRef.current;
     const accountId = as ?? view?.accountId;
     setBusy(c.key);
     try {
       const v = await api<P.AboutView>(path, { body: { change: c, ...(accountId ? { accountId } : {}) } });
-      show(v, true, scope);
+      show(v);
       if (what) toast({ kind: 'info', title: what, body: '' }, 2500);
       return true;
     } catch (e) {
@@ -232,7 +244,9 @@ export function useAbout(target: AboutTarget, account?: string) {
       setBusy(null);
     }
   };
-  return { view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace: show };
+  if (!available) return { view: null, changes: undefined, stories: undefined, bundleLoading: false,
+    error: 'Settings are unavailable on this account.', busy, as, setAs, change, replace: show };
+  return { view: as && view?.accountId !== as ? null : view, changes, stories, bundleLoading, error, busy, as, setAs, change, replace: show };
 }
 
 /** The settings a network has here, beyond name, description and picture, that this About carries. */
