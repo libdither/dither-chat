@@ -43,6 +43,19 @@ export function quickReactions(network: P.Network, n = QUICK_MAX): string[] {
   return s.value.split('\n').slice(0, n);
 }
 
+/** The next 20 distinct Unicode emoji in frequency order. Custom packs and free text stay in their own lists. */
+export function recommendationKeys(usage: P.ReactionUsage[], quick: string[], reactions: P.ReactionView[]): string[] {
+  const skip = new Set([...quick, ...reactions.map((r) => r.key)]);
+  const keys: string[] = [];
+  for (const { key, emoji } of usage) {
+    if (emoji || skip.has(key) || !/^[\p{Emoji}\p{Emoji_Component}]+$/u.test(key) || !/[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(key)) continue;
+    keys.push(key);
+    skip.add(key);
+    if (keys.length === 20) break;
+  }
+  return keys;
+}
+
 /** The account that acts in a conversation: the one you chose to send as, else any connected one. */
 function actingAccount(conversationId: string): P.AccountView | null {
   const c = db.conversations.get(conversationId);

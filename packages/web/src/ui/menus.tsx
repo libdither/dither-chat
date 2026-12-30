@@ -75,9 +75,10 @@ function QuickReactions({ m, close, sheet, limit = 10 }: { m: P.MessageView; clo
     void toggleReaction(m, { key: k });
   };
   const swap = replacing(m);
+  const quick = quickReactions(m.network, limit);
   return (
     <div class={sheet ? 'sheet-quick' : 'cm-quick'}>
-      {quickReactions(m.network, limit).map((k) => (
+      {quick.map((k) => (
         <button class={swap?.key === k ? 'on' : ''} data-track="quick reaction" aria-label={`React ${k}`} title={swap ? (swap.key === k ? `Take back your ${k}` : `Replace your reaction with ${k}`) : `React ${k}`} onClick={pick(k)}>
           {k}
         </button>
@@ -90,7 +91,7 @@ function QuickReactions({ m, close, sheet, limit = 10 }: { m: P.MessageView; clo
           onClick={() => {
             passFocusOn();
             close();
-            pickerFor.value = { message: m, anchor: null };
+            pickerFor.value = { message: m, anchor: null, quick };
           }}
         >
           <Icon name={addLook(m).icon} size={22} />
@@ -195,7 +196,7 @@ function MessageEmojiPalette({ m, ctx }: { m: P.MessageView; ctx: PaletteHeadCtx
 
   const openFull = () => {
     ctx.close();
-    pickerFor.value = { message: m, anchor: menuPoint() };
+    pickerFor.value = { message: m, anchor: menuPoint(), quick };
   };
 
   return (
@@ -417,7 +418,7 @@ function messageEntries(m: P.MessageView, onReply?: () => void, marks = true, pa
               sub: [
                 ...quickReactions(m.network, 10).map((k): MenuEntry => ({ label: k, track: 'add reaction (quick)', run: () => void toggleReaction(m, { key: k }) })),
                 { kind: 'sep' },
-                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (phone.peek() && passFocusOn(), (pickerFor.value = { message: m, anchor: menuPoint() })) },
+                { label: 'Other Reactions…', icon: 'smilePlus', hint: 'O', track: 'add reaction (other)', run: () => (phone.peek() && passFocusOn(), (pickerFor.value = { message: m, anchor: menuPoint(), quick: quickReactions(m.network, 10) })) },
               ],
             },
         ],

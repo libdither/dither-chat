@@ -88,13 +88,26 @@ not advertised when they are not.
 ## The flow
 
 - **Hover** (desktop): your four most-used emoji, plus the picker.
-- **Long-press** (phone): your most-used emoji, the picker as a bottom sheet, and the rest of the message's actions. With the keyboard up they go over it and it stays ([phone.md](phone.md) "The keyboard and sheets").
+- **Long-press** (phone): your five most-used emoji, the picker as a bottom sheet, and the rest of the message's actions. With the keyboard up they go over it and it stays ([phone.md](phone.md) "The keyboard and sheets").
 - **A pill**: tap to join or leave; hover for who reacted and when. A right-click (a long press on a phone) opens the message's reactions in its history ([history.md](history.md) "A message's history"). Who reacted, in full, is View Reactions in the message's menu; the hub asks the network only if it has not named everyone yet.
 - **Picker**: laid out like Discord's. Search and skin tones across the top; a rail of categories down the side
-  (your frequent emoji, each server's or pack's custom ones, then Unicode's), which follows the scroll and jumps it;
+  (recommendations, frequent emoji, each server's or pack's custom ones, then Unicode), which follows the scroll and jumps it;
   sections that fold; and along the bottom the emoji under the pointer by name (and its server), with what picking
   it does here. Reactions already on the message come first, and yours are marked. Enter picks the first search
   result. On Matrix, any text works. On a phone it is a bottom sheet with the rail along the bottom.
+
+**Recommended.** After the reactions already on a message, the picker offers up to 20 of your most-used Unicode
+emoji, skipping the quick reactions and anything on the message. Frequently used keeps the other choices, including
+available custom emoji. The composer and messages that only allow existing reactions get no recommendations.
+
+On opening, the picker sends just those keys to `POST /api/messages/:id/reaction-order`. The hub looks at your
+last 512 timed reactions. Each earlier use on another message adds a vote, with extra weight for recent choices and
+matches on network, conversation and author. If both messages have [cached embeddings](embeddings.md), similarity
+also weights the vote. No inference runs on this path. Ties keep frequency order. Untimed reactions still count
+toward the initial list. The hub returns only the reordered keys.
+
+The grid reserves the cells while waiting and fills them once. Offline, on failure or after 400 ms, the picker uses
+frequency order. New usage and late replies cannot move a suggestion while the picker stays open.
 
 **Writing with it.** The composer's smiley button, beside send (in the box on a phone), opens the same picker to put
 an emoji into what you are writing, at the caret: Unicode emoji anywhere, and on Discord the custom emoji the
