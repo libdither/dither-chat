@@ -75,7 +75,7 @@ export function holdJumpTarget(
   scroller: HTMLElement | null,
   id: string,
   onMove?: (scrollTop: number) => void,
-  durationMs = 2000,
+  durationMs = 4000,
 ): JumpHold | null {
   if (!scroller || scroller.getBoundingClientRect().height <= 0) return null;
   let stopped = false;

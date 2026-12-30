@@ -83,6 +83,7 @@ function TimelineWindow({
     overscanItems: 12,
     hysteresisPx: 400,
     reverse: true,
+    onMeasure: () => onWindowChange.current(),
   });
   scrollToIndexRef.current = active ? scrollToIndex : null;
   // Notify Timeline immediately after the virtual window commits a new slice so pending quote/focus/spot jumps run.
