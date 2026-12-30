@@ -1,8 +1,8 @@
 /** src/arrived.ts: pushes' copies laid over the snapshot until the hub answers. The hub's side: packages/hub/test/arrived.test.ts. */
 import { beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, type ArrivedRecord } from '../src/arrived.ts';
-import { db, inbox, timelines } from '../src/store.ts';
+import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, receiveTapContext, tapContext, withPushContext, type ArrivedRecord } from '../src/arrived.ts';
+import { db, inbox, timelines, notificationMessage, notificationTapSeq, route } from '../src/store.ts';
 import { seenUpTo } from '../src/sendrows.ts';
 import { upsertInto } from '../src/syncmodel.ts';
 
@@ -231,4 +231,46 @@ test('a reply while reconnecting includes a pushed live arrival tied with the ke
   openArrived(true);
   expect(seenUpTo('cnv_a', timelines.values())).toEqual({ id: 'a', ts: 1000 });
   expect(heldEnds(timelines.get(key)!.messages).newestId).toBe('z');
+});
+
+test('the push preview fills in missing context without changing the inbox, page, or its cursors', () => {
+  db.conversations.set('cnv_a', conv('cnv_a', 1000));
+  const kept = msg('m_kept', 1000);
+  const page = { key: 'c:cnv_a', messages: [kept], hasMore: true, loading: true };
+  timelines.set(page.key, page);
+  const target = msg('m_target', 1200);
+  const before = msg('m_before', 1100);
+  addArrived([pushed(target, 1, 1, { before: [
+    msg('old', 900), { ...kept, body: 'stale' }, before, msg('wrong', 1150, { conversationId: 'cnv_b' }), msg('late', 1300),
+  ] })]);
+  openArrived(true);
+  const preview = withPushContext(page.messages, target);
+  expect(preview).toEqual([kept, before, target]);
+  expect(isArrivedCopy(before)).toBe(true);
+  expect(heldEnds(preview)).toEqual(heldEnds([kept]));
+  expect(page.messages).toEqual([kept, target]);
+  expect(inbox.value).toEqual([target]);
+  const updated = { ...target, body: 'confirmed' };
+  upsertInto(page.messages, updated);
+  expect(withPushContext(page.messages, updated)).toEqual([kept, updated]);
+});
+
+test('a native response belongs only to the current tap and room', () => {
+  const target = msg('m_tap', 1200);
+  const window = [msg('before', 1100), target, msg('after', 1300)];
+  route.value = { view: 'inbox', conv: 'cnv_a' };
+  notificationMessage.value = target.id;
+  receiveTapContext('other', window);
+  receiveTapContext(target.id, [window[0]]);
+  receiveTapContext(target.id, [...window, msg('wrong', 1250, { conversationId: 'cnv_b' })]);
+  receiveTapContext(target.id, [{ ...target, deleted: true }]);
+  expect(tapContext.value).toBeNull();
+  receiveTapContext(target.id, window);
+  expect(tapContext.value).toEqual(window);
+  notificationTapSeq.value++;
+  expect(tapContext.value).toBeNull();
+  receiveTapContext(target.id, window);
+  route.value = { view: 'inbox' };
+  receiveTapContext(target.id, window);
+  expect(tapContext.value).toBeNull();
 });

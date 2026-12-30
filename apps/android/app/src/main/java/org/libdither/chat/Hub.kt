@@ -3,6 +3,7 @@ package org.libdither.chat
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -181,6 +182,13 @@ object Hub {
     /** A GET from the hub as bytes (a notification's picture), or null. `path` is a hub path like /media/... */
     fun bytes(c: Context, path: String, timeoutMs: Int = 15_000, maxBytes: Int = MAX_BYTES): ByteArray? =
         bytesAcrossOrigins(origins(c).map { it.toString() }, path, timeoutMs, maxBytes, ::cookieOf)
+
+    /** Ephemeral preview for this WebView only. Never try a different origin or wait for a full page. */
+    fun tapContext(origin: Uri, messageId: String): JSONArray? {
+        val path = "/api/messages/$messageId/context?around=10"
+        val body = bytesAcrossOrigins(listOf(origin.toString()), path, 4_000, 256 * 1024, ::cookieOf) ?: return null
+        return JSONObject(body.toString(Charsets.UTF_8)).optJSONArray("messages")
+    }
 
     internal fun bytesAcrossOrigins(
         list: List<String>,

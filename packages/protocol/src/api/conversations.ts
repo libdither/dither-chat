@@ -98,6 +98,8 @@ export interface MessagePreview {
  */
 export interface PushArrived {
   message: MessageView;
+  /** Immediately preceding text messages, oldest first, only when the whole target fits. */
+  before?: MessageView[];
   cut?: true;
   lastMessage: MessagePreview | null;
   lastMessageAt: number | null;

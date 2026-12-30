@@ -93,6 +93,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     }
 
     companion object {
+        private val tapWork = Executors.newFixedThreadPool(2)
         private val infoWork: Executor = Executors.newSingleThreadExecutor { r ->
             Thread(r, "dither-bridge-info").apply { isDaemon = true }
         }
@@ -354,6 +355,22 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
         val m = BridgeContract.parse(message.data) ?: return
         if (BridgeCommand.decode(m) == BridgeCommand.HELLO && !m.optBoolean(BridgeField.LINKS)) activity.links.unavailable()
         dispatch(m, channel, { channel.attach(replyProxy::postMessage) }, handler, android.os.Build.VERSION.SDK_INT)
+    }
+
+    @Volatile private var tap = 0
+
+    /** Race WebView startup. The channel holds an early result until hello. A new tap or WebView wins. */
+    fun prefetchTap(hash: String?) {
+        val visit = ++tap
+        val id = Notifications.tappedMessage(hash) ?: return
+        tapWork.execute {
+            if (tap != visit) return@execute
+            val messages = runCatching { Hub.tapContext(origin, id) }.getOrNull() ?: return@execute
+            activity.runOnUiThread {
+                if (activity.bridge === this && tap == visit)
+                    send(BridgeEvent.TAP_CONTEXT.message().put(BridgeField.MESSAGE_ID, id).put(BridgeField.MESSAGES, messages))
+            }
+        }
     }
 
     /** A distributor may have been installed meanwhile, or access to photos and files given: wake the live socket immediately on the main thread, then refresh `info` off-thread so Binder IPCs never stall return to the app. */

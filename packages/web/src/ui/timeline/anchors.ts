@@ -33,6 +33,19 @@ export function jumpDelta(scroller: HTMLElement, target: HTMLElement): number {
   return r.top + r.height / 2 - (box.top + box.height / 2);
 }
 
+/** A partial notification window may end right at the target. Fill only the missing space on either side. */
+export function sizeTapGaps(scroller: HTMLElement, el: HTMLElement) {
+  const above = scroller.querySelector<HTMLElement>('.tap-above');
+  const below = scroller.querySelector<HTMLElement>('.tap-below');
+  if (!above || !below) return;
+  const row = resolveJumpTarget(el).getBoundingClientRect();
+  const need = Math.max(0, (scroller.clientHeight - row.height) / 2);
+  const top = need - (row.top - above.getBoundingClientRect().bottom);
+  const bottom = need - (below.getBoundingClientRect().top - row.bottom);
+  above.style.height = Math.max(0, Math.ceil(top)) + 'px';
+  below.style.height = Math.max(0, Math.ceil(bottom)) + 'px';
+}
+
 /** Whether `scroller` (column-reverse: scrollTop in [-maxScroll, 0]) can still move in `delta`'s direction. */
 function canScrollBy(scroller: HTMLElement, delta: number): boolean {
   if (Math.abs(delta) < 1) return false;

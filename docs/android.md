@@ -500,7 +500,13 @@ redrawn through the same 4×4 Bayer matrix at about 12 frames a second.
 
 ## Starting fast
 
-These live in the web app, so the PWA gets them too.
+For a chat notification, Android starts a request for up to ten messages on either side of the target before
+creating the WebView. It does the same on a tap while the app is open. The request uses the page's hub origin
+and session, with a 256 KiB limit and four-second connect and read timeouts. The bridge holds an early
+`tap.context` result until the page says hello. Only the matching visit can show it. The page starts its normal
+load independently, so a failed request or an older APK still gets the [push preview](notifications.md#a-copy-in-the-push).
+
+The following optimizations live in the web app, so the PWA gets them too.
 
 1. **The shell comes from the service worker's cache** (`src/worker/sw.ts`): navigations are answered with this build's
    cached `index.html`, so opening the app never waits on the network. The update flow is unchanged: `pwa.ts` also

@@ -20,7 +20,14 @@ export function arrivedCopy(store: { messageView(id: string): P.MessageView | nu
   const m = store.messageView(messageId);
   const c = store.conversationView(conversationId);
   if (!m || !c || m.conversationId !== conversationId || m.deleted) return null;
-  const message: P.MessageView = {
+  const message = pushMessage(m);
+  // The list's preview of this same message says what its body says: sent once (the device fills it in).
+  const lastMessage = c.lastMessage && c.lastMessage.id === m.id && c.lastMessage.text === m.body ? { ...c.lastMessage, text: '' } : c.lastMessage;
+  return { message, lastMessage, lastMessageAt: c.lastMessageAt, vantages: c.vantages };
+}
+
+function pushMessage(m: P.MessageView): P.MessageView {
+  return {
     id: m.id,
     conversationId: m.conversationId,
     network: m.network,
@@ -41,9 +48,6 @@ export function arrivedCopy(store: { messageView(id: string): P.MessageView | nu
     seenVia: m.seenVia,
     triage: m.triage,
   };
-  // The list's preview of this same message says what its body says: sent once (the device fills it in).
-  const lastMessage = c.lastMessage && c.lastMessage.id === m.id && c.lastMessage.text === m.body ? { ...c.lastMessage, text: '' } : c.lastMessage;
-  return { message, lastMessage, lastMessageAt: c.lastMessageAt, vantages: c.vantages };
 }
 
 /**
@@ -51,9 +55,22 @@ export function arrivedCopy(store: { messageView(id: string): P.MessageView | nu
  * attachments (marked `cut`), else with its body and the preview's text cut to fit; null when even that does not fit,
  * or when nothing but an empty body would be left.
  */
-export function fitArrived(payload: object, copy: P.PushArrived, limit = PUSH_BYTES): P.PushArrived | null {
+export function fitArrived(payload: object, copy: P.PushArrived, limit = PUSH_BYTES, previous?: () => P.MessageView[]): P.PushArrived | null {
   const size = (a: P.PushArrived) => bytes({ ...payload, arrived: a });
-  if (size(copy) <= limit) return copy;
+  if (size(copy) <= limit) {
+    if (!previous) return copy;
+    // Spend only spare bytes on contiguous text leading up to the alert. Never cut the target to make room.
+    const page = previous();
+    let result = copy;
+    for (let i = page.length - 1; i >= 0; i--) {
+      const m = page[i];
+      if (m.conversationId !== copy.message.conversationId || m.deleted || m.disappears || m.kind !== 'text' || m.attachments.length || !m.body.trim()) break;
+      const next = { ...copy, before: [pushMessage(m), ...(result.before ?? [])] };
+      if (size(next) > limit) break;
+      result = next;
+    }
+    return result;
+  }
   if (!copy.message.body.trim()) return null;
   const a: P.PushArrived = { ...copy, ...(copy.message.attachments.length ? { cut: true } : {}), message: { ...copy.message, attachments: [] } };
   if (size(a) <= limit) return a;

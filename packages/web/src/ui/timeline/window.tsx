@@ -187,7 +187,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   const tapSeq = notificationTapSeq.value;
   const targetFocus = focus ?? openedId ?? undefined;
   const {
-    t, msgs, all, at, start, end, off, locating, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, preview, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   } = useTimelineScroll(tkey, convIds, targetFocus, chat, stream, { fromNotification: !focus && !!openedId, seq: focus ? 0 : tapSeq });
@@ -446,7 +446,8 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     <div class="timeline-wrap">
       <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
-          {t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
+          {preview && <div class="tap-above" aria-hidden="true" />}
+          {!preview && t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
           {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
               coming back draws this again, and the scroll check after it loads them. */}
           {off && msgs.length > 0 && (t?.loading || (t?.hasMore && start === 0)) ? (
@@ -481,9 +482,10 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
           {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
           {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
           <TheirDayHost />
+          {preview && <div class="tap-below" aria-hidden="true"><i /><i /><i /><i /><i /></div>}
         </div>
       </div>
-      <JumpLatestPill detached={!!t?.detached} away={away} newCount={newCount} onJump={jumpLatest} />
+      {!preview && <JumpLatestPill detached={!!t?.detached} away={away} newCount={newCount} onJump={jumpLatest} />}
     </div>
   );
 }

@@ -970,8 +970,11 @@ which can be hours old, and the message showed only once the catch-up came back.
 - **What goes**: the message without embeds, reactions or the optional extras; its attachments only when they fit; the
   conversation's last message, its time and each account's unread and mention counts, as the hub has them when it
   sends. Only beside the notification's own fields, within 3,900 bytes of JSON (a push's encrypted record is at most
-  4,096): the attachments go first, then the body is cut to the longest that fits; either way the copy is marked as not
-  whole (`cut`, shown with "…"). With less than 40 characters left, or a message of attachments alone that do not fit,
+  4,096). After fitting the full copy, the hub works backward from the target and includes up to three preceding
+  texts in chronological order (`before`). It stops at a deleted or disappearing message, an attachment, a non-text
+  message or one that would exceed the limit. If the target itself does not fit, its attachments go first, then
+  the body is cut to the longest that fits. Either change marks the copy as incomplete (`cut`, shown with "…").
+  With less than 40 characters left, or a message of attachments alone that do not fit,
   no copy goes. The list's preview of the same message carries no text of its own when it would repeat the body: the
   device fills it in. A held push (a reminder, a summary) carries none. The plain-text ntfy topic never carries it.
 - **Kept on the device**: the service worker (`src/worker/sw.ts`) keeps each copy, and each read elsewhere a clear push
@@ -986,12 +989,17 @@ which can be hours old, and the message showed only once the catch-up came back.
   already-open page whose live socket dropped accepts new push copies again until the next catch-up replaces them. A
   message no newer than the snapshot's (or page's) last one in its conversation is left out; a conversation's row takes
   the newest push's state; a read elsewhere after that push, up to its last message, leaves it read. The copies go in
-  the timelines and the inbox. Only messages that notify are pushed, so earlier messages may be missing until the hub
+  the timelines and the inbox. Preceding texts appear only when viewing the tapped message and never replace
+  a row already held. Earlier messages may still be missing until the hub
   is back. A line above each group of copies marks the possible gap. On a phone it says **Earlier messages may be
   missing** and adds **Offline** if the connection stays down. If the group starts at the first unread message,
   the warning takes the place of **New** until sync confirms where the unread messages start. A copy
   changed in place (a reaction, a mark) stays one. A row the hub's own data replaced while the layer shows (frames
   released after a failed catch-up) is left to the hub from then on.
+- **Opening on a tap**: the chat centers the target and fills any space below with placeholders while loading.
+  An [early Android response](android.md#starting-fast) can show real replies before the full page arrives.
+  The synced page replaces the preview and removes the placeholders. The chat keeps the target centered as
+  far as the loaded history allows, unless the reader has already scrolled away.
 - **Never data**: nothing of the layer is saved (the snapshot is not written while it shows), a timeline's catch-up
   asks from the newest message the hub sent, not from a copy, and the layer is taken away whole right before the
   hub's answer is applied, in the same task: each row it changed gets its object from before back (unless something

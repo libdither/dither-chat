@@ -88,10 +88,14 @@ test("a message's push carries the copy; a held one does not, nor does a hub who
       delivery: { listDue: () => true, conversationDue: () => true, plan: () => ({ alert: true, count: 1, conv: { title: 'c', shape: 'direct' }, sender: { name: 'Ann', key: 'ann' }, lines: [], icons: {} }) },
       server: { notify: () => {}, warm: async () => {}, watched: () => false },
     });
-  const n = make(storeOf(m));
+  const n = make({ ...storeOf(m), messages: (id: string, before: unknown, limit: number) => {
+    expect([id, before, limit]).toEqual(['cnv_1', { ts: m.ts, id: m.id }, 3]);
+    return { messages: [msg('earlier', { id: 'msg_0', ts: 999 })] };
+  } });
   n.message('Ann', 'hi there', 'cnv_1', 'msg_1', [], {}, 'message', 'push');
   await n.last;
   expect((pushes[0].arrived as P.PushArrived).message.id).toBe('msg_1');
+  expect((pushes[0].arrived as P.PushArrived).before?.map(m => m.id)).toEqual(['msg_0']);
   n.message('Reminder', 'hi', 'cnv_1', 'msg_1', [], {}, 'held', 'push');
   await n.last;
   expect(pushes[1].arrived).toBeUndefined();
@@ -99,4 +103,21 @@ test("a message's push carries the copy; a held one does not, nor does a hub who
   old.message('Ann', 'hi there', 'cnv_1', 'msg_1', [], {}, 'message', 'push');
   await old.last;
   expect(pushes[2].arrived).toBeUndefined();
+});
+
+test('spare push bytes buy the nearest full text first and never displace the target', () => {
+  const copy = arrivedCopy(storeOf(msg('tap me')), 'cnv_1', 'msg_1')!;
+  const a = msg('older', { id: 'msg_a', ts: 998 });
+  const b = msg('🪁'.repeat(60), { id: 'msg_b', ts: 999 });
+  const fit = (limit: number, page = [a, b]) => fitArrived({}, copy, limit, () => page)!;
+  const both = fit(PUSH_BYTES);
+  expect(both.before?.map(m => m.id)).toEqual(['msg_a', 'msg_b']);
+  expect(both.before![1].embeds).toEqual([]);
+  const one = fit(bytes({ arrived: both }) - 1);
+  expect(one.before?.map(m => m.id)).toEqual(['msg_b']);
+  expect(fit(bytes({ arrived: one }) - 1)).toBe(copy);
+  for (const invalid of [{ deleted: true }, { disappears: 30 }, { conversationId: 'other' }, { body: '' }])
+    expect(fit(PUSH_BYTES, [a, { ...b, ...invalid }])).toBe(copy);
+  const long = arrivedCopy(storeOf(msg('🪁'.repeat(PUSH_BYTES))), 'cnv_1', 'msg_1')!;
+  expect(fitArrived({}, long, PUSH_BYTES, () => { throw Error('no room'); })).toEqual(fitArrived({}, long));
 });

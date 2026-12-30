@@ -7,8 +7,8 @@
  *      divider above the push that also says when the phone is offline;
  *   4. the hub is back: its answer replaces the copy (this hub never had that message, so it goes), the line goes, and
  *      the worker's record is deleted;
- *   5. with a saved chat and two real demo messages, only the second pushed, sync opens space for the first;
- *   6. a later reply taller than the phone arrives during sync and the tapped message stays in view.
+ *   5. opening a saved chat normally, only the second message pushed, sync opens space for the first;
+ *   6. tapping a notification centers the message with its context, even as a tall later reply arrives during sync.
  * Pushes go to the worker over DevTools (ServiceWorker.deliverPushMessage): headless Chromium cannot reach a relay.
  *
  *   bun run web:build && bun scripts/verify-arrived.ts [--shots <dir>]
@@ -101,8 +101,15 @@ try {
   await until('the worker to keep the copy', async () => (await records()) === 1);
   check(true, 'the hub gone, a push with its copy: the worker keeps it');
 
-  // 3. The app opens on that chat, the hub still gone.
-  await p.goto(`${url}/#/inbox/c/${conv.id}`);
+  const centered = (id: string) => `(() => {
+    const row = document.getElementById('m-${id}');
+    const box = document.querySelector('.timeline-scroll').getBoundingClientRect();
+    const r = row?.getBoundingClientRect();
+    return !!r && r.height > 0 && Math.abs((r.top + r.bottom - box.top - box.bottom) / 2) < 1;
+  })()`;
+
+  // 3. A tap with just the target in the push stays centered as the offline warning appears.
+  await p.goto(`${url}/#/inbox/c/${conv.id}?nm=${message.id}`);
   const shown = `document.querySelectorAll('.timeline-scroll .msg').length > 0 && [...document.querySelectorAll('.timeline-scroll .msg')].some((e) => e.textContent.includes(${JSON.stringify(BODY)}))`;
   try {
     await p.until(shown, 20_000);
@@ -112,6 +119,7 @@ try {
   }
   await p.until(`document.querySelector('.timeline-scroll .arrived-sep')?.textContent.includes('Offline')`, 20_000);
   check(await p.eval<boolean>(`document.querySelector('.arrived-sep + .msg')?.textContent.includes(${JSON.stringify(BODY)})`), 'the offline warning sits just above the message');
+  check(await p.eval<boolean>(centered(message.id)), 'a push without extra context stays centered through the offline warning');
   if (shots) await p.shot(join(shots, 'arrived-chat.png'));
   await p.eval(`history.back()`);
   await p.until(`!!document.querySelector('[data-row]')`, 10_000).catch(() => {});
@@ -147,16 +155,17 @@ try {
   };
   const gap = await say('Missed before the notification');
   const pushed = await say('Only this message was pushed');
-  const openPush = async (pushed: P.MessageView) => {
+  const openPush = async (pushed: P.MessageView, tap?: { before: P.MessageView[] }) => {
     await hub.kill('SIGTERM');
     const copy: P.PushArrived = {
-      message: pushed, lastMessageAt: pushed.ts, vantages: arrived.vantages,
+      message: pushed, ...tap, lastMessageAt: pushed.ts, vantages: arrived.vantages,
       lastMessage: { id: pushed.id, authorId: pushed.authorId, ts: pushed.ts, kind: pushed.kind, text: pushed.body },
     };
     await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
     await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: pushed.body, conversationId: conv.id, arrived: copy }) });
     await until('the worker to keep the tapped message', async () => (await records()) === 1);
-    await p.goto(`${url}/#/inbox/c/${conv.id}?n=push-${pushed.id}&nm=${pushed.id}`);
+    const visit = tap ? `?n=push-${pushed.id}&nm=${pushed.id}` : '';
+    await p.goto(`${url}/#/inbox/c/${conv.id}${visit}`);
     await p.until(`document.getElementById('m-${like.id}') && document.getElementById('m-${pushed.id}')`, 20_000);
   };
   await openPush(pushed);
@@ -184,25 +193,22 @@ try {
   const motion = await p.eval<Record<string, boolean>>('window.__filled');
   check(motion.cleared && motion.slide && motion.fade && motion.steady, 'sync slides earlier rows and fades in the gap while the pushed message stays put', motion);
 
-  // 6. The push is at the bottom of the saved page, but well above the bottom of the synced one.
+  // 6. A tap centers the target even before there are enough replies to fill the view.
   await until('the previous push to clear', async () => (await records()) === 0);
   await p.goto('about:blank');
+  const before = await say('Where should we meet?');
   const tapped = await say('Meet by the gate');
   const later = await say('A longer follow-up after the alert. '.repeat(60));
-  await openPush(tapped);
-  const visible = `(() => {
-    const row = document.getElementById('m-${tapped.id}');
-    const box = document.querySelector('.timeline-scroll').getBoundingClientRect();
-    const r = row?.getBoundingClientRect();
-    return !!r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom;
-  })()`;
-  check(await p.eval<boolean>(visible), 'the notification opens on the saved push while offline');
+  await openPush(tapped, { before: [before] });
+  await p.until(`document.querySelector('.tap-below')?.offsetHeight > 0 && document.getElementById('m-${before.id}')`, 20_000);
+  check(await p.eval<boolean>(centered(tapped.id)), 'the tapped row is centered with preceding context and space for replies offline');
   await hub.restart();
   await p.until(`document.getElementById('m-${later.id}') && !document.querySelector('.arrived-sep')`, 45_000);
   // A gap can animate either the whole page or the individual row.
   await p.eval(`Promise.all([...document.querySelectorAll('.timeline-inner, #m-${tapped.id}')]
     .flatMap(el => el.getAnimations()).filter(a => a.effect.getKeyframes().some(k => 'transform' in k)).map(a => a.finished))`);
-  check(await p.eval<boolean>(visible), 'the tapped message stays in view after newer replies load');
+  check(await p.eval<boolean>(centered(tapped.id)), 'the tapped row stays centered after newer replies load');
+  check(await p.eval<boolean>(`!document.querySelector('.tap-below') && document.querySelectorAll('#m-${before.id}').length === 1`), 'the synced page replaces the placeholders and preview without duplicates');
 } catch (e) {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {

@@ -11,7 +11,7 @@ import { effect, signal } from '@preact/signals';
 import { activeCall, callRole } from './callState.ts';
 import { noteOpen } from './activity.ts';
 import { reportAppCrashes, type AppCrash } from './errors.ts';
-import { addArrived, onArrivedDone } from './arrived.ts';
+import { addArrived, onArrivedDone, receiveTapContext } from './arrived.ts';
 import { accountsRev, connected, convNamesRev, db, freshHooks, openFromNotification, pref, rev, route, spacesRev, unreachable, wakeLink } from './state.ts';
 import { login } from './login.ts';
 import { afterContent } from './boot.ts';
@@ -298,6 +298,9 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
       // What pushes brought while the app was closed (Arrived.kt, arrived.ts).
       case 'arrived':
         addArrived(Array.isArray(d.list) ? d.list : []);
+        break;
+      case 'tap.context':
+        receiveTapContext(d.messageId, d.messages);
         break;
       case 'call.answer':
         void import('./call.ts').then((m) => m.answerNotification(d));

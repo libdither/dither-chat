@@ -25,6 +25,18 @@ class NotificationsTest {
     }
 
     @Test
+    fun onlyChatMessageTapsCanFetchContext() {
+        for (nid in listOf("n1", null)) {
+            assertEquals("msg_1-a", Notifications.tappedMessage(Notifications.chatHash("cnv_1", nid, "msg_1-a")))
+            assertNull(Notifications.tappedMessage(Notifications.chatHash("cnv_1", nid, null)))
+            assertNull(Notifications.tappedMessage(Notifications.chatHash("mth_1", nid, "mml_1")))
+        }
+        assertNull(Notifications.tappedMessage(null))
+        assertNull(Notifications.tappedMessage("/other?nm=msg_1"))
+        assertNull(Notifications.tappedMessage("/inbox/c/cnv_1?nm=msg_1/other"))
+    }
+
+    @Test
     fun theTierOfAPush() {
         assertEquals("push", Notifications.tierOf(JSONObject().put("tier", "push")))
         assertEquals("quiet", Notifications.tierOf(JSONObject().put("tier", "quiet")))

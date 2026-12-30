@@ -82,6 +82,7 @@ internal enum class BridgeEvent(val tag: String) {
     CRASHES("crashes"),
     CRASHES_DONE("crashes.done"),
     ARRIVED("arrived"),
+    TAP_CONTEXT("tap.context"),
     NOTIFICATIONS("notifications"),
     CALL_ANSWER("call.answer"),
     CALL_HANGUP("call.hangup"),
@@ -157,6 +158,7 @@ internal object BridgeField {
     const val MEDIA = "media"
     const val MESSAGE = "message"
     const val MESSAGE_ID = "messageId"
+    const val MESSAGES = "messages"
     const val MIME = "mime"
     const val MIN = "min"
     const val MIRROR_FRONT = "mirrorFront"
