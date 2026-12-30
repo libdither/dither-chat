@@ -162,15 +162,23 @@ try {
   check(lit?.flash && Math.abs(lit.mid) < 40, 'a click on the quote line brings the message to the middle and lights it up', { ...lit, ms: Date.now() - t0 });
   if (shots) await p.shot(join(shots, 'quote-jump.png'));
 
+  // Day dividers and system rows can sit between messages. Grow the third message body above the target.
+  const thirdBodyAbove = (target: string) => `(() => {
+    let count = 0;
+    for (let row = ${target}.previousElementSibling; row; row = row.previousElementSibling) {
+      const body = row.querySelector(':scope > .msg-main');
+      if (body && ++count === 3) return body;
+    }
+    throw new Error('Expected three message bodies above the jump target');
+  })()`;
+
   // A lazy embed or picture growing above the jumped-to message right after the jump keeps it centered
   // instead of pushing it below the bottom of the viewport.
   const heldAfterMedia = await p.eval<{ mid: number; below: boolean }>(`new Promise((r) => {
     const t = ${target};
-    let prev = t;
-    for (let i = 0; i < 3 && prev?.previousElementSibling; i++) prev = prev.previousElementSibling;
     const grow = Object.assign(document.createElement('div'), { className: 'scroll-check-growth' });
     grow.style.height = '360px';
-    prev.querySelector('.msg-main').append(grow);
+    ${thirdBodyAbove('t')}.append(grow);
     requestAnimationFrame(() => requestAnimationFrame(() => {
       const s = document.querySelector('.timeline-scroll').getBoundingClientRect();
       const rb = t.getBoundingClientRect();
@@ -415,12 +423,8 @@ try {
         const imgUrl = `http://127.0.0.1:${imgServer.port}/slow-${label}.svg`;
         await p.eval(`(() => {
           const el = document.getElementById(${JSON.stringify('m-' + detachedShort.id)});
-          let prev = el.previousElementSibling;
-          for (let skipped = 0; prev && (!prev.classList.contains('msg') || skipped < 2); prev = prev.previousElementSibling) {
-            if (prev.classList.contains('msg')) skipped++;
-          }
           const img = Object.assign(document.createElement('img'), { className: 'embed-image lazy-jump-probe', loading: 'lazy', src: ${JSON.stringify(imgUrl)} });
-          (prev?.querySelector('.msg-main') ?? el.previousElementSibling?.querySelector('.msg-main') ?? el.querySelector('.msg-main')).append(img);
+          ${thirdBodyAbove('el')}.append(img);
         })()`);
         await reqSeen.promise;
         release.resolve();
@@ -494,13 +498,9 @@ try {
     await p.until(`window.__wheeled === true`, 5000);
     const afterWheelGrow = await p.eval<{ mid: number }>(`new Promise((r) => {
       const el = document.getElementById(${JSON.stringify('m-' + detachedShort.id)});
-      let prev = el.previousElementSibling;
-      for (let skipped = 0; prev && (!prev.classList.contains('msg') || skipped < 2); prev = prev.previousElementSibling) {
-        if (prev.classList.contains('msg')) skipped++;
-      }
       const d = Object.assign(document.createElement('div'), { className: 'scroll-check-growth' });
       d.style.height = '240px';
-      (prev?.querySelector('.msg-main') ?? el.querySelector('.msg-main')).append(d);
+      ${thirdBodyAbove('el')}.append(d);
       requestAnimationFrame(() => requestAnimationFrame(() => {
         const sb = document.querySelector('.timeline-scroll').getBoundingClientRect();
         const rb = el.getBoundingClientRect();
