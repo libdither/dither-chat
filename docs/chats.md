@@ -330,10 +330,13 @@ lines. A reply to you that pinged you (`mentionsSelf`) shows your name as a ment
 a message pinged you.
 
 The pointer on a quote line lights up the message it points to, when that one is drawn (`.quoted-hover`), so you can
-see which it is before clicking. A click brings the quoted message to the middle of the view and lights it up for two
-seconds once it gets there (`.flash`), as Discord does; a message on screen already is lit up too. One more than a
-screen and a half away is jumped to most of the way at once and glides the rest, so a far one takes no longer than a
-near one (`bringToCenter` in `ui/timeline/anchors.ts`; with reduced motion it jumps).
+see which it is before clicking. A click brings the quoted message to the middle of the view (or aligns its top near the
+top of the pane when it is taller than the viewport) and lights it up for two seconds once it gets there (`.flash`), as
+Discord does; a message on screen already is lit up too. One more than a screen and a half away is jumped to most of the
+way at once and glides the rest, tracking live row heights so a far one takes no longer than a near one
+(`bringToCenter` in `ui/timeline/anchors.ts`; with reduced motion it jumps). After any message jump, `holdJumpTarget`
+keeps the target in place while nearby lazy media, detached context pages, or viewport resizes settle, and stops as soon
+as you scroll or touch the timeline.
 
 **Following the newest.** At the newest end, or within 32 px of it, the timeline follows the newest message: one coming
 in, or one growing (a picture loading), stays on screen. The browser's scroll anchoring otherwise holds what is in view

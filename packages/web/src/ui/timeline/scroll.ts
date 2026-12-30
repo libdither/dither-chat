@@ -28,7 +28,7 @@ import { useNavigation } from '../navigation.tsx';
 import { linkUi, offline } from '../Offline.tsx';
 import { heldByPictures } from '../PictureSwitch.tsx';
 import { useMessageActions } from './actions.tsx';
-import { bringToCenter, findAnchorMsg } from './anchors.ts';
+import { bringToCenter, findAnchorMsg, holdJumpTarget, type JumpHold, placeMessage } from './anchors.ts';
 import { useTimelineJump } from './jumps.ts';
 
 /** Messages drawn at the newest end of a timeline. The rest stay in memory and are drawn as the view nears them. */
@@ -155,6 +155,11 @@ export function useTimelineScroll(
   const away = useSignal(false);
   const newCount = useSignal(0);
   const cancelJumpGlide = useRef<(() => void) | null>(null);
+  const jumpHold = useRef<JumpHold | null>(null);
+  const stopJumpHold = () => {
+    jumpHold.current?.stop();
+    jumpHold.current = null;
+  };
   const itemCount = useRef(0);
   // A message gone to via quote, link or notification is lit up briefly (1.6s); Elsewhere jumps stay steadily shaded via `refShaded`.
   const flashRaf = useRef(0);
@@ -176,6 +181,7 @@ export function useTimelineScroll(
     cancelAnimationFrame(flashRaf.current);
     clearTimeout(flashTimer.current);
     cancelJumpGlide.current?.();
+    stopJumpHold();
   }, []);
   useEffect(() => () => clearJumpHighlights(placeKeys), [tkey]);
   /** Whether the view follows the newest message (FOLLOW): it is drawn, and the view is at it. */
@@ -189,15 +195,49 @@ export function useTimelineScroll(
     if (away.peek() !== far) away.value = far;
     if (!t?.detached && drawn.current.to === null && dist < 40 && newCount.peek() !== 0) newCount.value = 0;
   };
+  const startJumpHold = (id: string) => {
+    stopJumpHold();
+    const s = scroller.current;
+    if (!s) return;
+    jumpHold.current = holdJumpTarget(s, id, (top) => {
+      topSeen.current = top;
+      heightSeen.current = s.scrollHeight;
+      clientHeightSeen.current = s.clientHeight;
+      following.current = Math.abs(top) < FOLLOW && drawn.current.to === null && !timelines.get(tkey)?.detached;
+      syncAway(top);
+    });
+  };
   const goTo = (el: HTMLElement, id: string) => {
     cancelJumpGlide.current?.();
+    cancelJumpGlide.current = null;
+    stopJumpHold();
     following.current = false;
     jumping.current = true;
-    bringToCenter(scroller.current, el, () => {
+    let finished = false;
+    const finish = () => {
+      finished = true;
+      cancelJumpGlide.current = null;
       jumping.current = false;
-      if (scroller.current) syncAway(scroller.current.scrollTop);
+      const s = scroller.current;
+      if (s) {
+        const top = s.scrollTop;
+        topSeen.current = top;
+        heightSeen.current = s.scrollHeight;
+        clientHeightSeen.current = s.clientHeight;
+        syncAway(top);
+        startJumpHold(id);
+        onScrollRef.current();
+      }
       flashIt(id);
-    });
+    };
+    const interrupt = () => {
+      finished = true;
+      cancelJumpGlide.current = null;
+      jumping.current = false;
+      onScrollRef.current();
+    };
+    const cancel = bringToCenter(scroller.current, el, finish, interrupt);
+    if (!finished) cancelJumpGlide.current = cancel;
   };
   /** Cached scrollHeight, clientHeight and scrollTop (updated by ResizeObserver and layout effects) so onScroll avoids forced layouts. */
   const heightSeen = useRef(0);
@@ -220,14 +260,19 @@ export function useTimelineScroll(
   };
   useEffect(() => {
     let cancelled = false;
-    cancelJumpGlide.current?.();
-    jumping.current = false;
-    away.value = false;
+    const placed = !!focusKey && scrolledTo.current === focusKey;
+    if (!placed) {
+      cancelJumpGlide.current?.();
+      cancelJumpGlide.current = null;
+      stopJumpHold();
+      jumping.current = false;
+      away.value = false;
+      // Back to a stream at its spot (streamSpots): not at the newest end.
+      following.current = !focus && !spotHeld.current;
+      jumped.current = {};
+    }
     newCount.value = 0;
     revealing.current = null;
-    jumped.current = {};
-    // Back to a stream at its spot (streamSpots): not at the newest end.
-    following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
     lastShown = tkey;
     const open = async () => {
@@ -264,15 +309,22 @@ export function useTimelineScroll(
     const firstPlacement = scrolledTo.current !== focusKey;
     scrolledTo.current = focusKey;
     placedTail.current = previewTail;
+    revealing.current = null;
     jumped.current.f = undefined;
+    cancelJumpGlide.current?.();
+    cancelJumpGlide.current = null;
+    jumping.current = false;
     // A pending prepend may still be anchored to the message visible before the tap.
     pendingAnchor.current = liveAnchor.current = null;
-    el.scrollIntoView({ block: 'center' });
+    placeMessage(scroller.current, el);
     if (scroller.current) {
       const top = scroller.current.scrollTop;
       topSeen.current = top;
+      heightSeen.current = scroller.current.scrollHeight;
+      clientHeightSeen.current = scroller.current.clientHeight;
       following.current = Math.abs(top) < FOLLOW && drawn.current.to === null && !t?.detached;
       syncAway(top);
+      startJumpHold(focus);
     } else {
       following.current = false;
     }
@@ -330,9 +382,11 @@ export function useTimelineScroll(
     },
     [tkey],
   );
-  const draw = (from: string | null, to: string | null) => {
-    if (to !== drawn.current.to && drawn.current.to !== null) captureAnchor('bot', boundsMeta.current.lastId);
-    else if (from !== drawn.current.from) captureAnchor('top', boundsMeta.current.firstId);
+  const draw = (from: string | null, to: string | null, anchor = true) => {
+    if (anchor) {
+      if (to !== drawn.current.to && drawn.current.to !== null) captureAnchor('bot', boundsMeta.current.lastId);
+      else if (from !== drawn.current.from) captureAnchor('top', boundsMeta.current.firstId);
+    }
     drawn.current = { key: tkey, from, to };
     slices.whole();
     redraw((n) => n + 1);
@@ -348,6 +402,11 @@ export function useTimelineScroll(
     if (fromAt !== undefined && fromAt < end) {
       winStartId.current.id = null;
       return { start: fromAt, end };
+    }
+    // Never trim the top of a detached context window as loadNewer appends newer messages below the jump target.
+    if (d.from === null && d.to === null && t?.detached) {
+      winStartId.current.id = null;
+      return { start: 0, end };
     }
     // Hysteresis at the newest window: hold the top message steady across live arrivals until slack is exceeded.
     if (d.from === null && d.to === null && all.length > WINDOW) {
@@ -366,7 +425,7 @@ export function useTimelineScroll(
   if (focus && needsFocus()) {
     const i = at.get(focus);
     const b = bounds();
-    if (i !== undefined && (i < b.start || i >= b.end)) {
+    if (i !== undefined && (i < b.start || (i - b.start < 20 && b.start > 0) || i >= b.end)) {
       const [from, to] = around(i);
       drawn.current = { key: tkey, from, to };
     }
@@ -400,22 +459,22 @@ export function useTimelineScroll(
   //   zero layout reads while scrolling.
   // - Far above the viewport (`topRemaining > ANCHOR_EDGE_PX`), `column-reverse` already holds everything still with
   //   zero DOM measurements.
-  const pendingAnchor = useRef<{ id: string; bottom: number } | null>(null);
-  const liveAnchor = useRef<{ id: string; bottom: number; scrollTop: number; boxTop: number; boxBottom: number } | null>(null);
+  const pendingAnchor = useRef<{ id: string; bottom: number; force?: boolean } | null>(null);
+  const liveAnchor = useRef<{ id: string; bottom: number; scrollTop: number; boxTop: number; boxBottom: number; force?: boolean } | null>(null);
   const needsAnchor = useRef(false);
-  const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null }>({ key: tkey, firstId: null, lastId: null });
+  const prevBounds = useRef<{ key: string; firstId: string | null; lastId: string | null; detached: boolean }>({ key: tkey, firstId: null, lastId: null, detached: false });
   const boundsMeta = useRef<{ firstId: string | null; lastId: string | null }>({ firstId: first?.id ?? null, lastId: last?.id ?? null });
   boundsMeta.current = { firstId: first?.id ?? null, lastId: last?.id ?? null };
   const captureAnchor = (edge: 'top' | 'bot', avoidId: string | null) => {
     if (pendingAnchor.current) return;
     const el = scroller.current;
-    if (!el || Math.abs(el.scrollTop) <= 1) return;
+    if (!el || (edge === 'top' && Math.abs(el.scrollTop) <= 1)) return;
     if (edge === 'top') {
       const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
       if (topRemaining > ANCHOR_EDGE_PX) return;
     }
     const found = findAnchorMsg(el, avoidId);
-    if (found) pendingAnchor.current = { id: found.id, bottom: found.bottom };
+    if (found) pendingAnchor.current = { id: found.id, bottom: found.bottom, force: edge === 'bot' };
   };
   {
     const pb = prevBounds.current;
@@ -425,10 +484,10 @@ export function useTimelineScroll(
       needsAnchor.current = false;
     } else {
       const topChanged = pb.firstId !== null && first && first.id !== pb.firstId;
-      const botChanged = pb.lastId !== null && last && last.id !== pb.lastId && drawn.current.to !== null;
+      const botChanged = pb.lastId !== null && last && last.id !== pb.lastId && (drawn.current.to !== null || !!t?.detached || pb.detached);
       if (topChanged || botChanged) needsAnchor.current = true;
     }
-    prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null };
+    prevBounds.current = { key: tkey, firstId: first?.id ?? null, lastId: last?.id ?? null, detached: !!t?.detached };
   }
 
   /** Step the drawn top edge back by one small streaming slice (or finish the next `Slices` step). */
@@ -502,7 +561,8 @@ export function useTimelineScroll(
     // Track a live edge anchor outside render: captured once upon entering the edge band, then updated
     // purely arithmetically (`bottom -= ΔscrollTop`) until it scrolls out of view.
     const topRemainingNow = scrollHeight && clientHeight ? scrollHeight + scrollTop - clientHeight : 0;
-    const nearEdge = Math.abs(scrollTop) > 1 && (topRemainingNow <= ANCHOR_EDGE_PX || drawn.current.to !== null);
+    const botEdge = drawn.current.to !== null || !!t?.detached;
+    const nearEdge = (Math.abs(scrollTop) > 1 && topRemainingNow <= ANCHOR_EDGE_PX) || botEdge;
     if (!nearEdge) {
       liveAnchor.current = null;
     } else {
@@ -510,18 +570,19 @@ export function useTimelineScroll(
       if (cur) {
         cur.bottom -= scrollTop - cur.scrollTop;
         cur.scrollTop = scrollTop;
+        cur.force = botEdge;
         if (cur.bottom <= cur.boxTop || cur.bottom > cur.boxBottom + 200) {
-          const refreshed = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
-          liveAnchor.current = refreshed ? { ...refreshed, scrollTop } : null;
+          const refreshed = findAnchorMsg(el, botEdge ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+          liveAnchor.current = refreshed ? { ...refreshed, scrollTop, force: botEdge } : null;
         }
       } else {
-        const found = findAnchorMsg(el, drawn.current.to !== null ? boundsMeta.current.lastId : boundsMeta.current.firstId);
-        liveAnchor.current = found ? { ...found, scrollTop } : null;
+        const found = findAnchorMsg(el, botEdge ? boundsMeta.current.lastId : boundsMeta.current.firstId);
+        liveAnchor.current = found ? { ...found, scrollTop, force: botEdge } : null;
       }
     }
 
     // Stream buffered older messages smoothly and proactively prefetch the next page before hitting the top wall.
-    // Skip while a programmatic jump (bringToCenter) is gliding so prepends never interrupt scrollIntoView smooth scroll.
+    // Skip while a programmatic jump (bringToCenter) is gliding so prepends/appends never interrupt the glide.
     if (!jumping.current) {
       const plan = scrollStream.plan({
         scrollTop,
@@ -557,24 +618,31 @@ export function useTimelineScroll(
         }
         void loadTimeline(tkey, true, { prefetch: true });
       }
-    }
 
-    const d = drawn.current;
-    if (d.to !== null) {
-      if (Math.abs(scrollTop) < 400) {
-        draw(d.from ?? first?.id ?? null, end - 1 + STEP >= all.length - 1 ? null : all[end - 1 + STEP].id);
+      const d = drawn.current;
+      if (d.to !== null) {
+        if (Math.abs(scrollTop) < 400) {
+          draw(d.from ?? first?.id ?? null, end - 1 + STEP >= all.length - 1 ? null : all[end - 1 + STEP].id);
+        }
+      } else if (t?.detached) {
+        if (Math.abs(scrollTop) < 400) {
+          if (drawn.current.from === null && first) {
+            drawn.current = { key: tkey, from: first.id, to: null };
+            slices.whole();
+          }
+          captureAnchor('bot', boundsMeta.current.lastId);
+          void loadNewer(tkey);
+        }
+      } else if (all.length && (!t?.loading || t.older) && Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
+        // A stream marks read the threads whose messages are drawn: what you saw, not every topic of the channel.
+        const seen = stream ? [...new Set(all.slice(start, end).map((m) => m.conversationId))] : convIds;
+        seen.forEach(markRead);
+        // The newest message is on screen, read or not: what this stay could have seen (activity.ts).
+        const newest = all[all.length - 1];
+        if (newest) noteSeen(seen, newest.ts);
+        // Back at the newest after drawing far up: only the newest again. What goes is above the view.
+        if (d.from !== null && end - start > WINDOW + STEP) draw(null, null);
       }
-    } else if (t?.detached) {
-      if (Math.abs(scrollTop) < 400) void loadNewer(tkey);
-    } else if (all.length && (!t?.loading || t.older) && Math.abs(scrollTop) < 40 && document.visibilityState === 'visible') {
-      // A stream marks read the threads whose messages are drawn: what you saw, not every topic of the channel.
-      const seen = stream ? [...new Set(all.slice(start, end).map((m) => m.conversationId))] : convIds;
-      seen.forEach(markRead);
-      // The newest message is on screen, read or not: what this stay could have seen (activity.ts).
-      const newest = all[all.length - 1];
-      if (newest) noteSeen(seen, newest.ts);
-      // Back at the newest after drawing far up: only the newest again. What goes is above the view.
-      if (d.from !== null && end - start > WINDOW + STEP) draw(null, null);
     }
   };
   const onScrollRef = useRef(onScroll);
@@ -639,10 +707,14 @@ export function useTimelineScroll(
     needsAnchor.current = false;
     const a = pendingAnchor.current ?? (wantAnchor ? liveAnchor.current : null);
     pendingAnchor.current = null;
+    if (jumpHold.current?.active) {
+      if (wantAnchor) jumpHold.current.adjust();
+      return;
+    }
     if (!a) return;
     const el = scroller.current;
     const node = document.getElementById(a.id);
-    if (!el || !node || Math.abs(el.scrollTop) <= 1) return;
+    if (!el || !node || (!a.force && Math.abs(el.scrollTop) <= 1)) return;
     const moved = node.getBoundingClientRect().bottom - a.bottom;
     if (Math.abs(moved) >= 1) {
       el.scrollTop += moved;
@@ -650,10 +722,11 @@ export function useTimelineScroll(
     }
     heightSeen.current = el.scrollHeight;
     const topRemaining = heightSeen.current && clientHeightSeen.current ? heightSeen.current + el.scrollTop - clientHeightSeen.current : 0;
-    if (topRemaining <= ANCHOR_EDGE_PX || drawn.current.to !== null) {
+    const botEdge = drawn.current.to !== null || !!t?.detached;
+    if (topRemaining <= ANCHOR_EDGE_PX || botEdge) {
       const box = el.getBoundingClientRect();
       const r = node.getBoundingClientRect();
-      liveAnchor.current = { id: a.id, bottom: r.bottom, scrollTop: el.scrollTop, boxTop: box.top, boxBottom: box.bottom };
+      liveAnchor.current = { id: a.id, bottom: r.bottom, scrollTop: el.scrollTop, boxTop: box.top, boxBottom: box.bottom, force: botEdge };
     } else {
       liveAnchor.current = null;
     }
@@ -699,14 +772,16 @@ export function useTimelineScroll(
   quote.current = (id: string, convId?: string) => {
     const el = document.getElementById(`m-${id}`);
     following.current = false;
+    revealing.current = null;
+    jumped.current.r = undefined;
     const i = at.get(id);
     // Near the top of what is drawn there is nothing above it to centre it among: what is around it is drawn first.
     const edge = i !== undefined && i - start < 20 && (start > 0 || more);
     if (el && !edge) return goTo(el, id);
     revealing.current = id;
-    jumped.current.r = undefined;
+    pendingAnchor.current = liveAnchor.current = null;
     if (!edge && jumpVirtual('r', id)) return;
-    if (i !== undefined) return draw(...around(i));
+    if (i !== undefined) return draw(...around(i), false);
     const q = quoted.get(id);
     const targetConv = q?.conversationId ?? convId;
     const away = () => {
@@ -730,12 +805,19 @@ export function useTimelineScroll(
     if (!el) return void jumpVirtual('r', id);
     revealing.current = null;
     jumped.current.r = undefined;
+    pendingAnchor.current = liveAnchor.current = null;
     goTo(el, id);
   };
   useLayoutEffect(flushReveal);
   const { actionSlots, syncRoving } = useMessageActions(scroller);
   const onWindowChange = useRef(() => {});
-  onWindowChange.current = () => (flushSpot(), flushReveal(), flushFocus(), syncRoving());
+  onWindowChange.current = () => {
+    flushSpot();
+    flushReveal();
+    flushFocus();
+    if (jumpHold.current?.active) jumpHold.current.adjust();
+    syncRoving();
+  };
 
   // The browser holds what is in view still while the content changes (scroll anchoring), unless the view is right at
   // the newest end: a pixel above it, a new message came in below the view and stayed out of sight. So while the view
@@ -767,6 +849,10 @@ export function useTimelineScroll(
       heightSeen.current = liveH;
       clientHeightSeen.current = liveC;
       if (prevC > 0 && liveC !== prevC) liveAnchor.current = null;
+      if (jumpHold.current?.active && !heldByPictures(el)) {
+        jumpHold.current.adjust();
+        return;
+      }
       // Fast-path when already pinned at bottom (`scrollTop === 0`): skip forced `el.scrollHeight` read.
       if (!following.current) return;
       const curTop = el.scrollTop;
@@ -799,6 +885,8 @@ export function useTimelineScroll(
     const el = scroller.current;
     if (!grew || !el || end !== all.length) return;
     cancelJumpGlide.current?.();
+    cancelJumpGlide.current = null;
+    stopJumpHold();
     following.current = true;
     away.value = false;
     newCount.value = 0;
@@ -824,6 +912,7 @@ export function useTimelineScroll(
   const same = t && prev?.page === t && !t.detached && end === all.length && phone.peek();
   const send = same && mine.length > prev.pending && sentHere.has(mine[mine.length - 1].key);
   const received = same && tailId && t.liveTail === tailId && prev.id !== tailId && prev.pending === mine.length;
+  if (received && following.current) stopJumpHold();
   const canAnimate = () => {
     const el = scroller.current;
     return el && !jumping.current && !document.hidden && !reducedMotion() && el.closest('.rest-open') && Math.abs(el.scrollTop) < FOLLOW;
@@ -863,6 +952,8 @@ export function useTimelineScroll(
 
   const jumpLatest = () => {
     cancelJumpGlide.current?.();
+    cancelJumpGlide.current = null;
+    stopJumpHold();
     away.value = false;
     newCount.value = 0;
     if (t?.detached) {
