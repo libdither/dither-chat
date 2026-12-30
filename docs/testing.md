@@ -534,6 +534,9 @@ strips stray `DITHER_*` variables in the same way (honoring `DITHER_TEST_KEEP_EN
 present (or rebuilds fresh where a script requests `build: 'always'`), allocates a free loopback port and temporary data
 directory, and guarantees subprocess and temp-dir cleanup on `stop()`, `exit`, `SIGINT`, and `SIGTERM`.
 
+Demo contacts still type and reply to direct messages with background chatter off. For pointer checks where a
+delayed reply could move the target, pass `env: { DITHER_DEMO_REPLIES: '0' }` to `startDemoHub` as in `scripts/verify-edit.ts`.
+
 ### Shared demo scenarios
 
 Use `loadScenarios(hub)` from `scripts/scenarios.ts` after `startDemoHub()`. It loads the typed bootstrap and
