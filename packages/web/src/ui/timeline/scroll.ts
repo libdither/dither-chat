@@ -150,7 +150,7 @@ export function useTimelineScroll(
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
-  const provisional = useRef(false);
+  const placedTail = useRef<string | undefined>(undefined);
   const [missed, setMissed] = useState<string | null>(null);
   const away = useSignal(false);
   const newCount = useSignal(0);
@@ -251,19 +251,19 @@ export function useTimelineScroll(
       cancelled = true;
     };
   }, [tkey, focus, focusSeq]);
-  // A saved page or a push can show the target before the hub fills in later replies. Place it
-  // again when the full page arrives, unless the reader has already scrolled elsewhere.
+  // Later replies can render before the saved page finishes syncing. Recenter on that render,
+  // before the gap animation can move the target, unless the reader already scrolled away.
   const opening = fromNotification && scrolledTo.current !== focusKey;
-  const target = focus && fromNotification && (opening || provisional.current) ? t?.messages.find(m => m.id === focus) : undefined;
-  const preview = !!target && (!!t?.from || (t?.loading && !t.older) || isArrivedCopy(target));
-  const needsFocus = () => scrolledTo.current !== focusKey || (provisional.current && !preview);
+  const target = focus && fromNotification && (opening || placedTail.current) ? t?.messages.find(m => m.id === focus) : undefined;
+  const previewTail = target && (t?.from || (t?.loading && !t.older) || isArrivedCopy(target)) ? t?.messages.at(-1)?.id : undefined;
+  const needsFocus = () => scrolledTo.current !== focusKey || (placedTail.current && placedTail.current !== previewTail);
   const flushFocus = () => {
     if (!focus || !needsFocus()) return;
     const el = document.getElementById(`m-${focus}`);
     if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
     const firstPlacement = scrolledTo.current !== focusKey;
     scrolledTo.current = focusKey;
-    provisional.current = preview;
+    placedTail.current = previewTail;
     jumped.current.f = undefined;
     // A pending prepend may still be anchored to the message visible before the tap.
     pendingAnchor.current = liveAnchor.current = null;
@@ -464,7 +464,7 @@ export function useTimelineScroll(
     if (!el) return;
     const scrollTop = el.scrollTop;
     const prevTop = topSeen.current;
-    if (scrollTop !== prevTop) provisional.current = false;
+    if (scrollTop !== prevTop) placedTail.current = undefined;
     // Only read live scrollHeight when following the bottom (or before ResizeObserver's first measure): reading
     // scrollHeight while scrolled up on a phone forces a synchronous layout on every scroll frame.
     let scrollHeight = heightSeen.current;
