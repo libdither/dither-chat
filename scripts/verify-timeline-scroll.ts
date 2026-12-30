@@ -274,6 +274,386 @@ try {
   check(await p.eval(`window.__jumpFromHere && window.__jumpHidden`), 'Jump to latest starts in place and stays hidden through an early scrollend');
   check(await p.eval(`!window.__lostFocus && document.activeElement === document.querySelector('.composer textarea')
     && document.activeElement.selectionStart === 1 && document.activeElement.selectionEnd === 3`), 'the tap keeps the draft focused with its selection intact');
+
+  // ------------------------------------------------------------------ Jump-to-message matrix across aspect ratios
+  // Local gated image server (port 0) so we can test real browser `<img loading="lazy">` decoding above a jumped target.
+  let imgRequested: (() => void) | null = null;
+  let imgGate: Promise<void> | null = null;
+  const delayedSvg = `<svg xmlns="http://www.w3.org/2000/svg" width="600" height="360"><rect width="600" height="360" fill="#334155"/></svg>`;
+  const imgServer = Bun.serve({
+    port: 0,
+    async fetch() {
+      imgRequested?.();
+      if (imgGate) await imgGate;
+      return new Response(delayedSvg, { headers: { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' } });
+    },
+  });
+
+  try {
+    // Track in-flight timeline/context fetches on every new document so checks wait on exact completion, not sleeps.
+    await p.send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `(() => {
+        window.__tlFetches = 0;
+        window.__tlFetchCount = 0;
+        const orig = window.fetch;
+        window.fetch = function(input) {
+          const u = typeof input === 'string' ? input : input?.url ?? '';
+          if (u.includes('/messages') || u.includes('/context')) {
+            window.__tlFetches++;
+            window.__tlFetchCount++;
+            return orig.apply(this, arguments).finally(() => { window.__tlFetches--; });
+          }
+          return orig.apply(this, arguments);
+        };
+      })()`,
+    });
+
+    // Seed enough short grouped messages + one very tall message to exercise detached contexts, loadNewer, and virtualizer (>400).
+    const selfIdent = identities.find((i) => i.network === chat.network && accounts.some((a) => a.selfIdentityId === i.id)) ?? peer;
+    const sayAs = async (body: string, who = peer) => {
+      const r = await fetch(`${hub}/api/accounts/${chat.vantages[0].accountId}/action`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: hub },
+        body: JSON.stringify({ action: 'say', args: { conversation: chat.nativeId, author: who.nativeId, body } }),
+      });
+      if (!r.ok) throw new Error(`demo say failed: ${r.status}`);
+    };
+    const tallMarker = `TALL_JUMP_MARKER_${Date.now()}`;
+    const searchMarker = `SEARCH_JUMP_MARKER_${Date.now()}`;
+    for (let i = 0; i < 420; i++) {
+      const body =
+        i === 120
+          ? `${tallMarker}\n` + Array.from({ length: 18 }, (_, l) => `Line ${l + 1} of a tall message that overflows short and landscape viewports.`).join('\n')
+          : i === 180 || i === 360
+            ? `${searchMarker} hit ${i}`
+            : `matrix msg #${i}`;
+      await sayAs(body, i % 35 === 0 ? selfIdent : peer);
+    }
+
+    const seeded: { id: string; body: string; ts: number }[] = [];
+    let beforeCursor: string | undefined;
+    for (let page = 0; page < 20; page++) {
+      const res = await fetch(`${hub}/api/conversations/${chat.id}/messages?limit=60${beforeCursor ? `&before=${beforeCursor}` : ''}`).then((r) => r.json());
+      if (!res.messages?.length) break;
+      seeded.unshift(...res.messages);
+      if (!res.hasMore) break;
+      beforeCursor = `${res.messages[0].ts}:${res.messages[0].id}`;
+    }
+    const detachedShort = seeded[80];
+    const detachedEdgeBottom = seeded[110]; // 30th newer message from detachedShort (bottom edge of around=30 context)
+    const detachedTall = seeded.find((m) => m.body.includes(tallMarker))!;
+    const inMemOld = seeded[seeded.length - 45];
+    const inMemMid = seeded[seeded.length - 25];
+    const inMemNear = seeded[seeded.length - 8];
+    const virtualOld = seeded[seeded.length - 320];
+    const virtualMid = seeded[seeded.length - 160];
+
+    const qDetachedText = `quote detached ${Date.now()}`;
+    const qOldText = `quote old ${Date.now()}`;
+    const qMidText = `quote mid ${Date.now()}`;
+    await send(qDetachedText, detachedShort.id);
+    await send(qOldText, inMemOld.id);
+    await send(qMidText, inMemMid.id);
+
+    const freshGoto = async (url: string) => {
+      await p.goto('about:blank');
+      await p.goto(url);
+    };
+
+    const waitSettled = async (msgId: string) => {
+      await p.until(`!!document.getElementById(${JSON.stringify('m-' + msgId)}) && window.__tlFetches === 0`, 15000);
+      await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+      // A post-settle scroll check can kick off loadNewer/loadTimeline; wait if one started.
+      await p.until(`window.__tlFetches === 0`, 15000);
+      await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    };
+
+    const measureTarget = (msgId: string) =>
+      p.eval<{ missing: boolean; st: number; ch: number; topRel: number; botRel: number; elH: number; mid: number; below: boolean; above: boolean; pill: boolean; spacers: number }>(`(() => {
+        const s = document.querySelector('.timeline-scroll');
+        const el = document.getElementById(${JSON.stringify('m-' + msgId)});
+        const sb = s.getBoundingClientRect();
+        const spacers = s.querySelectorAll('.timeline-inner > div[aria-hidden="true"]').length;
+        if (!el) return { missing: true, st: Math.round(s.scrollTop), ch: Math.round(sb.height), topRel: 0, botRel: 0, elH: 0, mid: 0, below: false, above: false, pill: !!document.querySelector('.jump-latest'), spacers };
+        const rb = el.getBoundingClientRect();
+        return {
+          missing: false,
+          st: Math.round(s.scrollTop),
+          ch: Math.round(sb.height),
+          topRel: Math.round(rb.top - sb.top),
+          botRel: Math.round(rb.bottom - sb.top),
+          elH: Math.round(rb.height),
+          mid: Math.round((rb.top + rb.height / 2) - (sb.top + sb.height / 2)),
+          below: rb.top >= sb.bottom - 1,
+          above: rb.bottom <= sb.top + 1,
+          pill: !!document.querySelector('.jump-latest'),
+          spacers,
+        };
+      })()`);
+
+    // 1. Aspect-ratio matrix: cold detached jump, tall-message framing, and real delayed `<img loading="lazy">` growth above target.
+    const matrixViewports: [string, number, number, boolean, boolean][] = [
+      ['1920x1080', 1920, 1080, false, true],
+      ['2560x1440', 2560, 1440, false, false],
+      ['1080x1920-tall', 1080, 1920, false, false],
+      ['1280x420-short', 1280, 420, false, true],
+      ['390x844-phone', 390, 844, true, true],
+      ['844x390-land', 844, 390, true, false],
+    ];
+    for (const [label, w, h, mobile, testLazyImg] of matrixViewports) {
+      await p.size(w, h, mobile);
+      await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(detachedShort.id)}`);
+      await waitSettled(detachedShort.id);
+      const mShort = await measureTarget(detachedShort.id);
+      check(!mShort.missing && !mShort.below && !mShort.above && Math.abs(mShort.mid) < 40, `[${label}] cold detached jump centers target`, mShort);
+
+      if (testLazyImg) {
+        const reqSeen = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        imgRequested = () => reqSeen.resolve();
+        imgGate = release.promise;
+        const imgUrl = `http://127.0.0.1:${imgServer.port}/slow-${label}.svg`;
+        await p.eval(`(() => {
+          const el = document.getElementById(${JSON.stringify('m-' + detachedShort.id)});
+          let prev = el.previousElementSibling;
+          for (let skipped = 0; prev && (!prev.classList.contains('msg') || skipped < 2); prev = prev.previousElementSibling) {
+            if (prev.classList.contains('msg')) skipped++;
+          }
+          const img = Object.assign(document.createElement('img'), { className: 'embed-image lazy-jump-probe', loading: 'lazy', src: ${JSON.stringify(imgUrl)} });
+          (prev?.querySelector('.msg-main') ?? el.previousElementSibling?.querySelector('.msg-main') ?? el.querySelector('.msg-main')).append(img);
+        })()`);
+        await reqSeen.promise;
+        release.resolve();
+        await p.until(`(() => { const img = document.querySelector('img.lazy-jump-probe'); return !!img && img.complete && img.naturalHeight > 0; })()`, 10000);
+        await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+        const mImg = await measureTarget(detachedShort.id);
+        check(!mImg.missing && !mImg.below && !mImg.above && Math.abs(mImg.mid) < 40, `[${label}] real delayed lazy embed image above target keeps it centered`, mImg);
+      }
+
+      await p.eval(`location.hash = ${JSON.stringify(`#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(detachedTall.id)}`)}`);
+      await waitSettled(detachedTall.id);
+      const mTall = await measureTarget(detachedTall.id);
+      const tallOk = mTall.elH > mTall.ch - 24 ? mTall.topRel >= 0 && mTall.topRel <= 32 : Math.abs(mTall.mid) < 40;
+      check(!mTall.missing && !mTall.below && !mTall.above && tallOk, `[${label}] tall message top-aligns when taller than viewport and centers otherwise`, mTall);
+    }
+
+    // 2. Detached quote jump + bottom-edge detached jump (`loadNewer` at scrollTop ~ 0) on tall desktop (2560x1440).
+    await p.size(2560, 1440, false);
+    await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}`);
+    await p.until(`[...document.querySelectorAll('.timeline-scroll .msg')].some((m) => m.textContent.includes(${JSON.stringify(qDetachedText)}) && m.querySelector('.reply-quote'))`, 10000);
+    await p.eval(`([...document.querySelectorAll('.timeline-scroll .msg')].find((m) => m.textContent.includes(${JSON.stringify(qDetachedText)})).querySelector('.reply-quote')).click()`);
+    await p.until(`document.getElementById(${JSON.stringify('m-' + detachedShort.id)})?.classList.contains('flash')`, 10000);
+    await waitSettled(detachedShort.id);
+    const mDetQuote = await measureTarget(detachedShort.id);
+    check(!mDetQuote.missing && !mDetQuote.below && !mDetQuote.above && Math.abs(mDetQuote.mid) < 40, '[2560x1440] detached quote jump stays mounted and centered after loadNewer', mDetQuote);
+
+    // Jump to the bottom edge of the detached window (forces loadNewer from near scrollTop = 0).
+    await p.eval(`location.hash = ${JSON.stringify(`#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(detachedEdgeBottom.id)}`)}`);
+    await waitSettled(detachedEdgeBottom.id);
+    const mDetEdge = await measureTarget(detachedEdgeBottom.id);
+    check(!mDetEdge.missing && !mDetEdge.below && !mDetEdge.above && Math.abs(mDetEdge.mid) < 40, '[2560x1440] jump to bottom edge of detached window stays mounted and centered through loadNewer', mDetEdge);
+
+    // 3. Rapid consecutive quote clicks, real wheel interruption, in-memory pill preservation, Details toggle & resize.
+    await p.size(1920, 1080, false);
+    await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}`);
+    await p.until(`[...document.querySelectorAll('.timeline-scroll .msg')].some((m) => m.textContent.includes(${JSON.stringify(qMidText)}) && m.querySelector('.reply-quote'))`, 10000);
+    await p.eval(`(() => {
+      const q1 = [...document.querySelectorAll('.timeline-scroll .msg')].find((m) => m.textContent.includes(${JSON.stringify(qOldText)})).querySelector('.reply-quote');
+      const q2 = [...document.querySelectorAll('.timeline-scroll .msg')].find((m) => m.textContent.includes(${JSON.stringify(qMidText)})).querySelector('.reply-quote');
+      q1.click();
+      requestAnimationFrame(() => q2.click());
+    })()`);
+    await p.until(`document.getElementById(${JSON.stringify('m-' + inMemMid.id)})?.classList.contains('flash')`, 10000);
+    await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const mRapid = await measureTarget(inMemMid.id);
+    check(!mRapid.missing && Math.abs(mRapid.mid) < 40, 'rapid consecutive quote clicks land cleanly on the second target', mRapid);
+
+    // In-memory route jump keeps Jump to latest pill visible, survives Details toggle & viewport resize, and cancels on real mouseWheel.
+    await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}`);
+    await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 20 && window.__tlFetches === 0`, 10000);
+    await p.eval(`location.hash = ${JSON.stringify(`#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(inMemOld.id)}`)}`);
+    await waitSettled(inMemOld.id);
+    const mInMem = await measureTarget(inMemOld.id);
+    check(!mInMem.missing && Math.abs(mInMem.mid) < 40 && mInMem.pill, 'in-memory route jump centers target and keeps Jump to latest pill visible', mInMem);
+
+    // Toggle Details panel and shrink viewport height while jumpHold is active -> target stays centered.
+    await p.eval(`document.querySelector('button[data-track="details"]')?.click()`);
+    await p.size(1920, 620, false);
+    await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    const mResized = await measureTarget(inMemOld.id);
+    check(!mResized.missing && !mResized.below && !mResized.above && Math.abs(mResized.mid) < 40, 'Details toggle and viewport resize right after jump keep target centered', mResized);
+    await p.eval(`document.querySelector('button[data-track="details"]')?.click()`);
+    await p.size(1920, 1080, false);
+
+    // Real CDP mouseWheel cancels jumpHold immediately so subsequent growth above does not snap back.
+    await p.eval(`location.hash = ${JSON.stringify(`#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(detachedShort.id)}`)}`);
+    await waitSettled(detachedShort.id);
+    const scrollerPt = await p.eval<{ x: number; y: number }>(`(() => { const r = document.querySelector('.timeline-scroll').getBoundingClientRect(); return { x: r.x + r.width / 2, y: r.y + r.height / 2 }; })()`);
+    await p.eval(`window.__wheeled = false; document.querySelector('.timeline-scroll').addEventListener('scroll', () => { window.__wheeled = true; }, { once: true });`);
+    await p.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: scrollerPt.x, y: scrollerPt.y, deltaX: 0, deltaY: -450 });
+    await p.until(`window.__wheeled === true`, 5000);
+    const afterWheelGrow = await p.eval<{ mid: number }>(`new Promise((r) => {
+      const el = document.getElementById(${JSON.stringify('m-' + detachedShort.id)});
+      let prev = el.previousElementSibling;
+      for (let skipped = 0; prev && (!prev.classList.contains('msg') || skipped < 2); prev = prev.previousElementSibling) {
+        if (prev.classList.contains('msg')) skipped++;
+      }
+      const d = Object.assign(document.createElement('div'), { className: 'scroll-check-growth' });
+      d.style.height = '240px';
+      (prev?.querySelector('.msg-main') ?? el.querySelector('.msg-main')).append(d);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const sb = document.querySelector('.timeline-scroll').getBoundingClientRect();
+        const rb = el.getBoundingClientRect();
+        r({ mid: Math.round((rb.top + rb.height / 2) - (sb.top + sb.height / 2)) });
+        d.remove();
+      }));
+    })`);
+    check(afterWheelGrow.mid > 150, 'real mouseWheel cancels jumpHold and does not snap back on later growth', afterWheelGrow);
+
+    // 4. Cross-chat jump from scrolled-up Inline Elsewhere DM + Desktop Split-Search sidebar jumps.
+    const { boot: freshBoot } = await loadScenarios(hub);
+    let ewConvId: string | null = null;
+    for (const c of freshBoot.conversations.filter((x) => x.shape === 'direct' && x.peerPersonId)) {
+      const res = await fetch(`${hub}/api/chats/person:${c.peerPersonId}/messages?limit=60`).then((r) => r.json()).catch(() => null);
+      const msgs = (res?.messages ?? []) as { ts: number }[];
+      const firstTs = msgs[0]?.ts ?? 0;
+      const inRangeEw = ((res?.elsewhere ?? []) as { placeKind: string; ts: number }[]).filter(
+        (e) => e.placeKind === 'conversation' && (!res?.hasMore || e.ts >= firstTs),
+      );
+      if (inRangeEw.length && msgs.length >= 20) {
+        ewConvId = c.id;
+        break;
+      }
+      if (!ewConvId && inRangeEw.length && msgs.length > 0) ewConvId = c.id;
+    }
+    check(!!ewConvId, 'demo hub has a direct chat with inline elsewhere activity', ewConvId);
+    if (ewConvId) {
+      await freshGoto(`${hub}/#/c/${encodeURIComponent(ewConvId)}`);
+      await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 0 && window.__tlFetches === 0`, 15000);
+      await p.until(`document.querySelectorAll('.ew-go-btn, [data-track="elsewhere rollup"]').length > 0`, 10000);
+      await p.eval(`(() => {
+        if (!document.querySelector('.ew-go-btn')) {
+          document.querySelector('[data-track="elsewhere rollup"]')?.click();
+        }
+      })()`);
+      await p.until(`document.querySelectorAll('.ew-go-btn, [data-track="elsewhere bucket"]').length > 0`, 5000);
+      await p.eval(`(() => {
+        if (!document.querySelector('.ew-go-btn')) {
+          const buckets = document.querySelectorAll('[data-track="elsewhere bucket"]');
+          buckets[buckets.length - 1]?.click();
+        }
+      })()`);
+      await p.until(`document.querySelectorAll('.ew-go-btn').length > 0`, 5000);
+      await p.eval(`(() => { const s = document.querySelector('.timeline-scroll'); s.scrollTop = -Math.min(400, Math.max(0, s.scrollHeight - s.clientHeight)); s.dispatchEvent(new Event('scroll')); })()`);
+      await p.eval(`document.querySelector('.ew-go-btn').click()`);
+      await p.until(`location.hash.includes('?m=')`, 8000);
+      const ewMsgId = await p.eval<string>(`decodeURIComponent(location.hash.slice(location.hash.indexOf('?m=') + 3).split('&')[0])`);
+      await waitSettled(ewMsgId);
+      const mEw = await measureTarget(ewMsgId);
+      check(!mEw.missing && !mEw.below && !mEw.above, 'Inline Elsewhere jump from scrolled-up DM lands with target visible', mEw);
+    }
+
+    await p.size(1440, 900, false);
+    await freshGoto(`${hub}/#/search?q=${encodeURIComponent(searchMarker)}`);
+    await p.until(`document.querySelectorAll('.search-hit').length >= 2`, 10000);
+    const hitIds = await p.eval<string[]>(`[...document.querySelectorAll('.search-hit')].slice(0, 2).map((b) => b.dataset.hit)`);
+    for (let idx = 0; idx < hitIds.length; idx++) {
+      const hid = hitIds[idx];
+      await p.eval(`document.querySelector('.search-hit[data-hit=' + ${JSON.stringify(JSON.stringify(hid))} + ']').click()`);
+      await waitSettled(hid);
+      const mHit = await measureTarget(hid);
+      check(!mHit.missing && !mHit.below && !mHit.above && Math.abs(mHit.mid) < 40, `split-search click #${idx + 1} centers target message`, mHit);
+    }
+
+    // 5. Real absorbed photo `.pic-anchor` jump on a short/wide viewport (1280x420) centers its actual tile instead of pushing it below.
+    // Send 3 consecutive photo-only messages (1x1 PNG) followed by filler messages so the middle photo is absorbed into a .pics run.
+    const tinyPng = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+      'base64',
+    );
+    const sendPhoto = async (name: string) => {
+      const up = await fetch(`${hub}/api/uploads`, {
+        method: 'POST',
+        headers: { 'content-type': 'image/png', 'x-file-name': name, origin: hub },
+        body: tinyPng,
+      }).then((r) => r.json());
+      const res = await fetch(`${hub}/api/conversations/${chat.id}/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin: hub },
+        body: JSON.stringify({ body: '', attachments: [up.id] }),
+      });
+      if (!res.ok) throw new Error(`photo send failed: ${res.status}`);
+    };
+    await sendPhoto('run-a.png');
+    await sendPhoto('run-b.png');
+    await sendPhoto('run-c.png');
+    for (let k = 0; k < 15; k++) await sayAs(`after photo run #${k}`);
+    const latestWithPics = await fetch(`${hub}/api/conversations/${chat.id}/messages?limit=30`).then((r) => r.json());
+    const photoMsgs = (latestWithPics.messages as { id: string; attachments: { kind: string }[] }[]).filter((m) => m.attachments?.some((a) => a.kind === 'image'));
+    const absorbedPhoto = photoMsgs.length >= 2 ? photoMsgs[photoMsgs.length - 2] : null;
+    if (absorbedPhoto) {
+      await p.size(1280, 420, false);
+      await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(absorbedPhoto.id)}`);
+      await waitSettled(absorbedPhoto.id);
+      const mPic = await p.eval<{ hasAnchor: boolean; hasTile: boolean; below: boolean; above: boolean; mid: number }>(`(() => {
+        const s = document.querySelector('.timeline-scroll');
+        const sb = s.getBoundingClientRect();
+        const anchor = document.getElementById(${JSON.stringify('m-' + absorbedPhoto.id)});
+        const tile = anchor?.parentElement?.querySelector('[data-msg=' + ${JSON.stringify(JSON.stringify(absorbedPhoto.id))} + ']');
+        const el = tile ?? anchor;
+        const rb = el.getBoundingClientRect();
+        return {
+          hasAnchor: !!anchor?.classList.contains('pic-anchor'),
+          hasTile: !!tile,
+          below: rb.top >= sb.bottom - 1,
+          above: rb.bottom <= sb.top + 1,
+          mid: Math.round((rb.top + rb.height / 2) - (sb.top + sb.height / 2)),
+        };
+      })()`);
+      check(mPic.hasAnchor && mPic.hasTile && !mPic.below && !mPic.above && Math.abs(mPic.mid) < 40, '[1280x420] jump to absorbed photo (.pic-anchor) centers its tile', mPic);
+    }
+
+    // 6. Virtualized timeline (>400 items): scroll up until TimelineWindow activates spacers, then jump down, up, mid, and via quote.
+    await p.size(1920, 1080, false);
+    await freshGoto(`${hub}/#/c/${encodeURIComponent(chat.id)}`);
+    await p.until(`document.querySelectorAll('.timeline-scroll .msg').length > 20`, 10000);
+    for (let step = 0; step < 30; step++) {
+      const spacers = await p.eval<number>(`(() => {
+        const s = document.querySelector('.timeline-scroll');
+        s.scrollTop = -(s.scrollHeight - s.clientHeight);
+        s.dispatchEvent(new Event('scroll'));
+        return s.querySelectorAll('.timeline-inner > div[aria-hidden="true"]').length;
+      })()`);
+      if (spacers >= 2) break;
+      await p.until(`window.__tlFetches === 0`, 10000);
+      await p.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    }
+    const vSpacers = await p.eval<number>(`document.querySelectorAll('.timeline-inner > div[aria-hidden="true"]').length`);
+    check(vSpacers >= 2, 'TimelineWindow virtualization activated (>400 items)', { spacers: vSpacers });
+
+    for (const [name, tid] of [
+      ['virtualized route jump down to near', inMemNear.id],
+      ['virtualized route jump up to old', virtualOld.id],
+      ['virtualized route jump down to mid', virtualMid.id],
+    ] as const) {
+      await p.eval(`location.hash = ${JSON.stringify(`#/c/${encodeURIComponent(chat.id)}?m=${encodeURIComponent(tid)}`)}`);
+      await waitSettled(tid);
+      const mv = await measureTarget(tid);
+      check(!mv.missing && !mv.below && !mv.above && Math.abs(mv.mid) < 40 && mv.spacers >= 2, name, mv);
+    }
+
+    // Quote click inside virtualized timeline from bottom back up to detachedShort (virtualized out).
+    await p.eval(`(() => { const s = document.querySelector('.timeline-scroll'); s.scrollTop = 0; s.dispatchEvent(new Event('scroll')); })()`);
+    await p.until(`[...document.querySelectorAll('.timeline-scroll .msg')].some((m) => m.textContent.includes(${JSON.stringify(qDetachedText)}) && m.querySelector('.reply-quote'))`, 10000);
+    await p.eval(`([...document.querySelectorAll('.timeline-scroll .msg')].find((m) => m.textContent.includes(${JSON.stringify(qDetachedText)})).querySelector('.reply-quote')).click()`);
+    await p.until(`document.getElementById(${JSON.stringify('m-' + detachedShort.id)})?.classList.contains('flash')`, 10000);
+    await waitSettled(detachedShort.id);
+    const mvq = await measureTarget(detachedShort.id);
+    check(!mvq.missing && !mvq.below && !mvq.above && Math.abs(mvq.mid) < 40, 'virtualized quote click brings off-window target to center', mvq);
+  } finally {
+    imgServer.stop(true);
+  }
+
   if (p.errors.length) check(false, 'no page errors', p.errors);
 } finally {
   await b.close();

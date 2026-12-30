@@ -360,6 +360,8 @@ interface UseVirtualListOpts {
   pinned?: readonly number[];
   /** Optional external cache to persist measurements across remounts. */
   cache?: VirtualCache;
+  /** Called synchronously after `measure()` adjusts `scrollTop` for newly measured off-screen rows. */
+  onMeasure?: () => void;
 }
 
 interface UseVirtualListResult {
@@ -395,6 +397,7 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
     hysteresisPx = 300,
     reverse = false,
     pinned,
+    onMeasure,
   } = opts;
 
   const active = keys.length > threshold;
@@ -459,8 +462,8 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
   const pinnedSig = pinned && pinned.length ? pinned.join(',') : '';
 
   // Keep latest inputs in a ref for passive scroll & ResizeObserver callbacks without re-binding listeners.
-  const latest = useRef({ active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache });
-  latest.current = { active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache };
+  const latest = useRef({ active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache, onMeasure });
+  latest.current = { active, keys, metrics, estimateHeight, overscanPx, overscanItems, hysteresisPx, reverse, pinned, cache, onMeasure };
 
   const computeFromLatest = (scrollTop: number, viewportSize: number, withOverscan = true): VirtualRange => {
     const cur = latest.current;
@@ -685,17 +688,21 @@ export function useVirtualList(opts: UseVirtualListOpts): UseVirtualListResult {
       }
       if (!changed) return;
       // Preserve viewport stability when an off-screen item's measured height differs from its estimate.
+      let adjusted = false;
       if (!cur.reverse && aboveDelta !== 0 && scroller.scrollTop > 0) {
         scroller.scrollTop += aboveDelta;
         scrollState.current.scrollTop = scroller.scrollTop;
+        adjusted = true;
       } else if (cur.reverse && belowDelta !== 0 && scroller.scrollTop < -1) {
         scroller.scrollTop -= belowDelta;
         scrollState.current.scrollTop = scroller.scrollTop;
+        adjusted = true;
       }
       // The offsets take the new heights at once. The rows are drawn again only if that moves the window or a spacer:
       // each window moved used to be drawn, and laid out, twice.
       measured.current++;
       cur.metrics = buildOffsets(cur.keys, cur.estimateHeight, cur.cache);
+      if (adjusted) cur.onMeasure?.();
       moveWindow();
     };
     measureFnRef.current = measure;

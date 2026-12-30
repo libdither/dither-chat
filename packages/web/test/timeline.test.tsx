@@ -1214,3 +1214,226 @@ test('detached context timeline never trims the jumped-to target when loadNewer 
   await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} focus={target.id} />);
   expect(dom.container.querySelector(`#m-${target.id}`)).not.toBeNull();
 });
+
+test('bringToCenter pre-jumps far targets, tracks live mid-glide shifts, and cancels on user input or supersede', async () => {
+  const { bringToCenter } = await import('../src/ui/timeline/anchors.ts');
+
+  const rafs: FrameRequestCallback[] = [];
+  const origRaf = globalThis.requestAnimationFrame;
+  const origCancelRaf = globalThis.cancelAnimationFrame;
+  let fakeNow = 1000;
+  const origPerfNow = globalThis.performance.now.bind(globalThis.performance);
+  globalThis.performance.now = () => fakeNow;
+  globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
+    rafs.push(cb);
+    return rafs.length;
+  }) as typeof requestAnimationFrame;
+  globalThis.cancelAnimationFrame = ((id: number) => {
+    rafs[id - 1] = () => {};
+  }) as typeof cancelAnimationFrame;
+
+  try {
+    const scroller = dom.document.createElement('div');
+    scroller.className = 'timeline-scroll';
+    let scrollTop = 0;
+    const scrollHeight = 6000;
+    const clientHeight = 400;
+    Object.defineProperty(scroller, 'scrollTop', {
+      get: () => scrollTop,
+      set: (v: number) => {
+        scrollTop = Math.max(-(scrollHeight - clientHeight), Math.min(0, v));
+      },
+      configurable: true,
+    });
+    Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+    scroller.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 600, width: 600, height: 400, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+    const target = dom.document.createElement('div');
+    target.id = 'm-far';
+    // At scrollTop = 0, target is 2000px above the viewport center -> |delta| > 1.5 * 400 (600) triggers pre-jump!
+    let targetBaseY = -1820;
+    target.getBoundingClientRect = () => {
+      const top = 100 + targetBaseY - scrollTop;
+      return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+    };
+    scroller.append(target);
+    dom.container.append(scroller);
+
+    // 1. Far upward glide pre-jumps to ~0.75 * boxH away, absorbs a 160px mid-glide shift, and lands centered.
+    let doneCount = 0;
+    let interruptCount = 0;
+    bringToCenter(scroller, target, () => doneCount++, () => interruptCount++);
+    expect(scrollTop).toBeLessThan(-1500); // pre-jumped most of the 2000px
+    expect(doneCount).toBe(0);
+
+    // Step halfway through the glide, inject a 160px layout shift above target, then finish.
+    fakeNow += 120;
+    rafs.shift()!(fakeNow);
+    targetBaseY += 160;
+    fakeNow += 260;
+    rafs.shift()!(fakeNow);
+    expect(doneCount).toBe(1);
+    expect(interruptCount).toBe(0);
+    expect(Math.round(target.getBoundingClientRect().top - 100)).toBe(180);
+
+    // 2. Far downward glide pre-jumps downward and cancels immediately on user wheel (calls onInterrupt, not then).
+    scrollTop = -3500;
+    targetBaseY = -500; // far below current view
+    doneCount = 0;
+    interruptCount = 0;
+    rafs.length = 0;
+    bringToCenter(scroller, target, () => doneCount++, () => interruptCount++);
+    expect(scrollTop).toBeGreaterThan(-1500);
+    scroller.dispatchEvent(new Event('wheel', { bubbles: true }));
+    expect(interruptCount).toBe(1);
+    expect(doneCount).toBe(0);
+    const frozenTop = scrollTop;
+    fakeNow += 400;
+    while (rafs.length) rafs.shift()!(fakeNow);
+    expect(scrollTop).toBe(frozenTop);
+    expect(doneCount).toBe(0);
+
+    // 3. Explicit cancel handle (second jump superseding first) aborts without calling then or onInterrupt.
+    scrollTop = 0;
+    targetBaseY = -800;
+    doneCount = 0;
+    interruptCount = 0;
+    rafs.length = 0;
+    const cancel = bringToCenter(scroller, target, () => doneCount++, () => interruptCount++);
+    cancel();
+    fakeNow += 400;
+    while (rafs.length) rafs.shift()!(fakeNow);
+    expect(doneCount).toBe(0);
+    expect(interruptCount).toBe(0);
+  } finally {
+    globalThis.performance.now = origPerfNow;
+    globalThis.requestAnimationFrame = origRaf;
+    globalThis.cancelAnimationFrame = origCancelRaf;
+  }
+});
+
+test('holdJumpTarget distinguishes browser scroll-anchoring from manual scroll and filters scroll keys', async () => {
+  const { holdJumpTarget, placeMessage } = await import('../src/ui/timeline/anchors.ts');
+
+  const scroller = dom.document.createElement('div');
+  scroller.className = 'timeline-scroll';
+  let scrollTop = -1200;
+  let scrollHeight = 3000;
+  const clientHeight = 400;
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = Math.max(-(scrollHeight - clientHeight), Math.min(0, v));
+    },
+    configurable: true,
+  });
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+  scroller.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 600, width: 600, height: 400, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+  const row = dom.document.createElement('div');
+  row.id = 'm-hold';
+  let baseY = 700;
+  row.getBoundingClientRect = () => {
+    const top = 100 + baseY - (scrollTop - -1200);
+    return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+  };
+  scroller.append(row);
+  dom.container.append(scroller);
+
+  placeMessage(scroller, row);
+  const hold = holdJumpTarget(scroller, 'hold')!;
+  expect(hold.active).toBe(true);
+
+  // Non-scroll key does not cancel hold.
+  scroller.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', bubbles: true }));
+  expect(hold.active).toBe(true);
+
+  // Browser scroll-anchoring shift alongside scrollHeight growth re-centers synchronously and stays active.
+  scrollHeight = 3260;
+  baseY += 260;
+  scrollTop -= 20;
+  scroller.dispatchEvent(new Event('scroll'));
+  expect(hold.active).toBe(true);
+  expect(Math.round(row.getBoundingClientRect().top - 100)).toBe(180);
+
+  // Manual scroll with unchanged geometry cancels hold immediately.
+  scrollTop -= 150;
+  scroller.dispatchEvent(new Event('scroll'));
+  expect(hold.active).toBe(false);
+
+  // Scroll key (PageDown) also cancels a fresh hold.
+  const hold2 = holdJumpTarget(scroller, 'hold')!;
+  expect(hold2.active).toBe(true);
+  scroller.dispatchEvent(new KeyboardEvent('keydown', { key: 'PageDown', bubbles: true }));
+  expect(hold2.active).toBe(false);
+});
+
+test('in-memory route focus preserves the Jump to latest pill and expands top-edge context', async () => {
+  const baseTs = 1_700_000_000_000;
+  // 200 messages in memory (> WINDOW = 150), target at index 55 (near the top edge of the newest-150 window [50..200]).
+  const messages = Array.from({ length: 200 }, (_, i) => makeMsg(`w_${i}`, 'idn_alice', `msg ${i}`, baseTs + i * 1000));
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: true, loading: false, fetchedAt: Date.now() });
+
+  // Mount at newest end first so Timeline is warm.
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+  const scroller = dom.container.querySelector<HTMLElement>('.timeline-scroll')!;
+  let top = 0;
+  Object.defineProperty(scroller, 'scrollTop', { get: () => top, set: (v: number) => (top = v), configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => 8000, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { get: () => 600, configurable: true });
+  scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 800, width: 800, height: 600, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+  // Give target w_55 a rect far above so placeMessage scrolls scrollTop well past JUMP_SHOW_PX (200).
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} focus="w_55" />);
+  // Top-edge focus (55 - 50 < 20 with start > 0) draws context above w_55 (down to index 5).
+  expect(dom.container.querySelector('#m-w_55')).not.toBeNull();
+  expect(dom.container.querySelector('#m-w_20')).not.toBeNull();
+  // Because drawn.to is non-null (around(55) ends at 105 < 199), Jump to latest stays visible after useEffect runs.
+  expect(dom.container.querySelector('.jump-latest')).not.toBeNull();
+});
+
+test('clicking an in-DOM quote clears any pending off-page reveal so the earlier jump cannot hijack it', async () => {
+  const baseTs = 1_700_000_000_000;
+  const targetInDom = makeMsg('in_dom', 'idn_alice', 'Target already in DOM', baseTs);
+  const offPageRef = makeMsg('off_page', 'idn_alice', 'Old off-page target', baseTs - 600_000);
+  const { quoted } = stateMock();
+  quoted.set(offPageRef.id, offPageRef);
+  const replyOff = makeMsg('r_off', 'idn_bob', 'reply to off-page', baseTs + 1000, { replyToId: offPageRef.id });
+  const replyIn = makeMsg('r_in', 'idn_bob', 'reply to in-dom', baseTs + 2000, { replyToId: targetInDom.id });
+
+  const lookup = Promise.withResolvers<void>();
+  contextRequest = lookup.promise;
+  const scrolledIds: string[] = [];
+  const origScrollIntoView = dom.window.HTMLElement.prototype.scrollIntoView;
+  dom.window.HTMLElement.prototype.scrollIntoView = function (this: HTMLElement) {
+    scrolledIds.push(this.id);
+  };
+
+  try {
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [targetInDom, replyOff, replyIn], hasMore: true, loading: false, fetchedAt: Date.now() });
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+
+    // Click 1: quote pointing to off-page message (starts async jumpTo, sets revealing = 'off_page').
+    dom.container.querySelector<HTMLButtonElement>('#m-r_off .reply-quote')!.click();
+    await dom.flush();
+    expect(jumpedTo).toEqual([['cnv_1', 'off_page']]);
+
+    // Click 2: quote pointing to in-DOM message (must clear revealing = 'off_page').
+    scrolledIds.length = 0;
+    dom.container.querySelector<HTMLButtonElement>('#m-r_in .reply-quote')!.click();
+    await dom.flush();
+    expect(scrolledIds).toEqual(['m-in_dom']);
+
+    // Now the earlier jumpTo resolves and mounts off_page: it must NOT scroll back to m-off_page!
+    scrolledIds.length = 0;
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [offPageRef, targetInDom, replyOff, replyIn], hasMore: false, loading: false, fetchedAt: Date.now() });
+    lookup.resolve();
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    expect(scrolledIds).toEqual([]);
+  } finally {
+    contextRequest = undefined;
+    dom.window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+  }
+});
