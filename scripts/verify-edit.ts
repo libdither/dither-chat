@@ -20,7 +20,8 @@ const check = (ok: unknown, what: string, detail?: unknown) => {
 const until = <T>(what: string, f: () => Promise<T | null | undefined | false>, ms = 30_000) =>
   waitUntil(f, { what, timeoutMs: ms });
 
-const hub = await startDemoHub({ prefix: 'dither-edit-hub-' });
+// A delayed reply to an earlier send can move the row between measuring it and hovering Edit.
+const hub = await startDemoHub({ prefix: 'dither-edit-hub-', env: { DITHER_DEMO_REPLIES: '0' } });
 const { url } = hub;
 const { page: p, close } = await launch();
 

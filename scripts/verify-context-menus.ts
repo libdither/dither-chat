@@ -24,10 +24,6 @@ const point = async (selector: string) => {
   // A route change can slide the timeline under the pointer. Wait for the target and its layout.
   await page.until(`!!${el}?.getClientRects().length && !document.getAnimations().some(a =>
     a.playState === 'running' && a.effect?.getTiming().iterations !== Infinity)`);
-  await page.eval(`document.fonts.ready.then(() => {
-    ${el}.scrollIntoView({ block: 'center', behavior: 'instant' });
-    return new Promise(resolve => requestAnimationFrame(() => resolve(true)));
-  })`);
   // A wrapped link's bounding box can have empty space at its centre. Aim inside the first line.
   const at = `(() => {
     const e = ${el}, r = e?.getClientRects()[0];
@@ -35,6 +31,12 @@ const point = async (selector: string) => {
     const x = r.x + Math.min(20, r.width / 2), y = r.y + Math.min(9, r.height / 2);
     return e.contains(document.elementFromPoint(x, y)) && {x, y};
   })()`;
+  // Centering an already hittable link can nudge the timeline off the bottom. It then snaps
+  // back as the menu opens, and the outside scroll correctly dismisses the menu.
+  await page.eval(`document.fonts.ready.then(() => {
+    if (!${at}) ${el}.scrollIntoView({ block: 'center', behavior: 'instant' });
+    return new Promise(resolve => requestAnimationFrame(() => resolve(true)));
+  })`);
   return until(() => page.eval<{ x: number; y: number } | false | null>(at), `hit target ${selector}`);
 };
 

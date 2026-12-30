@@ -3167,6 +3167,7 @@ class DemoAdapter implements InprocAdapter {
         const peer = this.opened.get(cmd.conversation);
         const others = peer ? [peer] : (conv?.fact.participants ?? []).filter((p) => p !== this.self.nativeId);
         if ((peer || conv?.fact.shape === 'direct') && others[0]) {
+          if (process.env.DITHER_DEMO_REPLIES === '0') break;
           const lines = REPLIES[others[0]] ?? ['👀', 'got it', 'nice'];
           const author = Object.values({ ...D, ...S, ...M }).find((i) => i.nativeId === others[0]) ?? { nativeId: others[0] };
           // They type first, the way an answer arrives on the real networks; their message ends it.
