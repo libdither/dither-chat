@@ -162,6 +162,24 @@ try {
   check(lit?.flash && Math.abs(lit.mid) < 40, 'a click on the quote line brings the message to the middle and lights it up', { ...lit, ms: Date.now() - t0 });
   if (shots) await p.shot(join(shots, 'quote-jump.png'));
 
+  // A lazy embed or picture growing above the jumped-to message right after the jump keeps it centered
+  // instead of pushing it below the bottom of the viewport.
+  const heldAfterMedia = await p.eval<{ mid: number; below: boolean }>(`new Promise((r) => {
+    const t = ${target};
+    let prev = t;
+    for (let i = 0; i < 3 && prev?.previousElementSibling; i++) prev = prev.previousElementSibling;
+    const grow = Object.assign(document.createElement('div'), { className: 'scroll-check-growth' });
+    grow.style.height = '360px';
+    prev.querySelector('.msg-main').append(grow);
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      const s = document.querySelector('.timeline-scroll').getBoundingClientRect();
+      const rb = t.getBoundingClientRect();
+      r({ mid: Math.round(rb.top + rb.height / 2 - (s.top + s.height / 2)), below: rb.top >= s.bottom - 1 });
+      grow.remove();
+    }));
+  })`);
+  check(!heldAfterMedia.below && Math.abs(heldAfterMedia.mid) < 40, 'media growing above a jumped-to message does not push it below the viewport', heldAfterMedia);
+
   // Clicked again with the message already in view: lit up again (it was not, before).
   await p.until(`!${target}.classList.contains('flash')`, 4000);
   // A reply to the message two rows up: both on screen.

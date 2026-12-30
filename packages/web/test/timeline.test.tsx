@@ -1113,3 +1113,104 @@ test('the room for the older-messages spinner stays from before a page is asked 
   await draw(msgs(0, 5), false, false);
   expect(room()).toBeNull();
 });
+
+test('jump placement centers normal rows, top-aligns tall rows, resolves pic-anchor tiles, and holds against media shifts until user input', async () => {
+  const { holdJumpTarget, jumpDelta, placeMessage, resolveJumpTarget } = await import('../src/ui/timeline/anchors.ts');
+
+  const scroller = dom.document.createElement('div');
+  scroller.className = 'timeline-scroll';
+  let scrollTop = -1200;
+  let scrollHeight = 3000;
+  const clientHeight = 400;
+  Object.defineProperty(scroller, 'scrollTop', {
+    get: () => scrollTop,
+    set: (v: number) => {
+      scrollTop = Math.max(-(scrollHeight - clientHeight), Math.min(0, v));
+    },
+    configurable: true,
+  });
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => scrollHeight, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { get: () => clientHeight, configurable: true });
+  scroller.getBoundingClientRect = () => ({ top: 100, bottom: 500, left: 0, right: 600, width: 600, height: 400, x: 0, y: 100, toJSON: () => ({}) }) as DOMRect;
+
+  // Normal row (40px tall): centers vertically in 400px viewport (target topRel = 180).
+  const normal = dom.document.createElement('div');
+  normal.id = 'm-normal';
+  let normalBaseY = 700; // relative to scroller top when scrollTop = -1200 -> off below bottom
+  const topFor = (baseY: number) => 100 + baseY - (scrollTop - -1200);
+  normal.getBoundingClientRect = () => {
+    const top = topFor(normalBaseY);
+    return { top, bottom: top + 40, left: 0, right: 600, width: 600, height: 40, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+  };
+  scroller.append(normal);
+
+  // Tall row (520px tall > 400 - 24): aligns top to scroller.top + 16 instead of centering its middle.
+  const tall = dom.document.createElement('div');
+  tall.id = 'm-tall';
+  const tallBaseY = -300;
+  tall.getBoundingClientRect = () => {
+    const top = topFor(tallBaseY);
+    return { top, bottom: top + 520, left: 0, right: 600, width: 600, height: 520, x: 0, y: top, toJSON: () => ({}) } as DOMRect;
+  };
+  scroller.append(tall);
+
+  // Absorbed picture anchor (0px tall) resolves to its actual tile inside .pics.
+  const pics = dom.document.createElement('div');
+  pics.className = 'pics';
+  const anchor = dom.document.createElement('span');
+  anchor.className = 'pic-anchor';
+  anchor.id = 'm-pic1';
+  const tile = dom.document.createElement('a');
+  tile.className = 'pic';
+  tile.dataset.msg = 'pic1';
+  pics.append(anchor, tile);
+  scroller.append(pics);
+  dom.container.append(scroller);
+
+  expect(resolveJumpTarget(anchor)).toBe(tile);
+  expect(resolveJumpTarget(normal)).toBe(normal);
+
+  // Tall message aligns near top (topRel = 16).
+  expect(jumpDelta(scroller, tall)).toBe(-316);
+  placeMessage(scroller, tall);
+  expect(Math.round(tall.getBoundingClientRect().top - 100)).toBe(16);
+
+  // Normal message centers (topRel = 180) and holdJumpTarget keeps it centered when media above grows.
+  scrollTop = -1200;
+  placeMessage(scroller, normal);
+  expect(Math.round(normal.getBoundingClientRect().top - 100)).toBe(180);
+
+  const hold = holdJumpTarget(scroller, 'normal');
+  expect(hold?.active).toBe(true);
+  // Simulate 320px embed image loading above normal (pushes normal down below the 400px bottom!).
+  scrollHeight = 3320;
+  normalBaseY += 320;
+  hold!.adjust();
+  expect(Math.round(normal.getBoundingClientRect().top - 100)).toBe(180);
+
+  // User wheel cancels the hold immediately so subsequent layout shifts never fight the reader.
+  scroller.dispatchEvent(new dom.window.Event('wheel', { bubbles: true }));
+  expect(hold!.active).toBe(false);
+  const beforeAfterWheel = scrollTop;
+  normalBaseY += 200;
+  hold!.adjust();
+  expect(scrollTop).toBe(beforeAfterWheel);
+});
+
+test('detached context timeline never trims the jumped-to target when loadNewer appends past WINDOW', async () => {
+  const baseTs = 1_700_000_000_000;
+  const initial = Array.from({ length: 61 }, (_, i) => makeMsg(`d_${i}`, 'idn_alice', `msg ${i}`, baseTs + i * 1000));
+  const target = initial[30];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: initial, hasMore: true, loading: false, detached: true, fetchedAt: Date.now() });
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} focus={target.id} />);
+  expect(dom.container.querySelector(`#m-${target.id}`)).not.toBeNull();
+
+  // Simulate multiple loadNewer appends pushing total length past WINDOW + WINDOW_TRIM_SLACK (182).
+  const expanded = [
+    ...initial,
+    ...Array.from({ length: 180 }, (_, i) => makeMsg(`d_${61 + i}`, 'idn_alice', `newer ${i}`, baseTs + (61 + i) * 1000)),
+  ];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: expanded, hasMore: true, loading: false, detached: true, fetchedAt: Date.now() });
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} focus={target.id} />);
+  expect(dom.container.querySelector(`#m-${target.id}`)).not.toBeNull();
+});
