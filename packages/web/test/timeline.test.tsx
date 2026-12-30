@@ -1189,7 +1189,7 @@ test('jump placement centers normal rows, top-aligns tall rows, resolves pic-anc
   expect(Math.round(normal.getBoundingClientRect().top - 100)).toBe(180);
 
   // User wheel cancels the hold immediately so subsequent layout shifts never fight the reader.
-  scroller.dispatchEvent(new dom.window.Event('wheel', { bubbles: true }));
+  scroller.dispatchEvent(new Event('wheel', { bubbles: true }));
   expect(hold!.active).toBe(false);
   const beforeAfterWheel = scrollTop;
   normalBaseY += 200;
