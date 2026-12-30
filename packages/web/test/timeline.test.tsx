@@ -27,6 +27,7 @@ mock.module('../src/state.ts', () => ({
 mock.module('../src/phone.ts', phoneMock);
 
 const { changed, flush } = await import('../src/versions.ts');
+const { tapContext } = await import('../src/arrived.ts');
 const { db: storeDb } = await import('../src/store.ts');
 const { unreadOnOpen } = await import('../src/ui/timeline/window.tsx');
 const { ElsewhereRows } = await import('../src/ui/Elsewhere.tsx');
@@ -1024,6 +1025,41 @@ test('a notification waits for older context before showing rows and restores th
     expect(dom.container.querySelector('#m-msg_latest')).not.toBeNull();
   } finally {
     contextRequest = undefined;
+  }
+});
+
+test('Android can show replies before sync and only the real page can mark the chat read', async () => {
+  const target = makeMsg('msg_tap', 'idn_alice', 'Tapped', 2000);
+  notificationMessage.value = target.id;
+  const page = { key: 'c:cnv_1', messages: [makeMsg('saved', 'idn_bob', 'Old', 1000)], hasMore: true, loading: true, fetchedAt: 1 };
+  timelines.set(page.key, page);
+  const draw = () => dom.mount(<Timeline tkey={page.key} convIds={['cnv_1']} onReply={() => {}} />);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  contextRequest = promise;
+  try {
+    tapContext.value = [target, makeMsg('reply', 'idn_bob', 'New reply', 3000)];
+    await draw();
+    expect(dom.container.querySelector('#m-msg_tap')).toBeTruthy();
+    expect(dom.container.querySelector('#m-reply')).toBeTruthy();
+    expect(dom.container.querySelector('.tap-below')).toBeTruthy();
+    expect(page.messages.map(m => m.id)).toEqual(['saved']);
+    const scroller = dom.container.querySelector<HTMLElement>('.timeline-scroll')!;
+    Object.defineProperty(scroller, 'scrollTop', { value: -120, writable: true });
+    scroller.dispatchEvent(new Event('scroll'));
+    await draw();
+    expect(dom.container.querySelector('#m-reply')).toBeTruthy();
+    expect(marked).toEqual([]);
+    page.messages = [{ ...target, body: 'Edited' }];
+    page.loading = false;
+    resolve();
+    await draw();
+    expect(dom.container.querySelector('#m-msg_tap')?.textContent).toContain('Edited');
+    expect(dom.container.querySelector('#m-reply')).toBeNull();
+    expect(dom.container.querySelector('.tap-below')).toBeNull();
+  } finally {
+    resolve();
+    contextRequest = undefined;
+    tapContext.value = null;
   }
 });
 

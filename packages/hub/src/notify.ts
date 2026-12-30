@@ -10,7 +10,7 @@ import type { NoticeDelivery } from './notices/index.ts';
 import type { PushService } from './push.ts';
 import type { HubServer } from './server.ts';
 import type { Store } from './store.ts';
-import { arrivedCopy, fitArrived } from './arrived.ts';
+import { arrivedCopy, fitArrived, PUSH_BYTES } from './arrived.ts';
 import { jobFailed } from './errors.ts';
 import { isFreshLive } from './latenews.ts';
 import { pushPayload } from './webpush.ts';
@@ -18,7 +18,7 @@ import type { ComposedLook } from './activity.ts';
 
 interface NotifierDeps {
   /** With messageView and conversationView, a message's push carries a copy of it (arrived.ts). */
-  store: Pick<Store, 'notifyLook' | 'one'> & Partial<Pick<Store, 'messageView' | 'conversationView'>>;
+  store: Pick<Store, 'notifyLook' | 'one'> & Partial<Pick<Store, 'messageView' | 'conversationView' | 'messages'>>;
   activity: Pick<ActivityStore, 'notification' | 'sent' | 'skipped'> & Partial<Pick<ActivityStore, 'composed'>>;
   devices: Pick<Devices, 'addressed' | 'quietOn'>;
   push: Pick<PushService, 'desktops' | 'notify'> & Partial<Pick<PushService, 'clear' | 'clearBrowsers'>>;
@@ -175,7 +175,8 @@ export class Notifier {
     const extra: Record<string, unknown> = { ...pushExtra, ...look, ...grouped, ...vote, ...keep, ...(nid ? { nid } : {}) };
     // A copy of the message, so the device shows it before it reaches the hub, where it fits (arrived.ts).
     const copy = kind === 'message' && store.messageView && store.conversationView ? arrivedCopy(store as Required<NotifierDeps['store']>, conversationId, messageId) : null;
-    const arrived = copy && fitArrived(pushPayload(title, body, conversationId, { ...extra, device: DEVICE_ROOM }), copy);
+    const arrived = copy && fitArrived(pushPayload(title, body, conversationId, { ...extra, device: DEVICE_ROOM }), copy, PUSH_BYTES,
+      () => store.messages?.(conversationId, { ts: copy.message.ts, id: messageId }, 3).messages ?? []);
     if (arrived) extra.arrived = arrived;
     const sounds = sounded(level, extra);
     const didSound = sounds || !!desktopAlert;

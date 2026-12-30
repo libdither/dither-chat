@@ -60,6 +60,30 @@
   :where(.timeline-inner > *) {
     height: calc-size(auto, round(up, size, 1px));
   }
+  /* Reserve only the unfilled part of the view while a notification opens. */
+  .tap-above,
+  .tap-below {
+    flex: none;
+    height: 0;
+    overflow: hidden;
+  }
+  .tap-below {
+    color: var(--text-faint);
+    opacity: 0.22;
+    mask-image: linear-gradient(black, transparent);
+  }
+  .tap-below i {
+    display: block;
+    margin: 20px 12px;
+    height: 32px;
+    background:
+      radial-gradient(circle closest-side, currentColor 96%, transparent) left center / 32px 32px no-repeat,
+      linear-gradient(currentColor 0 0) 44px 3px / 22% 8px no-repeat,
+      linear-gradient(currentColor 0 0) 44px 20px / 64% 8px no-repeat;
+  }
+  .tap-below i:nth-child(even) {
+    width: 70%;
+  }
   .older-room {
     flex-shrink: 0;
     height: 40px;

@@ -2,7 +2,7 @@ import { showsGone } from '@dither-chat/protocol';
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { noteNewest, noteSeen } from '../../activity.ts';
-import { isArrivedCopy } from '../../arrived.ts';
+import { isArrivedCopy, tapContext, withPushContext } from '../../arrived.ts';
 import { retention } from '../../history.ts';
 import { phone, reducedMotion } from '../../phone.ts';
 import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_SLICE } from '../../scrollStream.ts';
@@ -28,7 +28,7 @@ import { useNavigation } from '../navigation.tsx';
 import { linkUi, offline } from '../Offline.tsx';
 import { heldByPictures } from '../PictureSwitch.tsx';
 import { useMessageActions } from './actions.tsx';
-import { bringToCenter, findAnchorMsg, holdJumpTarget, type JumpHold, placeMessage } from './anchors.ts';
+import { bringToCenter, findAnchorMsg, holdJumpTarget, type JumpHold, placeMessage, sizeTapGaps } from './anchors.ts';
 import { useTimelineJump } from './jumps.ts';
 
 /** Messages drawn at the newest end of a timeline. The rest stay in memory and are drawn as the view nears them. */
@@ -150,6 +150,8 @@ export function useTimelineScroll(
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
+  // Scrolling cancels placement, but the preview stays visible until the real page arrives.
+  const previewing = useRef<string | undefined>(undefined);
   const placedTail = useRef<string | undefined>(undefined);
   const [missed, setMissed] = useState<string | null>(null);
   const away = useSignal(false);
@@ -203,7 +205,7 @@ export function useTimelineScroll(
       topSeen.current = top;
       heightSeen.current = s.scrollHeight;
       clientHeightSeen.current = s.clientHeight;
-      following.current = Math.abs(top) < FOLLOW && drawn.current.to === null && !timelines.get(tkey)?.detached;
+      following.current = !previewing.current && Math.abs(top) < FOLLOW && drawn.current.to === null && !timelines.get(tkey)?.detached;
       syncAway(top);
     });
   };
@@ -299,8 +301,13 @@ export function useTimelineScroll(
   // Later replies can render before the saved page finishes syncing. Recenter on that render,
   // before the gap animation can move the target, unless the reader already scrolled away.
   const opening = fromNotification && scrolledTo.current !== focusKey;
-  const target = focus && fromNotification && (opening || placedTail.current) ? t?.messages.find(m => m.id === focus) : undefined;
-  const previewTail = target && (t?.from || (t?.loading && !t.older) || isArrivedCopy(target)) ? t?.messages.at(-1)?.id : undefined;
+  const tapping = fromNotification && missed !== focusKey && (opening || previewing.current);
+  const saved = tapping ? t?.messages.find(m => m.id === focus) : undefined;
+  const waiting = tapping && !t?.detached && (!saved || t?.from || (t?.loading && !t.older) || isArrivedCopy(saved));
+  const early = waiting && tapContext.value;
+  const native = early && early.some(m => m.id === focus && convIds.includes(m.conversationId)) ? early : null;
+  const preview = !!(waiting && (native || saved));
+  const previewTail = preview ? (native ? 'native:' : 'kept:') + (native ?? t?.messages)?.at(-1)?.id : undefined;
   const needsFocus = () => scrolledTo.current !== focusKey || (placedTail.current && placedTail.current !== previewTail);
   const flushFocus = () => {
     if (!focus || !needsFocus()) return;
@@ -316,13 +323,14 @@ export function useTimelineScroll(
     jumping.current = false;
     // A pending prepend may still be anchored to the message visible before the tap.
     pendingAnchor.current = liveAnchor.current = null;
+    if (preview && scroller.current) sizeTapGaps(scroller.current, el);
     placeMessage(scroller.current, el);
     if (scroller.current) {
       const top = scroller.current.scrollTop;
       topSeen.current = top;
       heightSeen.current = scroller.current.scrollHeight;
       clientHeightSeen.current = scroller.current.clientHeight;
-      following.current = Math.abs(top) < FOLLOW && drawn.current.to === null && !t?.detached;
+      following.current = !preview && Math.abs(top) < FOLLOW && drawn.current.to === null && !t?.detached;
       syncAway(top);
       startJumpHold(focus);
     } else {
@@ -330,13 +338,21 @@ export function useTimelineScroll(
     }
     if (firstPlacement) flashIt(focus);
   };
-  useLayoutEffect(flushFocus);
+  useLayoutEffect(() => {
+    previewing.current = preview ? focus : undefined;
+    flushFocus();
+  });
 
   // Keep the opening state until the requested window is ready. A slow or failed lookup
   // still leaves the saved chat available, even if the notification had no offline copy.
   const off = offline.value;
-  const locating = opening && missed !== focusKey && !target && !off && linkUi.value !== 'slow';
-  const msgs = locating ? [] : t?.messages ?? [];
+  const locating = opening && missed !== focusKey && !saved && !native && !off && linkUi.value !== 'slow';
+  const msgs = useMemo(() => {
+    if (locating) return [];
+    if (native) return native;
+    if (t && saved && isArrivedCopy(saved)) return withPushContext(t.messages, saved);
+    return t?.messages ?? [];
+  }, [locating, native, t, tRev, t?.messages, saved]);
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
   const heldDrawn = msgs.length;
   // Settings → Adversarial features, or the chat's own say: kept deleted and disappeared messages not shown at all.
@@ -519,11 +535,17 @@ export function useTimelineScroll(
     if (cancelJumpGlide.current || locating) return;
     const el = scroller.current;
     // Shown at the newest message (read as it comes): the hub sends the phones no push about it (activity.ts).
-    noteNewest(watchKey, el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
+    noteNewest(watchKey, !preview && el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
     if (!el) return;
     const scrollTop = el.scrollTop;
     const prevTop = topSeen.current;
     if (scrollTop !== prevTop) placedTail.current = undefined;
+    // A partial window has neither a real paging boundary nor a newest message to mark read.
+    if (preview) {
+      following.current = false;
+      topSeen.current = scrollTop;
+      return;
+    }
     // Only read live scrollHeight when following the bottom (or before ResizeObserver's first measure): reading
     // scrollHeight while scrolled up on a phone forces a synchronous layout on every scroll frame.
     let scrollHeight = heightSeen.current;
@@ -849,6 +871,16 @@ export function useTimelineScroll(
       heightSeen.current = liveH;
       clientHeightSeen.current = liveC;
       if (prevC > 0 && liveC !== prevC) liveAnchor.current = null;
+      // The offline banner can resize a preview long after the ordinary jump hold has expired.
+      if (previewing.current && placedTail.current && !heldByPictures(el)) {
+        const row = document.getElementById('m-' + previewing.current);
+        if (row) {
+          sizeTapGaps(el, row);
+          placeMessage(el, row);
+          topSeen.current = el.scrollTop;
+        }
+        return;
+      }
       if (jumpHold.current?.active && !heldByPictures(el)) {
         jumpHold.current.adjust();
         return;
@@ -915,7 +947,7 @@ export function useTimelineScroll(
   if (received && following.current) stopJumpHold();
   const canAnimate = () => {
     const el = scroller.current;
-    return el && !jumping.current && !document.hidden && !reducedMotion() && el.closest('.rest-open') && Math.abs(el.scrollTop) < FOLLOW;
+    return el && !preview && !placedTail.current && !jumping.current && !document.hidden && !reducedMotion() && el.closest('.rest-open') && Math.abs(el.scrollTop) < FOLLOW;
   };
   // The common live append and send paths only need one measurement after layout.
   const insertions = same && !received && prev.pending === mine.length && prev.at !== at && prev.at.size &&
@@ -942,7 +974,7 @@ export function useTimelineScroll(
   useEffect(() => {
     const prev = lastTail.current;
     lastTail.current = { key: tkey, id: tailId };
-    if (prev.key !== tkey || !prev.id || !tailId || t?.detached) return;
+    if (preview || prev.key !== tkey || !prev.id || !tailId || t?.detached) return;
     const el = scroller.current;
     if (following.current || jumping.current || !el) return;
     if (drawn.current.to === null && Math.abs(el.scrollTop) < 40) return;
@@ -1031,7 +1063,7 @@ export function useTimelineScroll(
   };
 
   return {
-    t, msgs, all, at, start, end, off, locating, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, preview, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   };

@@ -80,6 +80,10 @@ object Notifications {
         return "/inbox/c/$conv" + if (params.isEmpty()) "" else params.joinToString("&", "?")
     }
 
+    /** Only a chat message from chatHash can start a context GET. Mail has its own timeline. */
+    internal fun tappedMessage(hash: String?): String? =
+        hash?.let { Regex("""/inbox/c/[\w-]+\?(?:n=[^&]*&)?nm=(msg_[\w-]+)""").matchEntire(it)?.groupValues?.get(1) }
+
     fun show(c: Context, d: JSONObject) {
         channels(c)
         // Read on some device: its notification goes, quietly, and that is no outcome of the notification's own.

@@ -11,13 +11,14 @@
  * inbox, unless the hub's copy replaced them already. Kept pages never see it: their catch-up asks from their newest
  * message the hub sent (`heldEnds`), not from a copy.
  *
- * Only what is newer than the snapshot is shown, and nothing kept longer than KEEP_MS. Only messages that notify
- * are pushed. The timeline uses `isArrivedCopy` to mark possible gaps above groups of push copies.
+ * Only what is newer than the snapshot is shown, and nothing kept longer than KEEP_MS.
+ * The timeline uses `isArrivedCopy` to mark possible gaps above groups of push copies.
  */
+import { signal } from '@preact/signals';
 import type { ArrivedRecord, FromWorker } from './worker/messages.ts';
 import type * as P from '@dither-chat/protocol';
-import { db, inbox, setConversationLocal, timelines, type Timeline } from './store.ts';
-import { conversationMetaChanged, firstHeld, mergeInbox, pushCopies as copies, upsertInto } from './syncmodel.ts';
+import { db, inbox, notificationMessage, notificationTapSeq, route, setConversationLocal, timelines, type Timeline } from './store.ts';
+import { conversationMetaChanged, firstHeld, mergeInbox, messageOrder, pushCopies as copies, upsertInto } from './syncmodel.ts';
 import { changed, timelineChanged } from './versions.ts';
 
 export type { ArrivedRecord };
@@ -33,6 +34,7 @@ interface OverlayPlan {
   convs: Map<string, ConvState>;
   /** The messages to show, oldest first. */
   messages: P.MessageView[];
+  before: Map<string, P.MessageView[]>;
 }
 
 const isRecord = (r: any): r is ArrivedRecord =>
@@ -52,6 +54,7 @@ const readAll = (v: P.VantageView[], upTo: number | undefined): P.VantageView[] 
 export function planOverlay(records: unknown[], conv: (id: string) => P.ConversationView | undefined, now = Date.now()): OverlayPlan {
   const convs = new Map<string, ConvState>();
   const messages: P.MessageView[] = [];
+  const before = new Map<string, P.MessageView[]>();
   const valid = records.filter((r): r is ArrivedRecord => isRecord(r) && now - r.at <= KEEP_MS).sort((a, b) => a.at - b.at);
   const newest = new Map<string, { at: number; s: ConvState }>();
   for (const r of valid) {
@@ -63,6 +66,9 @@ export function planOverlay(records: unknown[], conv: (id: string) => P.Conversa
     if (m.ts < known || (m.ts === known && c.lastMessage?.id === m.id)) continue;
     const body = a.cut ? `${m.body}…` : m.body;
     messages.push(a.cut ? { ...m, body } : m);
+    if (Array.isArray(a.before)) {
+      before.set(m.id, a.before.filter(x => x?.conversationId === r.conv && !x.deleted && x.ts >= known && x.id !== m.id && messageOrder(x, m) < 0));
+    }
     // The hub leaves out the preview's text when it is the message's body (hub arrived.ts).
     const lastMessage = a.lastMessage?.id === m.id && !a.lastMessage.text && body ? { ...a.lastMessage, text: body } : a.lastMessage;
     if ((a.lastMessageAt ?? -Infinity) > known && (a.lastMessageAt ?? -Infinity) >= (newest.get(r.conv)?.s.lastMessageAt ?? -Infinity))
@@ -84,7 +90,7 @@ export function planOverlay(records: unknown[], conv: (id: string) => P.Conversa
   const seen = new Set<string>();
   const out = messages.reverse().filter((m) => !seen.has(m.id) && !!seen.add(m.id)).reverse();
   out.sort((a, b) => a.ts - b.ts);
-  return { convs, messages: out };
+  return { convs, messages: out, before };
 }
 
 // ------------------------------------------------------------------ the layer
@@ -101,6 +107,28 @@ let shown: P.MessageView[] = [];
 /** What the copies pushed off the end of a full inbox, put back when they go. */
 let bumped: P.MessageView[] = [];
 
+// Neither preview belongs in a timeline, inbox, read receipt or sync cursor. Only the tapped visit draws it.
+const preceding = new WeakMap<P.MessageView, P.MessageView[]>();
+export function withPushContext(messages: P.MessageView[], target: P.MessageView) {
+  const before = preceding.get(target);
+  if (!before?.length) return messages;
+  const out = messages.slice();
+  for (const m of before) if (!out.some(x => x.id === m.id)) upsertInto(out, m);
+  return out;
+}
+
+export const tapContext = signal<P.MessageView[] | null>(null);
+notificationTapSeq.subscribe(() => { tapContext.value = null; });
+notificationMessage.subscribe(() => { tapContext.value = null; });
+
+/** Android may beat the page to the hub, or answer after another notification or navigation. */
+export function receiveTapContext(id: string, messages: P.MessageView[]) {
+  const r = route.peek();
+  if (r.view !== 'inbox' || !r.conv || notificationMessage.peek() !== id || !Array.isArray(messages)) return;
+  if (messages.every(m => m?.conversationId === r.conv) && messages.some(m => m.id === id && !m.deleted))
+    tapContext.value = messages;
+}
+
 /** A message on screen that is a push's copy, not yet the hub's. */
 export const isArrivedCopy = (m: P.MessageView) => copies.has(m);
 
@@ -110,6 +138,8 @@ export const hasArrivedOverlay = () => phase === 'open' && (swapped.size > 0 || 
 /** A copy changed in place (a reaction, a mark: state.ts patchMessage) is still a copy. */
 export function carryArrived(from: P.MessageView, to: P.MessageView) {
   if (copies.has(from)) copies.add(to);
+  const before = preceding.get(from);
+  if (before) preceding.set(to, before);
 }
 
 /** Records came (the worker's store, or the Android app's hello): shown if the snapshot is up and the hub is not. */
@@ -166,7 +196,14 @@ function apply() {
     swapped.set(id, { before: b, put });
   }
   const fresh = plan.messages.filter((m) => !shown.some((x) => x.id === m.id));
-  for (const m of fresh) copies.add(m);
+  for (const m of fresh) {
+    copies.add(m);
+    const before = plan.before.get(m.id);
+    if (before?.length) {
+      for (const x of before) copies.add(x);
+      preceding.set(m, before);
+    }
+  }
   shown = [...shown, ...fresh];
   // Not over a copy the inbox already has from the hub.
   const inboxed = fresh.filter((m) => !inbox.value.some((x) => x.id === m.id));
@@ -308,6 +345,7 @@ export function doneArrived(upTo: number) {
 
 /** Signing out (login.ts): none of it outlives the session. */
 export function forgetArrived() {
+  tapContext.value = null;
   tellApp?.(Number.MAX_SAFE_INTEGER);
   try {
     indexedDB.deleteDatabase(DB);

@@ -372,6 +372,8 @@ class MainActivity : Activity() {
         dropWeb()
         hub = origin
         pendingHash = hash
+        val b = Bridge(this, origin)
+        b.prefetchTap(hash)
         val w = WebView(this)
         w.setBackgroundColor(bg)
         w.settings.apply {
@@ -391,7 +393,6 @@ class MainActivity : Activity() {
         }
         // Only the hub's origin gets the bridge: a page it links to never sees DitherAndroid at all.
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            val b = Bridge(this, origin)
             WebViewCompat.addWebMessageListener(w, "DitherAndroid", setOf(origin.toString()), b)
             bridge = b
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) WebViewCompat.addDocumentStartJavaScript(w, PROBE, setOf(origin.toString()))
@@ -702,6 +703,7 @@ class MainActivity : Activity() {
                     webPaused = false
                 }
                 b.send(BridgeEvent.OPEN.message().put(BridgeField.HASH, hash))
+                b.prefetchTap(hash)
             } else hub?.let { showWeb(it, hash) }
         }
         answerFrom(intent)
