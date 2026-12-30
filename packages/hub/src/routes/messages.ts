@@ -2,7 +2,7 @@
  * Message, conversation-message, search, send-queue, post, event, feed, reply-mark, and translation routes.
  */
 import type * as P from '@dither-chat/protocol';
-import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, NETWORK_META, NETWORKS, postIdOf } from '@dither-chat/protocol';
+import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, http, NETWORK_META, NETWORKS, postIdOf } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bearerOf, cookieOf } from '../auth.ts';
 import { parseCursor } from '../chats.ts';
@@ -15,6 +15,7 @@ import { mailPlaces } from '../mail/places.ts';
 import { lowerForSend } from '../mentionrefs.ts';
 import { mentionables } from '../mentions.ts';
 import { PostsError } from '../posts.ts';
+import { reactionOrder } from '../reaction-order.ts';
 import type { ReplyMark } from '../replymarks.ts';
 import type { Router } from '../router.ts';
 import { SearchCalledOff, type SearchAsk } from '../search-thread.ts';
@@ -29,10 +30,11 @@ import type { ReplyMarks } from '../replymarks.ts';
 import type { SearchThread } from '../search-thread.ts';
 import type { Timelines } from '../timelines.ts';
 import type { Translator } from '../translate.ts';
+import { route } from './contract.ts';
 import type { RouteHelpers, ServerOpts } from './core.ts';
 
 export interface MessagesRouteContext extends Pick<RouteHelpers, 'store' | 'sup' | 'triage' | 'uploads' | 'queue' | 'flush' | 'readConversation' | 'queueSend'> {
-  readonly opts: Pick<ServerOpts, 'mail' | 'readQueue' | 'clock'>;
+  readonly opts: Pick<ServerOpts, 'mail' | 'readQueue' | 'clock' | 'reactionVectors'>;
   readonly netsearch: NetSearch;
   readonly searchThread: SearchThread | null;
   readonly posts: Posts;
@@ -187,6 +189,11 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
     if (!r) return bad('no such message', 404);
     ctx.flush();
     return ok(r);
+  });
+
+  route(router, http.reactionOrder, async ({ params, ctx, json, ok }) => {
+    const { keys } = await json();
+    return ok(reactionOrder(ctx.store, ctx.opts.reactionVectors, params.id, keys));
   });
 
   router.post(/^\/api\/messages\/([\w-]+)\/react$/, async ({ match, ctx, json, ok, bad }) => {

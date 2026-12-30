@@ -15,6 +15,7 @@ import type { TurnConfig } from '../calls.ts';
 import type { Clock } from '../clock.ts';
 import type { CallRoomSocketData } from '../democalls.ts';
 import type { Devices } from '../devices.ts';
+import type { EmbeddingStore } from '../embeddings.ts';
 import type { FollowConfig } from '../follows.ts';
 import type { ForYou } from '../foryou.ts';
 import type { JxlTools } from '../jxl.ts';
@@ -79,6 +80,7 @@ export interface ServerOpts {
   push?: PushService;
   readTs?: (tag: string) => number;
   readQueue?: ReadQueue;
+  reactionVectors?: EmbeddingStore;
   onCategoriesChanged?: (force?: boolean) => void;
   probeCategory?: (question: string) => Promise<P.CategoryProbe>;
   onDemoReset?: () => Promise<void>;

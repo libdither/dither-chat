@@ -359,6 +359,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     push,
     readTs: (tag) => delivery.readTs(tag),
     readQueue,
+    reactionVectors: embeddings?.store,
     onCategoriesChanged: (force) => void categorizer.refresh(force),
     probeCategory: (question) => categorizer.probe(question),
     attention,

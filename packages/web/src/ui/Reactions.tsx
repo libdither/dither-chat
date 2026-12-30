@@ -2,14 +2,14 @@ import './ChatTimeline.css';
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import type * as P from '@dither-chat/protocol';
-import { NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
+import { http, NETWORK_META, REACTION_RULES } from '@dither-chat/protocol';
 import { emojiNow, loadEmoji, searchEmoji, SKIN_TONES, skinOf } from '../emoji.ts';
 import { customMarkup } from '../emojiComplete.ts';
 import { gridShape, gridWindow, rowsOf, type GridShape, type Run } from '../emojiGrid.ts';
 import { authorName, faceOf } from '../model.ts';
 import { clearReactions, modOf } from '../moderate.ts';
-import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
-import { absorbIdentities, accountsRev, api, connected, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
+import { addLook, hasMine, keyText, knownReactionContext, pickerFor, quickReactions, recommendationKeys, reactedAt, reactionContext, reactionScope, reactionTip, reactorsFor, replacing, toggleReaction, whenText, whenTitle, type Picked } from '../reactions.ts';
+import { absorbIdentities, accountsRev, api, callEndpoint, connected, db, identitiesRev, isSelfIdentity, pref, reactionScopeRev, setPrefs } from '../state.ts';
 import { applyUpdate, updateReady } from '../pwa.ts';
 import { coarsePointer, phone, useLayer } from '../phone.ts';
 import { historyOnMenu, openHistory } from '../messageHistory.ts';
@@ -163,7 +163,7 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
             {k}
           </button>
         ))}
-        <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" />
+        <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" quick={live} />
       </>
     );
   }
@@ -346,12 +346,12 @@ export function HoverReactions({ m }: { m: P.MessageView }) {
           </button>
         ))}
       </div>
-      <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" />
+      <AddButton m={m} class="icon-btn small" label="More reactions" dataKey="A" quick={keys} />
     </>
   );
 }
 
-function AddButton({ m, class: cls, label, dataKey }: { m: P.MessageView; class: string; label?: string; dataKey?: string }) {
+function AddButton({ m, class: cls, label, dataKey, quick }: { m: P.MessageView; class: string; label?: string; dataKey?: string; quick?: string[] }) {
   const look = addLook(m);
   return (
     <button
@@ -361,7 +361,7 @@ function AddButton({ m, class: cls, label, dataKey }: { m: P.MessageView; class:
       aria-label={label ?? look.title}
       // The catalog loads while the pointer is on its way, so the picker opens whole.
       onPointerEnter={() => void loadEmoji().catch(() => {})}
-      onClick={(e) => (pickerFor.value = { message: m, anchor: (e.currentTarget as HTMLElement).getBoundingClientRect() })}
+      onClick={(e) => (pickerFor.value = { message: m, anchor: (e.currentTarget as HTMLElement).getBoundingClientRect(), quick: quick ?? quickReactions(m.network, phone.peek() ? 5 : 4) })}
     >
       <Icon name={look.icon} size={15} />
     </button>
@@ -423,6 +423,7 @@ interface Section {
   icon?: string;
   img?: string | null;
   items: Item[];
+  pending?: boolean;
 }
 
 const CATEGORY_ICON: Record<string, string> = { people: 'smile', nature: 'leaf', foods: 'apple', activity: 'gamepad', places: 'car', objects: 'bulb', symbols: 'heart', flags: 'flag' };
@@ -504,6 +505,10 @@ function EmojiGrid({ sections, collapsed, fold, mine, scroller, look, onActive }
             if (from >= rows) break;
             gap(from);
             for (let i = from * cols; i < Math.min(to * cols, s.items.length); i++) {
+              if (s.pending) {
+                kids.push(<span key={i} class="ep-pending" />);
+                continue;
+              }
               let b = made.get(first + i);
               if (!b) made.set(first + i, (b = cell(s.items[i], first + i, mine, i)));
               kids.push(b);
@@ -516,6 +521,7 @@ function EmojiGrid({ sections, collapsed, fold, mine, scroller, look, onActive }
           <section
             class={`ep-section ${open ? '' : 'collapsed'}`}
             data-sec={s.id}
+            aria-busy={s.pending}
             key={s.id}
             onFocusIn={(e) => {
               const b = (e.target as Element).closest<HTMLElement>('.ep-emoji');
@@ -551,7 +557,7 @@ function EmojiGrid({ sections, collapsed, fold, mine, scroller, look, onActive }
  * Writing takes Unicode emoji anywhere, and a server's custom emoji only on Discord, as its <:name:id> markup; a
  * Matrix pack's go only as reactions (EmojiComplete.tsx says the same).
  */
-type Target = { kind: 'react'; m: P.MessageView } | { kind: 'insert'; conversationId: string; network: P.Network; insert: (text: string) => void };
+type Target = { kind: 'react'; m: P.MessageView; quick: string[] } | { kind: 'insert'; conversationId: string; network: P.Network; insert: (text: string) => void };
 
 /** A custom emoji that can go into a message's text: Discord's, by its name:id key. */
 const inTextKey = (key: string) => /^\S+:\d+$/.test(key);
@@ -630,6 +636,32 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
   const onMessage = m ? m.reactions.filter((r, i, all) => all.findIndex((x) => x.key === r.key) === i) : [];
   const distinctFull = rules.maxDistinct !== undefined && onMessage.length >= rules.maxDistinct;
   const existingOnly = !inserting && (!!ctx?.existingOnly || distinctFull);
+
+  // Freeze the candidate set at open. Reserve its rows until the one ranking request settles,
+  // so a late response can never move an emoji under the pointer or push the next section down.
+  const [usage] = useState(() => db.reactionUsage.slice());
+  const [candidates] = useState(() => target.kind === 'react' ? recommendationKeys(usage, target.quick, target.m.reactions) : []);
+  const [order, setOrder] = useState<string[] | null>(() => candidates.length < 2 || !online ? candidates : null);
+  const allowed = !existingOnly && ctx?.canReact !== false;
+  useEffect(() => {
+    if (!allowed || !m || order) return;
+    const request = new AbortController();
+    const timeout = setTimeout(() => {
+      request.abort();
+      setOrder(candidates);
+    }, 400);
+    callEndpoint(http.reactionOrder, { params: { id: m.id }, body: { keys: candidates }, signal: request.signal })
+      .catch(() => candidates)
+      .then((keys) => {
+        clearTimeout(timeout);
+        if (!request.signal.aborted) setOrder(keys);
+      });
+    return () => {
+      clearTimeout(timeout);
+      request.abort();
+    };
+  }, [allowed, m, candidates, order]);
+
   const swap = m ? replacing(m) : undefined;
   const mine = useMemo(() => new Set(m ? m.reactions.filter((r) => r.style === style && hasMine(r)).map((r) => r.key) : []), [m?.reactions, style]);
   // The custom emoji this pick can use: all of them for a reaction; for writing, Discord's alone.
@@ -650,16 +682,21 @@ function Picker({ target, anchor, onClose, inline }: { target: Target; anchor: D
     const sections: Section[] = [];
     if (onMessage.length) sections.push({ id: 'here', title: 'On this message', kind: 'here', items: onMessage.map((r) => item(r.key, r.emoji)) });
     if (!existingOnly) {
+      if (candidates.length) {
+        sections.push({ id: 'recommended', title: 'Recommended', kind: 'custom', icon: 'sparkles', pending: !order, items: (order ?? candidates).map((k) => item(k)) });
+      }
       // Your usage is counted per network; here one emoji is one button, and only what works on this network shows.
       // Four rows of the computer picker's nine.
-      const frequent = db.reactionUsage.filter((u, i, all) => (u.network === network || !u.emoji) && (!isCustomKey(u.key) || customs.has(u.key)) && all.findIndex((x) => x.key === u.key) === i).slice(0, FREQUENT_SHOWN);
+      const frequent = usage
+        .filter((u, i, all) => !candidates.includes(u.key) && (u.network === network || !u.emoji) && (!isCustomKey(u.key) || customs.has(u.key)) && all.findIndex((x) => x.key === u.key) === i)
+        .slice(0, FREQUENT_SHOWN);
       if (frequent.length) sections.push({ id: 'frequent', title: 'Frequently used', kind: 'custom', icon: 'clock', items: frequent.map((u) => item(u.key, u.emoji)) });
-      else if (!catalog && catalogErr) sections.push({ id: 'common', title: 'Common', kind: 'custom', icon: 'smile', items: quickReactions(network).map((k) => item(k)) });
+      else if (!candidates.length && !catalog && catalogErr) sections.push({ id: 'common', title: 'Common', kind: 'custom', icon: 'smile', items: quickReactions(network).map((k) => item(k)) });
       groups.forEach((g) => sections.push({ id: `custom:${g.id}`, title: g.name, kind: 'custom', img: g.icon, items: g.emoji.map((e) => item(e.key, e)) }));
       for (const c of catalog ?? []) sections.push({ id: c.id, title: c.name, kind: 'unicode', icon: CATEGORY_ICON[c.id] ?? 'smile', items: c.emoji.map((e) => ({ key: skinOf(e, tone), name: `:${e.id}:` })) });
     }
     return { sections, customs, names };
-  }, [catalog, catalogErr, groups, tone, existingOnly, network]);
+  }, [catalog, catalogErr, groups, tone, existingOnly, network, usage, candidates, order]);
 
   const query = q.trim().toLowerCase();
   const hits = useMemo((): Item[] => {
@@ -1052,7 +1089,7 @@ export function ReactionLayer() {
   const w = reactorsFor.value;
   return (
     <>
-      {p && <Picker key={p.message.id} target={{ kind: 'react', m: p.message }} anchor={p.anchor} onClose={() => (pickerFor.value = null)} />}
+      {p && <Picker key={p.message.id} target={{ kind: 'react', m: p.message, quick: p.quick }} anchor={p.anchor} onClose={() => (pickerFor.value = null)} />}
       {w && <Reactors m={w.message} reactionKey={w.key} style={w.style} anchor={w.anchor} onClose={() => (reactorsFor.value = null)} />}
     </>
   );

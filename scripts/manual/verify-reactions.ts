@@ -66,7 +66,7 @@ try {
   // Discord's layout.
   await openPicker();
   const rail = await p.eval<string[]>(`[...document.querySelectorAll('.ep-rail-btn')].map((b) => b.title)`);
-  check(rail[0] === 'Frequently used' && rail.includes('Flags') && rail.includes('This server'), 'a rail of categories: frequent, each server, then Unicode', rail);
+  check(rail[0] === 'Recommended' && rail[1] === 'Frequently used' && rail.includes('Flags') && rail.includes('This server'), 'the rail starts with recommendations, frequent emoji, servers and Unicode', rail);
   await move('.ep-emoji', 30);
   await Bun.sleep(150);
   const foot = await p.eval<string>(`document.querySelector('.ep-foot')?.textContent ?? ''`);

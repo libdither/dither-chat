@@ -1,8 +1,9 @@
 # Message embeddings as triage features
 
-Status: built, **off by default** (`DITHER_EMBEDDINGS=1` turns it on). It decides nothing: it produces a numeric
-feature map per message, which only the candidate model weighs, in shadow
-([notifications.md](notifications.md#the-shadow-model)). The design and the reasons behind it are in
+Status: built, **off by default** (`DITHER_EMBEDDINGS=1` turns it on). For notifications, it produces a numeric
+feature map per message, which only the [shadow model](notifications.md#the-shadow-model) weighs.
+The [reaction picker](reactions.md#the-flow) also reuses cached vectors to order suggestions without running the model again.
+The design and the reasons behind it are in
 [research/notification-design.md](research/notification-design.md) §5. This page covers what was built, how to
 evaluate it, and the evaluation's verdict.
 
