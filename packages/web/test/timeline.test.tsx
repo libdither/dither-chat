@@ -15,11 +15,13 @@ import { connected, db, deletingIds, glances, loadedTimelines, notificationMessa
 
 const marked: string[] = [];
 const jumpedTo: [string, string][] = [];
+let contextRequest: Promise<void> | undefined;
 mock.module('../src/state.ts', () => ({
   ...stateMock(),
   markRead: (id: string) => marked.push(id),
   jumpTo: async (convId: string, msgId: string) => {
     jumpedTo.push([convId, msgId]);
+    await contextRequest;
   },
 }));
 mock.module('../src/phone.ts', phoneMock);
@@ -1004,6 +1006,63 @@ test('tapping a notification scrolls to and flashes the notified message, includ
     globalThis.requestAnimationFrame = origRaf;
     globalThis.cancelAnimationFrame = origCancelRaf;
   }
+});
+
+test('a notification waits for older context before showing rows and restores the chat on a miss', async () => {
+  const messages = [makeMsg('msg_latest', 'idn_alice', 'Newer reply', 2000)];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: true, loading: false, fetchedAt: Date.now() });
+  const lookup = Promise.withResolvers<void>();
+  contextRequest = lookup.promise;
+  try {
+    notificationMessage.value = 'msg_older';
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+    expect(jumpedTo).toEqual([['cnv_1', 'msg_older']]);
+    expect(dom.container.querySelector('.msg')).toBeNull();
+    expect(dom.container.textContent).not.toContain('No messages yet');
+    lookup.resolve();
+    await dom.flush();
+    expect(dom.container.querySelector('#m-msg_latest')).not.toBeNull();
+  } finally {
+    contextRequest = undefined;
+  }
+});
+
+test('scrolling away from a pushed copy cancels the second placement on sync', async () => {
+  const copy = makeMsg('msg_copy', 'idn_alice', 'From the push', 1000);
+  pushCopies.add(copy);
+  notificationMessage.value = copy.id;
+  const draw = async (messages: P.MessageView[]) => {
+    timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading: false, fetchedAt: Date.now() });
+    await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+  };
+  await draw([copy]);
+  const el = dom.container.querySelector<HTMLElement>('.timeline-scroll')!;
+  const row = dom.container.querySelector<HTMLElement>('#m-msg_copy')!;
+  const scroll = mock(() => {});
+  row.scrollIntoView = scroll;
+  Object.defineProperty(el, 'scrollTop', { value: -300, writable: true });
+  el.dispatchEvent(new Event('scroll'));
+  await draw([{ ...copy }, makeMsg('msg_newer', 'idn_bob', 'A later reply', 2000)]);
+  expect(dom.container.querySelector('#m-msg_copy')).toBe(row);
+  expect(scroll).not.toHaveBeenCalled();
+  notificationTapSeq.value++;
+  await dom.flush();
+  expect(scroll).toHaveBeenCalledTimes(1);
+});
+
+test('a notification for a photo in a run has its own visible row', async () => {
+  const messages = ['one', 'two', 'three'].map((id, i) => makeMsg(id, 'idn_alice', '', 1000 + i, {
+    triage: { decision: 'push', score: 0.9, reasons: [], decidedBy: 'model', feedback: null },
+    attachments: [{ id, kind: 'image', mime: 'image/png', name: null, size: null, width: 80, height: 60, url: '/picture/' + id }],
+  }));
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages, hasMore: false, loading: false, fetchedAt: Date.now() });
+  notificationMessage.value = 'two';
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+  expect(dom.container.querySelector('#m-two.flash .msg-bell')).not.toBeNull();
+  notificationMessage.value = null;
+  await dom.flush();
+  expect(dom.container.querySelector('#m-two.pic-anchor')).not.toBeNull();
+  expect(dom.container.querySelector('#m-three')).not.toBeNull();
 });
 
 test('the room for the older-messages spinner stays from before a page is asked for until the oldest message is drawn', async () => {

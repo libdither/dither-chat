@@ -7,7 +7,8 @@
  *      divider above the push that also says when the phone is offline;
  *   4. the hub is back: its answer replaces the copy (this hub never had that message, so it goes), the line goes, and
  *      the worker's record is deleted;
- *   5. with a saved chat and two real demo messages, only the second pushed, sync opens space for the first.
+ *   5. with a saved chat and two real demo messages, only the second pushed, sync opens space for the first;
+ *   6. a later reply taller than the phone arrives during sync and the tapped message stays in view.
  * Pushes go to the worker over DevTools (ServiceWorker.deliverPushMessage): headless Chromium cannot reach a relay.
  *
  *   bun run web:build && bun scripts/verify-arrived.ts [--shots <dir>]
@@ -146,16 +147,19 @@ try {
   };
   const gap = await say('Missed before the notification');
   const pushed = await say('Only this message was pushed');
-  await hub.kill('SIGTERM');
-  const copy: P.PushArrived = {
-    message: pushed, lastMessageAt: pushed.ts, vantages: arrived.vantages,
-    lastMessage: { id: pushed.id, authorId: pushed.authorId, ts: pushed.ts, kind: pushed.kind, text: pushed.body },
+  const openPush = async (pushed: P.MessageView) => {
+    await hub.kill('SIGTERM');
+    const copy: P.PushArrived = {
+      message: pushed, lastMessageAt: pushed.ts, vantages: arrived.vantages,
+      lastMessage: { id: pushed.id, authorId: pushed.authorId, ts: pushed.ts, kind: pushed.kind, text: pushed.body },
+    };
+    await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
+    await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: pushed.body, conversationId: conv.id, arrived: copy }) });
+    await until('the worker to keep the tapped message', async () => (await records()) === 1);
+    await p.goto(`${url}/#/inbox/c/${conv.id}?n=push-${pushed.id}&nm=${pushed.id}`);
+    await p.until(`document.getElementById('m-${like.id}') && document.getElementById('m-${pushed.id}')`, 20_000);
   };
-  await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
-  await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: pushed.body, conversationId: conv.id, arrived: copy }) });
-  await until('the worker to keep the second push', async () => (await records()) === 1);
-  await p.goto(`${url}/#/inbox/c/${conv.id}?nm=${pushed.id}`);
-  await p.until(`document.getElementById('m-${like.id}') && document.getElementById('m-${pushed.id}')`, 20_000);
+  await openPush(pushed);
   check(await p.eval<boolean>(`document.querySelector('.arrived-sep + .msg')?.id === 'm-${pushed.id}' && !document.querySelector('.new-sep + .arrived-sep')`), 'one divider at the gap before sync');
   // Sample synchronously at insertion so this also works when the driver is slower than the animation.
   await p.eval(`(() => {
@@ -179,6 +183,26 @@ try {
   await p.until('!!window.__filled', 45_000);
   const motion = await p.eval<Record<string, boolean>>('window.__filled');
   check(motion.cleared && motion.slide && motion.fade && motion.steady, 'sync slides earlier rows and fades in the gap while the pushed message stays put', motion);
+
+  // 6. The push is at the bottom of the saved page, but well above the bottom of the synced one.
+  await until('the previous push to clear', async () => (await records()) === 0);
+  await p.goto('about:blank');
+  const tapped = await say('Meet by the gate');
+  const later = await say('A longer follow-up after the alert. '.repeat(60));
+  await openPush(tapped);
+  const visible = `(() => {
+    const row = document.getElementById('m-${tapped.id}');
+    const box = document.querySelector('.timeline-scroll').getBoundingClientRect();
+    const r = row?.getBoundingClientRect();
+    return !!r && r.height > 0 && r.top >= box.top && r.bottom <= box.bottom;
+  })()`;
+  check(await p.eval<boolean>(visible), 'the notification opens on the saved push while offline');
+  await hub.restart();
+  await p.until(`document.getElementById('m-${later.id}') && !document.querySelector('.arrived-sep')`, 45_000);
+  // A gap can animate either the whole page or the individual row.
+  await p.eval(`Promise.all([...document.querySelectorAll('.timeline-inner, #m-${tapped.id}')]
+    .flatMap(el => el.getAnimations()).filter(a => a.effect.getKeyframes().some(k => 'transform' in k)).map(a => a.finished))`);
+  check(await p.eval<boolean>(visible), 'the tapped message stays in view after newer replies load');
 } catch (e) {
   check(false, e instanceof Error ? e.message : String(e));
 } finally {

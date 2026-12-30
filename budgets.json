@@ -39,7 +39,7 @@
     "startup.bytes": { "budget": 720384, "reason": "Route notices to the selected account and keep their links current across topic moves and access changes during page loads" },
     "startup.gzip": { "budget": 236544, "reason": "Keep selected account, focused settings and Signal safety scope in profile routes, and collect notice references for sync" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7335936, "reason": "Interactive system messages, scoped message references, focused settings and Signal safety card" },
+    "total.bytes": { "budget": 7336960, "reason": "Open at the notified message before painting history and keep it in view when a push copy syncs" },
     "total.gzip": { "budget": 2310144, "reason": "Interactive system messages, scoped message references, focused settings and Signal safety card" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

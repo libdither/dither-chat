@@ -9,7 +9,7 @@ import { login } from './login.ts';
 
 const LoginScreen = lazyPane(() => import('./ui/Login.tsx').then((m) => m.LoginScreen), 'sign in');
 import { reportContent, reportFresh, startAndroid } from './android.ts';
-import { startActivity } from './activity.ts';
+import { startActivity, takeNotificationLaunch } from './activity.ts';
 import { startNowPlaying } from './nowplaying.ts';
 import { startClickLog } from './clicklog.ts';
 import { installDeskLinks } from './desk.ts';
@@ -35,11 +35,12 @@ connect();
 // Sends that were waiting for the hub when the app last closed: shown again, and sent after the first sync.
 void restoreOutbox();
 trackViewport();
+const launchPush = takeNotificationLaunch();
 startAndroid();
 installDeskLinks();
 afterContent(() => {
   startNowPlaying();
-  startActivity();
+  startActivity(launchPush);
   startClickLog();
   void import('./devices.ts').then(({ startDevices }) => startDevices());
 });
