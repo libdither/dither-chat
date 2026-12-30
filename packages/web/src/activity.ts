@@ -525,27 +525,33 @@ function sampleViewport() {
 
 // ------------------------------------------------------------------ wiring
 
-export function startActivity() {
-  if (log || typeof window === 'undefined') return;
-  load();
-  log = new VisitLog(deviceId(), deviceLabel(), Date.now(), undefined, draftIn, owedAt);
-  typedHooks.add((cid) => enabled && log?.typed(cid));
+/** Take the launch target before the first render. Recording the visit can wait until after paint. */
+export function takeNotificationLaunch() {
   // Opened by a tap on a notification: the hash carries its id. The address bar does not keep it. The Android app made
   // again after Android stopped it starts from the hash it was first launched with: an old push's id is a start.
   const params = tapParams(location.hash);
   const hashId = params.get('n');
   const nid = freshTap(hashId);
+  // Cold notification launches carry the message separately from the optional activity id.
+  const opened = params.get('nm');
+  const r = route.peek();
+  if (opened && (nid || !hashId) && r.view === 'inbox' && r.conv) {
+    notificationMessage.value = opened;
+    notificationTapSeq.value++;
+  }
+  if (hashId || opened) history.replaceState(history.state, '', href(r));
+  return nid;
+}
+
+export function startActivity(nid: string | null) {
+  if (log || typeof window === 'undefined') return;
+  load();
+  log = new VisitLog(deviceId(), deviceLabel(), Date.now(), undefined, draftIn, owedAt);
+  typedHooks.add((cid) => enabled && log?.typed(cid));
   if (nid) {
     pending = { source: 'notification', pushId: nid, at: Date.now() };
     event(nid, 'tapped');
   } else pending = { source: 'start', at: Date.now() };
-  // Cold notification launches carry the message separately from the optional activity id.
-  const opened = params.get('nm');
-  if (opened && (nid || !hashId) && route.peek().view === 'inbox') {
-    notificationMessage.value = opened;
-    notificationTapSeq.value++;
-  }
-  if (hashId || opened) history.replaceState(history.state, '', href(route.value));
 
   document.addEventListener('click', (e) => (pending = { ...arrivalOf(e.target as Element), at: Date.now() }), true);
   document.addEventListener(

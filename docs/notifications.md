@@ -185,10 +185,15 @@ An answer from a notification's button takes the notification's place with a sil
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
-Opening a chat notification puts a bell beside the exact message it was for, just for that visit. For a grouped
-notification this is the message that updated it. Opening the chat from the inbox, search or a link leaves the
-timeline clear, even for messages you already rated. Hover over a message on desktop to find the bell in its
-toolbar. On a phone, long-press the message for the thumbs and **Louder** and **Quieter**.
+Tapping a chat notification opens the chat at that message, highlights it briefly and puts a bell beside it for
+that visit. For a grouped notification this is the message that updated it. If the chat needs older history to
+find it, the app waits for that page before showing messages. If the connection is slow or offline, or the lookup
+fails, the saved chat stays available. When a [push copy](#a-copy-in-the-push) appears first, the app keeps the
+message in view as newer replies load unless you have already scrolled away.
+
+Opening the chat from the inbox, search or a link leaves the timeline clear, even for messages you already rated.
+Hover over a message on desktop to find the bell in its toolbar. On a phone, long-press the message for the
+thumbs and **Louder** and **Quieter**.
 
 A ringing bell means Sound, a plain bell means Show, and a crossed-out bell means Inbox or Unread. The icon shows
 the hub's decision; once you give feedback, a small corner sub-icon shows what you recorded (**✓** good decision,

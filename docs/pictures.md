@@ -29,7 +29,8 @@ The network's albums are not kept apart. One person's messages with pictures, on
 whether they came as one album, several albums or one picture each (`pictureRuns`). A message joins the one before
 it when the timeline would group them (same author and chat, less than seven minutes apart, same day, not a reply),
 with no New line between. Words alone, a reply, a forward (its pictures stay in its card), a sticker or someone else
-end a run. Only the messages drawn at the time are looked at, so a run can be cut at the edge of what is drawn.
+end a run. A picture opened from a notification gets its own row for that visit so the app can scroll to it
+and highlight it. A run can also end at the edge of the messages drawn on screen.
 
 The run's last message draws all of its pictures, after its own words. A message of the run that is nothing but its
 pictures (no words, reactions, thread, marks, edits or files: `onlyPictures`) has no row of its own; an empty anchor

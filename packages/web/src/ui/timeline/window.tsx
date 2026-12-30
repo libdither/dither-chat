@@ -186,7 +186,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   const tapSeq = notificationTapSeq.value;
   const targetFocus = focus ?? openedId ?? undefined;
   const {
-    t, msgs, all, at, start, end, off, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   } = useTimelineScroll(tkey, convIds, targetFocus, chat, stream, { fromNotification: !focus && !!openedId, seq: focus ? 0 : tapSeq });
@@ -266,7 +266,8 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   if (elsewhere.length && all[start] && (t?.hasMore || start > 0)) while (ew < elsewhere.length && elsewhere[ew].ts < all[start].ts) ew++;
   // One person's pictures one after another are one run, drawn by its last message (docs/pictures.md); a message of
   // it that is nothing but pictures has no row of its own. How each chat draws them, once per chat.
-  const runs = pictureRuns(all, start, end, (p, m, i) => groups(p, m) && i !== unreadFrom && p.sentFrom === m.sentFrom);
+  // Keep the tapped picture in a row of its own so it has a scroll target and a bell.
+  const runs = pictureRuns(all, start, end, (p, m, i) => p.id !== openedId && m.id !== openedId && groups(p, m) && i !== unreadFrom && p.sentFrom === m.sentFrom);
   const layouts = new Map<string, PictureLayout>();
   const layoutOf = (cid: string) => layouts.get(cid) ?? layouts.set(cid, pictureLayout(cid)).get(cid)!;
   // A phone's switch for a run sits on its first row, with that row's words (ui/PictureSwitch.tsx).
@@ -458,7 +459,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
             // just landed is held before any of it is drawn, so what is not drawn yet counts as well.
             msgs.length > 0 && (t?.hasMore || start > 0) && <div class="older-room">{showOlderLoading && <Loading inline label="Loading older messages" />}</div>
           )}
-          {t && !t.loading && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
+          {t && !t.loading && !locating && msgs.length === 0 && <Empty icon="groups" title="No messages yet" />}
           <MsgActionsSlotContext.Provider value={actionSlots.current}>
             <TimelineWindow items={items} keys={itemKeys} estimates={itemEst} scrollerRef={scroller} scrollToIndexRef={scrollToVirtual} onWindowChange={onWindowChange} />
           </MsgActionsSlotContext.Provider>

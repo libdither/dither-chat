@@ -2,6 +2,7 @@ import { showsGone } from '@dither-chat/protocol';
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { noteNewest, noteSeen } from '../../activity.ts';
+import { isArrivedCopy } from '../../arrived.ts';
 import { retention } from '../../history.ts';
 import { phone, reducedMotion } from '../../phone.ts';
 import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_SLICE } from '../../scrollStream.ts';
@@ -24,7 +25,7 @@ import {
 } from '../../state.ts';
 import { clearJumpHighlights, jumpHighlightsFor, unshadeMessage } from '../MailChat.tsx';
 import { useNavigation } from '../navigation.tsx';
-import { offline } from '../Offline.tsx';
+import { linkUi, offline } from '../Offline.tsx';
 import { heldByPictures } from '../PictureSwitch.tsx';
 import { useMessageActions } from './actions.tsx';
 import { bringToCenter, findAnchorMsg } from './anchors.ts';
@@ -149,6 +150,8 @@ export function useTimelineScroll(
   const refShaded = jumpHighlightsFor(placeKeys);
   const [flash, setFlash] = useState<string | null>(null);
   const scrolledTo = useRef<string | null>(null);
+  const provisional = useRef(false);
+  const [missed, setMissed] = useState<string | null>(null);
   const away = useSignal(false);
   const newCount = useSignal(0);
   const cancelJumpGlide = useRef<(() => void) | null>(null);
@@ -227,36 +230,43 @@ export function useTimelineScroll(
     following.current = !focus && !spotHeld.current;
     spotHeld.current = false;
     lastShown = tkey;
-    // A tapped notification is almost always on the newest page (or already warmed / arrived offline). Load the newest
-    // page first so elsewhere, sync cursors and offline arrived copies stay intact; only fetch surrounding context if
-    // the message is not in that page after a successful hub load.
-    if (focus && fromNotification) {
-      void loadTimeline(tkey).then(() => {
-        if (cancelled) return;
+    const open = async () => {
+      if (!focus) return loadTimeline(tkey);
+      // Notifications usually point into the newest page. Keep its saved messages, push copies
+      // and sync cursor. Ask for a separate context window only if that page misses the target.
+      if (fromNotification) {
+        await loadTimeline(tkey);
         const cur = timelines.get(tkey);
-        if (cur?.messages.some((m) => m.id === focus) || !cur?.fetchedAt) return;
-        if (tkey.startsWith('p:') || tkey.startsWith('k:')) void jumpInChat(tkey, focus).then((found) => !cancelled && !found && (chat ?? stream)?.onMissing());
-        else void jumpTo(convIds[0], focus);
-      });
-    } else if (focus && (tkey.startsWith('p:') || tkey.startsWith('k:'))) {
-      // A person's chat pages back through every route to the message, a stream through every thread; one too far
-      // back shows its route, or its thread, alone.
-      void jumpInChat(tkey, focus).then((found) => !cancelled && !found && (chat ?? stream)?.onMissing());
-    } else if (focus) {
-      void jumpTo(convIds[0], focus);
-    } else {
-      loadTimeline(tkey);
-    }
+        if (cancelled || cur?.messages.some(m => m.id === focus)) return;
+        if (!cur?.fetchedAt) return setMissed(focusKey);
+      }
+      if (tkey.startsWith('p:') || tkey.startsWith('k:')) {
+        const found = await jumpInChat(tkey, focus);
+        if (!cancelled && !found) (chat ?? stream)?.onMissing();
+      } else await jumpTo(convIds[0], focus);
+      if (fromNotification && !cancelled && !timelines.get(tkey)?.messages.some(m => m.id === focus)) setMissed(focusKey);
+    };
+    void open();
     return () => {
       cancelled = true;
     };
   }, [tkey, focus, focusSeq]);
+  // A saved page or a push can show the target before the hub fills in later replies. Place it
+  // again when the full page arrives, unless the reader has already scrolled elsewhere.
+  const opening = fromNotification && scrolledTo.current !== focusKey;
+  const target = focus && fromNotification && (opening || provisional.current) ? t?.messages.find(m => m.id === focus) : undefined;
+  const preview = !!target && (!!t?.from || (t?.loading && !t.older) || isArrivedCopy(target));
+  const needsFocus = () => scrolledTo.current !== focusKey || (provisional.current && !preview);
   const flushFocus = () => {
-    if (!focus || scrolledTo.current === focusKey) return;
+    if (!focus || !needsFocus()) return;
     const el = document.getElementById(`m-${focus}`);
     if (!el) return void (jumpVirtual('f', focus) && (following.current = false));
+    const firstPlacement = scrolledTo.current !== focusKey;
     scrolledTo.current = focusKey;
+    provisional.current = preview;
     jumped.current.f = undefined;
+    // A pending prepend may still be anchored to the message visible before the tap.
+    pendingAnchor.current = liveAnchor.current = null;
     el.scrollIntoView({ block: 'center' });
     if (scroller.current) {
       const top = scroller.current.scrollTop;
@@ -266,14 +276,17 @@ export function useTimelineScroll(
     } else {
       following.current = false;
     }
-    flashIt(focus);
+    if (firstPlacement) flashIt(focus);
   };
   useLayoutEffect(flushFocus);
 
-  const msgs = t?.messages ?? [];
+  // Keep the opening state until the requested window is ready. A slow or failed lookup
+  // still leaves the saved chat available, even if the notification had no offline copy.
+  const off = offline.value;
+  const locating = opening && missed !== focusKey && !target && !off && linkUi.value !== 'slow';
+  const msgs = locating ? [] : t?.messages ?? [];
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
   const heldDrawn = msgs.length;
-  const off = offline.value;
   // Settings → Adversarial features, or the chat's own say: kept deleted and disappeared messages not shown at all.
   const r = retention.value;
   // Memoize filtered list and id→index map across streaming slice redraws (tRev stays constant while peeling slices from RAM).
@@ -350,7 +363,7 @@ export function useTimelineScroll(
     return { start: Math.max(0, end - WINDOW), end };
   };
   // A message linked to (?m=) or opened from a notification (?nm=) that is held but not drawn: draw what is around it.
-  if (focus && scrolledTo.current !== focusKey) {
+  if (focus && needsFocus()) {
     const i = at.get(focus);
     const b = bounds();
     if (i !== undefined && (i < b.start || i >= b.end)) {
@@ -444,13 +457,14 @@ export function useTimelineScroll(
   useEffect(() => () => noteNewest(watchKey, null), []);
   const onScroll = () => {
     // The glide calls us at its final position, including when a gesture interrupts it.
-    if (cancelJumpGlide.current) return;
+    if (cancelJumpGlide.current || locating) return;
     const el = scroller.current;
     // Shown at the newest message (read as it comes): the hub sends the phones no push about it (activity.ts).
     noteNewest(watchKey, el && drawn.current.to === null && !t?.detached && Math.abs(el.scrollTop) < 40 ? convIds : null);
     if (!el) return;
     const scrollTop = el.scrollTop;
     const prevTop = topSeen.current;
+    if (scrollTop !== prevTop) provisional.current = false;
     // Only read live scrollHeight when following the bottom (or before ResizeObserver's first measure): reading
     // scrollHeight while scrolled up on a phone forces a synchronous layout on every scroll frame.
     let scrollHeight = heightSeen.current;
@@ -926,7 +940,7 @@ export function useTimelineScroll(
   };
 
   return {
-    t, msgs, all, at, start, end, off, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   };
