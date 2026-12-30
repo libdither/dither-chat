@@ -1027,6 +1027,33 @@ test('a notification waits for older context before showing rows and restores th
   }
 });
 
+test('a later reply moves the tapped row into view before the page finishes loading', async () => {
+  const copy = makeMsg('msg_copy', 'idn_alice', 'From the push', 1000);
+  pushCopies.add(copy);
+  notificationMessage.value = copy.id;
+  const page = { key: 'c:cnv_1', messages: [copy], hasMore: false, loading: true };
+  timelines.set(page.key, page);
+  const draw = () => dom.mount(<Timeline tkey={page.key} convIds={['cnv_1']} onReply={() => {}} />);
+  await draw();
+  const row = dom.container.querySelector<HTMLElement>('#m-msg_copy')!;
+  const scroll = mock(() => {});
+  row.scrollIntoView = scroll;
+
+  // The sync delta can render before the request settles and clears loading.
+  page.messages = [{ ...copy }, makeMsg('reply', 'idn_bob', 'Newer reply', 2000)];
+  await draw();
+  expect(scroll).toHaveBeenCalledTimes(1);
+  await draw();
+  expect(scroll).toHaveBeenCalledTimes(1);
+
+  page.loading = false;
+  await draw();
+  scroll.mockClear();
+  page.messages.push(makeMsg('live', 'idn_bob', 'Live reply', 3000));
+  await draw();
+  expect(scroll).not.toHaveBeenCalled();
+});
+
 test('scrolling away from a pushed copy cancels the second placement on sync', async () => {
   const copy = makeMsg('msg_copy', 'idn_alice', 'From the push', 1000);
   pushCopies.add(copy);
