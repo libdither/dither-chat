@@ -241,3 +241,35 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     setSystemTime();
   }
 });
+
+test('inline reply watermark follows live arrival order when two messages share a timestamp', async () => {
+  using f = timeline();
+  const acc = f.store.accounts()[0]!;
+  const ts = start + 10 * MIN;
+  const [a] = f.store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'tied-1', conversation: 'left', author: 'left', body: 'first', ts } });
+  const [b] = f.store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'tied-2', conversation: 'left', author: 'left', body: 'second', ts } });
+  // Give the lexicographically larger ID the earlier arrival_seq and the smaller ID the later arrival_seq.
+  const [firstId, secondId] = a > b ? [a, b] : [b, a];
+  f.store.db.query('UPDATE message SET arrival_seq = 1001 WHERE id = ?').run(firstId);
+  f.store.db.query('UPDATE message SET arrival_seq = 1002 WHERE id = ?').run(secondId);
+  expect(firstId > secondId).toBe(true);
+  for (const id of [firstId, secondId]) {
+    const d = (await f.triage.decide(id, ts))!;
+    f.store.setTriage(id, d, d.facts);
+  }
+  const g = f.delivery.gather(f.left, firstId, 'push');
+  expect(g?.seenMessageId).toBe(secondId);
+  // Even when triggered by secondId itself, seenMessageId is omitted (defaults to secondId), never reversed to firstId.
+  expect(f.delivery.gather(f.left, secondId, 'push')?.seenMessageId).toBeUndefined();
+  const queue = new SendQueue(f.store, {
+    send: async () => Response.json({}), watched: () => false, broadcast() {}, files: () => [], dropFiles() {},
+  });
+  try {
+    const row = queue.accept(f.left, { body: 'Got both', seenUpTo: { id: g!.seenMessageId! } }, { answered: true });
+    expect((await queue.settled(row.clientId)).state).toBe('sent');
+    // The lexicographically larger firstId would have held the reply for secondId.
+    expect(queue.accept(f.left, { body: 'Stale watermark', seenUpTo: { id: firstId } }, { answered: true }).state).toBe('held');
+  } finally {
+    queue.stop();
+  }
+});

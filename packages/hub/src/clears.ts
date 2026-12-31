@@ -69,13 +69,13 @@ const GONE = new Set(['tapped', 'dismissed', 'suppressed', 'replied', 'blocked']
 type Report = Pick<DeviceWord, 'event' | 'conversationId' | 'device' | 'messageId' | 'notificationId'>;
 
 /** A late alert may show lines newer than its triggering message. Prefer what actually went to the device. */
-function displayedTs(w: Report, one: (sql: string, id: string) => Row | null): number | undefined {
+function displayedTs(w: Report, one: (sql: string, id: string) => Row | null): number | 'keep' | undefined {
   if (w.notificationId) {
     const look = one('SELECT look FROM notification WHERE id = ?', w.notificationId)?.look;
     if (look) {
       try {
         const parsed = JSON.parse(look);
-        if (parsed.keep === true) return;
+        if (parsed.keep === true) return 'keep';
         const ts = parsed.lines?.at(-1)?.ts;
         if (typeof ts === 'number') return ts;
       } catch {}
@@ -145,7 +145,19 @@ export class BrowserClears {
   noted(w: Report) {
     if (!GONE.has(w.event) || !w.conversationId || !w.device) return;
     // Delayed activity for an old row cannot retire its replacement. Legacy devices may send no timestamp.
-    const through = displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null) ?? Number.MAX_SAFE_INTEGER;
+    const shown = displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null);
+    if (shown === 'keep') return;
+    let through = shown ?? Number.MAX_SAFE_INTEGER;
+    // A delayed disappearance of a silent row (e.g. Show B) must not retire an equal-timestamp Sound escalation.
+    if (w.notificationId && typeof shown === 'number') {
+      const n = this.db.query('SELECT rowid AS rid, sent_at, alert FROM notification WHERE id = ?').get(w.notificationId) as Row | null;
+      if (n && n.alert !== 1) {
+        const newerSound = this.db
+          .query('SELECT 1 FROM notification WHERE conversation_id = ? AND id != ? AND alert = 1 AND (sent_at > ? OR (sent_at = ? AND rowid > ?)) LIMIT 1')
+          .get(w.conversationId, w.notificationId, n.sent_at, n.sent_at, n.rid);
+        if (newerSound) through -= 1;
+      }
+    }
     this.db
       .query(`DELETE FROM active_notification WHERE tag = ? AND ts <= ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
       .run(w.conversationId, through, w.device, w.device);

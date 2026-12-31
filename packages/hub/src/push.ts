@@ -268,8 +268,11 @@ export class PushService {
           this.register(t, id, old.label, clears || old.clears === 1);
           if (old.id !== id) {
             db.query('UPDATE push_subscription SET device = COALESCE(?, device) WHERE id = ?').run(old.device, id);
-            db.query('UPDATE OR IGNORE device_rule SET device = ? WHERE device = ?').run(id, old.id);
-            db.query('DELETE FROM device_rule WHERE device = ?').run(old.id);
+            const dest = (db.query('SELECT device FROM push_subscription WHERE id = ?').get(id) as Row | null)?.device || id;
+            if (dest !== old.id) {
+              db.query('UPDATE OR IGNORE device_rule SET device = ? WHERE device = ?').run(dest, old.id);
+              db.query('DELETE FROM device_rule WHERE device = ?').run(old.id);
+            }
             db.query('UPDATE OR IGNORE active_notification SET target_id = ? WHERE target_id = ?').run(id, old.id);
             db.query('UPDATE push_clear SET sub_id = ? WHERE sub_id = ?').run(id, old.id);
             this.remove({ id: old.id });

@@ -423,10 +423,21 @@ describe('push servers, allowed from the app', () => {
       expect(svc.desktops()).not.toContain('mobile');
       // Native clients also unsubscribe the retired endpoint for compatibility with older hubs.
       expect((await post('/api/push/unsubscribe', { endpoint: oldEndpoint })).status).toBe(200);
-      expect(store.one("SELECT device, level FROM device_rule WHERE target = 'room'")).toEqual({ device: id, level: 'none' });
+      expect(store.one("SELECT device, level FROM device_rule WHERE target = 'room'")).toEqual({ device: 'mobile', level: 'none' });
       expect(store.one("SELECT target_id, ts FROM active_notification WHERE tag = 'room'")).toEqual({ target_id: id, ts: 10 });
       expect(store.one("SELECT sub_id FROM push_clear WHERE at = 30")).toEqual({ sub_id: id });
       expect(store.one('SELECT device FROM push_subscription WHERE id = ?', id)).toEqual({ device: 'mobile' });
+      // Unlinked muted subscription rotating into an already-linked replacement migrates its mute onto the page device key.
+      const unlinkedEp = new URL('/unlinked', oldEndpoint).href;
+      const linkedEp = new URL('/linked', oldEndpoint).href;
+      const unlinkedId = svc.subscribe(sub(unlinkedEp), 'Browser A')!;
+      const linkedId = svc.subscribe(sub(linkedEp), 'Browser A')!;
+      store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run('page-1', linkedId);
+      store.db.query("INSERT INTO device_rule VALUES (?, 'conversation', 'muted-room', 'none')").run(unlinkedId);
+      const rotatedLinked = await post('/api/push/subscribe', { subscription: { endpoint: linkedEp, keys: sub(linkedEp) }, oldEndpoint: unlinkedEp });
+      expect(rotatedLinked.status).toBe(200);
+      expect(store.one("SELECT device, level FROM device_rule WHERE target = 'muted-room'")).toEqual({ device: 'page-1', level: 'none' });
+      svc.remove({ id: linkedId });
       svc.remove({ id });
       const asked = await post('/api/push/servers', { origin: 'ntfy.tail.ts.net', typed: true }, { origin: url });
       expect(asked.status).toBe(409);

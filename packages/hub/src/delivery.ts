@@ -278,7 +278,7 @@ export class Delivery {
     const via = s.vantageAccounts('conversation', c.id)[0] ?? null;
     const position = readPosition(s, c.id);
     const rows = s.raw<Row>(
-      `SELECT m.id, m.ts, m.body, m.kind, m.extra, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
+      `SELECT m.id, m.ts, m.rowid AS rid, m.arrival_seq, m.arrived_live, m.body, m.kind, m.extra, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
               p.name AS person_name, p.avatar_url AS person_avatar, t.decision
        FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN person p ON p.id = i.person_id LEFT JOIN triage t ON t.message_id = m.id
        WHERE m.conversation_id = ? AND m.ts <= ? ORDER BY m.ts DESC, m.id DESC LIMIT 40`,
@@ -286,7 +286,7 @@ export class Delivery {
       Math.max(m.ts, displayedThrough ?? m.ts),
     );
     const lines: Line[] = [];
-    let newestId: string | undefined;
+    let newest: { id: string; ts: number; rid: number; seq: number | null } | undefined;
     const icons: Record<string, string> = {};
     let sender: Grouped['sender'] | null = null;
     let others = 0;
@@ -309,12 +309,23 @@ export class Delivery {
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';
       const body = (previewText(namedTokens(s, c.network, r.body), r.kind) || (r.extra?.includes('"shared"') ? sharedLine(JSON.parse(r.extra)) : null) || (r.kind === 'media' ? 'Sent an attachment' : '')).slice(0, BODY);
-      newestId ??= r.id;
-      if (lines.length < LINES) lines.push({ author, key, body, ts: r.ts });
+      if (lines.length < LINES) {
+        lines.push({ author, key, body, ts: r.ts });
+        // SendQueue checks live arrival order (arrival_seq, then rowid), not message ID order.
+        const seq = r.arrived_live === 1 && typeof r.arrival_seq === 'number' ? r.arrival_seq : null;
+        if (
+          !newest ||
+          (seq !== null && (newest.seq === null || seq > newest.seq || (seq === newest.seq && r.rid > newest.rid))) ||
+          (seq === null && newest.seq === null && (r.ts > newest.ts || (r.ts === newest.ts && r.rid > newest.rid)))
+        ) {
+          newest = { id: r.id, ts: r.ts, rid: r.rid, seq };
+        }
+      }
       const icon = r.avatar_url ? s.media(r.avatar_url, r.seen_via ?? via) : r.person_avatar ? s.personPicture(r.person_id, r.person_avatar) : null;
       if (icon && small(icon)) icons[key] ??= icon;
       if (own) sender = { name: author, key, ...(icons[key] ? { icon: icons[key] } : {}) };
     }
+    const newestId = newest?.id;
     if (!sender && displayedThrough !== undefined && displayedThrough > m.ts) {
       // More than a page of messages may have arrived during an outage. Keep the trigger's sender and marks.
       const trigger = this.gather(conversationId, messageId, ownLevel);

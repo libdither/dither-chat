@@ -980,7 +980,7 @@ const postStatus = (title: string, options: NotificationOptions) => postInOrder(
  * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
  * it immediately so browser `userVisibleOnly` is satisfied without overwriting any newer or kept notification on `tag`.
  */
-async function show(d: Push, startGen?: number): Promise<{ tag: string; suppressed: boolean; stale?: boolean }> {
+async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Promise<{ tag: string; suppressed: boolean; stale?: boolean }> {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
@@ -1015,7 +1015,7 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   return postInOrder(async () => {
     if (ts !== undefined) {
       const active = await self.registration.getNotifications({ tag });
-      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert)))) {
+      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert && !allowEqualDowngrade)))) {
         return suppressSilently(true);
       }
     }
@@ -1237,13 +1237,19 @@ self.addEventListener('push', (e) => {
       const clearedEarly = wasCleared(d, startGen);
       const staleRead = !looking && !clearedEarly && !(await stillUnread(d));
       const quiet = (looking || clearedEarly || staleRead) && !d.test;
-      const { tag, suppressed: clearedInShow, stale } = await show(quiet ? { ...d, alert: false } : d, startGen);
+      const origAlert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);
+      const { tag, suppressed: clearedInShow, stale } = await show(quiet ? { ...d, alert: false } : d, startGen, staleRead);
       const suppress = quiet || clearedInShow || stoppedRings.has(tag) || wasCleared(d, startGen);
       if (suppress) {
         if (!clearedInShow) {
           for (const n of await notificationsFor(tag)) {
             const ts = newest(d);
             if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts > ts) continue;
+            // Do not close a replacement (e.g. an equal-timestamp Sound) posted while this focused-page push waited.
+            if (looking && !staleRead && !clearedEarly && !stoppedRings.has(tag)) {
+              if (d.nid && n.data?.nid && n.data.nid !== d.nid) continue;
+              if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts === ts && n.data?.alert && !origAlert) continue;
+            }
             if (!looking && !staleRead && !stoppedRings.has(tag)) {
               if (n.data?.keep === true) continue;
               const upTo = clearedUpTo.get(tag);

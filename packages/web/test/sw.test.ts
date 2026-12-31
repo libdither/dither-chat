@@ -1645,6 +1645,37 @@ test('at the same display time a Sound upgrades a Show and a late silent update 
   expect(w.shown[5].o).toMatchObject({ tag: 'room', silent: true });
 });
 
+test('a paused focused-page Show cleanup does not close an equal-timestamp Sound escalation', async () => {
+  const closed: any[] = [];
+  const visible: { tag: string; data: any; close: () => void }[] = [];
+  const windows = [{ focused: true, visibilityState: 'visible', url: 'https://chat.example/' }];
+  const pauseShow = Promise.withResolvers<void>();
+  const showStarted = Promise.withResolvers<void>();
+  const w = worker({ showing: visible, windows });
+  const baseShow = w.registration.showNotification;
+  w.registration.showNotification = async (title: string, o: any) => {
+    if (o.data?.nid === 'n-show') {
+      showStarted.resolve();
+      await pauseShow.promise;
+    }
+    await baseShow(title, o);
+    const idx = visible.findIndex((n) => n.tag === o.tag);
+    const entry = { tag: o.tag, data: o.data, close() { closed.push(o.data); const i = visible.indexOf(entry); if (i >= 0) visible.splice(i, 1); } };
+    if (idx >= 0) visible[idx] = entry;
+    else visible.push(entry);
+  };
+  const showTask = w.push({ nid: 'n-show', conversationId: 'room', ts: 200, messageId: 'b', tier: 'quiet', alert: false });
+  await showStarted.promise;
+  windows[0].focused = false;
+  windows[0].visibilityState = 'hidden';
+  const soundTask = w.push({ nid: 'n-sound', conversationId: 'room', ts: 200, messageId: 'a', seenMessageId: 'b', tier: 'push', alert: true });
+  pauseShow.resolve();
+  await Promise.all([showTask, soundTask]);
+  expect(visible).toHaveLength(1);
+  expect(visible[0].data).toMatchObject({ nid: 'n-sound', alert: true });
+  expect(closed.some((d) => d?.nid === 'n-sound')).toBe(false);
+});
+
 test('pictures load together but each tag finishes posting before another reads the registration', async () => {
   const g: any = globalThis;
   const saved = { OffscreenCanvas: g.OffscreenCanvas, Path2D: g.Path2D, createImageBitmap: g.createImageBitmap };

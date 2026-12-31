@@ -740,6 +740,27 @@ describe('clear-vs-show races on the hub', () => {
     alerted('room', 20, ['chrome']);
     push.browsers.noted({ event: 'dismissed', conversationId: 'room', device: ids.chrome, notificationId: older });
     expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A delayed suppression for a silent Show sharing an equal display timestamp must not retire a later Sound.
+    const showB = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'msg-b' })!;
+    activity.composed(showB, { title: 'Room', body: 'Second', computerInUse: false, look: { tier: 'quiet', lines: [{ author: 'Peer', body: 'Second', ts: 20 }] } });
+    store.db.query('UPDATE notification SET alert = 0 WHERE id = ?').run(showB);
+    const soundA = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'msg-a' })!;
+    activity.composed(soundA, { title: 'Room', body: 'First', computerInUse: false, look: { tier: 'push', lines: [{ author: 'Peer', body: 'First', ts: 10 }, { author: 'Peer', body: 'Second', ts: 20 }] } });
+    store.db.query('UPDATE notification SET alert = 1 WHERE id = ?').run(soundA);
+    push.browsers.noted({ event: 'suppressed', conversationId: 'room', device: ids.chrome, notificationId: showB });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A keep: true reminder must not retire a newer tracked message row either.
+    const reminder = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'rem' })!;
+    activity.composed(reminder, { title: 'Room', body: 'Remind', computerInUse: false, look: { tier: 'push', keep: true, lines: [{ author: 'Peer', body: 'Remind', ts: 5 }] } });
+    push.browsers.noted({ event: 'dismissed', conversationId: 'room', device: ids.chrome, notificationId: reminder });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A visit linked to an older notification passes its ids so a newer row stays tracked.
+    activity.noted = (w) => push.browsers.noted(w);
+    activity.visits([{ id: 'v-old', device: ids.chrome, at: 30, start: 25, end: 30, conversationId: 'room', pushId: older } as any]);
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
   });
 
   test('a rejected older push and its activity leave the visible row eligible for a read clear', async () => {

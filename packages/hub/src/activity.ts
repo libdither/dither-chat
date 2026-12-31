@@ -552,13 +552,13 @@ export class ActivityStore {
 
   /** A visit that started from a tap: the notification's first visit, and its tap if no device said so. */
   private link(v: P.VisitRecord) {
-    const n = this.db.query('SELECT id, sent_at, conversation_id FROM notification WHERE id = ?').get(v.pushId!) as Row | null;
+    const n = this.db.query('SELECT id, sent_at, conversation_id, message_id FROM notification WHERE id = ?').get(v.pushId!) as Row | null;
     if (!n) return;
     this.db.query('UPDATE notification SET visit_id = COALESCE(visit_id, ?) WHERE id = ?').run(v.id, n.id);
     const at = Math.max(v.start, n.sent_at);
     const fresh = this.db.query('INSERT OR IGNORE INTO notification_event (notification_id, device, event, at) VALUES (?, ?, ?, ?)').run(n.id, v.device, 'tapped', at).changes;
     this.db.query('UPDATE notification SET tapped_at = MIN(COALESCE(tapped_at, ?), ?) WHERE id = ?').run(at, at, n.id);
-    if (fresh) this.noted?.({ event: 'tapped', conversationId: n.conversation_id ?? null, device: v.device, at });
+    if (fresh) this.noted?.({ event: 'tapped', conversationId: n.conversation_id ?? null, device: v.device, notificationId: n.id, messageId: n.message_id ?? null, at });
   }
 
   /** The conversations these notifications were about. */
