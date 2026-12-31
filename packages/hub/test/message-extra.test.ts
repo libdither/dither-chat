@@ -30,6 +30,7 @@ let base = '';
 const commands: { account: string; cmd: any }[] = [];
 const online = new Set<string>();
 let answer: (cmd: any) => unknown = () => ({});
+const previewWarnings: unknown[][] = [];
 
 const msg = (nativeId: string) => hubId('msg', 'signal', nativeId);
 const view = (nativeId: string) => store.messageView(msg(nativeId))!;
@@ -49,7 +50,7 @@ beforeAll(() => {
     stop: async () => {},
     command: async (account: string, cmd: any) => (commands.push({ account, cmd }), answer(cmd)),
   } as any;
-  hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's' });
+  hub = new HubServer(store, sup, new Triage(store), { port: 0, hostname: '127.0.0.1', dataDir: dir, webDist: dir, open: true, secret: 's', onPreviewFailure: (...args) => previewWarnings.push(args) });
   base = `http://127.0.0.1:${hub.start().port}`;
   sig = store.createAccount({ network: 'signal', label: 'sig', color: '#111', adapter: 'signal' });
   caps(['send', 'viewed', 'resetSession']);
@@ -195,6 +196,11 @@ describe('link previews', () => {
     expect(firstLink('see https://example.org/a?b=1. and https://other.example')).toBe('https://example.org/a?b=1');
     expect(firstLink('`https://code.example` then (https://example.org/x)')).toBe('https://example.org/x');
     expect(firstLink('no links, ftp://x.example')).toBeNull();
+    expect(firstLink('<https://skip.example> https://show.example', 'discord')).toBe('https://show.example');
+    expect(firstLink('<https://skip.example', 'discord')).toBeNull();
+    expect(firstLink('<https://show.example>', 'matrix')).toBe('https://show.example');
+    expect(firstLink('`https://still-typing.example')).toBeNull();
+    expect(firstLink('```\nhttps://code.example')).toBeNull();
   });
 
   test("a page's Open Graph tags first, then its title and description; entities decoded, the picture made absolute", () => {
@@ -259,7 +265,7 @@ describe('link previews', () => {
       expect(await lookup()).toEqual({ status: 200, body: null });
       await post(path + '/send', { body });
       expect(commands.map((c) => c.cmd.preview)).toEqual([undefined]);
-      caps(['send', 'linkPreviews']);
+      caps(['send', 'linkPreviews', 'suppressEmbeds']);
       expect((await post(path + '/link-preview', { url, accountId: 'missing' })).status).toBe(409);
       expect(requests).toEqual([]);
       expect(await lookup()).toEqual({
@@ -286,7 +292,7 @@ describe('link previews', () => {
       const scheduled = await post('/api/scheduled', { conversationId, body: later, noPreview: true, dueAt: Date.now() + 600_000 });
       expect(scheduled.status).toBe(200);
       expect((await post(`/api/scheduled/${scheduled.body.id}/send`)).body.state).toBe('sent');
-      caps(['send']);
+      caps(['send', 'suppressEmbeds']);
       expect(await lookup()).toEqual({ status: 200, body: null });
       await post(path + '/send', { body });
       expect(commands.map(({ cmd }) => [cmd.body, cmd.preview])).toEqual([[body, undefined], [later, undefined], [body, undefined]]);
@@ -297,6 +303,88 @@ describe('link previews', () => {
       if (was === undefined) delete process.env.DITHER_MEDIA_ALLOW_PRIVATE;
       else process.env.DITHER_MEDIA_ALLOW_PRIVATE = was;
       page.stop(true);
+    }
+  });
+
+  function sender(network: 'discord' | 'telegram' | 'matrix', capabilities: P.Capability[]) {
+    const a = store.createAccount({ network, label: network, color: '#111', adapter: network });
+    store.ingest(a, { t: 'hello', network, version: '1', capabilities });
+    store.ingest(a, { t: 'status', status: 'online', self: { nativeId: 'self', isSelf: true } });
+    store.ingest(a, { t: 'conversation', conversation: { nativeId: 'group', shape: 'group', name: 'Gym', participants: ['self', 'friend'] } });
+    online.add(a.id);
+    return { account: a, id: hubId('cnv', network, 'group') };
+  }
+
+  test('Discord, Telegram and Matrix preview while composing, but never fetch or attach metadata on send', async () => {
+    const requests: string[] = [];
+    const page = Bun.serve({
+      port: 0, hostname: '127.0.0.1',
+      fetch(req) {
+        requests.push(new URL(req.url).pathname);
+        return new Response('<title>Gym</title>', { headers: { 'content-type': 'text/html' } });
+      },
+    });
+    const was = process.env.DITHER_MEDIA_ALLOW_PRIVATE;
+    process.env.DITHER_MEDIA_ALLOW_PRIVATE = '1';
+    try {
+      for (const network of ['discord', 'telegram', 'matrix'] as const) {
+        const { account, id } = sender(network, network === 'matrix' ? ['send'] : ['send', 'suppressEmbeds']);
+        const url = `http://127.0.0.1:${page.port}/${network}`;
+        const path = `/api/conversations/${id}`;
+        expect(await post(path + '/link-preview', { accountId: account.id, url })).toEqual({ status: 200, body: { url, title: 'Gym' } });
+        commands.length = 0;
+        const nativeId = 'my-post';
+        answer = () => ({ nativeId });
+        const body = url + '/different';
+        expect((await post(path + '/send', { body })).status).toBe(200);
+        expect(commands.map(({ cmd }) => [cmd.t, cmd.body, cmd.preview])).toEqual([['send', body, undefined]]);
+        commands.length = 0;
+        answer = (cmd) => {
+          if (cmd.t === 'send') store.ingest(account, { t: 'message', message: { nativeId, conversation: 'group', author: 'self', ts: Date.now(), body, extra: { embeds: [{ title: 'Gym', url }] } } });
+          return { nativeId };
+        };
+        const scheduled = await post('/api/scheduled', { conversationId: id, accountId: account.id, body, dueAt: Date.now() + 600_000, noPreview: true });
+        expect((await post(`/api/scheduled/${scheduled.body.id}/send`)).body.state).toBe('sent');
+        expect(commands.map(({ cmd }) => cmd.t)).toEqual(network === 'matrix' ? ['send'] : ['send', 'suppressEmbeds']);
+        expect(commands[0]!.cmd.preview).toBeUndefined();
+        if (network !== 'matrix') {
+          expect(commands[1]).toMatchObject({ account: account.id, cmd: { conversation: 'group', message: nativeId } });
+          expect(store.messageView(hubId('msg', network, nativeId))?.embeds).toEqual([]);
+        }
+      }
+      expect(requests).toEqual(['/discord', '/telegram', '/matrix']);
+    } finally {
+      answer = () => ({});
+      if (was === undefined) delete process.env.DITHER_MEDIA_ALLOW_PRIVATE;
+      else process.env.DITHER_MEDIA_ALLOW_PRIVATE = was;
+      page.stop(true);
+    }
+  });
+
+  test('a failed removal or missing message id warns without retrying an accepted Discord send', async () => {
+    const { account, id } = sender('discord', ['send', 'suppressEmbeds']);
+    const path = `/api/conversations/${id}/send`;
+    const opts = { accountId: account.id, noPreview: true, body: 'see https://example.com' };
+    previewWarnings.length = commands.length = 0;
+    try {
+      answer = (cmd) => {
+        if (cmd.t === 'suppressEmbeds') throw new Error('refused');
+        return { nativeId: 'confirmed' };
+      };
+      const request = { ...opts, clientId: 'once' };
+      expect((await post(path, request)).status).toBe(200);
+      expect((await post(path, request)).status).toBe(200);
+      expect(commands.map(({ cmd }) => cmd.t)).toEqual(['send', 'suppressEmbeds']);
+      expect(previewWarnings).toEqual([[id, hubId('msg', 'discord', 'confirmed'), 'Discord']]);
+      answer = () => ({ nativeId: null });
+      expect((await post(path, opts)).status).toBe(200);
+      expect(previewWarnings[1]).toEqual([id, undefined, 'Discord']);
+      answer = () => { throw new Error('send refused'); };
+      expect((await post(path, opts)).status).toBe(500);
+      expect(commands.map(({ cmd }) => cmd.t)).toEqual(['send', 'suppressEmbeds', 'send', 'send']);
+      expect(previewWarnings).toHaveLength(2);
+    } finally {
+      answer = () => ({});
     }
   });
 });

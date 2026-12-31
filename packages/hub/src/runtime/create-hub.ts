@@ -393,6 +393,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     // A reminder you set on a network (Discord's "Remind me") notifies like an alert (saved.ts).
     // A send that waits for you with no device on its chat (sendqueue.ts): told like a reminder, held, no read closes it.
     onSendHeld: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A message you sent is waiting for you'], {}, 'held', 'push'),
+    onPreviewFailure: (cid, mid, network) => deliver('Message sent', `Couldn’t remove the link preview on ${network}. Check the message before trying to remove it again.`, cid, mid ?? '', ['Link preview removal failed'], {}, 'held', 'push'),
     onSavedReminder: (n) => deliver(n.title, n.body, n.conversationId, n.messageId, ['A reminder you set on Discord'], server.replyFields(n.conversationId, n.messageId), 'held', 'push'),
     turn: config.turn,
     demoCallRoom: demoRuntime?.demoCallRoom,

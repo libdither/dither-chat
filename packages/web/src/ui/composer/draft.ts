@@ -16,7 +16,7 @@ import { takeQuietOpen } from '../NextUnreadLazy.tsx';
 
 /** Keep the live textarea, saved draft and temporary edit in sync across route changes. */
 export function useComposerDraft({
-  convId, draft, draftFlush, also, disabledReason, reply, onEdit, queuedSend, canAttach, addFiles, trackLinks,
+  convId, draft, draftFlush, also, disabledReason, reply, onEdit, queuedSend, canAttach, addFiles, previewNetwork,
 }: {
   convId: string;
   draft?: string;
@@ -27,7 +27,7 @@ export function useComposerDraft({
   onEdit: () => void;
   queuedSend: boolean;
   canAttach: boolean;
-  trackLinks?: boolean;
+  previewNetwork?: P.Network;
   addFiles: (list: File[]) => Promise<unknown>;
 }) {
   const place = draft ?? convId;
@@ -115,7 +115,7 @@ export function useComposerDraft({
     flushDraft();
     const { text: draft, target } = readBox(place, !!reply);
     const hidden = localStorage.getItem(dismissedKey);
-    if (hidden && hidden !== firstLink(draft)) rememberDismissal(null);
+    if (hidden && hidden !== firstLink(draft, previewNetwork)) rememberDismissal(null);
     else setDismissed(hidden);
     // An empty box can already have a private recipient picked before a trip to another chat.
     if (isMailThread(place) && (draft || !replyOf(place)?.only)) setTarget(place, target);
@@ -173,7 +173,7 @@ export function useComposerDraft({
     next.includes('@') ||
     prev.includes('<') ||
     next.includes('<') ||
-    (trackLinks && firstLink(prev) !== firstLink(next));
+    (previewNetwork && firstLink(prev, previewNetwork) !== firstLink(next, previewNetwork));
   const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean; sent?: boolean }) => {
     dismissClear();
     const prev = textNow.current;
@@ -182,7 +182,7 @@ export function useComposerDraft({
     else if (needsRenderForText(prev, v)) setText(v);
     else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
-    if (dismissed && dismissed !== firstLink(v)) rememberDismissal(null);
+    if (dismissed && dismissed !== firstLink(v, previewNetwork)) rememberDismissal(null);
     if (isMailThread(place)) {
       if (!v && (!opts?.fromInput || !replyOf(place)?.only)) setTarget(place);
       else if (v && !replyOf(place)) setTarget(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
@@ -275,7 +275,7 @@ export function useComposerDraft({
     }
   };
   const curText = textNow.current;
-  const link = trackLinks && !edit ? firstLink(curText) : null;
+  const link = previewNetwork && !edit ? firstLink(curText, previewNetwork) : null;
   const dismissPreview = () => {
     flushDraft();
     rememberDismissal(link);

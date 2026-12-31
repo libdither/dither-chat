@@ -1,7 +1,6 @@
 /**
- * A link preview for a message you send (protocol LinkPreviewOut, docs/messages.md): the first link in the text, its
- * page's title, description and picture, the way Signal's own apps make one on the sender's device. Only for an
- * account whose adapter offers 'linkPreviews', which Signal's does only while your phone's link-preview setting is on.
+ * Preview the first link in a draft (docs/messages.md). Only send card data to an adapter with 'linkPreviews'.
+ * Networks that make their own cards can show a different preview to recipients.
  *
  * It goes through the media proxy's rules (fetchsafe.ts): the public internet only (every redirect checked again), no
  * credentials in the URL, at most PAGE_MAX of the page and IMAGE_MAX of the picture, a few seconds each. Anything that
@@ -10,7 +9,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { firstLink } from '@dither-chat/protocol';
+import { firstLink, linkPreviewMode } from '@dither-chat/protocol';
 import type { AccountRow } from './store.ts';
 import { fetchPublicToFile, type Lookup } from './fetchsafe.ts';
 
@@ -99,10 +98,10 @@ export class LinkPreviews {
   }
 
   async get(account: AccountRow | null, body: string): Promise<P.DraftLinkPreview | null> {
-    if (!account || !(JSON.parse(account.capabilities) as P.Capability[]).includes('linkPreviews')) return null;
-    const url = firstLink(body);
+    if (!account || !linkPreviewMode(account.network, JSON.parse(account.capabilities))) return null;
+    const url = firstLink(body, account.network);
     if (!url) return null;
-    // The seeded Signal conversation uses this page. A demo never contacts a pasted site.
+    // The seeded conversations use this page. A demo never contacts a pasted site.
     if (account.demo) {
       const { DEMO_LINK_PREVIEW } = await import('./demosending.ts');
       return url === DEMO_LINK_PREVIEW.url ? DEMO_LINK_PREVIEW : null;

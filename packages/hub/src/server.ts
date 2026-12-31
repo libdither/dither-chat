@@ -7,7 +7,7 @@ import { codeBuild } from './restarts.ts';
 import type * as P from '@dither-chat/protocol';
 import type { DownloadAs } from '@dither-chat/protocol';
 import { chatIdOf, chatRef, chatRoutes, defaultRoute, isEmailRoute } from './chats.ts';
-import { ATTACHMENT_LIMITS, LIVE_RESUME, discordEmojiUrl, downloadsAs, formatLimitMb, NETWORK_META, PRESENT_STALE_MS, sendBlocker, WATCH_EVERY } from '@dither-chat/protocol';
+import { ATTACHMENT_LIMITS, LIVE_RESUME, discordEmojiUrl, downloadsAs, firstLink, formatLimitMb, linkPreviewMode, NETWORK_META, PRESENT_STALE_MS, sendBlocker, WATCH_EVERY } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { dbFilePath, type Store } from './store.ts';
 import type { AdapterSocketData, AdapterSupervisor } from './supervisor.ts';
@@ -1532,7 +1532,8 @@ export class HubServer {
     if (media.voice) files = files.map((f, i) => (i === 0 ? { ...f, voice: media.voice } : f));
     if (b.gif === true && files.length === 1 && !media.voice && can.includes('sendGifs')) files = [{ ...files[0]!, gif: true }];
     const text = lowerForSend(s, conversationId, accCaps, b.body ?? '');
-    const preview = files.length || sticker || b.noPreview ? null : await this.previews.forSend(acc, text).catch(() => null);
+    const previewMode = linkPreviewMode(acc.network, can);
+    const preview = previewMode === 'attach' && !files.length && !sticker && !b.noPreview ? await this.previews.forSend(acc, text).catch(() => null) : null;
     let result: unknown;
     const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const sendTimeout = files.length ? Math.min(600_000, Math.max(180_000, 60_000 + Math.ceil(totalBytes / (128 * 1024)) * 1000)) : undefined;
@@ -1558,6 +1559,15 @@ export class HubServer {
       const native = (result as { nativeId?: unknown } | undefined)?.nativeId;
       messageId = typeof native === 'string' && native ? hubId('msg', conv.network, native) : undefined;
       if (messageId) s.recordSentHere(messageId);
+      // Use this send's id even if the message event hasn't arrived. A removal failure must never retry the send.
+      if (b.noPreview && previewMode === 'remove' && firstLink(text, conv.network)) {
+        const warn = () => {
+          if (!this.stopped) this.opts.onPreviewFailure?.(conversationId, messageId, name);
+        };
+        if (messageId && typeof native === 'string') {
+          void this.sendExtras.suppressEmbeds(accountId, messageId, { conversation: conv.nativeId, message: native, body: text }).catch(warn);
+        } else warn();
+      }
     } finally {
       s.endSend(conversationId);
       if (preview?.image) rmSync(preview.image, { force: true });

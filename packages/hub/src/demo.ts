@@ -13,7 +13,7 @@ import { DEMO_GIFS, DEMO_MEDIA_CAPS, DemoMedia } from './demomedia.ts';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
-import { ABOUT_LABEL as P_ABOUT_LABEL, BIO_LIMIT as P_BIO_LIMIT, NETWORK_META } from '@dither-chat/protocol';
+import { ABOUT_LABEL as P_ABOUT_LABEL, BIO_LIMIT as P_BIO_LIMIT, firstLink, NETWORK_META } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { seedClosedRequest } from './add.ts';
 import type { AccountRow, Store } from './store.ts';
@@ -2493,8 +2493,9 @@ class DemoAdapter implements InprocAdapter {
       ...(this.network === 'discord' ? DEMO_THREAD_CAPS : []),
       ...(DEMO_MOD_CAPS[this.network] ?? []),
       ...(this.network === 'discord' ? DEMO_SEND_CAPS : []),
-      // Signal takes a link preview off by an edit (demosending.ts).
+      // Signal and Telegram take a link preview off by an edit (demosending.ts).
       ...(this.network === 'signal' ? (['suppressEmbeds', 'linkPreviews'] as const) : []),
+      ...(this.network === 'telegram' ? (['suppressEmbeds'] as const) : []),
       // Voice calls, carried by the demo call room (democalls.ts).
       ...(this.network === 'discord' ? DEMO_CALL_CAPS : []),
       // The account's own client: a chat or a message shown in it, and on Discord the apps in its channels (demosurface.ts).
@@ -2563,7 +2564,7 @@ class DemoAdapter implements InprocAdapter {
       this.startServers(epoch);
       this.sending = new DemoSending({ emit, someDirect: () => CONVS.find((c) => c.acc.includes(this.key) && c.fact.shape === 'direct')?.fact.nativeId ?? null }, epoch);
     }
-    if (this.network === 'signal') this.sending = new DemoSending({ emit, someDirect: () => null }, epoch, { asEdit: true });
+    if (this.network === 'signal' || this.network === 'telegram') this.sending = new DemoSending({ emit, someDirect: () => null }, epoch, { asEdit: true });
     if (DEMO_MOD_CAPS[this.network]) {
       this.mod = new DemoModeration({
         network: this.network,
@@ -3159,7 +3160,10 @@ class DemoAdapter implements InprocAdapter {
         const timer = (demoPlaces.get(cmd.conversation)?.values.disappearing ?? DEMO_VALUES[cmd.conversation]?.disappearing ?? 0) as number;
         // A GIF's link from Discord's picker comes back drawn as the GIF, as Discord does (docs/media-kinds.md "GIFs").
         const gif = this.network === 'discord' ? DEMO_GIFS.find((g) => g.url === body?.trim()) : undefined;
-        const extra = { ...(cmd.preview ? { embeds: [cmd.preview] } : {}), ...(cmd.viewOnce ? { viewOnce: true } : {}), ...(timer > 0 ? { expiresInSeconds: timer } : {}), ...(gif ? { embeds: [{ url: gif.url, provider: 'Klipy', video: { url: gif.src, width: gif.width, height: gif.height, gifv: true as const } }] } : {}) };
+        // Discord and Telegram build their own card. The hub can then remove it using the returned message id.
+        const generated = (this.network === 'discord' || this.network === 'telegram') && firstLink(body ?? '', this.network) === DEMO_LINK_PREVIEW.url;
+        const preview = generated ? DEMO_LINK_PREVIEW : cmd.preview;
+        const extra = { ...(preview ? { embeds: [preview] } : {}), ...(cmd.viewOnce ? { viewOnce: true } : {}), ...(timer > 0 ? { expiresInSeconds: timer } : {}), ...(gif ? { embeds: [{ url: gif.url, provider: 'Klipy', video: { url: gif.src, width: gif.width, height: gif.height, gifv: true as const } }] } : {}) };
         this.emit({ t: 'message', live: true, message: { nativeId, conversation: cmd.conversation, author: this.self.nativeId, ts: Date.now(), body, replyTo: cmd.replyTo, kind, attachments, ...(Object.keys(extra).length ? { extra } : {}), ...(cmd.silent ? { silent: true } : {}) } });
         this.sent.set(nativeId, { body: cmd.body, att: attachments });
         reply({ nativeId });

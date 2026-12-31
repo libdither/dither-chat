@@ -270,13 +270,18 @@ export class SendExtras {
     if (!caps(s, accountId).includes('suppressEmbeds')) throw new Refused(`${this.label(accountId)} cannot remove previews`, 409);
     try {
       // Its words go along for a network that does it with an edit and keeps no copy to send again (Signal).
-      await this.d.command(accountId, { t: 'suppressEmbeds', conversation: conv.nativeId, message: row.native_id, body: row.body ?? '' }, 30_000);
+      await this.suppressEmbeds(accountId, messageId, { conversation: conv.nativeId, message: row.native_id, body: row.body ?? '' });
     } catch (e) {
       throw new Refused(`${NETWORK_META[network].name} refused it: ${(e as Error).message}`, 502);
     }
-    dropPreviews(s, messageId);
-    this.d.flush();
     return { ok: true };
+  }
+
+  /** The sender and native ids are known either from the stored message or directly from a successful send. */
+  async suppressEmbeds(accountId: string, messageId: string, target: { conversation: string; message: string; body: string }) {
+    await this.d.command(accountId, { t: 'suppressEmbeds', ...target }, 30_000);
+    dropPreviews(this.d.store, messageId);
+    if (!this.d.store.dirty.empty) this.d.flush();
   }
 
   private label(accountId: string): string {

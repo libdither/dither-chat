@@ -6,8 +6,8 @@
  * file and stays as it is.
  */
 
-import type { AttachmentKind } from './ontology.ts';
-import type { MediaUrl } from './adapter.ts';
+import type { AttachmentKind, Network } from './ontology.ts';
+import type { Capability, MediaUrl } from './adapter.ts';
 import type { PostFact } from './feed.ts';
 
 /**
@@ -104,10 +104,18 @@ export interface MessageExtra {
   sms?: 'sms' | 'mms';
 }
 
-/** The first http(s) link in a message body, outside code. */
-export function firstLink(body: string): string | null {
+/** A hub lookup is useful even when the network builds its own cards. Signal's phone setting gates the lookup too. */
+export function linkPreviewMode(network: Network, capabilities: readonly Capability[]) {
+  if (capabilities.includes('linkPreviews')) return 'attach';
+  if (network === 'signal') return null;
+  return capabilities.includes('suppressEmbeds') ? 'remove' : 'local';
+}
+
+/** The first http(s) link outside code. Discord's angle brackets explicitly opt that URL out of embeds. */
+export function firstLink(body: string, network?: Network): string | null {
   if (!body.includes('://')) return null;
-  const text = body.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
+  let text = body.replace(/```[\s\S]*?(?:```|$)/g, ' ').replace(/`[^`\n]*`?/g, ' ');
+  if (network === 'discord') text = text.replace(/<https?:\/\/[^\s<>]+>?/gi, ' ');
   const m = /https?:\/\/[^\s<>"'`)\]]+/i.exec(text);
   if (!m) return null;
   const url = m[0].replace(/[.,;:!?*_~|]+$/, '');

@@ -105,6 +105,7 @@ export interface ServerOpts {
   manager?: ManagerLink;
   calendar?: { link(): CalendarLink | undefined; sync(): void };
   onSendHeld?: (n: { title: string; body: string; conversationId: string; messageId: string }) => void;
+  onPreviewFailure?: (conversationId: string, messageId: string | undefined, networkName: string) => void;
   clock?: Clock;
   onSavedReminder?: (n: { title: string; body: string; conversationId: string; messageId: string }) => void;
   matches?: { file: string | null; jevUrl: string | null; visionDir?: string | null };
