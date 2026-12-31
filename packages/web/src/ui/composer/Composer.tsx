@@ -1,4 +1,4 @@
-import { durationLabel, formatLimitMb } from '@dither-chat/protocol';
+import { durationLabel, formatLimitMb, linkPreviewMode } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { useInteraction, queuedAction, type Destination } from './interaction.ts';
 import type { AccountId, ConversationId, MessageId } from '../ids.ts';
@@ -126,20 +126,21 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     setQueuedFor(null);
   }, [place]);
   const files = att.sendable;
+  const previewMode = sender && !post ? linkPreviewMode(sender.network, sender.capabilities) : null;
   const {
     posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
     ta, taEl, taRef, edit, cancelEdit, link, dismissed, dismissPreview,
   } = useComposerDraft({
     convId: targets.convId, draft, draftFlush, also, disabledReason, reply, queuedSend, canAttach, addFiles,
-    trackLinks: !!sender?.capabilities.includes('linkPreviews'),
+    previewNetwork: previewMode ? sender?.network : undefined,
     onEdit: () => {
       show({ kind: 'closed' });
       setQueuedFor(null);
       closePanel(true);
     },
   });
-  const previewUrl = !post && !disabledReason && !att.files.length && surface.kind !== 'poll' && link !== dismissed ? link : null;
-  const preview = useLinkPreview(targets.convId, sender?.id, previewUrl, dismissPreview);
+  const previewUrl = !disabledReason && !(previewMode === 'attach' && att.files.length) && surface.kind !== 'poll' && link !== dismissed ? link : null;
+  const preview = useLinkPreview(targets.convId, sender, previewMode, previewUrl, dismissPreview);
   const submit = () => {
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
@@ -216,7 +217,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     sender,
     reply,
     canSend,
-    noPreview: !!dismissed || (!!previewUrl && !preview),
+    // A failed lookup says nothing about a network's own embed. Only an explicit dismissal removes it.
+    noPreview: previewMode === 'attach' ? !!dismissed || (!!previewUrl && !preview) : previewMode === 'remove' && !!link && link === dismissed,
     blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: textNow.current.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {

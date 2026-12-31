@@ -203,7 +203,7 @@ describe('Composer sender', () => {
   });
 });
 
-describe('Signal draft link preview', () => {
+describe('Draft link preview', () => {
   const path = '/api/conversations/cnv_1/link-preview';
   const url = 'https://example.com/mesa/hours';
   const field = () => dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
@@ -215,11 +215,13 @@ describe('Signal draft link preview', () => {
     await dom.flush();
   };
 
-  beforeEach(() => {
+  const as = (network: P.Network, ...capabilities: P.Capability[]) => {
     const account = db.accounts.get('acc_1')!;
-    account.network = db.conversations.get('cnv_1')!.network = 'signal';
-    account.capabilities.push('linkPreviews');
-  });
+    account.network = db.conversations.get('cnv_1')!.network = network;
+    account.capabilities = ['send', 'sendMedia', ...capabilities];
+  };
+
+  beforeEach(() => as('signal', 'linkPreviews', 'suppressEmbeds'));
 
   test('only the first URL goes to the hub, and closing its card keeps the text through a remount and one send', async () => {
     using timers = holdTimers(350);
@@ -282,7 +284,7 @@ describe('Signal draft link preview', () => {
     expect(close()).toBeNull();
   });
 
-  test('files, code, edits and accounts without previews never request a card', async () => {
+  test('Signal skips files, code, edits and a disabled phone setting even with the removal capability', async () => {
     using timers = holdTimers(350);
     await dom.mount(box());
     await type('`' + url + '`');
@@ -295,11 +297,75 @@ describe('Signal draft link preview', () => {
     setDraftFiles('cnv_1', []);
     await dom.flush();
     expect(close()).toBeNull();
-    db.accounts.get('acc_1')!.capabilities = [];
+    as('signal', 'suppressEmbeds');
     editing.value = null;
     await dom.flush();
     expect(close()).toBeNull();
     expect(timers.pending()).toEqual([]);
+  });
+
+  test('Discord previews a caption, skips bracketed links and removes all embeds only when asked', async () => {
+    using timers = holdTimers(350);
+    as('discord', 'suppressEmbeds');
+    const body = `<https://example.org> meet at ${url}`;
+    const requests: unknown[] = [];
+    answers.set(path, (o) => {
+      requests.push(o?.body);
+      return { url, title: 'Hours' };
+    });
+    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt'), url: null, job: readyUpload() }]);
+    await dom.mount(box());
+    await type('<https://example.org>');
+    expect(close()).toBeNull();
+    await type(body);
+    timers.fire(350);
+    await dom.flush();
+    expect(requests).toEqual([{ accountId: 'acc_1', url }]);
+    expect(close()?.getAttribute('aria-label')).toBe('Remove all embeds after sending');
+    close()!.click();
+    await dom.flush();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', body, expect.objectContaining({ noPreview: true, files: expect.any(Array) }));
+  });
+
+  test('the network can make its own card even if the hub found no metadata', async () => {
+    using timers = holdTimers(350);
+    as('telegram', 'suppressEmbeds');
+    answers.set(path, () => null);
+    await dom.mount(box());
+    await type(url);
+    timers.fire(350);
+    await dom.flush();
+    expect(close()?.getAttribute('aria-label')).toContain('editing');
+    expect(dom.container.querySelector('.composer-preview b')?.textContent).toBe('example.com');
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
+    await type(url + '/new');
+    close()!.click();
+    await dom.flush();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url + '/new', expect.objectContaining({ noPreview: true }));
+  });
+
+  test('a reader-controlled preview is labeled as local and dismissal leaves the send alone', async () => {
+    using timers = holdTimers(350);
+    as('matrix');
+    answers.set(path, () => ({ url, title: 'Gym' }));
+    await dom.mount(box());
+    await type(url);
+    timers.fire(350);
+    await dom.flush();
+    expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('Gym');
+    expect(close()?.getAttribute('aria-label')).toBe('Hide draft preview only');
+    close()!.click();
+    await dom.flush();
+    expect(close()).toBeNull();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
   });
 });
 

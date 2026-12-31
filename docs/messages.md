@@ -46,27 +46,38 @@ request (the quiet rule: dither-accounts docs/signal.md), or unless your phone's
 
 ## Link previews you send
 
-When Signal's **Generate link previews** setting is on, the composer shows a card above the text for the first
-HTTP or HTTPS link outside code. Press **×** on the card, even while it loads, to send the words and link alone.
-The choice stays with that draft until you change or remove the first link. It also applies to offline retries
-and Send later. To remove a preview after sending, see [Remove Link Preview](sending.md#remove-embeds-report).
+When you type a link in a chat, the composer asks the hub for a card for the first HTTP or HTTPS URL outside
+code. On Discord, angle brackets around a URL already opt it out. Press **×** on the card, even while it loads,
+to dismiss it. The text and URLs stay intact. The choice stays with that draft until the first eligible URL
+changes, including when you reopen the draft. It carries through offline retries and Send later.
+
+| Sending account | Keep the card | Press × |
+| --- | --- | --- |
+| Signal with **Generate link previews** on | The hub attaches the preview to a text message. | Send without a preview or another lookup. |
+| Discord with `suppressEmbeds` | Discord generates its own embeds, which may differ from the hub's preview. | Remove all embeds on the message immediately after sending. |
+| Telegram with `suppressEmbeds` | Telegram generates its own preview. | Remove the preview by editing the sent message. It may show as edited. |
+| Other chat accounts without sender controls | The card is for the draft. The platform or the reader's app decides what recipients see. | Hide the draft card only. |
+
+On Discord and Telegram recipients may briefly see an embed. Even if the hub can't fetch metadata, the composer
+keeps the removal control available. The hub uses the ID returned by the send, without waiting for the message
+to appear in the chat. If the ID is missing or removal fails, the hub notifies you that the message went out
+and the preview may remain. It never retries the send for that reason. See [removing previews after sending](sending.md#remove-embeds-report).
 
 After a short pause the composer sends just the URL and sending account to
 `POST /api/conversations/:id/link-preview`. **The site can see a request from the hub before you send**, even
-if you then dismiss the card or discard the draft. The hub checks the conversation and the account's
-`linkPreviews` capability. It shares the lookup with the send, keeping up to eight results in memory for five
-minutes each, keyed by account and URL. A later send can fetch the page again. With `noPreview: true` the hub
-skips the lookup entirely at send time.
+if you then dismiss the card or discard the draft. The hub checks the conversation and the sending account.
+Signal's phone setting gates both the lookup and the attachment. With previews off on Signal, no request is made.
+The hub keeps up to eight results in memory for five minutes each, keyed by account and URL.
 
-The hub passes the optional `preview` (`url, title, description?, image?`) to the adapter. The fetch
-(`packages/hub/src/unfurl.ts`) follows the media proxy's rules (`fetchsafe.ts`). Only public addresses are
-allowed, each redirect is checked again and URLs with credentials are refused. The limits are 512 KB of HTML,
+Only an adapter with `linkPreviews` receives the optional `preview` (`url, title, description?, image?`). A send can
+reuse the draft lookup, including one still in progress. A later send can fetch again. Files and stickers skip
+the attachment. The adapter reads the picture from a temporary file in `<data>/previews` during the send.
+Signal checks the setting again and omits a preview whose URL is missing from the message.
+
+The fetch (`packages/hub/src/unfurl.ts`) follows the media proxy's rules (`fetchsafe.ts`). Only public addresses
+are allowed, each redirect is checked again and URLs with credentials are refused. The limits are 512 KB of HTML,
 1 MB for the picture (JPEG, PNG, WebP or GIF) and five seconds each. If the page has no title or the lookup
-fails, the message still goes out. The adapter reads the picture from a temporary file in `<data>/previews`
-during the send. Messages with files or stickers skip the preview.
-
-Signal's adapter offers `linkPreviews` only while the phone's setting is on. It checks again when sending
-and leaves out a preview whose URL is missing from the message (signal-cli's rule).
+fails, the message still goes out.
 
 ## Your phone's settings (Signal)
 
