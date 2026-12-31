@@ -27,14 +27,20 @@ export interface DeviceCopy {
   failed?: string;
   queued?: boolean;
   uploading?: boolean;
+  editing?: boolean;
 }
 
 export type SendMark = 'device' | 'hub' | 'network' | 'held' | 'unsure' | 'failed';
 export type PendingAction = 'send' | 'edit' | 'cancel' | 'discard';
 
-/** Which action buttons a pending row offers (PendingNote.tsx). File-only sends omit Edit because attachments are not restored into the composer. */
+/** Queued files can gain a caption. A failed or uncertain send still only restores text into the composer. */
+export function canEditCaption(s: ShownSend): boolean {
+  return !!s.files.length && !s.sending && (s.mark === 'device' || s.mark === 'hub' || s.mark === 'held');
+}
+
 export function pendingActions(s: ShownSend): PendingAction[] {
-  const editable = !!s.body.trim();
+  if (s.editing) return ['edit', 'cancel'];
+  const editable = !!s.body.trim() || canEditCaption(s);
   if (s.mark === 'held') return editable ? ['send', 'edit', 'cancel'] : ['send', 'cancel'];
   if (s.mark === 'unsure' || s.mark === 'failed') return editable ? ['send', 'edit', 'discard'] : ['send', 'discard'];
   if ((s.mark === 'device' && (s.queued || s.uploading)) || (s.mark === 'hub' && (s.filesComing || !!s.behind))) {
@@ -65,6 +71,10 @@ export interface ShownSend {
   goneAt?: number;
   /** The hub has it and waits for its files to finish uploading. */
   filesComing?: boolean;
+  /** Delivery is paused for a caption edit, even once the files are in. */
+  editing?: boolean;
+  /** The hub is handing this send to the account. */
+  sending?: boolean;
   /** It went with its pictures cut as far as they had come, at this detail. */
   cut?: P.CutQuality;
   ts: number;
@@ -117,6 +127,7 @@ export function shownSends(conversationIds: string[], copies: DeviceCopy[], rows
       from: 'device',
       ...(c.queued ? { queued: true } : {}),
       ...(c.uploading ? { uploading: true } : {}),
+      ...(c.editing ? { editing: true } : {}),
       ...(c.failed ? { error: c.failed } : {}),
       ts: c.ts,
     });
@@ -143,7 +154,9 @@ export function shownSends(conversationIds: string[], copies: DeviceCopy[], rows
       ...(r.holdUntil !== null && mark === 'held' ? { holdUntil: r.holdUntil } : {}),
       ...(behind ? { behind } : {}),
       ...(mark === 'network' ? { goneAt: r.updatedAt + SENT_SHOWN_MS } : {}),
-      ...(r.filesComing && mark === 'hub' ? { filesComing: true } : {}),
+      ...(r.filesComing ? { filesComing: true } : {}),
+      ...(r.hold?.editing && mark === 'held' ? { editing: true } : {}),
+      ...(r.state === 'sending' ? { sending: true } : {}),
       ...(r.cut ? { cut: r.cut } : {}),
       ts: r.pressedAt,
     });
@@ -157,12 +170,18 @@ export function countdownLeft(holdUntil: number | undefined, hubNow: number): nu
 }
 
 /** The line under a send: what it is doing, in words. */
-export function sendNote(s: ShownSend, hubNow: number): string {
+export function sendNote(s: ShownSend, hubNow: number, service = 'the service'): string {
+  if (s.editing) return 'Send paused';
   switch (s.mark) {
     case 'device':
-      return s.uploading ? 'Uploading…' : s.queued ? 'On this device: goes to the hub when it is back' : 'On this device';
+      return s.queued ? 'On this device: goes to the hub when it is back' : 'On this device';
     case 'hub':
-      return s.behind ? 'The hub has it · waiting on the message above' : s.filesComing ? 'The hub has it, and sends it once the files are in' : 'The hub has it';
+      if (s.behind) return 'The hub has it · waiting on the message above';
+      if (s.files.length) {
+        if (s.sending) return `Sending from hub to ${service}…`;
+        return s.filesComing ? `Queued for ${service}` : `At hub · Queued for ${service}`;
+      }
+      return 'The hub has it';
     case 'network':
       return s.cut ? `Sent as far as it had come (${s.cut})` : 'Sent';
     case 'held': {

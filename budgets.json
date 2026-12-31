@@ -36,10 +36,10 @@
     "sync.missed.events": { "budget": 3, "reason": "Three tiers: the perf world's decisions follow them (every decision has its importance), and a server channel is an inbox row while it holds an unread message on the list" }
   },
   "web": {
-    "startup.bytes": { "budget": 721408, "reason": "Receive Android notification context and preceding push messages while keeping timeline jumps steady as rows are measured" },
-    "startup.gzip": { "budget": 236544, "reason": "Keep selected account, focused settings and Signal safety scope in profile routes, and collect notice references for sync" },
+    "startup.bytes": { "budget": 722688, "reason": "Keep the outbox uploading while delivery is paused for a caption edit" },
+    "startup.gzip": { "budget": 237056, "reason": "Keep the outbox uploading while delivery is paused for a caption edit" },
     "startup.files": { "budget": 3 },
-    "total.bytes": { "budget": 7350272, "reason": "Signal composer link preview, URL detection and per-draft dismissal through queued and scheduled sends" },
+    "total.bytes": { "budget": 7352064, "reason": "Edit pending captions in place and show separate hub upload and service delivery states" },
     "total.gzip": { "budget": 2315264, "reason": "Signal composer link preview, URL detection and per-draft dismissal through queued and scheduled sends" },
     "html/index.html.bytes": { "budget": 9187, "reason": "Perf: split startup chunks, defer non-critical boot work, lazy-sync themes, and tighten hub/web budgets" },
     "html/index.html.gzip": { "budget": 3453 },

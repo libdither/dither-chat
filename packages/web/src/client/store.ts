@@ -49,6 +49,7 @@ export interface PendingSend {
   queued?: boolean;
   /** Its files are still uploading (uploadsOf has their progress). */
   uploading?: boolean;
+  editing?: boolean;
 }
 
 export interface AbsorbIdentitiesOptions {
