@@ -20,7 +20,7 @@ export const uploadsOf = (tempId: string): UploadJob[] => sendUploads.get(tempId
 export const filesOf = (tempId: string): OutboxFile[] => outgoing.get(tempId)?.files ?? keptFiles(tempId);
 
 /** `uploads`: the composer's uploads of `files`, one each, already under way. */
-type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean; /** Optional per-message file cap chosen by user ("Bunches & quality"). */ filesPerMessage?: number };
+type SendOpts = { accountId?: string; replyTo?: string; files?: File[]; uploads?: UploadJob[]; media?: SendMedia; /** docs/sending.md */ silent?: boolean; mentionReplied?: boolean; noPreview?: boolean; /** Optional per-message file cap chosen by user ("Bunches & quality"). */ filesPerMessage?: number };
 /** Sends kept on this device until the hub has them (outbox.ts): a reload or the app being closed does not lose them. */
 const outbox = openOutbox(typeof indexedDB === 'undefined' ? undefined : indexedDB);
 /** Sends not yet with the hub, by tempId: what they need to go out again. The outbox keeps the same. */
@@ -113,7 +113,7 @@ async function queueSend(conversationId: string, body: string, opts: SendOpts, t
     const first = sentHere.values().next().value;
     if (first !== undefined) sentHere.delete(first);
   }
-  const e: OutboxEntry = { tempId, conversationId, body, ts, accountId: opts.accountId, replyTo: opts.replyTo, files: opts.files?.map((f) => ({ name: f.name, type: f.type, blob: f })), ...(opts.media ? { media: opts.media } : {}), ...(opts.silent ? { silent: true } : {}), ...(opts.mentionReplied === false ? { mentionReplied: false } : {}), ...(seen ? { seenUpTo: seen } : {}) };
+  const e: OutboxEntry = { tempId, conversationId, body, ts, accountId: opts.accountId, replyTo: opts.replyTo, files: opts.files?.map((f) => ({ name: f.name, type: f.type, blob: f })), ...(opts.media ? { media: opts.media } : {}), ...(opts.silent ? { silent: true } : {}), ...(opts.noPreview ? { noPreview: true } : {}), ...(opts.mentionReplied === false ? { mentionReplied: false } : {}), ...(seen ? { seenUpTo: seen } : {}) };
   // Sends that wait for the hub in this chat go first, when it is back: this one waits behind them.
   const behind = pending.value.some((p) => p.conversationId === conversationId && p.queued);
   pending.value = [...pending.value, pendingOf(e)];
@@ -205,6 +205,7 @@ async function deliver(tempId: string) {
       ...(o.seenUpTo ? { seenUpTo: o.seenUpTo } : {}),
       ...o.media,
       ...(o.silent ? { silent: true } : {}),
+      ...(o.noPreview ? { noPreview: true } : {}),
       ...(o.mentionReplied === false ? { mentionReplied: false } : {}),
     };
     // Given up with its socket, when that is found dead: it goes again after the next catch-up, under the same id.

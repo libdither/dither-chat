@@ -59,6 +59,8 @@ export interface LaterSend {
   clientId: string;
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
   /** Keep upload files on disk after this send (repeating sends that have more runs ahead). */
   keepUploads?: boolean;
 }
@@ -88,6 +90,8 @@ interface LaterInput {
   attachments?: string[];
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
   dueAt?: number;
   trigger?: P.ScheduledTrigger;
   repeat?: P.ScheduledRepeat | null;
@@ -221,11 +225,11 @@ export class SendLater {
     this.store.db
       .query(
         `INSERT INTO send_later (
-           id, conversation_id, account_id, body, reply_to, attachments, files, silent, mention,
+           id, conversation_id, account_id, body, reply_to, attachments, files, silent, no_preview, mention,
            due_at, state, note, created_at, trigger_json, repeat_json, conditions_json, stop_on_json, on_miss,
            confirm, expires_at, armed_at, sent_count, last_sent_at, trigger_msg_id
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL)`,
       )
       .run(
         id,
@@ -236,6 +240,7 @@ export class SendLater {
         JSON.stringify(ids),
         JSON.stringify(names),
         x.silent ? 1 : 0,
+        x.noPreview ? 1 : 0,
         typeof x.mentionReplied === 'boolean' ? (x.mentionReplied ? 1 : 0) : null,
         dueAt,
         now,
@@ -841,6 +846,7 @@ export class SendLater {
           ...(replyTo && !k ? { replyTo } : {}),
           ...(runs[k].length ? { attachments: runs[k] } : {}),
           ...(r.silent ? { silent: true } : {}),
+          ...(r.no_preview ? { noPreview: true } : {}),
           ...(mention !== undefined && !k ? { mentionReplied: mention } : {}),
           ...(willContinue ? { keepUploads: true } : {}),
         });

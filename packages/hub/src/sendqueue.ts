@@ -47,6 +47,8 @@ export interface QueuedSend {
   gif?: boolean;
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
 }
 export type QueueBody = QueuedSend & P.SendQueueFields;
 
@@ -277,6 +279,7 @@ export class SendQueue {
       gif: b.gif === true ? 1 : 0,
       view_once: b.viewOnce === true ? 1 : 0,
       silent: b.silent === true ? 1 : 0,
+      no_preview: b.noPreview === true ? 1 : 0,
       mention_replied: typeof b.mentionReplied === 'boolean' ? (b.mentionReplied ? 1 : 0) : null,
       seen_ts: seen ? Math.floor(seen.ts) : null,
       seen_id: seen?.id ?? null,
@@ -286,8 +289,8 @@ export class SendQueue {
     this.db.transaction(() => {
       this.db
         .query(
-          `INSERT INTO send_queue (client_id, seq, conversation_id, account_id, device, body, reply_to, attachments, files, sticker, voice, gif, view_once, silent, mention_replied, seen_ts, seen_id, seen_seq, pressed_at, state, told, files_coming, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
+          `INSERT INTO send_queue (client_id, seq, conversation_id, account_id, device, body, reply_to, attachments, files, sticker, voice, gif, view_once, silent, no_preview, mention_replied, seen_ts, seen_id, seen_seq, pressed_at, state, told, files_coming, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`,
         )
         .run(clientId, this.nextSeq(), conversationId, ...Object.values(fields), o.answered ? 1 : 0, coming ? 1 : 0, now);
       // Older hubs could already have pruned this ID. A countdown must never release an unverified device copy.
@@ -464,6 +467,7 @@ export class SendQueue {
       ...(r.gif ? { gif: true } : {}),
       ...(r.view_once ? { viewOnce: true } : {}),
       ...(r.silent ? { silent: true } : {}),
+      ...(r.no_preview ? { noPreview: true } : {}),
       ...(r.mention_replied !== null ? { mentionReplied: r.mention_replied === 1 } : {}),
     };
     // The answer is kept even while the hub stops, so a send that went out does not come back in doubt; one the stop

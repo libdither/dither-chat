@@ -1394,6 +1394,7 @@ interface Tables {
     attachments: string;
     files: string;
     silent: number;
+    no_preview: number;
     mention: number | null;
     due_at: number;
     state: string;
@@ -1441,6 +1442,7 @@ interface Tables {
     gif: number;
     view_once: number;
     silent: number;
+    no_preview: number;
     mention_replied: number | null;
     seen_ts: number | null;
     seen_id: string | null;

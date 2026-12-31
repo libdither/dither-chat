@@ -29,6 +29,7 @@ import type { Posts } from '../posts.ts';
 import type { ReplyMarks } from '../replymarks.ts';
 import type { SearchThread } from '../search-thread.ts';
 import type { Timelines } from '../timelines.ts';
+import type { LinkPreviews } from '../unfurl.ts';
 import type { Translator } from '../translate.ts';
 import { route } from './contract.ts';
 import type { RouteHelpers, ServerOpts } from './core.ts';
@@ -42,6 +43,7 @@ export interface MessagesRouteContext extends Pick<RouteHelpers, 'store' | 'sup'
   readonly timelines: Timelines;
   readonly events: Events;
   readonly translator: Translator;
+  readonly previews: LinkPreviews;
   readonly marks: ReplyMarks;
   pickAccount(conversationId: string, requested?: string): string | null;
   sendRefusal(conversationId: string, accountId: string | null): string | null;
@@ -276,6 +278,14 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
       }
     }
     return ok(page);
+  });
+
+  route(router, http.linkPreview, async ({ params, ctx, json, ok, bad }) => {
+    const { accountId, url } = await json();
+    const refused = ctx.sendRefusal(params.id, accountId);
+    if (refused) return bad(refused, 409);
+    const card = await ctx.previews.get(ctx.store.account(accountId), url).catch(() => null);
+    return ok(card, 200, { 'cache-control': 'no-store' });
   });
 
   router.post(/^\/api\/conversations\/([\w-]+)\/send$/, async ({ match, ctx, json }) => ctx.queueSend(match[1]!, await json<QueueBody>()));

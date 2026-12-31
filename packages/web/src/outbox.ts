@@ -39,6 +39,8 @@ export interface OutboxEntry {
   /** Sent without notifying anyone, and (a reply) without pinging its author (docs/sending.md). */
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
   /** The hub refused it: shown with the reason, to try again or throw away. */
   failed?: string;
   /** The newest message you could see when you pressed Send (sendrows.ts seenUpTo): the hub holds it if more came. */
