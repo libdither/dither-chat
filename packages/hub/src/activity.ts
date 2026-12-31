@@ -444,6 +444,16 @@ export class ActivityStore {
     })();
   }
 
+  /** A durable delivery can finish one device at a time. A retry replaces that device's result. */
+  sentOne(id: string, t: SentTo) {
+    // The activity log can be cleared while a job is in flight.
+    this.db.query(`INSERT OR REPLACE INTO notification_device (notification_id, device, label, android, sounds, ok)
+      SELECT id, ?, ?, ?, ?, ? FROM notification WHERE id = ?`).run(t.id, t.label.slice(0, 80), +t.android, +!!t.sounds, +t.ok, id);
+    this.db.query(`UPDATE notification SET (devices, accepted, alert) =
+      (SELECT COUNT(*), SUM(ok), MAX(ok AND sounds) FROM notification_device WHERE notification_id = ?)
+      WHERE id = ?`).run(id, id);
+  }
+
   /**
    * The words a notification went out with, and the moment (docs/notifications.md, "Where you saw it"): what the
    * devices drew, so the Notification calibration page can draw it again. Kept WORDS_KEPT, then cleared.

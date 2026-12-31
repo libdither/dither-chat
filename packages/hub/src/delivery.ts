@@ -1,4 +1,6 @@
 import { readPosition } from './readposition.ts';
+import { isFreshLive, STALE_SOUND_MS } from './latenews.ts';
+import type { TableRow } from './store/rows.generated.ts';
 import type { Store } from './store.ts';
 import { previewText } from './store.ts';
 import { sharedLine } from './feed.ts';
@@ -78,17 +80,7 @@ export interface Grouped {
   icons: Record<string, string>;
 }
 
-interface Showing {
-  /** When the last push about it went out, and the newest message it showed. */
-  at: number;
-  ts: number;
-  /** Highest display tier, independent of either sound burst. */
-  top: Level;
-  phoneSoundAt?: number;
-  deskSoundAt?: number;
-  phoneAddressed?: { sender: string; at: number };
-  deskAddressed?: { sender: string; at: number };
-}
+export type NotifyState = TableRow<'notify_state'> & { band: Level };
 
 /**
  * Delivery is per conversation, while triage stays per message: each conversation has one notification on a device,
@@ -96,9 +88,6 @@ interface Showing {
  * rules can break through. Reading the conversation anywhere takes the row off the devices.
  */
 export class Delivery {
-  private showing = new Map<string, Showing>();
-  /** Message IDs whose Sound ('push') decision was downgraded to silent Show (e.g. stale reconnect) so later gathers never resurrect 'push'. */
-  private downgraded = new Set<string>();
   /**
    * How long a chat's row keeps its loudest tier (docs/notifications.md: an hour once the loudness decides), so one
    * chat does not flicker between bands message to message. 0: a burst's five minutes, as before.
@@ -114,51 +103,38 @@ export class Delivery {
     private triage: Triage,
   ) {}
 
-  private persist(cid: string, s: Showing) {
-    this.store.db
-      .query(
-        `INSERT INTO active_notification (target_id, tag, ts, at, top, phone_sound_at, desk_sound_at) VALUES ('', ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at, top = excluded.top,
-           phone_sound_at = excluded.phone_sound_at, desk_sound_at = excluded.desk_sound_at`,
-      )
-      .run(cid, s.ts, s.at, s.top, s.phoneSoundAt ?? null, s.deskSoundAt ?? null);
+  state(tag: string) {
+    return this.store.one<NotifyState>('SELECT * FROM notify_state WHERE tag = ?', tag);
   }
 
-  private forget(cid: string) {
-    this.store.db.query(`DELETE FROM active_notification WHERE target_id = '' AND tag = ?`).run(cid);
-  }
-
-  /**
-   * After a restart: what went out lately and may still be showing, from `active_notification` (chats, mail threads
-   * and notice groups, whether the activity log is on or off). Falls back to unread legacy `notification` rows from
-   * before `active_notification` existed. Legacy rows preserve the display tier without inventing sound times.
-   */
+  /** Adopt rows created before upgrade or during rollback. A newer legacy row supersedes queued work. */
   restore(now = Date.now()): number {
     const cutoff = now - FORGET_MS;
-    this.store.db.query(`DELETE FROM active_notification WHERE target_id = '' AND at <= ?`).run(cutoff);
-    const active = this.store.raw<Row>(`SELECT tag AS cid, at, ts, top, phone_sound_at, desk_sound_at FROM active_notification WHERE target_id = '' AND at > ?`, cutoff);
-    let restored = 0;
-    for (const r of active) {
-      if (this.showing.has(r.cid)) continue;
-      const top: Level = r.top === 'push' || r.top === 'quiet' || r.top === 'digest' ? r.top : 'digest';
-      this.showing.set(r.cid, { at: r.at, ts: r.ts, top, phoneSoundAt: r.phone_sound_at ?? undefined, deskSoundAt: r.desk_sound_at ?? undefined });
-      restored++;
-    }
-    const rows = this.store.raw<Row>(
-      `SELECT n.conversation_id AS cid, MAX(n.sent_at) AS at, MAX(m.ts) AS ts, MAX(CASE t.decision WHEN 'push' THEN 2 WHEN 'quiet' THEN 1 ELSE 0 END) AS top
-       FROM notification n JOIN message m ON m.id = n.message_id LEFT JOIN triage t ON t.message_id = n.message_id
-       WHERE n.kind = 'message' AND n.conversation_id IS NOT NULL AND n.sent_at > ? GROUP BY n.conversation_id`,
-      cutoff,
-    );
-    const tops: Level[] = ['digest', 'quiet', 'push'];
-    for (const r of rows) {
-      if (this.showing.has(r.cid) || this.readTs(r.cid) >= r.ts) continue;
-      const s: Showing = { at: r.at, ts: r.ts, top: tops[r.top ?? 0] };
-      this.showing.set(r.cid, s);
-      this.persist(r.cid, s);
-      restored++;
-    }
-    return restored;
+    const db = this.store.db;
+    return db.transaction(() => {
+      db.query("DELETE FROM active_notification WHERE target_id = '' AND at <= ?").run(cutoff);
+      const legacy = this.store.raw<Row>(
+        `SELECT n.conversation_id AS cid, MAX(n.sent_at) AS at, MAX(m.ts) AS ts, MAX(CASE t.decision WHEN 'push' THEN 2 WHEN 'quiet' THEN 1 ELSE 0 END) AS top
+         FROM notification n JOIN message m ON m.id = n.message_id LEFT JOIN triage t ON t.message_id = n.message_id
+         WHERE n.kind = 'message' AND n.conversation_id IS NOT NULL AND n.sent_at > ?
+           AND NOT EXISTS (SELECT 1 FROM notify_state WHERE tag = n.conversation_id) GROUP BY n.conversation_id`, cutoff,
+      );
+      for (const r of legacy) {
+        if (this.readTs(r.cid) >= r.ts) continue;
+        db.query("INSERT OR IGNORE INTO active_notification(target_id,tag,ts,at,top) VALUES ('',?,?,?,?)")
+          .run(r.cid, r.ts, r.at, ['digest', 'quiet', 'push'][r.top]);
+      }
+      db.exec(`DELETE FROM notify_job WHERE action = 'send' AND tag IN (
+        SELECT a.tag FROM active_notification a JOIN notify_state s ON a.tag = s.tag WHERE a.target_id = '' AND a.at > s.updated_at);
+        INSERT INTO notify_state(tag,revision,newest_ts,trigger_ts,band,updated_at,phone_sound_at,desk_sound_at)
+        SELECT tag,1,ts,ts,COALESCE(top,'digest'),at,phone_sound_at,desk_sound_at FROM active_notification WHERE target_id = ''
+        ON CONFLICT(tag) DO UPDATE SET revision = revision + 1, newest_ts = excluded.newest_ts, trigger_ts = excluded.trigger_ts,
+          band = excluded.band, updated_at = excluded.updated_at, phone_sound_at = excluded.phone_sound_at,
+          desk_sound_at = excluded.desk_sound_at, message_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL,
+          flush_at = NULL, refresh_at = NULL
+        WHERE excluded.updated_at > notify_state.updated_at`);
+      return this.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM active_notification WHERE target_id = ''")!.n;
+    })();
   }
 
   /** One device class. Only a Sound starts or extends its five-minute lull. */
@@ -178,55 +154,77 @@ export class Delivery {
 
   /** No push about it in the last `every`; reading the chat anywhere forgets its pushes (`read`), so the next one goes. */
   private due(conversationId: string, every: number, now: number): boolean {
-    const prev = this.showing.get(conversationId);
+    const prev = this.store.one<{ at: number }>("SELECT at FROM active_notification WHERE target_id = '' AND tag = ?", conversationId);
     return !prev || now - prev.at >= every;
+  }
+
+  /** Keep just the newest capped message. A short Android refresh does not move the full update deadline. */
+  defer(tag: string, id: string, ts: number, now: number) {
+    this.store.db.query(`UPDATE notify_state SET flush_id = ?, flush_ts = ?, flush_at = updated_at + ?,
+      revision = revision + 1, refresh_at = COALESCE(refresh_at, MAX(?, COALESCE(refresh_next, 0)))
+      WHERE tag = ? AND ? > COALESCE(flush_ts, newest_ts)`).run(id, ts, CONVERSATION_EVERY, now + 5000, tag, ts);
+  }
+
+  refreshes(now: number) {
+    return this.store.raw<{ chat: string; id: string; ts: number }>(
+      `UPDATE notify_state SET refresh_at = NULL, refresh_next = ? WHERE refresh_at <= ? AND flush_at > ?
+       RETURNING tag AS chat, flush_id AS id, flush_ts AS ts`, now + 30_000, now, now);
   }
 
   /** Decide whether this push sounds, note it as showing, and gather what the devices draw. */
   plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false, capTier = false): Grouped | null {
-    if (capTier && level !== 'push') {
-      this.downgraded.add(messageId);
-      if (this.downgraded.size > 500) {
-        const oldest = this.downgraded.values().next().value;
-        if (oldest !== undefined) this.downgraded.delete(oldest);
-      }
-    }
-    const prev = this.showing.get(conversationId);
-    const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    // A late escalation is still triggered by this message, but must not roll the visible conversation back.
-    const g = this.gather(conversationId, messageId, level, level === 'push' ? prev?.ts : undefined);
+    const prev = this.store.one<NotifyState & { top: Level; ts: number }>(
+      `SELECT s.*, a.top, a.ts FROM notify_state s JOIN active_notification a ON a.target_id = '' AND a.tag = s.tag
+       WHERE s.tag = ? AND s.updated_at <= ?`, conversationId, now);
+    const g = this.gather(conversationId, messageId, level, prev ? Math.max(prev.ts, prev.flush_ts ?? 0) : undefined);
     if (!g) return null;
-    // A directed ping breaks through once per sender in 45 seconds. Always alert bypasses both burst rules.
-    const eligible = (last: number | undefined, previous: Showing['phoneAddressed']) =>
-      Delivery.alert(last, level, forced || (addressed && (previous?.sender !== g.sender.key || now - previous.at >= 45_000)), now);
-    const quietPhones = level === 'push' && (this.computerFirst?.() ?? true) && this.elsewhere(now);
-    const alert = !quietPhones && eligible(prev?.phoneSoundAt, prev?.phoneAddressed);
-    const desktopAlert = eligible(prev?.deskSoundAt, prev?.deskAddressed);
+    const eligible = (last?: number | null, sender?: string | null, at?: number | null) =>
+      Delivery.alert(last ?? undefined, level, forced || (addressed && (sender !== g.sender.key || now - (at ?? 0) >= 45_000)), now);
+    const muted = level === 'push' && (this.computerFirst?.() ?? true) && this.elsewhere(now);
+    const phone = eligible(prev?.phone_sound_at, prev?.phone_sender, prev?.phone_ping_at);
+    const alert = !muted && phone;
+    const desktopAlert = eligible(prev?.desk_sound_at, prev?.desk_sender, prev?.desk_ping_at);
     const ts = g.lines.at(-1)?.ts ?? now;
-    const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
-    // A stale downgrade should not revive the hour-long display tier after a lull.
-    const held = capTier ? fresh : kept;
-    const top = held && ORDER[held.top] > ORDER[level] ? held.top : level;
-    const next: Showing = { ...prev, at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
-    // Successive Sound messages extend the burst even when coalesced. Show never extends either clock.
-    if (level === 'push') {
-      if (!quietPhones) next.phoneSoundAt = now;
-      next.deskSoundAt = now;
-      if (addressed && alert) next.phoneAddressed = { sender: g.sender.key, at: now };
-      if (addressed && desktopAlert) next.deskAddressed = { sender: g.sender.key, at: now };
-    }
-    this.showing.set(conversationId, next);
-    this.persist(conversationId, next);
+    const trigger = this.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', messageId)?.ts ?? ts;
+    const hold = capTier ? BURST_MS : Math.max(BURST_MS, this.keepTop);
+    const top = prev && now - prev.updated_at < hold && ORDER[prev.top] > ORDER[level] ? prev.top : level;
+    // Each Sound extends its burst even when coalesced. A desk-muted phone has its own pending alert.
+    const phoneAt = level === 'push' && !muted ? now : prev?.phone_sound_at ?? null;
+    const deskAt = level === 'push' ? now : prev?.desk_sound_at ?? null;
+    const newest = Math.max(ts, prev?.ts ?? 0);
+    const prior = prev ?? this.state(conversationId);
+    const revision = (prior?.revision ?? 0) + 1;
+    const pending = muted && phone ? trigger : alert ? null : prev?.desk_muted_ts ?? null;
+    const pendingRevision = muted && phone ? revision : alert ? null : prev?.desk_muted_revision ?? null;
+    const db = this.store.db;
+    db.query(`INSERT OR REPLACE INTO notify_state
+      (tag, revision, newest_ts, trigger_ts, band, message_id, read_ts, forced, addressed, updated_at,
+       phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, phone_sender, phone_ping_at, desk_sender, desk_ping_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
+      prior?.read_ts ?? 0, +forced, +addressed, now, phoneAt, deskAt, pending, pendingRevision,
+      addressed && alert ? g.sender.key : prev?.phone_sender ?? null, addressed && alert ? now : prev?.phone_ping_at ?? null,
+      addressed && desktopAlert ? g.sender.key : prev?.desk_sender ?? null, addressed && desktopAlert ? now : prev?.desk_ping_at ?? null);
+    db.query(`INSERT OR REPLACE INTO active_notification (target_id, tag, ts, at, top, phone_sound_at, desk_sound_at)
+              VALUES ('', ?, ?, ?, ?, ?, ?)`).run(conversationId, newest, now, top, phoneAt, deskAt);
     const rowTier = this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
     return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(desktopAlert !== alert ? { desktopAlert } : {}) };
   }
 
-  /** Extend read clearing through a silent refresh without moving the alert or cap clock. */
   refreshed(id: string, ts: number) {
-    const row = this.showing.get(id);
-    if (!row || ts <= row.ts) return;
-    row.ts = ts;
-    this.persist(id, row);
+    this.store.db.query("UPDATE active_notification SET ts = MAX(ts, ?) WHERE target_id = '' AND tag = ?").run(ts, id);
+  }
+
+  /** Rendering uses current text and the same author and group as gather(). */
+  words(tag: string, id: string, group: Omit<Grouped, 'alert'>) {
+    const c = this.store.one<Row>('SELECT * FROM conversation WHERE id = ?', tag);
+    if (!c) return { title: tag.startsWith('mth_') ? group.sender.name : group.conv.title, body: group.lines.at(-1)?.body ?? '' };
+    const m = this.store.one<Row>('SELECT * FROM message WHERE id = ? AND deleted = 0', id);
+    return m && this.triage.notificationText(c, m, group.sender.name);
+  }
+
+  /** A new presence report invalidates the short cache of recorded visits. */
+  presenceChanged() {
+    this.inUseAt = null;
   }
 
   /** A computer is in use (the loudness's moment, loudness.ts). */
@@ -245,8 +243,12 @@ export class Delivery {
   /** Someone is at a computer with the app in use. Phones pass this way only while their app is open, which suppresses anyway. */
   private elsewhere(now: number): boolean {
     if (this.liveDesktop?.(now)) return true;
-    const rows = this.store.raw<Row>('SELECT device_label FROM visit WHERE end_at >= ? AND active > 0 AND closed = 0 AND exit IS NULL', now - ACTIVE_MS);
-    return rows.some((r) => !PHONE.test(r.device_label ?? ''));
+    return this.visitIdleAt(now) > now;
+  }
+
+  visitIdleAt(now: number) {
+    const rows = this.store.raw<Row>('SELECT device_label, end_at FROM visit WHERE end_at >= ? AND active > 0 AND closed = 0 AND exit IS NULL', now - ACTIVE_MS);
+    return rows.reduce((at, r) => PHONE.test(r.device_label ?? '') ? at : Math.max(at, r.end_at + ACTIVE_MS + 1), now);
   }
 
   /**
@@ -255,18 +257,26 @@ export class Delivery {
    * message any of its notifications showed: a device closes a notification only up to it, so a clear that arrives
    * late never closes an alert that came after the read.
    */
-  read(now = Date.now()): Read[] {
+  read(now = Date.now(), tag?: string): Read[] {
     const out: Read[] = [];
-    for (const [cid, s] of this.showing) {
-      if (this.readTs(cid) >= s.ts) out.push({ id: cid, upTo: s.ts });
-      else if (now - s.at > FORGET_MS) {
-        this.showing.delete(cid);
-        this.forget(cid);
+    const db = this.store.db;
+    const rows = this.store.raw<{ tag: string; ts: number; at: number }>(
+      "SELECT tag, ts, at FROM active_notification WHERE target_id = ''" + (tag ? ' AND tag = ?' : ''), ...(tag ? [tag] : []));
+    for (const row of rows) {
+      const id = row.tag;
+      const read = this.readTs(id);
+      const s = this.state(id);
+      if (s && Math.min(read, s.flush_ts ?? s.newest_ts) > s.read_ts) {
+        db.query(`UPDATE notify_state SET revision = revision + 1, read_ts = MIN(?, COALESCE(flush_ts,newest_ts)),
+          desk_muted_ts = CASE WHEN desk_muted_ts > ? THEN desk_muted_ts END,
+          desk_muted_revision = CASE WHEN desk_muted_ts > ? THEN desk_muted_revision END,
+          flush_at = CASE WHEN flush_ts > ? THEN flush_at END, refresh_at = CASE WHEN flush_ts > ? THEN refresh_at END
+          WHERE tag = ?`).run(read, read, read, read, read, id);
+        db.query(`DELETE FROM notify_job WHERE tag = ? AND action = 'send' AND (? >= ? OR up_to <= ?)`).run(id, read, s.trigger_ts, read);
       }
-    }
-    for (const r of out) {
-      this.showing.delete(r.id);
-      this.forget(r.id);
+      if (read >= row.ts) out.push({ id, upTo: row.ts });
+      else if (now - row.at <= FORGET_MS) continue;
+      db.query("DELETE FROM active_notification WHERE target_id = '' AND tag = ?").run(id);
     }
     return out;
   }
@@ -287,7 +297,7 @@ export class Delivery {
     const position = readPosition(s, c.id);
     const rows = s.raw<Row>(
       `SELECT m.id, m.ts, m.rowid AS rid, m.arrival_seq, m.arrived_live, m.body, m.kind, m.extra, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
-              p.name AS person_name, p.avatar_url AS person_avatar, t.decision
+              p.name AS person_name, p.avatar_url AS person_avatar, t.decision, t.created_at
        FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN person p ON p.id = i.person_id LEFT JOIN triage t ON t.message_id = m.id
        WHERE m.conversation_id = ? AND m.ts <= ? ORDER BY m.ts DESC, m.id DESC LIMIT 40`,
       c.id,
@@ -311,7 +321,7 @@ export class Delivery {
       others++;
       if (!own && !['push', 'quiet', 'digest'].includes(r.decision)) continue;
       const rawDec = own && ownLevel ? ownLevel : r.decision;
-      const dec = rawDec === 'push' && this.downgraded.has(r.id) ? 'quiet' : rawDec;
+      const dec = rawDec === 'push' && !own && !isFreshLive(r.ts, r.created_at, STALE_SOUND_MS) ? 'quiet' : rawDec;
       if (dec in ORDER && (!top || ORDER[dec as Level] > ORDER[top])) top = dec as Level;
       if (lines.length >= LINES && !own) continue;
       const key = r.person_id ?? r.author_id ?? 'someone';

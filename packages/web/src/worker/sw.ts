@@ -25,6 +25,9 @@ declare global {
 }
 
 interface Push extends NotificationPayload {
+  revision?: number;
+  soundRevision?: number;
+  soundUntil?: number;
   level?: string;
   tier?: 'push' | 'quiet' | 'digest';
   lines?: { body: string; author: string; ts?: number }[];
@@ -1009,13 +1012,17 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
   // One notification per conversation (docs/notifications.md): its unread lines. Only an alert may sound, and only
   // when the hub says so; an older hub does not say, and every alert sounds. A Conversation and a list row are shown
   // without sound or vibration.
-  const alert = tier === 'push' && (d.alert ?? true);
+  let alert = tier === 'push' && (d.alert ?? true) && (d.soundUntil === undefined || Date.now() < d.soundUntil);
+  let soundRevision = d.soundRevision ?? (alert ? d.revision : undefined);
   const { title, body } = grouped(d);
   const ts = newest(d);
   return postInOrder(async () => {
     if (!d.keep && ts !== undefined) {
       const active = await self.registration.getNotifications({ tag });
-      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert && !allowEqualDowngrade)))) {
+      // A relay may have accepted a Sound just before the hub crashed. A newer preview can carry that same Sound.
+      if (soundRevision && active.some(({ data }) => data?.soundRevision === soundRevision)) alert = false;
+      if (d.revision && !soundRevision) soundRevision = active.find(n => n.data?.soundRevision)?.data.soundRevision;
+      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && ((d.revision && data.revision >= d.revision) || (data.alert && !alert && !allowEqualDowngrade)))))) {
         return suppressSilently(true);
       }
     }
@@ -1029,7 +1036,7 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
       badge: look.badge,
       // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
       // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, seenMessageId: d.seenMessageId, calendar: cal, ts, alert, keep: d.keep === true || undefined },
+      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, seenMessageId: d.seenMessageId, calendar: cal, ts, alert, revision: d.revision, soundRevision, keep: d.keep === true || undefined },
       actions: actions.slice(0, self.Notification?.maxActions ?? 2),
     });
     // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,

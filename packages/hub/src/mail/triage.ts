@@ -114,7 +114,7 @@ export interface MailNotice {
   addressed: boolean;
   /** The mail message's received_at timestamp (ms), so delivery can skip if the thread was already read past it. */
   ts?: number;
-  /** True when an Always-alert rule or sign-in code forced the alert, bypassing watched/stale-sound suppression. */
+  /** True when an Always-alert rule or sign-in code forced the alert, bypassing watched suppression. */
   rule?: boolean;
   look: { network: 'email'; icon?: string };
 }
@@ -477,37 +477,39 @@ class MailTriage {
     const quiet = !!o.quiet;
     const x = this.judge(m, t, now, quiet, o.content ?? null);
     const eligible = !quiet && x.hold === null && canNotify(x.decision, d.triage.valueLive);
-    st.db
-      .query(
-        `INSERT INTO mail_triage (message_id, thread_id, account_id, address, decision, level, score, reasons, decided_by, facts, words, probs, loud_view, delivered, quiet, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        id,
-        m.thread_id,
-        m.account_id,
-        lc(m.from_addr) || null,
-        x.decision,
-        x.level,
-        x.score,
-        JSON.stringify(x.reasons),
-        x.decidedBy,
-        x.facts ? JSON.stringify(x.facts) : null,
-        JSON.stringify(x.words),
-        x.probs ? JSON.stringify(x.probs) : null,
-        x.loud ? JSON.stringify(x.loud) : null,
-        0,
-        quiet ? 1 : 0,
-        now,
-      );
-    // Grouping reads the decision above. The notifier can still skip a watched or already read thread.
-    try {
-      const delivered = eligible && !!d.deliver?.(this.notice(m, x));
-      if (delivered) st.db.query('UPDATE mail_triage SET delivered = 1 WHERE message_id = ?').run(id);
-      return { ...x, delivered };
-    } finally {
-      st.recompute(m.thread_id);
-    }
+    return st.db.transaction(() => {
+      st.db
+        .query(
+          `INSERT INTO mail_triage (message_id, thread_id, account_id, address, decision, level, score, reasons, decided_by, facts, words, probs, loud_view, delivered, quiet, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          id,
+          m.thread_id,
+          m.account_id,
+          lc(m.from_addr) || null,
+          x.decision,
+          x.level,
+          x.score,
+          JSON.stringify(x.reasons),
+          x.decidedBy,
+          x.facts ? JSON.stringify(x.facts) : null,
+          JSON.stringify(x.words),
+          x.probs ? JSON.stringify(x.probs) : null,
+          x.loud ? JSON.stringify(x.loud) : null,
+          0,
+          quiet ? 1 : 0,
+          now,
+        );
+      // Grouping reads the decision above. The notifier can still skip a watched or already read thread.
+      try {
+        const delivered = eligible && !!d.deliver?.(this.notice(m, x));
+        if (delivered) st.db.query('UPDATE mail_triage SET delivered = 1 WHERE message_id = ?').run(id);
+        return { ...x, delivered };
+      } finally {
+        st.recompute(m.thread_id);
+      }
+    })();
   }
 
   /** The decision, from the facts and the live model, then what keeps it from notifying (`quiet`: everything). */

@@ -758,6 +758,16 @@ export class Triage {
     if (said) d.reasons.push(said);
   }
 
+  /** Rebuild a queued preview without making a second triage decision. */
+  notificationText(c: Row, m: Row, authorName: string) {
+    const s = this.store;
+    const where = this.placeName(c);
+    const feedType: P.FeedItemType | null = c.variant === 'feed' ? (feedItemOf(m.extra ? JSON.parse(m.extra) : null)?.type ?? 'other') : null;
+    const title = c.shape === 'direct' || feedType ? `${where} · ${NETWORK_META[c.network as P.Network].name}` : where;
+    const body = `${c.shape === 'direct' ? '' : authorName + (feedType && feedType !== 'other' ? ` (${FEED_REASON[feedType]})` : '') + ': '}${previewText(namedTokens(s, c.network, m.body), m.kind) || (m.extra?.includes('"shared"') ? sharedLine(JSON.parse(m.extra)) : null) || (m.kind === 'media' ? 'Sent an attachment' : '')}`;
+    return { title, body, feedType };
+  }
+
   private decideByRules(messageId: string): Decision | null {
     const s = this.store;
     const m = s.one<Row>('SELECT * FROM message WHERE id = ?', messageId);
@@ -770,10 +780,7 @@ export class Triage {
     const reasons: string[] = [];
 
     const eff = this.effectiveLevel(c.id);
-    const where = this.placeName(c);
-    const feedType: P.FeedItemType | null = c.variant === 'feed' ? (feedItemOf(m.extra ? JSON.parse(m.extra) : null)?.type ?? 'other') : null;
-    const title = c.shape === 'direct' || feedType ? `${where} · ${NETWORK_META[c.network as P.Network].name}` : where;
-    const body = `${c.shape === 'direct' ? '' : authorName + (feedType && feedType !== 'other' ? ` (${FEED_REASON[feedType]})` : '') + ': '}${previewText(namedTokens(s, c.network, m.body), m.kind) || (m.extra?.includes('"shared"') ? sharedLine(JSON.parse(m.extra)) : null) || (m.kind === 'media' ? 'Sent an attachment' : '')}`;
+    const { title, body, feedType } = this.notificationText(c, m, authorName);
 
     if (eff.level === 'none') {
       reasons.push(`Silenced: ${eff.source}`);

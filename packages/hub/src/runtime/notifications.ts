@@ -1,7 +1,7 @@
 import type { ActivityStore } from '../activity.ts';
 import type { Attention } from '../attention.ts';
 import { onRing, ringGate, ringWords, sweepCalls } from '../callstate.ts';
-import { clearRead } from '../clears.ts';
+import { NotifyQueue } from '../notify-queue.ts';
 import { capped, type Delivery } from '../delivery.ts';
 import type { Devices } from '../devices.ts';
 import { jobFailed } from '../errors.ts';
@@ -35,11 +35,19 @@ export function createNotifications({ store, activity, attention, devices, deliv
   // The server needs the delivery callbacks at construction. Connect it before starting any adapter.
   let server: HubServer;
   let push: PushService;
+  let jobs: NotifyQueue;
+  function onSound(at: number) {
+    if (lastSoundAt != null && lastSoundAt >= at) return;
+    lastSoundAt = at;
+    store.setMetaValue('last_sound_at', at);
+  }
   // Charge the next decision even while an avatar or relay is pending. Persist only accepted sounds.
   let lastSoundAt = store.metaValue<number>('last_sound_at');
   const reservations = new Set<{ at: number }>();
   triage.momentOf = (now) => {
     let last = lastSoundAt;
+    const pending = store.one<{ at: number | null }>('SELECT MAX(created_at) AS at FROM notify_job WHERE sound = 1 AND attempts = 0')?.at;
+    if (pending != null && (last == null || pending > last)) last = pending;
     for (const { at } of reservations) if (last == null || at > last) last = at;
     return { desk: delivery.inUse(now), sinceSound: last != null && last <= now ? now - last : null };
   };
@@ -54,10 +62,12 @@ export function createNotifications({ store, activity, attention, devices, deliv
     if (running) return;
     const ids = store.takePendingTriage(Date.now() - MAX_WAIT_MS);
     running = true;
+    jobs.start();
     triageLater(ids);
   }
   function stop() {
     running = false;
+    jobs?.stop();
   }
   function triageLater(ids: string[]) {
     if (!running || !ids.length) return;
@@ -137,6 +147,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
           store.setTriage(id, d, d.facts);
           if (d.features) activity.keepInputs(id, d.features);
           attention.triaged(id, d);
+          plan(row.conversation_id, id, d);
           return row.conversation_id;
         }).immediate(),
       );
@@ -144,10 +155,6 @@ export function createNotifications({ store, activity, attention, devices, deliv
       committed = true;
       sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.unjudged });
       store.dirty.messages.set(id, true);
-      // Sound and Show reach the devices; Inbox and Unread stay in the app.
-      if (d.decision === 'push' || d.decision === 'quiet') {
-        deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, { rule: !!(d.alwaysNotify || d.forced), capped: capped(d.decision, d.facts), ...(d.deskToast ? { deskToast: true } : {}) });
-      }
       // Only a silent first pass can escalate. A desktop toast is already an alert.
       if (d.unjudged && !d.deskToast && d.decision !== 'push') scheduleLate(id, work.at);
     } catch (e) {
@@ -197,16 +204,24 @@ export function createNotifications({ store, activity, attention, devices, deliv
           if (!prior) return;
           store.setTriage(id, d, d.facts);
           attention.triaged(id, d, prior.decision);
+          // A late desktop escalation must get past the silent group cap even if the first pass just showed it.
+          plan(prior.conversation_id, id, d, true);
           return prior.conversation_id;
         }).immediate(),
       );
       if (!conversationId) return;
       store.dirty.messages.set(id, true);
-      deliver(d.title, d.body, conversationId, id, d.reasons, server.replyFields(conversationId, id), 'message', d.decision, d.score, d.deskToast ? { deskToast: true } : {});
     } catch (e) {
       console.error('late alert check failed', id, e);
       jobFailed('late alert check', e, { messageId: id });
     }
+  }
+
+  function plan(tag: string, id: string, d: Decision, escalation = false) {
+    if (d.decision !== 'push' && d.decision !== 'quiet') return;
+    deliver(d.title, d.body, tag, id, d.reasons, {}, 'message', d.decision, d.score, {
+      rule: !!(d.alwaysNotify || d.forced), capped: !escalation && capped(d.decision, d.facts), deskToast: d.deskToast,
+    });
   }
 
   /** Chat's, mail's and notices' notifications (notify.ts). Made once push and server are. */
@@ -235,10 +250,6 @@ export function createNotifications({ store, activity, attention, devices, deliv
       });
   }
 
-  const pushClearFailed = (e: unknown) => {
-    console.error('push clear failed', e);
-    jobFailed('push: clear', e);
-  };
   /**
    * A call ringing you (callstate.ts, docs/calls.md "Ringing"): once, as an alert that sounds on every device, with
    * Answer and Decline; taken back from the Android app and eligible desktop browsers when it stops ringing.
@@ -274,7 +285,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
   timers.every(
     () =>
       span('notifications: read and requests', {}, () => {
-        void clearRead({ delivery, push, live: (ev) => store.dirty.extra.push(ev), failed: pushClearFailed });
+        if (running) jobs.read();
         if (running) void notifier?.flushRefreshes().catch(e => jobFailed('push: refresh', e));
         for (const n of requestNotices.due()) deliverRequest(n);
         // Rings the network left hanging stop, as missed (callstate.ts).
@@ -290,7 +301,17 @@ export function createNotifications({ store, activity, attention, devices, deliv
     delivery.liveDesktop = (now) => server.presence(now).desktops > 0;
     delivery.computerFirst = () => loud.prefs().computerFirst;
     push.browsers.liveDevice = (device) => server.hasDevice(device);
+    jobs = new NotifyQueue({ store, delivery, devices, activity, push, server, onSound });
+    server.notificationChanged = tag => {
+      if (!running) return;
+      if (tag) jobs.read(tag);
+      else {
+        delivery.presenceChanged();
+        jobs.wake();
+      }
+    };
     notifier = new Notifier({
+      jobs,
       store,
       activity,
       devices,
@@ -305,13 +326,10 @@ export function createNotifications({ store, activity, attention, devices, deliv
         reservations.add(entry);
         return () => reservations.delete(entry);
       },
-      onSound: (at) => {
-        if (lastSoundAt != null && lastSoundAt >= at) return;
-        lastSoundAt = at;
-        store.setMetaValue('last_sound_at', at);
-      },
+      onSound,
     });
   }
 
-  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, pending: () => queue };
+  const clearDevice = (device: string, tag: string, upTo: number) => jobs.clearDevice(device, tag, upTo);
+  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, clearDevice, pending: () => queue };
 }

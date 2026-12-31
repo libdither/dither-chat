@@ -220,7 +220,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
       {
         store,
         delivery,
-        push,
+        push: notifications,
         failed: (e) => {
           console.error('push clear failed', e);
           jobFailed('push: clear', e);

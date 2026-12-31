@@ -47,7 +47,7 @@ function fixture() {
   });
   function worker(decide: (id: string) => Promise<Decision | null> = async () => alert, triaged = (_id: string) => {}) {
     const notifications = createNotifications({
-      store, activity: {}, attention: { triaged }, devices: {}, delivery: {}, loud: {},
+      store, activity: {}, attention: { triaged }, devices: {}, delivery: { read: () => [] }, loud: {},
       triage: { decide(id: string) { judged.push(id); return decide(id); } },
       timers: { every() {}, after(fn: () => Promise<void>, delay: number) { later.push(fn); delays.push(delay); } },
     } as unknown as Parameters<typeof createNotifications>[0]);
@@ -133,26 +133,28 @@ for (const failure of ['model', 'insert', 'attention']) {
   });
 }
 
-test('a delivery exception after commit cannot cause another alert', async () => {
+test('a failed notification plan rolls the decision back and leaves it pending across restart', async () => {
   using f = fixture();
   const [id] = f.message('once');
   f.send.mockImplementationOnce(() => {
     expect(f.decision(id)).toBe('push');
     expect(f.pending()).toEqual([]);
-    throw new Error('after delivery');
+    throw new Error('plan failed');
   });
   const w = f.worker();
   w.start();
-  w.triageLater([id]);
   await w.pending();
-  expect(f.errors).toMatchObject([{ where: 'triage delivery', message: 'after delivery' }]);
+  expect(f.errors).toMatchObject([{ where: 'triage', message: 'plan failed' }]);
+  expect(f.decision(id)).toBeUndefined();
+  expect(f.pending()).toEqual([id]);
+  w.stop();
   f.reopen();
   const restart = f.worker();
   restart.start();
   await restart.pending();
-  expect(f.outcomes).toEqual(['delivery failed', 'superseded']);
-  expect(f.send).toHaveBeenCalledTimes(1);
-  expect(f.judged).toEqual([id]);
+  expect(f.outcomes).toEqual(['failed', 'decided']);
+  expect(f.sent).toEqual([id]);
+  expect(f.pending()).toEqual([]);
 });
 
 test('skipped, deleted and previously decided messages leave the queue without alerting', async () => {
@@ -258,7 +260,7 @@ for (const fail of [false, true]) {
     const [id] = f.message('escalation');
     const w = f.worker(async () => f.judged.length === 1
       ? { ...alert, decision: 'digest', unjudged: true }
-      : { ...alert, decision: 'quiet', deskToast: true }, () => {
+      : { ...alert, decision: 'quiet', deskToast: true, facts: { shape: 'group' } as Decision['facts'] }, () => {
       if (fail && f.judged.length > 1) throw new Error('attention failed');
     });
     w.start();
@@ -270,6 +272,7 @@ for (const fail of [false, true]) {
     expect(f.decision(id)).toBe(fail ? 'digest' : 'quiet');
     expect(f.store.dirty.messages.has(id)).toBe(!fail);
     expect(f.sent).toEqual(fail ? [] : [id]);
+    if (!fail) expect(f.send.mock.calls[0][9]).toMatchObject({ deskToast: true, capped: false });
     expect(f.judged).toEqual([id, id]);
     expect(f.errors.map((e) => e.where)).toEqual(fail ? ['late alert check'] : []);
   });

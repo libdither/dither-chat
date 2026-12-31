@@ -78,10 +78,10 @@ and away. For each state it uses up to 100 silent notifications sent between two
 the loss at each observed delay. Below 30 samples it fills the shortfall with the loss at five minutes during active
 app use and 20 minutes away. Sound saves the
 difference between this average and the loss at three minutes. This keeps the cost of missed notifications in the
-estimate even when most are seen quickly. Non-rule Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
+estimate even when most are seen quickly. Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
 e.g. delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
 (`STALE_LIVE_MS`); mail and notices stop notifying altogether past 60 minutes (`MAIL_TRIAGE.freshMs` /
-`NOTICE_TRIAGE.freshMs`) and also downgrade non-rule Sound alerts past 30 minutes.
+`NOTICE_TRIAGE.freshMs`) and also downgrade Sound alerts past 30 minutes. Even an Always alert rule respects the sound deadline.
 Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
@@ -424,8 +424,9 @@ flag to recognize questions in small groups, even when the network would have no
 The hub saves each eligible message and its pending triage entry together. Triage runs in arrival order. A failure
 before the decision commits is logged and leaves the entry for the next start. The worker skips deleted messages
 and stops trying after half an hour in the queue or 24 hours from the message timestamp, even if the local model
-is still working. A decision and the removal of its pending entry commit together, before delivery. A repeated
-callback cannot send a second alert. A crash between that commit and delivery can still cost the alert.
+is still working. The decision, removal of its pending entry, notification state and any device jobs commit in
+one SQLite transaction. A repeated callback cannot plan a second alert. After a restart the hub resumes delivery
+without asking the model to decide again. Late escalations use the same transaction boundary.
 
 ## Conversation
 
@@ -789,8 +790,10 @@ conversation's unread lines, so the notification grows instead of being replaced
 - **A Conversation's ten minutes** (`CONVERSATION_EVERY`, `delivery.ts` `capped`). A silent Conversation that is not
   in a DM and not about you (not a mention of you, a reply to you, one of your keywords or a reply to a post you
   follow), that is, one there because you wrote in its chat in the last day or usually answer there, is not pushed
-  when any push about its chat went out in the last ten minutes. Its line goes with the chat's next push, as a list
-  row's does, and reading the chat anywhere ends the ten minutes, so the next message pushes at once. DMs, messages
+  when any push about its chat went out in the last ten minutes. The hub keeps the newest held message and sets
+  `flush_at` to the end of those ten minutes. More messages do not move the deadline. If no regular push has covered
+  it by then and it is still unread, the hub rebuilds one silent update for eligible phones. Reading the chat
+  ends the ten minutes, so the next message can push at once. DMs, messages
   about you and alerts are never held. Each held one is logged (`push_skip`, `why` `capped`).
   Why: on 2026-11-15 one Discord channel you had written in pushed 1,155 times ("You wrote here in the last day"),
   and on 2026-11-23 four Signal groups 1,102 times, for the same reason. Replayed over the two weeks to 2026-11-24
@@ -826,18 +829,42 @@ conversation's unread lines, so the notification grows instead of being replaced
   3 s at most, since the device fetches them while it draws the notification and a busy hub could take longer than
   that for one it had never seen. The Android app keeps the last 300 on disk, fetches a push's at once, and waits 8 s.
 
-The burst and active-showing state is persisted in `active_notification` (`target_id = ''`), decoupled from the
-activity log. At start `Delivery.restore` loads it for the last three days (chats, mail threads and notice groups
-alike, whether the activity log is on or off), so notifications sent before a restart still leave devices when read
-and bursts continue where they left off. Databases upgrading from before `active_notification` also adopt recent unread
-rows from `notification`.
+### Delivery after a restart
+
+Each chat, mail thread or notice group has a tag. Its `notify_state` row records a monotonically increasing
+revision, the trigger and newest displayed timestamps, band, read position, separate phone and computer burst
+clocks, and any pending refresh or handoff. The hub rebuilds the preview from the current unread lines. The
+delivery tables hold no copy of the text. These records work with activity logging disabled.
+
+`notify_job` has one row per push registration and tag. A newer send replaces a queued send. If the older
+send still owes a Sound, a silent replacement carries its original sound revision and deadline. Renewing a
+subscription moves the pending jobs with its settings. Removing it drops its jobs. Live page events, the
+optional plain-text topic, held reminders, calls and request notifications keep their direct delivery paths.
+
+One worker (`notify-queue.ts`) handles up to six registrations or browser clear batches at once. It wakes at
+startup, on enqueue, read and presence changes, and at the next retry, trailing update or desktop idle deadline.
+After warming pictures it rechecks the job, read position, device rules, watches and computer use. The relay
+gets only the remaining lifetime, ten minutes at most for computers and a day for phones. A Sound becomes
+silent after 30 minutes even if a retry or newer preview would otherwise extend it. A browser or Android app
+compares the revision of an incoming Sound with the visible row, so retrying an accepted alert after a hub
+crash cannot ring that row twice. A new handoff or escalation can still sound at the same message timestamp.
+
+Network failures, timeouts, HTTP 408, 425, 429 and server errors leave the job in SQLite with an attempt
+count, last error and `not_before`. The first retry waits one second. The delay doubles up to five minutes
+and stops at expiry. HTTP 404 and 410 remove the subscription. Other permanent client errors retire that job.
+A delayed acknowledgement cannot remove a newer job.
+
+`active_notification` still records what each clear-capable registration received. The hub also mirrors
+the active tag and its burst clocks there under the empty target so a previous release can resume after
+rollback. `Delivery.restore` adopts recent legacy rows and falls back to unread `notification` records from
+before that table existed. Active rows are followed for three days.
 
 ### Read elsewhere, gone here
 
-Every five seconds the hub takes the chats, mail threads and groups of notices it notified about that were read
-since (`Delivery.read`: in the app on any device, in the network's own client when it reports reads, or by writing
-there), each once, with `upTo`, the newest message any of its notifications showed (`packages/hub/src/clears.ts`).
-Their notifications go:
+The hub reconciles reads on chat changes, at startup and on the five-second sweep covering mail and notices
+too. Reading on any device, a receipt from another client or writing there can advance `read_ts`. The same
+transaction cancels superseded sends and queues clears for the registrations that received the row. Each clear
+carries `upTo`, the newest message the notification showed. The following paths handle those reads.
 
 - **From open pages.** They get the live event `{ t: 'cleared', reads: [{ id, upTo }] }` (of the moment, like
   `typing`: not journaled; also emitted for `call:<id>` when a call stops ringing) and close those notifications up to
@@ -882,10 +909,9 @@ Their notifications go:
   read; one without `upTo` (from an older hub) closes whatever shows. `sw.js` also remembers recent cleared watermarks
   and unconditional clear generations in memory so a clear arriving ahead of a message push or during avatar fetches
   forces the push silent, closes it immediately, and reports `suppressed`.
-- **In-flight send races on the hub.** `Notifier.message` and `Notifier.mail` re-check `Delivery.read` after warming
-  open pages and again after push delivery finishes: if the conversation became read during warm-up the push is skipped
-  (`why: 'read'`), and if it became read while push delivery was in flight an immediate clear follows without waiting
-  for the 5 s sweep.
+- **In-flight send races on the hub.** The worker checks reads after warming pictures and again when the relay
+  answers. A read during warm-up cancels the send. A read during delivery queues a clear as soon as the
+  relay accepts the push. Browser retries must pass the same budget and open-page checks as the first attempt.
 
 Chromium's `getNotifications()` lists only what it sees on screen, or what was written after the call began: one
 written just before it and still on its way to the screen is deleted from the list for good, though it still shows,
@@ -1141,6 +1167,10 @@ notifies once. (Before calendar accounts it came as POST /api/calendar/notify, w
   heartbeats expire after `PRESENT_STALE_MS` (2.5 minutes) if the computer sleeps. While the chat itself is focused and
   open there at its newest message (`active`), nothing is pushed at all unless a rule made it an alert
   ([Read here, not pushed there](#one-notification-per-conversation)).
+- **Walking away from the computer.** For a Sound silenced on the phone by computer-first delivery,
+  `desk_muted_ts` keeps the original alert time. When the last desktop goes idle or its heartbeat expires,
+  the hub queues a sounding phone update if that alert is still unread and less than 30 minutes old. A read
+  at the desk cancels the handoff. A silent Show or a desktop-only toast creates no pending Sound.
 - **The inbox** ([inbox.md](inbox.md)) puts a conversation with an alert you have not seen first, lifts one with an
   unread Conversation message, and adds the importance of an unread message on the list. Server channels are listed
   while they hold an unread message on the list or above.
@@ -1253,6 +1283,7 @@ and `notification_event.seen`; the scale's model in `meta` (`attn_model`) and yo
 chances, `alert_mark`, `less_mark`, `marked_at`, `was`, and from before the tiers `feedback`, `explore`,
 `propensity`); the models in `meta` (`triage_policy`: `model`, `rejected`, and `candidate` for the shadow);
 the migration marker `tiers_at` and the last accepted sound time `last_sound_at` in `meta`. The scorecard lives in
-`model_score`. The display tier, per-class sound clocks and per-device rows live in `active_notification`. Browser
+`model_score`. The [delivery queue](#delivery-after-a-restart) uses `notify_state` and `notify_job`.
+Per-device rows and the rollback copy of active bursts live in `active_notification`. Browser
 clears use `push_clear`, and `push_subscription.refilled_at` tracks the last active Firefox delivery. Triage rows older than 90 days go when nothing can be
 learned from them ([deploy.md](deploy.md#backups-and-upkeep)).

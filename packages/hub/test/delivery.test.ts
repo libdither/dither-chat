@@ -494,14 +494,14 @@ test('Notifier enforces STALE_SOUND_MS downgrade and mail/notice read, stale and
     now: () => now,
   });
 
-  // 1. Reconnect message older than 30m (but < 24h): non-rule Sound downgrades to silent Show; forced rule stays Sound.
+  // 1. Reconnect message older than 30m (but < 24h): Sound downgrades to silent Show, including forced rules.
   msgTsMap.set('m_old', now - 2 * 3_600_000);
   expect(notifier.message('Ann', 'reconnect msg', 'c1', 'm_old', [], {}, 'message', 'push')).toBe(true);
   await notifier.last;
   expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'c1' });
   expect(notifier.message('Ann', 'forced rule', 'c1', 'm_old', [], {}, 'message', 'push', null, { rule: true })).toBe(true);
   await notifier.last;
-  expect(pushed.at(-1)).toEqual({ level: 'push', tier: 'push', conv: 'c1' });
+  expect(pushed.at(-1)).toEqual({ level: 'quiet', tier: 'quiet', conv: 'c1' });
 
   // 2. Mail push skips when watchedHere (unless forced rule), and downgrades stale non-rule push to quiet.
   watchedSet.add('mth_1');

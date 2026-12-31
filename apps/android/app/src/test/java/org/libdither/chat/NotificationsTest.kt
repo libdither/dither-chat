@@ -16,6 +16,18 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun aRetriedSoundKeepsItsIdentityAcrossPreviewChangesAndRestarts() {
+        val posted = Notifications.PostedTimes(5000L)
+        posted.record("room", 10L, 0L, true, 7L)
+        assertTrue(posted.sounded("room", 7L, emptyList(), 1L))
+        assertFalse(posted.sounded("room", 8L, emptyList(), 1L))
+        val restored = listOf(Notifications.Display(20L, false, 7L))
+        assertTrue(posted.sounded("room", 7L, restored, 6000L))
+        assertFalse(posted.sounded("room", 0L, restored, 6000L))
+        assertEquals(7L, Notifications.soundRevision(JSONObject().put("revision", 8).put("soundRevision", 7)))
+    }
+
+    @Test
     fun delayedPicturesCannotReplaceANewerRow() {
         val posted = Notifications.PostedTimes(5000L)
         val active = listOf(Notifications.Display(20L, alert = false))

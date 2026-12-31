@@ -479,13 +479,15 @@ export class Notices implements NoticeSink {
       readAffinity,
     });
     const ok = d.hold === null && (tr.valueLive ? d.decision === 'push' || d.decision === 'quiet' : d.decision === 'push' || d.decision === 'digest');
-    // Kept first: the notification's lines read the group's decisions.
-    this.st.db
-      .query(`UPDATE notice SET decision = ?, importance = ?, alert = ?, reasons = ?, decided_by = ?, facts = ?, words = ?, loud_view = ?, delivered = 0, caught = ?, decided_at = ? WHERE id = ?`)
-      .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), d.loud ? JSON.stringify(d.loud) : null, o.catchUp ? 1 : 0, now, id);
-    // Delivered only when unread and a notification really went out, and shown as of its time then: what is read of it
-    // takes the notification off the phones (readTs), and a later update the notifier held does not.
-    if (ok && r.unread === 1 && this.o.deliver?.(this.delivery(r, n, d, rule?.level === 'all'))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
+    this.st.db.transaction(() => {
+      // Kept first: the notification's lines read the group's decisions.
+      this.st.db
+        .query(`UPDATE notice SET decision = ?, importance = ?, alert = ?, reasons = ?, decided_by = ?, facts = ?, words = ?, loud_view = ?, delivered = 0, caught = ?, decided_at = ? WHERE id = ?`)
+        .run(d.decision, d.importance, d.alert, JSON.stringify(d.reasons), d.decidedBy, d.facts ? JSON.stringify(d.facts) : null, JSON.stringify(d.words), d.loud ? JSON.stringify(d.loud) : null, o.catchUp ? 1 : 0, now, id);
+      // Delivered only when unread and a notification really went out, and shown as of its time then: what is read of it
+      // takes the notification off the phones (readTs), and a later update the notifier held does not.
+      if (ok && r.unread === 1 && this.o.deliver?.(this.delivery(r, n, d, rule?.level === 'all'))) this.st.db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
+    })();
     this.onChange?.();
     return d;
   }

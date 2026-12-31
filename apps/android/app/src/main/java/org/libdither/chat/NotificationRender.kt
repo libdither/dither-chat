@@ -130,13 +130,15 @@ internal object NotificationRender {
     /** Under clearLock, before changing either representation of the chat. Equal times allow a late escalation. */
     private fun newerShowing(c: Context, tag: String, incoming: Long?, alert: Boolean): Boolean {
         if (incoming == null) return false
-        val active = nm(c).activeNotifications
-            .filter { it.id == ID && (it.tag == tag || it.tag == "list:$tag") }
-            .mapNotNull { row ->
-                shownTime(row.notification, row.tag != tag)?.let { Notifications.Display(it, row.notification.extras.getBoolean(ALERT)) }
-            }
-        return posted.newer(tag, incoming, active, SystemClock.elapsedRealtime(), alert)
+        return posted.newer(tag, incoming, displays(c, tag), SystemClock.elapsedRealtime(), alert)
     }
+
+    private fun displays(c: Context, tag: String) = nm(c).activeNotifications
+        .filter { it.id == ID && (it.tag == tag || it.tag == "list:$tag") }
+        .mapNotNull { row ->
+            val extras = row.notification.extras
+            shownTime(row.notification, row.tag != tag)?.let { Notifications.Display(it, extras.getBoolean(ALERT), extras.getLong(SOUND_REVISION)) }
+        }
 
     /** Active non-summary, non-call notifications for WebView catch-up tidying (`notifications.list`). */
     fun activeItems(c: Context): JSONArray = synchronized(clearLock) {
@@ -175,6 +177,7 @@ internal object NotificationRender {
     /** The original notification and its reply parameters survive silent line updates. */
     private const val BASE_TS = "org.libdither.chat.baseTs"
     private const val REPLY_ARGS = "org.libdither.chat.replyArgs"
+    private const val SOUND_REVISION = "org.libdither.chat.soundRevision"
     private const val ALERT = "org.libdither.chat.alert"
     /** A list row's lines and their times, kept in its extras so a clear can drop those already read. */
     private const val LINES = "org.libdither.chat.lines"
@@ -358,8 +361,12 @@ internal object NotificationRender {
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
-            val alert = tier == "push" && d.optBoolean("alert", true)
-            if (!keep && newerShowing(c, conv, latestTs, alert)) return@synchronized PostResult.DROPPED
+            val revision = Notifications.soundRevision(d)
+            val active = displays(c, conv)
+            val now = SystemClock.elapsedRealtime()
+            val alert = tier == "push" && d.optBoolean("alert", true) && !posted.sounded(conv, revision, active, now)
+            if (!keep && posted.newer(conv, latestTs, active, now, alert)) return@synchronized PostResult.DROPPED
+            if (!alert) d.put("alert", false)
 
             val people = LinkedHashMap<String, Person>()
             fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
@@ -408,12 +415,13 @@ internal object NotificationRender {
                         if (!keep) putLong(BASE_TS, it)
                     }
                     putBoolean(ALERT, alert)
+                    putLong(SOUND_REVISION, revision)
                     putBoolean(KEEP, keep)
                 },
             )
             attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = Notifications.seenMessageId(d), shade = tier == "quiet")
             nm(c).notify(conv, ID, b.build())
-            posted.record(conv, latestTs, SystemClock.elapsedRealtime(), alert)
+            posted.record(conv, latestTs, SystemClock.elapsedRealtime(), alert, revision)
             foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
             PostResult.SHOWN
         }
@@ -672,6 +680,7 @@ internal object NotificationRender {
         keep: Boolean = false,
         channel: String? = null,
         startGen: Long? = null,
+        soundRevision: Long = 0L,
     ): PostResult {
         val b = Notification.Builder(c, channel ?: if (quiet) NotificationChannels.QUIET else NotificationChannels.MESSAGES)
             .setSmallIcon(look?.small ?: R.drawable.ic_notification)
@@ -685,18 +694,22 @@ internal object NotificationRender {
                 Bundle().apply {
                     ts?.let { putLong(TS, it) }
                     putBoolean(ALERT, !quiet)
+                    putLong(SOUND_REVISION, soundRevision)
                     putBoolean(KEEP, keep)
                 },
             )
         look?.large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
         return postIfCurrent(
             cleared = { isCleared(ts, if (keep) null else loadCleared(c)[tag], keep, startGen, clearGen[tag] ?: 0L) },
-            stale = { !keep && newerShowing(c, tag, ts, !quiet) },
+            stale = {
+                !keep && (newerShowing(c, tag, ts, !quiet) ||
+                    (soundRevision != 0L && posted.sounded(tag, soundRevision, displays(c, tag), SystemClock.elapsedRealtime())))
+            },
         ) {
             b.setContentIntent(Notifications.open(c, hash, tag.hashCode()))
             attachActions(c, b, tag, nid, device, marks, false, null, list = false)
             nm(c).notify(tag, ID, b.build())
-            posted.record(tag, ts, SystemClock.elapsedRealtime(), !quiet)
+            posted.record(tag, ts, SystemClock.elapsedRealtime(), !quiet, soundRevision)
         }
     }
 

@@ -1715,3 +1715,26 @@ test('subscription rotation tells the hub which device to renew', async () => {
   await w.run('pushsubscriptionchange', { oldSubscription: { endpoint: 'old' }, newSubscription: { toJSON: () => ({ endpoint: 'new' }) } });
   expect(w.fetched).toMatchObject([{ url: '/api/push/subscribe', body: { oldEndpoint: 'old', subscription: { endpoint: 'new' } } }]);
 });
+
+test('a retry cannot sound twice, a carried Sound updates silently, and a new handoff can still sound', async () => {
+  const visible: { tag: string; data: unknown }[] = [];
+  const w = worker({ showing: visible });
+  const sound = { conversationId: 'room', tier: 'push', ts: 12, alert: true, revision: 1, soundRevision: 1 };
+  await w.push(sound);
+  expect(w.shown[0].o.silent).toBe(false);
+  visible.push({ tag: 'room', data: w.shown[0].o.data });
+  await w.push(sound);
+  expect(w.shown[1].o.silent).toBe(true);
+  await w.push({ ...sound, ts: 14, revision: 2 });
+  expect(w.shown[2].o).toMatchObject({ tag: 'room', silent: true, data: { ts: 14 } });
+  visible[0].data = w.shown[2].o.data;
+  await w.push({ ...sound, ts: 14, revision: 3, soundRevision: 3 });
+  expect(w.shown[3].o).toMatchObject({ tag: 'room', silent: false });
+  await w.push({ ...sound, ts: 16, revision: 4, soundRevision: 4, soundUntil: 1 });
+  expect(w.shown[4].o.silent).toBe(true);
+  await w.push({ ...sound, ts: 17, revision: 5, alert: false, soundRevision: undefined });
+  expect(w.shown[5].o.data.soundRevision).toBe(1);
+  visible[0].data = w.shown[5].o.data;
+  await w.push({ ...sound, ts: 17, revision: 6 });
+  expect(w.shown[6].o.silent).toBe(true);
+});
