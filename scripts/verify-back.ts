@@ -179,7 +179,39 @@ const onMessage = (button: string) => async () => {
   await p.until(`!!document.querySelector('.msg-actions')`);
   await click(`.msg-actions ${button}`);
 };
+const graphWithoutLabels: LayerCase = {
+  name: 'the people graph without labels',
+  file: 'graph/GraphView.tsx',
+  at: '#/people/graph',
+  open: async () => {
+    await p.until(`!!document.querySelector('.pgt-filters-btn')`);
+    await click('.pgt-filters-btn');
+    await p.until(`!!document.querySelector('.pgt-hide-labels')`);
+    // Count what the actual graph paints once hidden, including initials, portraits and edge markers.
+    await p.eval(`(() => {
+      const ctx = document.querySelector('.pgt-cv').getContext('2d');
+      const draws = window.graphDraws = { arc: 0, fillText: 0, strokeText: 0, drawImage: 0 };
+      for (const method of Object.keys(draws)) {
+        const draw = ctx[method].bind(ctx);
+        ctx[method] = (...args) => {
+          if (ctx.canvas.closest('.pgt-unlabelled')) draws[method]++;
+          return draw(...args);
+        };
+      }
+    })()`);
+    await click('.pgt-hide-labels');
+    await p.until(`window.graphDraws.arc > 0`);
+    check(await p.eval(`(() => {
+      const { fillText, strokeText, drawImage } = window.graphDraws;
+      const stage = document.querySelector('.pgt-unlabelled');
+      const r = stage.getBoundingClientRect();
+      return !fillText && !strokeText && !drawImage && r.x === 0 && r.y === 0 && r.width === innerWidth && r.height === innerHeight &&
+        stage.contains(document.elementFromPoint(1, 1)) && !!stage.querySelector('.pgt-show-labels');
+    })()`), 'the graph covers the app and draws nodes without text or pictures');
+  },
+};
 const LAYERS: LayerCase[] = [
+  graphWithoutLabels,
   { name: 'Ctrl+K', file: 'ui/Palette.tsx', at: `#/inbox/c/${dm.id}`, open: () => key('k', 2) },
   { name: "a message's menu", file: 'ui/ContextMenu.tsx', at: `#/inbox/c/${dm.id}`, open: () => click('.msg .msg-body', 'right', true) },
   { name: 'the reaction picker', file: 'ui/Reactions.tsx', at: `#/inbox/c/${dm.id}`, open: onMessage('[data-track="react"], .msg-actions [title="Add reaction"], .msg-actions [aria-label="Add reaction"]') },
@@ -199,6 +231,7 @@ const LAYERS: LayerCase[] = [
 
 /** Phone-only layers (sheets) and the picture viewer at phone width: close by Escape and by back without leaving an entry. */
 const PHONE_LAYERS: LayerCase[] = [
+  graphWithoutLabels,
   { name: "Settings' sections sheet", file: 'ui/Sheet.tsx', at: '#/settings', open: async () => {
       await p.until(`!!document.querySelector('button.set-jump')`, 10000);
       await click('button.set-jump');

@@ -4,13 +4,14 @@
  */
 import type * as P from '@dither-chat/protocol';
 import type { JSX } from 'preact';
-import { useSignal } from '@preact/signals';
+import { useSignal, type Signal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { hubFetch } from '../api.ts';
 import { netName } from '../model.ts';
-import { useOverlay } from '../phone.ts';
+import { isTopLayer, useLayer, useOverlay } from '../phone.ts';
 import { api, db, go, rev as storeRev, toast, type Route } from '../state.ts';
 import { Empty, openAdversarial } from '../ui/bits.tsx';
+import { useDialogFocus } from '../ui/dialogFocus.ts';
 import { Icon } from '../ui/icons.tsx';
 import { Picker } from '../ui/kit/index.ts';
 import { Loading } from '../ui/Loader.tsx';
@@ -216,6 +217,8 @@ function HeaderTools({
 }
 
 export default function GraphView({ onBack }: { onBack: () => void }) {
+  // A background refresh can replace Stage while the graph is on screen.
+  const labelsHidden = useSignal(false);
   const [entry, setEntry] = useState<GraphCache | null>(() => memCache);
   const [error, setError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -341,7 +344,7 @@ export default function GraphView({ onBack }: { onBack: () => void }) {
           <Sparse members={members} />
         </>
       ) : (
-        <Stage key={gen} cache={entry} onBack={onBack} onReload={() => load(true)} refreshing={refreshing} />
+        <Stage key={gen} cache={entry} labelsHidden={labelsHidden} onBack={onBack} onReload={() => load(true)} refreshing={refreshing} />
       )}
     </section>
   );
@@ -363,13 +366,25 @@ function Sparse({ members }: { members: boolean }) {
   );
 }
 
+function ShowLabels({ stage, onShow }: { stage: { current: HTMLElement | null }; onShow: () => void }) {
+  const layer = useLayer(onShow, stage);
+  useDialogFocus(stage, () => isTopLayer(layer.current));
+  return (
+    <button type="button" class="pgt-btn pgt-show-labels" onClick={onShow}>
+      <Icon name="eye" size={15} /> Show labels
+    </button>
+  );
+}
+
 function Stage({
   cache,
+  labelsHidden,
   onBack,
   onReload,
   refreshing,
 }: {
   cache: GraphCache;
+  labelsHidden: Signal<boolean>;
   onBack: () => void;
   onReload: () => void;
   refreshing: boolean;
@@ -424,6 +439,17 @@ function Stage({
   multiAddRef.current = multiAdd;
   sheetCollapsedRef.current = sheetCollapsed;
 
+  // Keep the same canvas and camera. The top layer covers the People list, inspector and toasts too.
+  const hidden = labelsHidden.value;
+  useLayoutEffect(() => {
+    const stage = stageRef.current!;
+    if (hidden) {
+      stage.showPopover?.();
+      cvRef.current?.focus({ preventScroll: true });
+    }
+    canvasRef.current?.setLabelsHidden(hidden);
+  }, [hidden]);
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -465,7 +491,7 @@ function Stage({
   const applySelection = (next: SelItem[], opts?: { fly?: boolean }) => {
     const trimmed = next.slice(0, 6);
     setSel(trimmed);
-    if (sheet.value && trimmed.length) setSheetCollapsed(false);
+    if (!labelsHidden.peek() && sheet.value && trimmed.length) setSheetCollapsed(false);
     canvasRef.current?.setSelection(trimmed, selModeRef.current, opts);
   };
 
@@ -520,12 +546,13 @@ function Stage({
         onHover: (n, g) => setHover({ n, g }),
         onClickItem: (item, add) => toggleItem(item, add, false),
         onDoubleClickPerson: (n) => switchPOV([n], false),
-        onOpenProfile: (n) => openProfile(n),
-        onToggleAside: () => toggleAside(),
+        onOpenProfile: (n) => !labelsHidden.peek() && openProfile(n),
+        onToggleAside: () => !labelsHidden.peek() && toggleAside(),
       },
-      () => (sheet.value && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
+      () => (!labelsHidden.peek() && sheet.value && !sheetCollapsedRef.current ? (stageRef.current?.clientHeight ?? 0) * 0.44 : 0),
       cache.settled ? { skipSettle: true, view: cache.view } : undefined,
     );
+    c.setLabelsHidden(labelsHidden.peek());
     if (selRef.current.length) c.setSelection(selRef.current, selModeRef.current);
     canvasRef.current = c;
     const mo = new MutationObserver(() => c.refreshTheme());
@@ -795,6 +822,17 @@ function Stage({
                   <button type="button" class="pgt-btn sm" aria-pressed={tw.carve} onClick={() => updateTw({ carve: !tw.carve })}>
                     Carve blobs
                   </button>
+                  <button
+                    type="button"
+                    class="pgt-btn sm pgt-hide-labels"
+                    title="Show just the graph without names, pictures or time labels"
+                    onClick={() => {
+                      setFiltersOpen(false);
+                      labelsHidden.value = true;
+                    }}
+                  >
+                    <Icon name="eyeOff" size={14} /> Hide labels
+                  </button>
                 </div>
               </div>
               {offPlaces.length > 0 && (
@@ -873,9 +911,16 @@ function Stage({
       )}
 
       <div class="pgt-main">
-        <div class="pgt-stage" ref={stageRef}>
+        <div
+          class={`pgt-stage${hidden ? ' pgt-unlabelled' : ''}`}
+          ref={stageRef}
+          popover={hidden ? 'manual' : undefined}
+          role={hidden ? 'dialog' : undefined}
+          aria-modal={hidden || undefined}
+          aria-label={hidden ? 'People graph without labels' : undefined}
+        >
           <canvas class="pgt-cv" ref={cvRef} tabIndex={0} aria-label="People graph canvas" />
-          {pinnedPerson && pinnedRoutes && (
+          {!hidden && pinnedPerson && pinnedRoutes && (
             <div class="pgt-quick" role="region" aria-label="Pinned person actions">
               <AvatarDot state={state} n={pinnedPerson} sm />
               <span class="pgt-quick-nm">{shortText(pinnedPerson.name, 22)}</span>
@@ -901,7 +946,7 @@ function Stage({
               </button>
             </div>
           )}
-          {sel.length >= 2 && (
+          {!hidden && sel.length >= 2 && (
             <div class="pgt-selfloat">
               {sel.map((s, idx) => {
                 const c = SEL_COLORS[idx % SEL_COLORS.length];
@@ -924,18 +969,22 @@ function Stage({
               })}
             </div>
           )}
-          <Key
-            state={state}
-            isYouPOV={isYouPOV}
-            metric={tw.metric}
-            multiSel={sel.length >= 2}
-            aboveMini={tw.mini}
-            onTune={() => {
-              setTuneOpen(true);
-              if (sheet.value) setSheetCollapsed(false);
-              else if (asideHidden) setAsideHidden(false);
-            }}
-          />
+          {hidden ? (
+            <ShowLabels stage={stageRef} onShow={() => (labelsHidden.value = false)} />
+          ) : (
+            <Key
+              state={state}
+              isYouPOV={isYouPOV}
+              metric={tw.metric}
+              multiSel={sel.length >= 2}
+              aboveMini={tw.mini}
+              onTune={() => {
+                setTuneOpen(true);
+                if (sheet.value) setSheetCollapsed(false);
+                else if (asideHidden) setAsideHidden(false);
+              }}
+            />
+          )}
           <div class="pgt-zoom">
             <button title="Zoom in (+)" aria-label="Zoom in" onClick={() => canvasRef.current?.zoom(1.4)}>
               +

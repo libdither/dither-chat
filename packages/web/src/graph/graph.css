@@ -336,6 +336,29 @@
   position: relative;
   overflow: hidden;
 }
+.pgt-unlabelled {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-overlay);
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: var(--bg-center);
+  color: var(--text);
+}
+.pgt-show-labels {
+  position: absolute;
+  right: calc(12px + env(safe-area-inset-right));
+  top: calc(12px + env(safe-area-inset-top));
+}
+@media (pointer: coarse) {
+  .pgt-hide-labels,
+  .pgt-show-labels {
+    min-height: 44px;
+  }
+}
 .pgt-cv {
   position: absolute;
   inset: 0;

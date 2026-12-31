@@ -107,6 +107,10 @@ probabilities (`needsreply.ts`) and Empirical-Bayes visit duration estimation (`
   **Restore filters** toast. Switch **Time / % Share** or **All / 1 yr / 2 mo**, filter by **platform** in the slim
   platform strip, or open the **Filters** popover (with active count badge) to focus on one server or group, toggle
   **Groups**, **Servers**, **Reciprocal**, and display options, or clear everything with **Reset filters**.
+- **Screenshots**. Choose **Filters → Hide labels** to fill the window with the graph. This covers the People list
+  and inspector and hides names, initials, pictures and time labels, even when you hover or pin a node. You can still
+  pan, zoom and highlight connections. The shape of the graph can still reveal relationships. Use **Show labels**,
+  Escape or Back to return.
 - **Key**: a compact **? Key** button (bottom left above the minimap, collapsed by default) expands to explain node
   sizes, server and group contours, 2-hop dots, ties, and perspective rings.
 - **Tune**: opens controls inside the right-hand panel (unhiding it automatically if collapsed) for channel weights
