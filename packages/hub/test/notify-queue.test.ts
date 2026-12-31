@@ -2,9 +2,15 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ActivityStore } from '../src/activity.ts';
-import { Delivery, CONVERSATION_EVERY } from '../src/delivery.ts';
+import { Delivery, ACTIVE_MS, CONVERSATION_EVERY } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { STALE_LIVE_MS, STALE_SOUND_MS } from '../src/latenews.ts';
+import { FakeMailBackend } from '../src/mail/fake.ts';
+import { MailHub } from '../src/mail/index.ts';
+import { mailTriage } from '../src/mail/triage.ts';
+import { FakeNoticeSource } from '../src/notices/fake.ts';
+import { Notices } from '../src/notices/index.ts';
+import { FakeClock } from './fixtures/clock.ts';
 import { Notifier } from '../src/notify.ts';
 import { NotifyQueue } from '../src/notify-queue.ts';
 import { PushService } from '../src/push.ts';
@@ -20,7 +26,7 @@ const time = (ms: number) => setSystemTime(new Date(start + ms));
 beforeEach(() => time(0));
 afterEach(() => setSystemTime());
 
-function world() {
+function world(clock?: FakeClock) {
   const dir = memTempDir('notification-jobs-');
   const open = () => new Store(join(dir, 'queue.sqlite'), () => null);
   let store = open();
@@ -57,21 +63,26 @@ function world() {
       watched: () => false, watchedOnPhone: () => false, warm: async () => {}, notify() {}, hasDevice: () => false,
       presence: () => ({ desktops: +desk }), usingChat: () => false, replyFields: () => ({}),
     };
-    const deps = { store, activity, delivery, push, devices, server, onSound: () => {} };
+    const deps = { store, activity, delivery, push, devices, server, clock, onSound: () => {} };
     const jobs = new NotifyQueue(deps);
     const notifier = new Notifier({ ...deps, jobs });
     return { ...deps, triage, jobs, notifier };
   }
   let hub = setup();
   const phone = hub.push.subscribe(sub('mobile'), 'Android', true)!;
-  const ingest = () => store.ingest(account, { t: 'message', live: true,
-    message: { nativeId: String(++serial), conversation: 'room', author: 'peer', ts: Date.now(), body: 'Line ' + serial } })[0];
-  function plan(decision: 'push' | 'quiet' = 'push', capped = false) {
-    const id = ingest();
+  const ingest = (ts = Date.now(), room = 'room') => store.ingest(account, { t: 'message', live: true,
+    message: { nativeId: String(++serial), conversation: room, author: 'peer', ts, body: 'Line ' + serial } })[0];
+  function plan(decision: 'push' | 'quiet' = 'push', capped = false,
+    options: { ts?: number; room?: string; mention?: boolean; forced?: boolean } = {}) {
+    const room = options.room ?? 'room';
+    if (options.room) store.ingest(account, { t: 'conversation', conversation: { nativeId: room, shape: 'group', name: 'Room' } });
+    const target = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', room)!.id;
+    const id = ingest(options.ts, room);
+    if (options.mention) store.db.query('UPDATE message SET mentions_self = 1 WHERE id = ?').run(id);
     store.db.transaction(() => {
       store.triageDone(id);
       store.setTriage(id, { decision, reasons: [], score: 1, decidedBy: 'rules' });
-      hub.notifier.message('Room', 'Update', tag, id, [], {}, 'message', decision, 1, { capped });
+      hub.notifier.message('Room', 'Update', target, id, [], {}, 'message', decision, 1, { capped, rule: options.forced });
     })();
     return id;
   }
@@ -189,7 +200,7 @@ test('desktop and phone deadlines expire independently, and a stale Sound can on
   w.responses.push(502);
   await w.run();
   expect(w.attempts).toHaveLength(1);
-  expect(w.attempts[0]).toMatchObject({ id: w.phone, extra: { alert: false } });
+  expect(w.attempts[0]).toMatchObject({ id: w.phone, extra: { alert: false, tier: 'quiet' } });
   expect(w.job(desktop)).toBeNull();
   expect(w.job()!.sound).toBe(0);
   time(STALE_LIVE_MS);
@@ -300,7 +311,6 @@ for (const read of [true, false]) test('only the newest capped line flushes at t
   expect(w.attempts).toHaveLength(1);
   time(CONVERSATION_EVERY);
   await w.hub.jobs.wake();
-  await w.hub.jobs.wake();
   expect(w.state().flush_at).toBeNull();
   expect(w.attempts).toHaveLength(read ? 1 : 2);
   if (!read) expect(w.attempts[1].extra).toMatchObject({ messageId: id, alert: false, ts: start + 2000 });
@@ -318,7 +328,6 @@ for (const mode of ['unread', 'read', 'expired']) test('computer-first phone han
   time(mode === 'expired' ? STALE_SOUND_MS : 60_000);
   w.away(true);
   await w.run();
-  await w.hub.jobs.wake();
   expect(w.state().desk_muted_ts).toBeNull();
   expect(w.attempts).toHaveLength(mode === 'unread' ? 2 : 1);
   if (mode === 'unread') expect(w.attempts[1].extra).toMatchObject({ alert: true, revision: 2, soundRevision: 1 });
@@ -370,4 +379,308 @@ test('a rule set during warm-up wins, and a read cancels a failed send before re
   w.reopen();
   await w.run();
   expect(w.attempts).toHaveLength(1);
+});
+
+test('a failed second flush rolls back the first and waits for the error timer', async () => {
+  const clock = new FakeClock(start);
+  using w = world(clock);
+  for (const room of ['one', 'two']) {
+    w.plan('quiet', true, { room });
+    w.plan('quiet', true, { room, ts: start + 1 });
+  }
+  await w.run();
+  const { delivery } = w.hub;
+  const plan = delivery.plan.bind(delivery);
+  let calls = 0;
+  delivery.plan = (...args) => {
+    if (++calls === 2) throw new Error('second trailing update failed');
+    return plan(...args);
+  };
+  await clock.advance(CONVERSATION_EVERY);
+  expect(calls).toBe(2);
+  expect(w.hub.store.raw('SELECT tag FROM notify_state WHERE flush_at IS NOT NULL')).toHaveLength(2);
+  expect(clock.pending).toBe(1);
+  await clock.advance(4999);
+  expect(w.attempts).toHaveLength(2);
+  await clock.advance(1);
+  expect(w.attempts).toHaveLength(4);
+  expect(clock.pending).toBe(0);
+});
+
+test('rollback after planning cannot publish a live page event', async () => {
+  using w = world();
+  let events = 0;
+  w.hub.server.notify = () => { events++; };
+  await w.run();
+  expect(() => w.hub.store.db.transaction(() => {
+    w.plan();
+    throw new Error('abort');
+  })()).toThrow('abort');
+  await w.hub.jobs.wake();
+  expect(events).toBe(0);
+  expect(w.attempts).toBeEmpty();
+  w.plan();
+  await w.hub.jobs.wake();
+  expect(events).toBe(1);
+});
+
+test('a dropped replacement restores the earlier failed clear', async () => {
+  using w = world();
+  w.plan();
+  await w.run();
+  w.responses.push(502);
+  w.read();
+  await w.hub.jobs.wake();
+  expect(w.job()).toMatchObject({ action: 'clear', attempts: 1 });
+  time(100);
+  w.plan();
+  w.hub.server.warm = async () => { w.hub.devices.setRule(w.phone, 'conversation', w.tag, 'none'); };
+  w.responses.push(502);
+  await w.hub.jobs.wake();
+  expect(w.job()).toMatchObject({ action: 'clear', up_to: start, attempts: 1 });
+  time(1100);
+  await w.hub.jobs.wake();
+  expect(w.job()).toBeNull();
+  expect(w.hub.store.one('SELECT 1 FROM active_notification WHERE target_id = ?', w.phone)).toBeNull();
+});
+
+test('startup clears a device accepted after a read and shutdown', async () => {
+  using w = world();
+  const relay = w.holdNext();
+  w.plan();
+  const drained = w.run();
+  await relay.entered;
+  w.read();
+  w.hub.jobs.stop();
+  relay.answer(201);
+  await drained;
+  expect(w.job()).toBeNull();
+  expect(w.hub.store.one('SELECT ts FROM active_notification WHERE target_id = ?', w.phone)).toEqual({ ts: start });
+  w.reopen();
+  w.responses.push(502);
+  await w.run();
+  expect(w.job()).toMatchObject({ action: 'clear', up_to: start, attempts: 1 });
+});
+
+for (const handoff of [true, false]) test('a mention keeps eligibility through an unaddressed Show, handoff=' + handoff, async () => {
+  using w = world();
+  w.hub.devices.setRule(w.phone, 'conversation', w.tag, 'mentions');
+  w.away(!handoff);
+  if (!handoff) w.responses.push(502);
+  const id = w.plan('push', false, { mention: true, forced: true });
+  await w.run();
+  time(1000);
+  w.plan('quiet');
+  w.hub.server.watched = () => true;
+  w.away(true);
+  await w.hub.jobs.wake();
+  expect(w.attempts).toHaveLength(2);
+  expect(w.attempts[1].extra).toMatchObject({ messageId: id, alert: true, soundRevision: 1, soundUntil: start + STALE_SOUND_MS });
+});
+
+test('a partial read of an out-of-order preview cannot retire its newer Sound', async () => {
+  using w = world();
+  const id = w.plan();
+  w.plan('quiet', false, { ts: start - 1000 });
+  w.read(start - 1000);
+  expect(w.job()).toMatchObject({ sound: 1, sound_message_id: id });
+  await w.run();
+  expect(w.attempts[0].extra).toMatchObject({ messageId: id, alert: true, ts: start });
+});
+
+test('a deleted silent follow-up falls back to the unread desk-muted trigger', async () => {
+  using w = world();
+  w.away(false);
+  const id = w.plan();
+  await w.run();
+  time(1000);
+  const follow = w.plan('quiet');
+  w.hub.store.db.query('UPDATE message SET deleted = 1 WHERE id = ?').run(follow);
+  w.away(true);
+  await w.hub.jobs.wake();
+  expect(w.attempts[1].extra).toMatchObject({ messageId: id, alert: true, soundRevision: 1 });
+});
+
+test('handoff covers an Android preview refresh but keeps the original sound deadline', async () => {
+  using w = world();
+  w.hub.devices.hello('phone', 'Android', w.sub('mobile').endpoint, start, true, true);
+  w.away(false);
+  const id = w.plan();
+  await w.run();
+  time(1000);
+  w.plan('quiet', true);
+  time(6000);
+  await w.hub.notifier.flushRefreshes();
+  w.away(true);
+  await w.hub.jobs.wake();
+  expect(w.attempts[1].extra).toMatchObject({ messageId: id, ts: start + 1000, alert: true, soundUntil: start + STALE_SOUND_MS });
+});
+
+test('a mobile browser that sounded gets no duplicate handoff when another phone was muted', async () => {
+  using w = world();
+  w.hub.push.remove({ id: w.phone });
+  const mobile = w.hub.push.subscribe(w.sub('pwa'), 'Safari on iOS')!;
+  w.plan();
+  await w.run();
+  expect(w.hub.store.one('SELECT phone_sound_at FROM active_notification WHERE target_id = ?', mobile)).toEqual({ phone_sound_at: start });
+  const other = w.hub.push.subscribe(w.sub('other'), 'Android', true)!;
+  w.hub.store.db.query(`UPDATE notify_state SET desk_muted_id = message_id, desk_muted_ts = trigger_ts, desk_muted_revision = revision`).run();
+  await w.hub.jobs.wake();
+  expect(w.attempts.map(a => a.id)).toEqual([mobile, other]);
+});
+
+test('a cached active visit cannot delay handoff at the scheduled idle deadline', async () => {
+  const clock = new FakeClock(start);
+  using w = world(clock);
+  const { store, delivery } = w.hub;
+  store.db.query(`INSERT INTO visit (id, device, device_label, view, start_at, end_at, active, source, updated_at)
+    VALUES ('example', 'desk', 'Desktop', 'inbox', ?, ?, 1, 'rail', ?)`).run(start, start, start);
+  w.plan();
+  await w.run();
+  await clock.advance(ACTIVE_MS);
+  expect(delivery.inUse(clock.now())).toBe(true);
+  expect(w.attempts).toHaveLength(1);
+  await clock.advance(1);
+  expect(w.attempts.map(a => a.extra.alert)).toEqual([false, true]);
+});
+
+test('computer presence during warm-up does not start the phone burst until handoff', async () => {
+  using w = world();
+  w.hub.server.warm = async () => w.away(false);
+  w.plan();
+  await w.run();
+  expect(w.state().phone_sound_at).toBeNull();
+  w.hub.server.warm = async () => {};
+  time(1000);
+  w.away(true);
+  await w.hub.jobs.wake();
+  expect(w.state().phone_sound_at).toBe(start + 1000);
+});
+
+test('one backed-off job cannot retire a subscription in an hour', async () => {
+  using w = world();
+  w.hub.store.db.query('UPDATE push_subscription SET created_at = 0').run();
+  w.responses.push(...Array(21).fill(502));
+  w.plan();
+  await w.run();
+  for (let attempt = 1; attempt <= 20; attempt++) {
+    expect(w.job()?.attempts).toBe(attempt);
+    time(w.job()!.not_before - start);
+    await w.hub.jobs.wake();
+  }
+  expect(w.hub.push.devices()).toHaveLength(1);
+  expect(w.job()!.attempts).toBe(21);
+});
+
+test('a stale 410 cannot delete fresh keys registered at the same endpoint', async () => {
+  using w = world();
+  const relay = w.holdNext();
+  w.plan();
+  const drained = w.run();
+  await relay.entered;
+  const keys = generateVapidKeys();
+  w.hub.push.subscribe({ ...w.sub('mobile'), p256dh: keys.publicKey }, 'Android', true);
+  relay.answer(410);
+  await drained;
+  expect(w.attempts.map(a => a.id)).toEqual([w.phone, w.phone]);
+  expect(w.hub.push.devices()).toHaveLength(1);
+  expect(w.job()).toBeNull();
+});
+
+test('a nearly day-old chat expires at its source deadline', async () => {
+  using w = world();
+  w.plan('push', false, { ts: start - STALE_LIVE_MS + 1000 });
+  expect(w.job()?.expires_at).toBe(start + 1000);
+  time(1000);
+  await w.run();
+  expect(w.attempts).toBeEmpty();
+});
+
+// Use the actual inbox sources and schemas, with no adapter or sync running.
+function sources(w: ReturnType<typeof world>) {
+  const { triage, store, notifier } = w.hub;
+  const db = store.db;
+  const mail = new MailHub({ db, backend: new FakeMailBackend(), log() {} });
+  triage.inbox.register(mailTriage(mail)!.source());
+  const notices = new Notices({ store, triage, link: new FakeNoticeSource() });
+  triage.inbox.register(notices.source());
+  db.query("INSERT INTO mail_account (id, kind, label, color, created_at) VALUES ('box', 'imap', 'Mail', '#000', ?)").run(start);
+  db.query(`INSERT INTO mail_thread (id, account_id, subject_key, subject, first_at, last_at)
+    VALUES ('mth_test', 'box', 'news', 'News', ?, ?)`).run(start, start);
+  const common = { title: 'Update', body: 'Example', reasons: [], level: 'push' as const, importance: 1, addressed: true };
+  return {
+    mail(id: string, ts: number, subject = 'News', notify = true) {
+      db.query(`INSERT INTO mail_message (id, account_id, thread_id, thread_by, subject, date, received_at, from_name)
+        VALUES (?, 'box', 'mth_test', 'new', ?, ?, ?, 'Sender')`).run(id, subject, ts, ts);
+      if (notify) expect(notifier.mail({ ...common, ts, threadId: 'mth_test', accountId: 'box', messageId: id, look: { network: 'email' } })).toBe(true);
+    },
+    notice(id: string, ts: number) {
+      db.transaction(() => {
+        db.query(`INSERT OR REPLACE INTO notice (id, account, native_id, grp, source, title, urgency, at, decision, created_at)
+          VALUES (?, 'alerts', ?, 'ntg_test', 'github', 'Update', 'high', ?, 'push', ?)`).run(id, id, ts, ts);
+        expect(notifier.notice({ ...common, id, ts, group: 'ntg_test', look: { network: 'notice' } })).toBe(true);
+        db.query('UPDATE notice SET delivered = 1, shown_ts = at WHERE id = ?').run(id);
+      })();
+    },
+    job: () => store.one<TableRow<'notify_job'>>('SELECT * FROM notify_job WHERE device = ?', w.phone),
+    [Symbol.dispose]() { mail.stop(); },
+  };
+}
+
+for (const kind of ['mail', 'notice'] as const) test('a new unread ' + kind + ' can move the read watermark backwards', async () => {
+  using w = world();
+  using items = sources(w);
+  items[kind]('first', start);
+  await w.run();
+  for (const [id, ts] of [['same', start], ['earlier', start - 1000]] as const) {
+    w.hub.store.db.exec('UPDATE mail_message SET seen = 1; UPDATE notice SET unread = 0, shown_ts = NULL');
+    w.hub.jobs.read();
+    await w.hub.jobs.wake();
+    items[kind](kind === 'notice' ? 'first' : id, ts);
+    await w.hub.jobs.wake();
+  }
+  expect(w.attempts.map(a => a.extra.ts)).toEqual([start, start, start - 1000]);
+});
+
+test('a retry drops the specific mail marked seen with earlier unread mail in the same thread', async () => {
+  using w = world();
+  using items = sources(w);
+  items.mail('older', start - 1000, 'Earlier', false);
+  items.mail('newer', start);
+  w.responses.push(502);
+  await w.run();
+  expect(items.job()?.attempts).toBe(1);
+  w.hub.store.db.exec("UPDATE mail_message SET seen_local = 1 WHERE id = 'newer'");
+  time(1000);
+  await w.hub.jobs.wake();
+  expect(w.attempts).toHaveLength(1);
+  expect(items.job()).toBeNull();
+});
+
+for (const change of ['decision', 'rule']) test('a muted notice is rechecked before retry after a changed ' + change, async () => {
+  using w = world();
+  using items = sources(w);
+  items.notice('first', start);
+  w.responses.push(502);
+  await w.run();
+  expect(items.job()?.attempts).toBe(1);
+  if (change === 'decision') w.hub.store.db.exec("UPDATE notice SET decision = 'silent', title = 'Muted'");
+  else w.hub.store.setRule('conversation', 'ntg_test', 'none');
+  time(1000);
+  await w.hub.jobs.wake();
+  expect(w.attempts).toHaveLength(1);
+  expect(items.job()).toBeNull();
+});
+
+for (const kind of ['mail', 'notice', 'code'] as const) test(kind + ' expires at its original freshness limit', async () => {
+  using w = world();
+  using items = sources(w);
+  const ts = start - (kind === 'code' ? 15 : 60) * 60_000 + 1000;
+  if (kind === 'notice') items.notice('first', ts);
+  else items.mail('first', ts, kind === 'code' ? 'Verification code' : 'Update');
+  expect(items.job()?.expires_at).toBe(start + 1000);
+  time(1000);
+  await w.run();
+  expect(w.attempts).toBeEmpty();
+  expect(items.job()).toBeNull();
 });

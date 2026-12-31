@@ -127,10 +127,11 @@ export class Delivery {
       db.exec(`DELETE FROM notify_job WHERE action = 'send' AND tag IN (
         SELECT a.tag FROM active_notification a JOIN notify_state s ON a.tag = s.tag WHERE a.target_id = '' AND a.at > s.updated_at);
         INSERT INTO notify_state(tag,revision,newest_ts,trigger_ts,band,updated_at,phone_sound_at,desk_sound_at)
-        SELECT tag,1,ts,ts,COALESCE(top,'digest'),at,phone_sound_at,desk_sound_at FROM active_notification WHERE target_id = ''
+        SELECT tag,1,ts,ts,CASE WHEN top IN ('push','quiet','digest') THEN top ELSE 'digest' END,at,phone_sound_at,desk_sound_at FROM active_notification WHERE target_id = ''
         ON CONFLICT(tag) DO UPDATE SET revision = revision + 1, newest_ts = excluded.newest_ts, trigger_ts = excluded.trigger_ts,
           band = excluded.band, updated_at = excluded.updated_at, phone_sound_at = excluded.phone_sound_at,
-          desk_sound_at = excluded.desk_sound_at, message_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL,
+          desk_sound_at = excluded.desk_sound_at, message_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL, desk_muted_id = NULL,
+          desk_muted_addressed = NULL, desk_muted_forced = NULL,
           flush_at = NULL, refresh_at = NULL
         WHERE excluded.updated_at > notify_state.updated_at`);
       return this.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM active_notification WHERE target_id = ''")!.n;
@@ -172,7 +173,7 @@ export class Delivery {
   }
 
   /** Decide whether this push sounds, note it as showing, and gather what the devices draw. */
-  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false, capTier = false): Grouped | null {
+  plan(conversationId: string, messageId: string, level: Level, addressed: boolean, now = Date.now(), forced = false, capTier = false, queued = false): Grouped | null {
     const prev = this.store.one<NotifyState & { top: Level; ts: number }>(
       `SELECT s.*, a.top, a.ts FROM notify_state s JOIN active_notification a ON a.target_id = '' AND a.tag = s.tag
        WHERE s.tag = ? AND s.updated_at <= ?`, conversationId, now);
@@ -189,20 +190,27 @@ export class Delivery {
     const hold = capTier ? BURST_MS : Math.max(BURST_MS, this.keepTop);
     const top = prev && now - prev.updated_at < hold && ORDER[prev.top] > ORDER[level] ? prev.top : level;
     // Each Sound extends its burst even when coalesced. A desk-muted phone has its own pending alert.
-    const phoneAt = level === 'push' && !muted ? now : prev?.phone_sound_at ?? null;
+    // The worker checks desktop presence again after warming. Reserve a queued buzz only at dispatch.
+    const phoneAt = !queued && level === 'push' && !muted ? now : prev?.phone_sound_at ?? null;
     const deskAt = level === 'push' ? now : prev?.desk_sound_at ?? null;
     const newest = Math.max(ts, prev?.ts ?? 0);
     const prior = prev ?? this.state(conversationId);
     const revision = (prior?.revision ?? 0) + 1;
-    const pending = muted && phone ? trigger : alert ? null : prev?.desk_muted_ts ?? null;
-    const pendingRevision = muted && phone ? revision : alert ? null : prev?.desk_muted_revision ?? null;
+    // Mail and notice watermarks follow the earliest unread item and can move backwards. In particular
+    // a new notice gets its shown_ts only after planning, so the old group may look fully read right now.
+    const read = Math.max(0, Math.min(this.readTs(conversationId), trigger - 1));
+    const pending = muted && phone ? [trigger, revision, messageId, +addressed, +forced]
+      : !alert && prev?.desk_muted_ts && prev.desk_muted_ts > read
+        ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced]
+        : [null, null, null, null, null];
     const db = this.store.db;
     db.query(`INSERT OR REPLACE INTO notify_state
       (tag, revision, newest_ts, trigger_ts, band, message_id, read_ts, forced, addressed, updated_at,
-       phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, phone_sender, phone_ping_at, desk_sender, desk_ping_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
-      prior?.read_ts ?? 0, +forced, +addressed, now, phoneAt, deskAt, pending, pendingRevision,
-      addressed && alert ? g.sender.key : prev?.phone_sender ?? null, addressed && alert ? now : prev?.phone_ping_at ?? null,
+       phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, desk_muted_id, desk_muted_addressed, desk_muted_forced,
+       phone_sender, phone_ping_at, desk_sender, desk_ping_at)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
+      read, +forced, +addressed, now, phoneAt, deskAt, ...pending,
+      !queued && addressed && alert ? g.sender.key : prev?.phone_sender ?? null, !queued && addressed && alert ? now : prev?.phone_ping_at ?? null,
       addressed && desktopAlert ? g.sender.key : prev?.desk_sender ?? null, addressed && desktopAlert ? now : prev?.desk_ping_at ?? null);
     db.query(`INSERT OR REPLACE INTO active_notification (target_id, tag, ts, at, top, phone_sound_at, desk_sound_at)
               VALUES ('', ?, ?, ?, ?, ?, ?)`).run(conversationId, newest, now, top, phoneAt, deskAt);
@@ -268,17 +276,21 @@ export class Delivery {
       const s = this.state(id);
       if (s && Math.min(read, s.flush_ts ?? s.newest_ts) > s.read_ts) {
         db.query(`UPDATE notify_state SET revision = revision + 1, read_ts = MIN(?, COALESCE(flush_ts,newest_ts)),
-          desk_muted_ts = CASE WHEN desk_muted_ts > ? THEN desk_muted_ts END,
-          desk_muted_revision = CASE WHEN desk_muted_ts > ? THEN desk_muted_revision END,
           flush_at = CASE WHEN flush_ts > ? THEN flush_at END, refresh_at = CASE WHEN flush_ts > ? THEN refresh_at END
-          WHERE tag = ?`).run(read, read, read, read, read, id);
-        db.query(`DELETE FROM notify_job WHERE tag = ? AND action = 'send' AND (? >= ? OR up_to <= ?)`).run(id, read, s.trigger_ts, read);
+          WHERE tag = ?`).run(read, read, read, id);
+        if (s.desk_muted_ts !== null && read >= s.desk_muted_ts) this.forgetHandoff(id);
+        db.query(`DELETE FROM notify_job WHERE tag = ? AND action = 'send' AND ? >= MAX(?, COALESCE(sound_ts, 0))`).run(id, read, s.trigger_ts);
       }
       if (read >= row.ts) out.push({ id, upTo: row.ts });
       else if (now - row.at <= FORGET_MS) continue;
       db.query("DELETE FROM active_notification WHERE target_id = '' AND tag = ?").run(id);
     }
     return out;
+  }
+
+  forgetHandoff(tag: string) {
+    this.store.db.query(`UPDATE notify_state SET desk_muted_ts = NULL, desk_muted_revision = NULL,
+      desk_muted_id = NULL, desk_muted_addressed = NULL, desk_muted_forced = NULL WHERE tag = ?`).run(tag);
   }
 
   /** Read up to this time anywhere: a chat's read marker, or a mail thread's own. */

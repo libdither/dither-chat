@@ -203,7 +203,7 @@ export class Notifier {
     const tier = downgraded ? 'quiet' : n.tier;
     const addressed = n.addressed ?? (!held && devices.addressed(messageId));
     const quiet = devices.quietOn(conversationId, addressed);
-    const planned = held ? null : delivery.plan(conversationId, messageId, tier, addressed, now, !!hold.rule, downgraded);
+    const planned = held ? null : delivery.plan(conversationId, messageId, tier, addressed, now, !!hold.rule, downgraded, !!jobs);
     if (!held && jobs && !planned) return false;
     const nid = activity.notification({ kind: held ? 'held' : 'message', messageId, conversationId });
     const look = n.look ?? store.notifyLook(conversationId, held ? undefined : messageId);
@@ -218,14 +218,17 @@ export class Notifier {
     const vote = held ? {} : { messageId, level: rowTier === 'push' ? 'push' : 'quiet', tier: rowTier, ...(importance !== null ? { importance } : {}) };
     const extra: Record<string, unknown> = { ...pushExtra, ...look, ...grouped, ...vote, ...keep, ...(nid ? { nid } : {}) };
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
-    if (jobs && planned) jobs.enqueue(conversationId, planned, quiet, nid, importance, pushExtra, title, body);
-    server.notify({
+    const live = () => server.notify({
       t: 'notify', messageId, conversationId, title, body, reasons, ...pageLook, ...keep,
       ...(kind === 'mail' || kind === 'notice' ? pushExtra : {}),
       ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}), ...(pageShow ? {} : { level: tier }),
       ...(newest !== undefined ? { ts: newest } : {}), ...((desktopAlert ?? grouped?.alert) === false ? { alert: false } : {}),
     });
-    if (jobs && !held) return true;
+    if (jobs && planned) {
+      jobs.enqueue(conversationId, planned, quiet, nid, importance, pushExtra, title, body, live);
+      return true;
+    }
+    live();
 
     // Direct dispatch for held reminders and standalone callers without a queue.
     if (kind === 'message') addCopy(store, title, body, conversationId, messageId, extra);

@@ -15,6 +15,7 @@ import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clear
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { LoudLearner } from '../src/loudlearn.ts';
+import { realClock } from '../src/clock.ts';
 import { NotifyQueue } from '../src/notify-queue.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
@@ -966,7 +967,7 @@ test('durable reads batch eligible browser clears while Android retries only its
   const devices = new Devices(store, triage);
   let now = Date.now();
   const server = { warm: async () => {}, watched: () => false, watchedOnPhone: () => false, replyFields: () => ({}) };
-  const jobs = new NotifyQueue({ store, delivery, devices, push, activity: new ActivityStore(store), server, now: () => now, onSound() {} });
+  const jobs = new NotifyQueue({ store, delivery, devices, push, activity: new ActivityStore(store), server, clock: { ...realClock, now: () => now }, onSound() {} });
   const acc = store.createAccount({ network: 'matrix', label: 'Test', color: '#000', adapter: 'matrix' });
   const read = (room: string) => {
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: room, shape: 'group' } });
@@ -993,10 +994,14 @@ test('durable reads batch eligible browser clears while Android retries only its
     expect(store.raw('SELECT * FROM notify_job WHERE action = ?', 'send')).toBeEmpty();
     expect(store.raw('SELECT * FROM notify_job WHERE action = ?', 'clear')).toHaveLength(6);
     expect(store.dirty.extra.filter(e => e.t === 'cleared')).toHaveLength(2);
+    // An older retry must not shorten the TTL of the new clear batched with it.
+    store.db.query('UPDATE notify_job SET not_before = ?, expires_at = ? WHERE tag = ? AND device = ?')
+      .run(now - 1, now + 1000, tags[0], ids.chrome);
     jobs.start();
     await jobs.wake();
     for (const browser of ['chrome', 'firefox'] as const) {
       expect(clears(browser)).toHaveLength(1);
+      expect(clears(browser)[0].headers.TTL).toBe(String(CLEAR_TTL));
       const { clear, more, upTo } = clears(browser)[0].body;
       expect([clear, more[0].clear].sort()).toEqual([...tags].sort());
       expect(upTo).toBe(now);

@@ -514,6 +514,7 @@ CREATE TABLE IF NOT EXISTS push_subscription (
   last_error_at   INTEGER,
   last_test_at    INTEGER,
   last_arrived_at INTEGER,                   -- the device said a test push reached it
+  first_failed_at INTEGER,                   -- start of the current run of relay failures
   refilled_at     INTEGER                    -- a push reached it while its page was in use: Firefox's quota is full (clears.ts)
 );
 
@@ -561,6 +562,9 @@ CREATE TABLE IF NOT EXISTS notify_state (
   desk_ping_at INTEGER,
   desk_muted_ts INTEGER,
   desk_muted_revision INTEGER,
+  desk_muted_id TEXT,
+  desk_muted_addressed INTEGER,
+  desk_muted_forced INTEGER,
   forced INTEGER NOT NULL DEFAULT 0,
   addressed INTEGER NOT NULL DEFAULT 0,
   importance REAL,
@@ -585,6 +589,9 @@ CREATE TABLE IF NOT EXISTS notify_job (
   sound INTEGER NOT NULL CHECK (sound IN (0, 1)),
   sound_ts INTEGER,
   sound_revision INTEGER,
+  sound_message_id TEXT,
+  sound_addressed INTEGER,
+  sound_forced INTEGER,
   up_to INTEGER NOT NULL,
   not_before INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,

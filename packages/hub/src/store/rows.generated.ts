@@ -1075,6 +1075,9 @@ interface Tables {
     sound: number;
     sound_ts: number | null;
     sound_revision: number | null;
+    sound_message_id: string | null;
+    sound_addressed: number | null;
+    sound_forced: number | null;
     up_to: number;
     not_before: number;
     attempts: number;
@@ -1105,6 +1108,9 @@ interface Tables {
     desk_ping_at: number | null;
     desk_muted_ts: number | null;
     desk_muted_revision: number | null;
+    desk_muted_id: string | null;
+    desk_muted_addressed: number | null;
+    desk_muted_forced: number | null;
     forced: number;
     addressed: number;
     importance: number | null;
@@ -1360,6 +1366,7 @@ interface Tables {
     last_error_at: number | null;
     last_test_at: number | null;
     last_arrived_at: number | null;
+    first_failed_at: number | null;
     refilled_at: number | null;
   };
   reaction: {

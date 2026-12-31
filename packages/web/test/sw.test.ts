@@ -1733,8 +1733,37 @@ test('a retry cannot sound twice, a carried Sound updates silently, and a new ha
   await w.push({ ...sound, ts: 16, revision: 4, soundRevision: 4, soundUntil: 1 });
   expect(w.shown[4].o.silent).toBe(true);
   await w.push({ ...sound, ts: 17, revision: 5, alert: false, soundRevision: undefined });
-  expect(w.shown[5].o.data.soundRevision).toBe(1);
+  expect(w.shown[5].o.data.soundRevision).toBe(3);
   visible[0].data = w.shown[5].o.data;
   await w.push({ ...sound, ts: 17, revision: 6 });
   expect(w.shown[6].o.silent).toBe(true);
+});
+
+test('a dismissed Sound stays silent across worker restarts and reports the effective sound', async () => {
+  let saved: Response | undefined;
+  const caches = { open: async () => ({
+    match: async () => saved?.clone(),
+    put: async (_key: string, data: Response) => { saved = data; },
+  }) };
+  const first = worker({ caches, showing: [] });
+  const sound = { conversationId: 'room', tier: 'push', revision: 5, ts: 10, alert: true, nid: 'example' };
+  await first.push(sound);
+  expect(first.shown[0].o.silent).toBe(false);
+  await first.dismiss(first.shown[0].o.data);
+  const next = worker({ caches, showing: [] });
+  await next.push(sound);
+  expect(next.shown[0].o.silent).toBe(true);
+  const shown = next.fetched.find(f => f.body?.events?.[0].event === 'shown');
+  expect(shown?.body.events[0].seen.sound).toBe('silent');
+  await next.push({ ...sound, revision: 6, soundUntil: 1 });
+  expect(next.shown[1].o.silent).toBe(true);
+  await next.push({ ...sound, revision: 7 });
+  expect(next.shown[2].o.silent).toBe(false);
+});
+
+test('an already read push closes a visible row with the same revision', async () => {
+  const data = { ts: Date.now() - 60_000, alert: true, revision: 4 };
+  const w = worker({ showing: [{ tag: 'room', data }], fetch: async () => Response.json({ unread: false }) });
+  await w.push({ ...data, conversationId: 'room', tier: 'push' });
+  expect(w.closed).toContain('other:room');
 });

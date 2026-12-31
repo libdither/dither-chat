@@ -19,12 +19,27 @@ class NotificationsTest {
     fun aRetriedSoundKeepsItsIdentityAcrossPreviewChangesAndRestarts() {
         val posted = Notifications.PostedTimes(5000L)
         posted.record("room", 10L, 0L, true, 7L)
-        assertTrue(posted.sounded("room", 7L, emptyList(), 1L))
-        assertFalse(posted.sounded("room", 8L, emptyList(), 1L))
-        val restored = listOf(Notifications.Display(20L, false, 7L))
-        assertTrue(posted.sounded("room", 7L, restored, 6000L))
-        assertFalse(posted.sounded("room", 0L, restored, 6000L))
-        assertEquals(7L, Notifications.soundRevision(JSONObject().put("revision", 8).put("soundRevision", 7)))
+        assertFalse(posted.sound("room", true, 7L, emptyList(), 1L, 0L).alert)
+        assertTrue(posted.sound("room", true, 8L, emptyList(), 1L, 0L).alert)
+        val active = listOf(Notifications.Display(20L, false, 7L))
+        assertEquals(7L, posted.sound("room", false, 0L, active, 6000L, 0L).revision)
+        val payload = JSONObject().put("revision", 8).put("soundRevision", 7)
+        assertEquals(7L, Notifications.soundRevision(payload))
+        assertEquals(0L, Notifications.soundRevision(payload.put("alert", false)))
+    }
+
+    @Test
+    fun aDismissedSoundCannotRingAgainAfterRestartButANewerPreviewStillPosts() {
+        val history = linkedMapOf<String, Long>()
+        Notifications.recordCleared(history, "room", 7L)
+        val restored = Notifications.decodeCleared(Notifications.encodeCleared(history))
+        val posted = Notifications.PostedTimes(5000L)
+        val retry = posted.sound("room", true, 7L, emptyList(), 6000L, restored.getValue("room"))
+        assertEquals(Notifications.Sound(false, 7L), retry)
+        val active = listOf(Notifications.Display(10L, true, 7L))
+        assertFalse(posted.newer("room", 11L, active, 6000L, retry.alert))
+        assertTrue(posted.sound("room", true, 8L, active, 6000L, 7L).alert)
+        assertEquals(7L, posted.sound("room", false, 0L, emptyList(), 6000L, 7L).revision)
     }
 
     @Test

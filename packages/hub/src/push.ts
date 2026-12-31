@@ -12,9 +12,10 @@ type Row = Record<string, any>;
 
 /**
  * A device that keeps failing this many times in a row, with nothing delivered for STALE_MS, is forgotten even if
- * its server never says "gone". Both, so a phone that is off for a weekend keeps its registration.
+ * its server never says "gone". A single day of retries cannot retire a registration.
  */
 const MAX_FAILURES = 20;
+const FAILURE_SPAN = 24 * 3_600_000;
 const STALE_MS = 7 * 86_400_000;
 /** A refused registration waits this long for the owner to allow its server. */
 const PENDING_MS = 60 * 60_000;
@@ -80,6 +81,7 @@ export interface RelayResult {
   error?: string;
   code?: string;
   permanent?: boolean;
+  replaced?: boolean;
 }
 
 /** Where a tap on an ntfy topic message opens, as a hash: a request under Requests, a notice under Notices, a reminder in the calendar. */
@@ -304,7 +306,7 @@ export class PushService {
     this.store.db
       .query(
         `INSERT INTO push_subscription (id, endpoint, p256dh, auth, label, created_at, clears) VALUES (?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = COALESCE(NULLIF(excluded.label, ''), label), clears = excluded.clears, failures = 0, last_error = NULL, last_error_at = NULL`,
+         ON CONFLICT (endpoint) DO UPDATE SET p256dh = excluded.p256dh, auth = excluded.auth, label = COALESCE(NULLIF(excluded.label, ''), label), clears = excluded.clears, failures = 0, first_failed_at = NULL, last_error = NULL, last_error_at = NULL`,
       )
       .run(id, t.endpoint, t.p256dh, t.auth, name, Date.now(), clears ? 1 : 0);
     this.store.db.query(`UPDATE push_subscription SET label = 'A device' WHERE id = ? AND label = ''`).run(id);
@@ -342,7 +344,10 @@ export class PushService {
     this.inFlight.add(target);
     try {
       const res = await this.deliver(r, payload, opts);
-      const live = this.store.one<Row>('SELECT id, endpoint, label, clears FROM push_subscription WHERE id = ?', target.id);
+      const live = this.store.one<Row>('SELECT id, endpoint, label, clears, p256dh, auth FROM push_subscription WHERE id = ?', target.id);
+      // The same endpoint can be registered with new keys before the old request finishes.
+      if (live && target.id === r.id && (live.p256dh !== r.p256dh || live.auth !== r.auth))
+        return { ok: false, replaced: true, device: target.id };
       if (live) finish(live, res.ok);
       return { ...res, device: target.id };
     } finally {
@@ -360,13 +365,14 @@ export class PushService {
         : this.transport;
       const { outcome, status, detail } = await sendPush({ endpoint: r.endpoint, p256dh: r.p256dh, auth: r.auth }, payload, this.keys, this.subject, { ...opts, fetch: transport });
       if (outcome === 'ok') {
-        db.query('UPDATE push_subscription SET last_ok_at = ?, last_error = NULL, last_error_at = NULL, failures = 0 WHERE id = ?').run(Date.now(), r.id);
-        this.browsers.reached(r);
+        const updated = db.query(`UPDATE push_subscription SET last_ok_at = ?, last_error = NULL, last_error_at = NULL,
+          first_failed_at = NULL, failures = 0 WHERE id = ? AND p256dh = ? AND auth = ?`).run(Date.now(), r.id, r.p256dh, r.auth);
+        if (updated.changes) this.browsers.reached(r);
         return { ok: true };
       }
       if (outcome === 'gone') {
-        db.query('DELETE FROM push_subscription WHERE id = ?').run(r.id);
-        this.browsers.forgetSub(r.id);
+        if (db.query('DELETE FROM push_subscription WHERE id = ? AND p256dh = ? AND auth = ?')
+          .run(r.id, r.p256dh, r.auth).changes) this.browsers.forgetSub(r.id);
         return { ok: false, permanent: true, error: 'The push server says this device unsubscribed, so it was removed. Turn push on again on that device.' };
       }
       const failure = this.failed(r, explain(status, detail ?? ''));
@@ -398,8 +404,13 @@ export class PushService {
   }
 
   private failed(r: Row, error: string) {
-    this.store.db.query('UPDATE push_subscription SET last_error = ?, last_error_at = ?, failures = failures + 1 WHERE id = ?').run(error, Date.now(), r.id);
-    if (this.store.db.query('DELETE FROM push_subscription WHERE id = ? AND failures >= ? AND COALESCE(last_ok_at, created_at) < ?').run(r.id, MAX_FAILURES, Date.now() - STALE_MS).changes) this.browsers.forgetSub(r.id);
+    const now = Date.now();
+    this.store.db.query(`UPDATE push_subscription SET last_error = ?, last_error_at = ?, failures = failures + 1,
+      first_failed_at = COALESCE(first_failed_at, ?) WHERE id = ? AND p256dh = ? AND auth = ?`)
+      .run(error, now, now, r.id, r.p256dh, r.auth);
+    if (this.store.db.query(`DELETE FROM push_subscription WHERE id = ? AND p256dh = ? AND auth = ?
+      AND failures >= ? AND first_failed_at <= ? AND COALESCE(last_ok_at, created_at) < ?`)
+      .run(r.id, r.p256dh, r.auth, MAX_FAILURES, now - FAILURE_SPAN, now - STALE_MS).changes) this.browsers.forgetSub(r.id);
     return { ok: false, error };
   }
 

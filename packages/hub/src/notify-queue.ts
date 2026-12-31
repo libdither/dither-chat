@@ -1,9 +1,13 @@
 import type { ActivityStore } from './activity.ts';
+import { realClock, type Clock } from './clock.ts';
 import { CLEAR_TTL, DESKTOP_ALERT_TTL } from './clears.ts';
 import { ACTIVE_MS, FORGET_MS, type Delivery, type Grouped, type NotifyState, type Read } from './delivery.ts';
 import type { Devices } from './devices.ts';
 import { jobFailed } from './errors.ts';
 import { isFreshLive, STALE_LIVE_MS, STALE_SOUND_MS } from './latenews.ts';
+import { signInCode } from './mail/codes.ts';
+import { MAIL_TRIAGE } from './mail/triage.ts';
+import { NOTICE_TRIAGE } from './notices/triage.ts';
 import { addCopy, lookOf, pictures } from './notify.ts';
 import { phone, type PushService, type RelayResult } from './push.ts';
 import type { HubServer } from './server.ts';
@@ -12,6 +16,20 @@ import type { TableRow } from './store/rows.generated.ts';
 
 type Job = TableRow<'notify_job'>;
 type Registration = TableRow<'push_subscription'>;
+interface Sound {
+  id: string;
+  ts: number;
+  revision: number;
+  addressed: boolean;
+  forced: boolean;
+}
+
+function pending(job: Job): Sound | undefined {
+  if (!job.sound || !job.sound_message_id || job.sound_ts === null || job.sound_revision === null) return;
+  return { id: job.sound_message_id, ts: job.sound_ts, revision: job.sound_revision,
+    addressed: !!job.sound_addressed, forced: !!job.sound_forced };
+}
+
 const PARALLEL = 6;
 const MAX_BACKOFF = 5 * 60_000;
 const ttl = (job: Job, now: number) => Math.max(0, Math.floor((job.expires_at - now) / 1000));
@@ -24,82 +42,136 @@ interface Dependencies {
   push: PushService;
   server: Pick<HubServer, 'warm' | 'replyFields' | 'watched' | 'watchedOnPhone'> & Partial<Pick<HubServer, 'desktopIdleAt'>>;
   onSound: (at: number) => void;
-  now?: () => number;
+  clock?: Clock;
 }
 
 /** Only SQLite owns outstanding work. The timer and running promise belong to this hub instance. */
 export class NotifyQueue {
   private running = false;
-  private timer?: Timer;
+  private timer?: unknown;
   private draining?: Promise<void>;
   private requested = false;
-  private readonly now: () => number;
+  private readonly clock: Clock;
 
   constructor(private d: Dependencies) {
-    this.now = d.now ?? Date.now;
+    this.clock = d.clock ?? realClock;
   }
 
   start() {
     if (this.running) return;
     this.running = true;
     this.read();
+    // The relay may have accepted between a read and shutdown, after the global row disappeared.
+    const { store } = this.d;
+    const now = this.clock.now();
+    store.db.transaction(() => {
+      for (const row of store.raw<{ target_id: string; tag: string }>(`SELECT a.target_id, a.tag FROM active_notification a
+          JOIN notify_state s ON s.tag = a.tag WHERE a.target_id != '' AND a.at > ?
+          AND NOT EXISTS (SELECT 1 FROM notify_job j WHERE j.device = a.target_id AND j.tag = a.tag)`, now - FORGET_MS))
+        this.recoverClear(row.target_id, row.tag, now);
+    }).immediate();
     this.wake();
   }
 
   stop() {
     this.running = false;
-    clearTimeout(this.timer);
+    this.clock.clearTimeout(this.timer);
   }
 
   /** Called synchronously in the decision transaction. Only wake the relay loop after the writer returns. */
   enqueue(tag: string, group: Grouped, quiet: string[], nid: string | null, importance: number | null,
-    extra: Record<string, unknown>, title: string, body: string) {
+    extra: Record<string, unknown>, title: string, body: string, live?: () => void) {
+    this.stage(tag, group, quiet, nid, importance, extra, title, body, live);
+    this.wake();
+  }
+
+  /** Reconciliation is already draining. Staging a trailing update must never request another drain. */
+  private stage(tag: string, group: Grouped, quiet: string[], nid: string | null, importance: number | null,
+    extra: Record<string, unknown>, title: string, body: string, live?: () => void) {
     const { store, delivery, push } = this.d;
     store.db.query('UPDATE notify_state SET nid = ?, importance = ?, approval_chat = ? WHERE tag = ?')
       .run(nid, importance, typeof extra.approvalChat === 'string' ? extra.approvalChat : null, tag);
     const s = delivery.state(tag)!;
     this.plan(s, quiet, group.alert, group.desktopAlert ?? group.alert, s.updated_at);
-    if (push.topic) queueMicrotask(() => {
-      if (!this.running || delivery.state(tag)?.revision !== s.revision || delivery.readTs(tag) >= s.trigger_ts) return;
-      void push.toTopic(title, body, tag, group.alert ? 'push' : 'quiet', extra.noticeId ? '#/notices/' + extra.noticeId : undefined);
+    // SQLite transactions here are synchronous. Publish only if the planned revision actually committed.
+    if (live || push.topic) queueMicrotask(() => {
+      if (!this.running) return;
+      try {
+        const current = delivery.state(tag);
+        if (current?.revision !== s.revision || current.message_id !== s.message_id || delivery.readTs(tag) >= s.trigger_ts) return;
+        live?.();
+        if (push.topic) void push.toTopic(title, body, tag, group.alert ? 'push' : 'quiet', extra.noticeId ? '#/notices/' + extra.noticeId : undefined);
+      } catch (e) { jobFailed('notification event', e); }
     });
-    this.wake();
   }
 
-  private plan(s: NotifyState, quiet: string[], phoneAlert: boolean, desktopAlert: boolean, now: number, handoff?: { ts: number; revision: number }) {
+  /** Absolute deadline of this specific unread source item. A newer preview cannot refresh its age. */
+  private deadline(tag: string, id: string): number {
     const { store } = this.d;
+    if (tag.startsWith('mth_')) {
+      const m = store.one<{ received_at: number; subject: string }>(`SELECT received_at, subject FROM mail_message
+        WHERE id = ? AND thread_id = ? AND draft = 0 AND seen = 0 AND seen_local = 0`, id, tag);
+      return m ? m.received_at + (signInCode(m.subject) ? MAIL_TRIAGE.codeFreshMs : MAIL_TRIAGE.freshMs) : 0;
+    }
+    if (tag.startsWith('ntg_')) {
+      const n = store.one<{ at: number; account: string }>(`SELECT at, account FROM notice WHERE id = ? AND grp = ?
+        AND unread = 1 AND decision IN ('push','quiet','digest')`, id, tag);
+      if (!n) return 0;
+      const rule = store.one<{ level: string }>(`SELECT level FROM notify_rule WHERE level IN ('all','none','digest')
+        AND ((scope = 'conversation' AND target = ?) OR (scope = 'account' AND target = ?))
+        ORDER BY scope = 'conversation' DESC LIMIT 1`, tag, n.account);
+      return rule?.level === 'none' ? 0 : n.at + NOTICE_TRIAGE.freshMs;
+    }
+    const m = store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ? AND conversation_id = ? AND deleted = 0', id, tag);
+    return m ? m.ts + STALE_LIVE_MS : 0;
+  }
+
+  private plan(s: NotifyState, quiet: string[], phoneAlert: boolean, desktopAlert: boolean, now: number, handoff?: Sound) {
+    const { store, delivery, devices } = this.d;
+    const read = delivery.readTs(s.tag);
+    const previewUntil = this.deadline(s.tag, s.message_id!);
+    const through = Math.max(s.newest_ts, handoff?.ts ?? 0, store.one<{ ts: number }>(
+      "SELECT ts FROM active_notification WHERE target_id = '' AND tag = ?", s.tag)?.ts ?? 0);
     for (const r of store.raw<Registration>('SELECT * FROM push_subscription')) {
       const mobile = phone(r);
       if (handoff && (!mobile || store.one(
         'SELECT 1 FROM active_notification WHERE target_id = ? AND tag = ? AND phone_sound_at >= ?', r.id, s.tag, handoff.ts))) continue;
       const prev = store.one<Job>('SELECT * FROM notify_job WHERE device = ? AND tag = ?', r.id, s.tag);
-      const carry = prev?.action === 'send' && prev.sound && prev.expires_at > now && prev.sound_ts !== null &&
-        prev.sound_ts > s.read_ts && now - prev.sound_ts < STALE_SOUND_MS;
-      if (quiet.includes(r.device || r.id) || (!mobile && s.band !== 'push' && !carry)) {
+      const device = r.device || r.id;
+      const show = !quiet.includes(device) && (mobile || s.band === 'push');
+      let sound = handoff;
+      if (!sound && show && (mobile ? phoneAlert : desktopAlert)) {
+        sound = { id: s.message_id!, ts: s.trigger_ts, revision: s.revision, addressed: !!s.addressed, forced: !!s.forced };
+      } else if (!sound && prev?.action === 'send' && prev.expires_at > now) {
+        const old = pending(prev);
+        if (old && old.ts > read && now - old.ts < STALE_SOUND_MS) sound = old;
+      }
+      if (sound && devices.quietOn(s.tag, sound.addressed).includes(device)) sound = undefined;
+      if (!show && !sound) {
         if (prev?.action === 'send') this.drop(prev);
         continue;
       }
-      const alert = mobile ? phoneAlert : desktopAlert;
-      const soundTs = alert ? handoff?.ts ?? s.trigger_ts : carry ? prev.sound_ts : null;
-      const soundRevision = alert ? handoff?.revision ?? s.revision : carry ? prev.sound_revision : null;
-      const expires = now + (mobile ? STALE_LIVE_MS : DESKTOP_ALERT_TTL * 1000);
+      const soundUntil = sound && sound.id !== s.message_id ? this.deadline(s.tag, sound.id) : 0;
+      const expires = Math.min(now + (mobile ? STALE_LIVE_MS : DESKTOP_ALERT_TTL * 1000), Math.max(previewUntil, soundUntil));
       store.db.query(`INSERT OR REPLACE INTO notify_job
-        (device, tag, revision, action, sound, sound_ts, sound_revision, up_to, not_before, expires_at, created_at)
-        VALUES (?, ?, ?, 'send', ?, ?, ?, ?, ?, ?, ?)`)
-        .run(r.id, s.tag, s.revision, +(soundTs !== null), soundTs, soundRevision, s.newest_ts, now, expires, now);
+        (device, tag, revision, action, sound, sound_ts, sound_revision, sound_message_id, sound_addressed, sound_forced,
+         up_to, not_before, expires_at, created_at)
+        VALUES (?, ?, ?, 'send', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(r.id, s.tag, s.revision, +!!sound, sound?.ts ?? null, sound?.revision ?? null, sound?.id ?? null,
+          +!!sound?.addressed, +!!sound?.forced, through, now, expires, now);
     }
   }
 
   /** Mark the read, cancel outstanding sends and queue targeted clears in the same transaction. */
   read(tag?: string) {
     const { store, delivery } = this.d;
-    const now = this.now();
+    const now = this.clock.now();
     const reads = store.db.transaction(() => {
       const reads = delivery.read(now, tag);
       for (const read of reads) this.clear(read, now);
       if (reads.length) this.d.push.browsers.prune(now);
       return reads;
-    })();
+    }).immediate();
     if (reads.length) {
       store.dirty.extra.push({ t: 'cleared', reads });
       this.wake();
@@ -109,7 +181,7 @@ export class NotifyQueue {
   /** Android can report a stale row even after its original clear was accepted. */
   async clearDevice(device: string, tag: string, upTo: number) {
     const { store, push } = this.d;
-    const now = this.now();
+    const now = this.clock.now();
     const rows = store.raw<Registration>('SELECT * FROM push_subscription WHERE clears = 1 AND (id = ? OR device = ?)', device, device);
     store.db.transaction(() => {
       for (const r of rows) {
@@ -121,14 +193,27 @@ export class NotifyQueue {
     return rows.length > 0;
   }
 
+  /** A newer send owns the one queue slot until it succeeds or is discarded. Recheck any older visible row. */
+  private recoverClear(device: string, tag: string, now: number) {
+    const row = this.d.store.one<{ ts: number }>('SELECT ts FROM active_notification WHERE target_id = ? AND tag = ?', device, tag);
+    if (!row) return;
+    const read = this.d.delivery.readTs(tag);
+    if (read >= row.ts) {
+      const upTo = Math.max(row.ts, Math.min(read, this.d.delivery.state(tag)?.read_ts ?? 0));
+      this.clear({ id: tag, upTo }, now, device);
+    }
+  }
+
   private clear({ id, upTo }: Read, now: number, device: string | null = null) {
     const { store } = this.d;
     store.db.query(`INSERT INTO notify_job (device, tag, revision, action, sound, up_to, not_before, expires_at, created_at)
       SELECT p.id, a.tag, COALESCE(s.revision, 0), 'clear', 0, ?, ?, ? + CASE WHEN p.clears = 1 THEN ? ELSE ? END, ?
       FROM active_notification a JOIN push_subscription p ON p.id = a.target_id LEFT JOIN notify_state s ON s.tag = a.tag
       WHERE a.tag = ? AND a.ts <= ? AND a.at > ? AND (? IS NULL OR p.id = ?)
+        AND (p.clears = 1 OR a.phone_sound_at IS NULL)
       ON CONFLICT(device, tag) DO UPDATE SET revision = excluded.revision, action = 'clear', sound = 0, sound_ts = NULL,
-        sound_revision = NULL, up_to = excluded.up_to, not_before = excluded.not_before, attempts = 0,
+        sound_revision = NULL, sound_message_id = NULL, sound_addressed = NULL, sound_forced = NULL,
+        up_to = excluded.up_to, not_before = excluded.not_before, attempts = 0,
         expires_at = excluded.expires_at, created_at = excluded.created_at, last_error = NULL
       WHERE notify_job.up_to <= excluded.up_to AND (notify_job.action != 'clear' OR notify_job.up_to < excluded.up_to)`)
       .run(upTo, now, now, STALE_LIVE_MS, CLEAR_TTL * 1000, now, id, upTo, now - FORGET_MS, device, device);
@@ -150,7 +235,7 @@ export class NotifyQueue {
     const nid = activity.notification({ kind: 'message', messageId: id, conversationId: s.tag }, now);
     const look = store.notifyLook(s.tag, id);
     if (nid) activity.composed(nid, { title: words.title, body: words.body, look: lookOf({ ...group, ...look }, 'quiet'), computerInUse: delivery.inUse(now) });
-    this.enqueue(s.tag, group, devices.quietOn(s.tag, addressed), nid, m.score, {}, words.title, words.body);
+    this.stage(s.tag, group, devices.quietOn(s.tag, addressed), nid, m.score, {}, words.title, words.body);
   }
 
   private watched(tag: string) {
@@ -166,18 +251,20 @@ export class NotifyQueue {
   private reconcile(now: number) {
     const { store, delivery, devices } = this.d;
     const db = store.db;
-    db.query('DELETE FROM notify_job WHERE expires_at <= ?').run(now);
+    for (const j of store.raw<Job>('SELECT * FROM notify_job WHERE expires_at <= ?', now)) this.drop(j);
     for (const s of store.raw<NotifyState>('SELECT * FROM notify_state WHERE flush_at <= ?', now)) this.flush(s, now);
-    for (const s of store.raw<NotifyState>('SELECT * FROM notify_state WHERE desk_muted_ts IS NOT NULL')) {
+    const muted = store.raw<NotifyState>('SELECT * FROM notify_state WHERE desk_muted_ts IS NOT NULL');
+    if (muted.length) delivery.presenceChanged();
+    for (const s of muted) {
       const ts = s.desk_muted_ts!;
-      const fresh = now - ts < STALE_SOUND_MS && delivery.readTs(s.tag) < ts;
+      const id = s.desk_muted_id;
+      const fresh = id && now - ts < STALE_SOUND_MS && delivery.readTs(s.tag) < ts && this.deadline(s.tag, id) > now;
       if (fresh && this.atDesk(now)) continue;
-      db.query('UPDATE notify_state SET desk_muted_ts = NULL, desk_muted_revision = NULL WHERE tag = ?').run(s.tag);
+      delivery.forgetHandoff(s.tag);
       if (!fresh || !s.message_id) continue;
-      db.query('UPDATE notify_state SET revision = revision + 1, phone_sound_at = ? WHERE tag = ?').run(now, s.tag);
-      db.query("UPDATE active_notification SET phone_sound_at = ? WHERE target_id = '' AND tag = ?").run(now, s.tag);
-      // Presence can change between two phones' attempts. Keep the original Sound identity across handoff.
-      this.plan(delivery.state(s.tag)!, devices.quietOn(s.tag, !!s.addressed), true, false, now, { ts, revision: s.desk_muted_revision! });
+      db.query('UPDATE notify_state SET revision = revision + 1 WHERE tag = ?').run(s.tag);
+      this.plan(delivery.state(s.tag)!, devices.quietOn(s.tag, !!s.addressed), true, false, now,
+        { id, ts, revision: s.desk_muted_revision!, addressed: !!s.desk_muted_addressed, forced: !!s.desk_muted_forced });
     }
   }
 
@@ -186,10 +273,11 @@ export class NotifyQueue {
     if (!this.running) return;
     this.requested = true;
     if (this.draining) return this.draining;
-    clearTimeout(this.timer);
+    this.clock.clearTimeout(this.timer);
     this.draining = Promise.resolve().then(() => this.drain()).catch(e => {
+      this.requested = false;
       jobFailed('notification queue', e);
-      if (this.running) this.timer = setTimeout(() => this.wake(), 5000);
+      if (this.running) this.timer = this.clock.setTimeout(() => this.wake(), 5000);
     }).finally(() => {
       this.draining = undefined;
       if (this.requested) return this.wake();
@@ -201,7 +289,7 @@ export class NotifyQueue {
     const { store } = this.d;
     while (this.running) {
       this.requested = false;
-      const now = this.now();
+      const now = this.clock.now();
       store.db.transaction(() => this.reconcile(now))();
       const due = store.raw<Job>('SELECT * FROM notify_job WHERE not_before <= ? ORDER BY not_before LIMIT ?', now, PARALLEL);
       if (!due.length) {
@@ -213,10 +301,10 @@ export class NotifyQueue {
           const idle = Math.max(this.d.server.desktopIdleAt?.(now) ?? now, this.d.delivery.visitIdleAt(now));
           next = Math.min(next, muted + STALE_SOUND_MS, idle > now ? idle : now + ACTIVE_MS);
         }
-        if (Number.isFinite(next)) this.timer = setTimeout(() => {
+        if (Number.isFinite(next)) this.timer = this.clock.setTimeout(() => {
           this.d.delivery.presenceChanged();
           this.wake();
-        }, Math.max(1, next - this.now()));
+        }, Math.max(1, next - this.clock.now()));
         return;
       }
       const clearing = new Set<string>();
@@ -237,14 +325,16 @@ export class NotifyQueue {
     }
   }
 
-  private drop(job: Job) {
-    this.d.store.db.query('DELETE FROM notify_job WHERE device = ? AND tag = ? AND revision = ? AND action = ? AND up_to = ?')
+  private drop(job: Job, accepted = false) {
+    const removed = this.d.store.db.query('DELETE FROM notify_job WHERE device = ? AND tag = ? AND revision = ? AND action = ? AND up_to = ?')
       .run(job.device, job.tag, job.revision, job.action, job.up_to);
+    if (removed.changes && !accepted && job.action === 'send') this.recoverClear(job.device, job.tag, this.clock.now());
   }
 
   private finish(job: Job, result: RelayResult) {
-    const now = this.now();
-    if (result.ok || result.permanent || now >= job.expires_at) return this.drop(job);
+    const now = this.clock.now();
+    if (result.replaced) return;
+    if (result.ok || result.permanent || now >= job.expires_at) return this.drop(job, result.ok);
     const delay = Math.min(MAX_BACKOFF, 1000 * 2 ** Math.min(job.attempts, 9));
     this.d.store.db.query(`UPDATE notify_job SET attempts = attempts + 1, last_error = ?, not_before = MIN(expires_at, ?)
       WHERE device = ? AND tag = ? AND revision = ? AND action = ? AND up_to = ?`)
@@ -259,7 +349,7 @@ export class NotifyQueue {
     const jobs = r.clears === 1 ? [job] : store.raw<Job>(
       "SELECT * FROM notify_job WHERE device = ? AND action = 'clear' AND not_before <= ? ORDER BY not_before", r.id, now);
     const reads = jobs.map(j => ({ id: j.tag, upTo: j.up_to }));
-    const batch = await push.clearBatch(r, reads, now, ttl(job, now));
+    const batch = await push.clearBatch(r, reads, now, jobs.reduce((max, j) => Math.max(max, ttl(j, now)), 0));
     if (batch && batch.result.device !== job.device && !batch.result.ok) return;
     if (!this.running) return;
     for (const j of jobs) {
@@ -270,66 +360,102 @@ export class NotifyQueue {
     }
   }
 
+  private silence(device: string, tag: string, revision: number | null) {
+    this.d.store.db.query(`UPDATE notify_job SET sound = 0, sound_ts = NULL, sound_revision = NULL,
+      sound_message_id = NULL, sound_addressed = NULL, sound_forced = NULL
+      WHERE device = ? AND tag = ? AND sound_revision = ?`).run(device, tag, revision);
+  }
+
   private async send(job: Job) {
     const { delivery, store, devices, server, push, activity } = this.d;
     const { tag } = job;
     const s = delivery.state(tag);
     if (!s?.message_id) return this.drop(job);
-    const id = s.message_id;
+    const original = pending(job);
     const mail = tag.startsWith('mth_');
     const notice = tag.startsWith('ntg_');
     const chat = !mail && !notice;
-    const initial = delivery.gather(tag, id, s.band, s.newest_ts);
+    const initialId = this.deadline(tag, s.message_id) > this.clock.now() ? s.message_id : original?.id;
+    if (!initialId) return this.drop(job);
+    const initial = delivery.gather(tag, initialId, s.band, job.up_to);
     if (!initial) return this.drop(job);
-    const look = chat ? store.notifyLook(tag, id) : { network: mail ? 'email' : 'notice', icon: initial.sender.icon };
-    await server.warm(pictures(look, initial));
+    await server.warm(pictures(chat ? store.notifyLook(tag, initialId) : { icon: initial.sender.icon }, initial));
     if (!this.running) return;
-    const now = this.now();
+    const now = this.clock.now();
     if (!store.one("SELECT 1 FROM notify_job WHERE device = ? AND tag = ? AND revision = ? AND action = 'send'", job.device, tag, job.revision)) return;
     const r = store.one<Registration>('SELECT * FROM push_subscription WHERE id = ?', job.device);
-    const read = Math.max(s.read_ts, delivery.readTs(tag));
-    if (read >= s.trigger_ts) {
+    if (!r || now >= job.expires_at) return this.drop(job);
+
+    // Check the individual items as well as the read watermark. Mail and notice groups may still have
+    // older unread items, and a silent preview may have been read or deleted before its carried Sound.
+    const read = delivery.readTs(tag);
+    if (read >= Math.max(s.trigger_ts, original?.ts ?? 0)) {
       this.read(tag);
       return this.drop(job);
     }
-    if (!r || now >= job.expires_at || (!s.forced && this.watched(tag)) || devices.quietOn(tag, !!s.addressed).includes(r.device || r.id)) return this.drop(job);
-    if (notice && !store.one('SELECT 1 FROM notice WHERE id = ? AND unread = 1', id)) return this.drop(job);
-    const group = delivery.gather(tag, id, s.band, s.newest_ts);
+    const allowed = (addressed: boolean) => !devices.quietOn(tag, addressed).includes(r.device || r.id);
+    const watched = this.watched(tag);
+    const previewUntil = this.deadline(tag, s.message_id);
+    const originalUntil = original && original.id !== s.message_id ? this.deadline(tag, original.id) : previewUntil;
+    const soundUntil = original ? Math.min(original.ts + STALE_SOUND_MS, originalUntil) : 0;
+    const owed = original && original.ts > read && now < soundUntil && allowed(original.addressed) &&
+      (!watched || original.forced) ? original : undefined;
+    const preview = s.trigger_ts > read && now < previewUntil && allowed(!!s.addressed) && (!watched || s.forced);
+    const id = preview ? s.message_id : owed?.id;
+    if (!id) return this.drop(job);
+    const group = delivery.gather(tag, id, preview ? s.band : 'push', job.up_to);
     const words = group && delivery.words(tag, id, group);
     if (!group || !words) return this.drop(job);
-    let sound = !!job.sound && job.sound_ts !== null && job.sound_ts > read && now - job.sound_ts < STALE_SOUND_MS;
-    if (sound && phone(r) && this.atDesk(now)) {
-      store.db.query(`UPDATE notify_state SET desk_muted_ts = ?, desk_muted_revision = ?
-        WHERE tag = ? AND (desk_muted_ts IS NULL OR desk_muted_ts <= ?)`).run(job.sound_ts, job.sound_revision, tag, job.sound_ts);
-      sound = false;
+    const look = chat ? store.notifyLook(tag, id) : { network: mail ? 'email' : 'notice', icon: group.sender.icon };
+    const desk = phone(r) && this.atDesk(now);
+    if (owed && desk) {
+      store.db.query(`UPDATE notify_state SET desk_muted_ts = ?, desk_muted_revision = ?, desk_muted_id = ?,
+        desk_muted_addressed = ?, desk_muted_forced = ? WHERE tag = ? AND (desk_muted_ts IS NULL OR desk_muted_ts <= ?)`)
+        .run(owed.ts, owed.revision, owed.id, +owed.addressed, +owed.forced, tag, owed.ts);
     }
-    if (job.sound && !sound) store.db.query('UPDATE notify_job SET sound = 0, sound_ts = NULL, sound_revision = NULL WHERE device = ? AND tag = ?').run(r.id, tag);
+    const sound = !!owed && !desk;
+    if (job.sound && !sound) this.silence(r.id, tag, job.sound_revision);
     const top = store.one<{ top: string }>("SELECT top FROM active_notification WHERE target_id = '' AND tag = ?", tag)?.top;
-    const tier = sound || top === 'push' ? 'push' : top === 'quiet' && group.tier !== 'push' ? 'quiet' : group.tier ?? s.band;
+    const aged = (original || s.band === 'push') && now >= (original?.ts ?? s.trigger_ts) + STALE_SOUND_MS;
+    const tier = aged ? 'quiet' : sound || top === 'push' ? 'push' : top === 'quiet' && group.tier !== 'push' ? 'quiet' : group.tier ?? s.band;
+    const ts = group.lines.at(-1)?.ts ?? job.up_to;
     const ref = chat ? server.replyFields(tag, id) : mail ? { mailThreadId: tag } : { noticeId: id, approvalChat: s.approval_chat ?? undefined };
     const extra = { ...ref, ...look, ...group, messageId: id, tier, level: tier === 'push' ? 'push' : 'quiet', alert: sound,
-      ts: s.newest_ts, revision: job.revision, soundRevision: sound ? job.sound_revision : undefined,
-      soundUntil: sound ? job.sound_ts! + STALE_SOUND_MS : undefined,
+      ts, revision: job.revision, soundRevision: sound ? owed.revision : undefined,
+      soundUntil: sound ? soundUntil : undefined,
       nid: s.nid ?? undefined, importance: s.importance ?? undefined };
     if (chat) addCopy(store, words.title, words.body, tag, id, extra);
-    const result = await push.sendOne(r, words.title, words.body, tag, extra, s.newest_ts, sound, ttl(job, now));
+    const until = preview ? previewUntil : originalUntil;
+    if (phone(r) && !desk && (sound || (s.band === 'push' && !aged))) {
+      // Reserve the burst after the last presence check so intervening pushes share the in-flight Sound.
+      const sender = sound && owed.addressed ? delivery.gather(tag, owed.id)?.sender.key ?? null : null;
+      store.db.query(`UPDATE notify_state SET phone_sound_at = ?, phone_sender = COALESCE(?, phone_sender),
+        phone_ping_at = CASE WHEN ? IS NULL THEN phone_ping_at ELSE ? END WHERE tag = ? AND read_ts < ?`)
+        .run(now, sender, sender, now, tag, owed?.ts ?? s.trigger_ts);
+      store.db.query("UPDATE active_notification SET phone_sound_at = ? WHERE target_id = '' AND tag = ?").run(now, tag);
+    }
+    const result = await push.sendOne(r, words.title, words.body, tag, extra, ts, sound,
+      ttl({ ...job, expires_at: Math.min(job.expires_at, until) }, now));
     if (!this.running) return;
     store.db.transaction(() => {
       // A renewal can move this row while the old endpoint is answering. A refusal there says nothing about its replacement.
-      if (result.device !== job.device && !result.ok) return;
+      if (result.replaced || (result.device !== job.device && !result.ok)) return;
       this.finish({ ...job, device: result.device }, result);
+      // Mobile browsers have no BrowserClears row. Record their accepted Sound for handoff too.
+      if (result.ok && sound && phone(r) && store.one('SELECT 1 FROM push_subscription WHERE id = ?', result.device)) {
+        store.db.query(`INSERT INTO active_notification (target_id, tag, ts, at, phone_sound_at) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(target_id, tag) DO UPDATE SET phone_sound_at = MAX(COALESCE(phone_sound_at, 0), excluded.phone_sound_at)`)
+          .run(result.device, tag, ts, now, owed.ts);
+      }
       if (result.ok && sound) {
-        if (phone(r)) store.db.query(`UPDATE active_notification SET phone_sound_at = MAX(COALESCE(phone_sound_at, 0), ?)
-          WHERE target_id = ? AND tag = ?`).run(job.sound_ts, result.device, tag);
-        store.db.query(`UPDATE notify_job SET sound = 0, sound_ts = NULL, sound_revision = NULL
-          WHERE device = ? AND tag = ? AND sound_revision = ?`).run(result.device, tag, job.sound_revision);
+        this.silence(result.device, tag, owed.revision);
         this.d.onSound(now);
       }
       if (s.nid) activity.sentOne(s.nid, { id: result.device, label: r.label, android: r.clears === 1, sounds: sound, ok: result.ok });
       // The read may have won the race with relay acceptance, before BrowserClears knew about this registration.
-      if (result.ok && delivery.readTs(tag) >= s.newest_ts) {
+      if (result.ok && delivery.readTs(tag) >= ts) {
         this.read(tag);
-        this.clear({ id: tag, upTo: s.newest_ts }, this.now(), result.device);
+        this.clear({ id: tag, upTo: ts }, this.clock.now(), result.device);
       }
     })();
   }

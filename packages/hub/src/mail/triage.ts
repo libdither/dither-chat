@@ -68,7 +68,7 @@ type Row = Record<string, any>;
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
 
-const MAIL_TRIAGE = {
+export const MAIL_TRIAGE = {
   /** A new message's body is waited for this long (§3.4); then it is decided on what is there. */
   bodyWaitMs: 5_000,
   /** Mail that reached the server longer ago than this when it comes here (a catch-up) notifies nobody. */
