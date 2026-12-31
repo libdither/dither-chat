@@ -1,7 +1,7 @@
 /** src/arrived.ts: the copy of a message a push carries, and what of it fits. The device's side: packages/web/test/arrived.test.ts. */
 import { expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { arrivedCopy, fitArrived, PUSH_BYTES } from '../src/arrived.ts';
+import { arrivedCopy, fitArrived, previewWindow, PUSH_BYTES } from '../src/arrived.ts';
 import { Notifier } from '../src/notify.ts';
 
 const msg = (body: string, extra: Partial<P.MessageView> = {}): P.MessageView =>
@@ -120,4 +120,16 @@ test('spare push bytes buy the nearest full text first and never displace the ta
     expect(fit(PUSH_BYTES, [a, { ...b, ...invalid }])).toBe(copy);
   const long = arrivedCopy(storeOf(msg('🪁'.repeat(PUSH_BYTES))), 'cnv_1', 'msg_1')!;
   expect(fitArrived({}, long, PUSH_BYTES, () => { throw Error('no room'); })).toEqual(fitArrived({}, long));
+});
+
+test('background windows stop at unsafe rows, strip extras and tell the phone when more follows', () => {
+  const target = msg('here');
+  const blocked = msg('temporary', { id: 'other', disappears: 20 });
+  const page = { messages: [blocked, target, msg('later', { id: 'next' }), blocked], hasNewer: false } as P.MessageContext;
+  const copy = previewWindow(page, target.id)!;
+  expect(copy.messages.map(m => m.id)).toEqual(['msg_1', 'next']);
+  expect(copy.messages[0].pinned).toBeUndefined();
+  expect(copy.hasNewer).toBe(true);
+  expect(previewWindow(page, blocked.id)).toBeNull();
+  expect(previewWindow({ ...page, messages: [target] }, target.id)?.hasNewer).toBe(false);
 });

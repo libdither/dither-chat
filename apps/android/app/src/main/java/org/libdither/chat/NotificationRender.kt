@@ -172,6 +172,9 @@ internal object NotificationRender {
     private const val COUNT = "org.libdither.chat.count"
     /** The newest message a notification shows, in the hub's milliseconds (the push's `ts`, else its last line's). */
     private const val TS = "org.libdither.chat.ts"
+    /** The original notification and its reply parameters survive silent line updates. */
+    private const val BASE_TS = "org.libdither.chat.baseTs"
+    private const val REPLY_ARGS = "org.libdither.chat.replyArgs"
     private const val ALERT = "org.libdither.chat.alert"
     /** A list row's lines and their times, kept in its extras so a clear can drop those already read. */
     private const val LINES = "org.libdither.chat.lines"
@@ -400,7 +403,10 @@ internal object NotificationRender {
             if (!alert) b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
             b.addExtras(
                 Bundle().apply {
-                    latestTs?.let { putLong(TS, it) }
+                    latestTs?.let {
+                        putLong(TS, it)
+                        if (!keep) putLong(BASE_TS, it)
+                    }
                     putBoolean(ALERT, alert)
                     putBoolean(KEEP, keep)
                 },
@@ -411,6 +417,40 @@ internal object NotificationRender {
             foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
             PostResult.SHOWN
         }
+    }
+
+    /** An update may neither create a row nor change which alert a tap or its buttons refer to. */
+    internal fun acceptsRefresh(base: Long, current: Long, d: JSONObject): Boolean =
+        base > 0 && d.optLong("refreshOf") == base && d.optLong("ts") > current && !d.optBoolean("alert", true)
+
+    fun refresh(c: Context, d: JSONObject): Boolean = synchronized(clearLock) {
+        val tag = d.optString("conversationId")
+        if (tag.isEmpty() || MainActivity.resumed != null) return false
+        val manager = nm(c)
+        val n = manager.activeNotifications.firstOrNull { it.tag == tag && it.id == ID }?.notification ?: return false
+        if (!acceptsRefresh(n.extras.getLong(BASE_TS), n.extras.getLong(TS), d) ||
+            newerShowing(c, tag, d.optLong("ts"), alert = false)) return false
+        val b = Notification.Builder.recoverBuilder(c, n)
+        val old = b.style as? Notification.MessagingStyle ?: return false
+        val lines = filterUnreadLines(Notifications.Chat(d).lines, true, loadCleared(c)[tag], false)
+        val last = lines.lastOrNull() ?: return false
+        if (last.ts != d.optLong("ts") || old.messages.lastOrNull()?.senderPerson == null) return false
+        val people = old.messages.mapNotNull { it.senderPerson }.associateBy { it.key }
+        val style = Notification.MessagingStyle(old.user).setConversationTitle(old.conversationTitle).setGroupConversation(old.isGroupConversation)
+        for (line in lines) {
+            val author = people[line.key] ?: Person.Builder().setName(line.author).setKey(line.key).build()
+            style.addMessage(Notification.MessagingStyle.Message(line.body, line.ts, author))
+        }
+        b.setStyle(style).setWhen(last.ts).setOnlyAlertOnce(true).setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            .setContentText(if (old.isGroupConversation) "${last.author}: ${last.body}" else last.body)
+            .addExtras(Bundle().apply { putLong(TS, last.ts); putBoolean(ALERT, false) })
+        // Keep the original reply target and feedback. Advance only the last line the user could see.
+        n.extras.getBundle(REPLY_ARGS)?.let { args ->
+            Notifications.seenMessageId(d)?.let { seen -> replyIntent(c, tag, args, seen) }
+        }
+        manager.notify(tag, ID, b.build())
+        posted.record(tag, last.ts, SystemClock.elapsedRealtime())
+        true
     }
 
     /**
@@ -669,6 +709,14 @@ internal object NotificationRender {
             PostResult.SHOWN
         }
 
+    /** FLAG_UPDATE_CURRENT also updates the existing Reply action on a recovered builder. */
+    private fun replyIntent(c: Context, tag: String, args: Bundle, seen: String?): PendingIntent {
+        val intent = Intent(c, ReplyReceiver::class.java).putExtras(args)
+            .putExtra("conversation", tag).putExtra("seen", seen)
+        // Mutable so Android can insert the typed text.
+        return PendingIntent.getBroadcast(c, tag.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+    }
+
     /** The delete intent, Reply and the marks. */
     private fun attachActions(
         c: Context,
@@ -693,14 +741,13 @@ internal object NotificationRender {
             b.setDeleteIntent(PendingIntent.getBroadcast(c, tag.hashCode(), gone, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
         }
         if (canReply) {
-            val intent = Intent(c, ReplyReceiver::class.java)
-                .putExtra("conversation", tag)
-                .putExtra("replyTo", replyTo)
-                .putExtra("seen", seen)
-                .putExtra("nid", nid)
-                .putExtra("device", device)
-            // Mutable: the system writes the typed text into it.
-            val pi = PendingIntent.getBroadcast(c, tag.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
+            val args = Bundle().apply {
+                putString("replyTo", replyTo)
+                putString("nid", nid)
+                putString("device", device)
+            }
+            b.addExtras(Bundle().apply { putBundle(REPLY_ARGS, args) })
+            val pi = replyIntent(c, tag, args, seen)
             b.addAction(
                 Notification.Action.Builder(null, "Reply", pi)
                     .addRemoteInput(RemoteInput.Builder(Notifications.REPLY).setLabel("Message").build())

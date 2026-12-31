@@ -71,7 +71,11 @@ export function planOverlay(records: unknown[], conv: (id: string) => P.Conversa
     }
     // The hub leaves out the preview's text when it is the message's body (hub arrived.ts).
     const lastMessage = a.lastMessage?.id === m.id && !a.lastMessage.text && body ? { ...a.lastMessage, text: body } : a.lastMessage;
-    if ((a.lastMessageAt ?? -Infinity) > known && (a.lastMessageAt ?? -Infinity) >= (newest.get(r.conv)?.s.lastMessageAt ?? -Infinity))
+    const prior = newest.get(r.conv)?.s;
+    const latest = prior?.lastMessage;
+    if ((a.lastMessageAt ?? -Infinity) > known && (lastMessage && latest
+        ? messageOrder(lastMessage, latest) >= 0
+        : a.lastMessageAt! >= (prior?.lastMessageAt ?? -Infinity)))
       newest.set(r.conv, { at: r.at, s: { lastMessage, lastMessageAt: a.lastMessageAt, vantages: a.vantages } });
   }
   for (const [id, n] of newest) convs.set(id, n.s);
@@ -89,7 +93,7 @@ export function planOverlay(records: unknown[], conv: (id: string) => P.Conversa
   // One copy per message, oldest first.
   const seen = new Set<string>();
   const out = messages.reverse().filter((m) => !seen.has(m.id) && !!seen.add(m.id)).reverse();
-  out.sort((a, b) => a.ts - b.ts);
+  out.sort(messageOrder);
   return { convs, messages: out, before };
 }
 
@@ -108,25 +112,24 @@ let shown: P.MessageView[] = [];
 let bumped: P.MessageView[] = [];
 
 // Neither preview belongs in a timeline, inbox, read receipt or sync cursor. Only the tapped visit draws it.
-const preceding = new WeakMap<P.MessageView, P.MessageView[]>();
-export function withPushContext(messages: P.MessageView[], target: P.MessageView) {
-  const before = preceding.get(target);
-  if (!before?.length) return messages;
-  const out = messages.slice();
-  for (const m of before) if (!out.some(x => x.id === m.id)) upsertInto(out, m);
-  return out;
+export const preceding = new WeakMap<P.MessageView, P.MessageView[]>();
+export interface TapContext {
+  messages: P.MessageView[];
+  hasNewer?: boolean;
+  cached?: boolean;
 }
 
-export const tapContext = signal<P.MessageView[] | null>(null);
+export const tapContext = signal<TapContext | null>(null);
 notificationTapSeq.subscribe(() => { tapContext.value = null; });
 notificationMessage.subscribe(() => { tapContext.value = null; });
 
 /** Android may beat the page to the hub, or answer after another notification or navigation. */
-export function receiveTapContext(id: string, messages: P.MessageView[]) {
+export function receiveTapContext(id: string, messages: P.MessageView[], hasNewer?: boolean, cached = false) {
   const r = route.peek();
   if (r.view !== 'inbox' || !r.conv || notificationMessage.peek() !== id || !Array.isArray(messages)) return;
+  if (cached && tapContext.peek()?.cached === false) return;
   if (messages.every(m => m?.conversationId === r.conv) && messages.some(m => m.id === id && !m.deleted))
-    tapContext.value = messages;
+    tapContext.value = { messages, hasNewer, cached };
 }
 
 /** A message on screen that is a push's copy, not yet the hub's. */

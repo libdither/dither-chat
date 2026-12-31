@@ -123,6 +123,38 @@ class ArrivedTest {
     }
 
     @Test
+    fun aRefreshOnlyExtendsItsOriginalRowSilently() {
+        val update = JSONObject().put("refreshOf", 10).put("ts", 30).put("alert", false)
+        assertTrue(NotificationRender.acceptsRefresh(10, 20, update))
+        assertFalse(NotificationRender.acceptsRefresh(11, 20, update))
+        assertFalse(NotificationRender.acceptsRefresh(10, 30, update))
+        assertFalse(NotificationRender.acceptsRefresh(10, 40, update))
+        assertFalse(NotificationRender.acceptsRefresh(10, 20, update.put("alert", true)))
+    }
+
+    @Test
+    fun aWindowBelongsOnlyToItsTapOriginAndSession() {
+        Arrived.done(dir, Long.MAX_VALUE) // Begin a new session, independent of other tests’ sync clocks.
+        val at = t
+        val page = JSONObject().put("messages", JSONArray().put(JSONObject()
+            .put("conversationId", "chat").put("id", "msg_a").put("kind", "text")))
+        val session = Arrived.generation()
+        fun save() = Arrived.savePreview(dir, "origin", "msg_a", "chat", page, at, session)
+        save()
+        assertTrue(kept(at).isEmpty())
+        assertTrue(Arrived.preview(dir, "origin", "msg_a", at) != null)
+        assertEquals(null, Arrived.preview(dir, "other", "msg_a", at))
+        assertEquals(null, Arrived.preview(dir, "origin", "msg_b", at))
+        assertEquals(null, Arrived.preview(dir, "origin", "msg_a", at + day))
+        Arrived.done(dir, at)
+        save()
+        assertEquals(null, Arrived.preview(dir, "origin", "msg_a", at))
+        Arrived.done(dir, Long.MAX_VALUE)
+        save()
+        assertEquals(null, Arrived.preview(dir, "origin", "msg_a", at))
+    }
+
+    @Test
     fun aDamagedFileReadsAsEmptyAndIsReplaced() {
         File(dir, "arrived.json").writeText("{not json")
         assertTrue(kept().isEmpty())

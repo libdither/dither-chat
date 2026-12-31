@@ -171,7 +171,7 @@ export function registerAccountRoutes<C extends AccountsRouteContext>(router: Ro
     if (!d) return bad('per-device rules are not available', 404);
     const b = await json();
     if (!Devices.validId(b.id)) return bad('which device?');
-    d.hello(b.id, typeof b.label === 'string' ? b.label : '', typeof b.endpoint === 'string' ? b.endpoint : null, Date.now(), b.clears === true);
+    d.hello(b.id, typeof b.label === 'string' ? b.label : '', typeof b.endpoint === 'string' ? b.endpoint : null, Date.now(), b.clears === true, b.refreshes === true);
     return ok({ ok: true });
   });
 

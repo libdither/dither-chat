@@ -936,3 +936,25 @@ describe('clear-vs-show races on the hub', () => {
     expect(shownRow('app', cid)).toBeNull();
   });
 });
+
+test('refreshes reach only active, opted-in Android rows and never replace an outstanding alert', async () => {
+  const tag = 'cnv_chat';
+  const now = Date.now();
+  const devices = new Devices(store, new Triage(store));
+  const refresh = (quiet: string[] = [], read = 0) => push.refresh(tag, 11, { alert: false }, quiet, now, read);
+  alerted(tag, 10, ['app', 'chrome', 'phoneChrome'], now);
+  expect(await refresh()).toBe(false);
+  devices.hello('phone', 'Android app', ENDPOINTS.app[0], now, true, true);
+  expect(await refresh(['phone'])).toBe(false);
+  expect(await refresh([], 10)).toBe(false);
+  expect(await refresh()).toBe(true);
+  expect(sent.map(s => s.to)).toEqual(['app']);
+  expect(sent[0].headers).toMatchObject({ Urgency: 'normal', TTL: '60' });
+  expect(sent[0].headers.Topic).toStartWith('r_');
+  expect(sent[0].body).toEqual({ alert: false, refreshOf: 10 });
+  push.browsers.noted({ device: 'phone', event: 'dismissed', conversationId: tag });
+  expect(await refresh()).toBe(false);
+  alerted(tag, 10, ['app'], now);
+  devices.hello('phone', 'Android app', ENDPOINTS.app[0], now, true);
+  expect(await refresh()).toBe(false);
+});

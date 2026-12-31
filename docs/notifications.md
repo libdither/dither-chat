@@ -189,7 +189,8 @@ it changes ("More like this will sound."), which closes itself after four second
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
 Tapping a chat notification opens the chat at that message, highlights it briefly and puts a bell beside it for
-that visit. For a grouped notification this is the message that updated it. If the chat needs older history to
+that visit. For a grouped notification this is the message that prompted the most recent regular push. A silent
+refresh of a capped conversation keeps that target and its feedback buttons while adding later lines. If the chat needs older history to
 find it, the app waits for that page before showing messages. If the connection is slow or offline, or the lookup
 fails, the saved chat stays available. When a [push copy](#a-copy-in-the-push) appears first, the app keeps the
 message in view as newer replies load unless you have already scrolled away.
@@ -797,6 +798,14 @@ conversation's unread lines, so the notification grows instead of being replaced
   352 a day (median 151, 1,366 at most) to 105 (median 79, 197 at most), and all pushes from 423 a day to 176. Of
   582 times a chat was opened after a push, none would have lost its only push; with no read ending the ten minutes
   it would have been 25. Five minutes kept 120 a day, fifteen 98 and thirty 90: past ten little more goes.
+- **Updating a conversation already on Android.** When an otherwise eligible Show is held by those ten minutes,
+  the hub collects follow-ups for five seconds. On the next five-second read sweep it sends the latest unread
+  lines and a push copy, then at most one update per 30 seconds of continuing chatter. A regular push supersedes
+  queued updates. Reads, watches, device rules and the registration's active row are checked again. These updates
+  use normal urgency, a separate relay topic and a 60-second lifetime. They do not create an alert, change the
+  quiet period, or count as another notification decision. A successful update extends the read marker used for
+  clearing. Only an app advertising `notifications.refresh` gets them. The phone requires the row to still be
+  present, with the original timestamp and an older last line. It reuses the tap, reply and feedback actions.
 - **Read elsewhere, gone here.** A notification closes on every device once its chat is read anywhere: open pages,
   the Android app and, within limits, desktop browsers ([below](#read-elsewhere-gone-here)).
 - **Seen.** Swiping a notification away is reported as `dismissed` (`POST /api/activity/notifications`), and the hub
@@ -961,7 +970,7 @@ which can be hours old, and the message showed only once the catch-up came back.
   the body is cut to the longest that fits. Either change marks the copy as incomplete (`cut`, shown with "…").
   With less than 40 characters left, or a message of attachments alone that do not fit,
   no copy goes. The list's preview of the same message carries no text of its own when it would repeat the body: the
-  device fills it in. A held push (a reminder, a summary) carries none. The plain-text ntfy topic never carries it.
+  device fills it in. Held pushes (reminders, summaries) and disappearing messages carry no copy. The plain-text ntfy topic never carries it.
 - **Kept on the device**: the service worker (`src/worker/sw.ts`) keeps each copy, and each read elsewhere a clear push
   carries (one per conversation, the furthest; a clear without `upTo` is the hub taking a phone-list row back, not a
   read, and is not kept), in IndexedDB `dither-arrived`. It keeps the copy before anything else the push does, so a hub
@@ -981,10 +990,14 @@ which can be hours old, and the message showed only once the catch-up came back.
   the warning takes the place of **New** until sync confirms where the unread messages start. A copy
   changed in place (a reaction, a mark) stays one. A row the hub's own data replaced while the layer shows (frames
   released after a failed catch-up) is left to the hub from then on.
-- **Opening on a tap**: the chat centers the target and fills any space below with placeholders while loading.
-  An [early Android response](android.md#starting-fast) can show real replies before the full page arrives.
-  The synced page replaces the preview and removes the placeholders. The chat keeps the target centered as
-  far as the loaded history allows, unless the reader has already scrolled away.
+- **Opening on a tap.** The preview combines preceding texts from overlapping pushes in message order, with
+  one row per ID. A gap in live arrival numbers can mark a missing interval between copies. An
+  [early Android response](android.md#starting-fast) can show real replies before the full page arrives.
+  When the last row is current, the chat opens by the composer. When the hub knows more follows the window,
+  the chat makes room below the target. With only an older preview, a line says “Checking for replies…”
+  after an hour in a DM, two minutes in a group or 30 seconds in a channel. One or two other messages in
+  the preceding two minutes halve or divide that time by three. These estimates affect layout only.
+  Once you scroll, the app stops repositioning the target. Only the synced page can mark the chat read.
 - **Never data**: nothing of the layer is saved (the snapshot is not written while it shows), a timeline's catch-up
   asks from the newest message the hub sent, not from a copy, and the layer is taken away whole right before the
   hub's answer is applied, in the same task: each row it changed gets its object from before back (unless something

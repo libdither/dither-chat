@@ -318,7 +318,11 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   picture from `icons` or `sender.icon`). A group or channel (`conv.shape` not `direct`) has the conversation's title
   above the messages. A push from an older hub, without `lines`, shows as one message made from its title and body.
   Tapping the notification opens the chat with the push's message id for [inline feedback](notifications.md#answers).
-  The conversation shortcut opens the chat without that id.
+  A capped follow-up can refresh the same row without changing that id. The hub sends these only after the
+  app advertises `notifications.refresh` in its bridge capabilities and the page registers it via device hello.
+  The Reply action keeps its target and advances its seen marker with the visible lines. A refresh cannot
+  replace a different row or one with newer messages. The conversation shortcut opens the
+  chat without that id.
 - **The picture on the left.** Each conversation has a long-lived dynamic shortcut `conv:<id>` (`pushDynamicShortcut`,
   with the people, a `LocusId` and an adaptive icon: the group's or server's picture, or for a DM the person's,
   scaled into the middle 72 of 108 so the mask leaves it whole). The notification names it with `setShortcutId` and
@@ -500,11 +504,20 @@ redrawn through the same 4×4 Bayer matrix at about 12 frames a second.
 
 ## Starting fast
 
+On receipt of a regular chat push with the app in the background, Android can already ask the primary hub for
+a small preview (`GET /api/messages/:id/context?preview=1`). This is best effort, with a single worker, two
+queued requests, 1.5-second connect and read timeouts and a 32 KiB limit. It runs independently of posting and
+keeping the push. The hub sends up to five ordinary texts on either side, stopping at attachments, deleted or
+disappearing messages. Up to eight such windows, one per chat, are kept with the push records, usable for 15
+minutes on the matching origin and tap only. They leave on catch-up or sign-out. A late background answer
+cannot put them back after either. A newer notification can add messages beyond the saved window.
+
 For a chat notification, Android starts a request for up to ten messages on either side of the target before
 creating the WebView. It does the same on a tap while the app is open. The request uses the page's hub origin
 and session, with a 256 KiB limit and four-second connect and read timeouts. The bridge holds an early
-`tap.context` result until the page says hello. Only the matching visit can show it. The page starts its normal
-load independently, so a failed request or an older APK still gets the [push preview](notifications.md#a-copy-in-the-push).
+`tap.context` result until the page says hello. The optional `cached` flag distinguishes the background window
+from the fresh one. `hasNewer` means there are messages past the end of the window. Only the matching visit can
+show it. The page starts its normal load independently, so a failed request or an older APK still gets the [push preview](notifications.md#a-copy-in-the-push).
 
 The following optimizations live in the web app, so the PWA gets them too.
 

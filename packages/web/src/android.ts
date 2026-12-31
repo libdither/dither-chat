@@ -300,7 +300,7 @@ export function createAndroidBridge(p: AndroidPort, deps: AndroidBridgeDeps = {}
         addArrived(Array.isArray(d.list) ? d.list : []);
         break;
       case 'tap.context':
-        receiveTapContext(d.messageId, d.messages);
+        receiveTapContext(d.messageId, d.messages, d.hasNewer, d.cached);
         break;
       case 'call.answer':
         void import('./call.ts').then((m) => m.answerNotification(d));

@@ -2,13 +2,15 @@ import { showsGone } from '@dither-chat/protocol';
 import { useSignal } from '@preact/signals';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { noteNewest, noteSeen } from '../../activity.ts';
-import { isArrivedCopy, tapContext, withPushContext } from '../../arrived.ts';
+import { isArrivedCopy, tapContext } from '../../arrived.ts';
+import { previewMessages, tapLayout } from './tap.ts';
 import { retention } from '../../history.ts';
 import { phone, reducedMotion } from '../../phone.ts';
 import { ANCHOR_EDGE_PX, countArrivedAfter, JUMP_SHOW_PX, ScrollStream, STREAM_SLICE } from '../../scrollStream.ts';
 import { shownSends } from '../../sendrows.ts';
 import { pageBehind, Slices, whenIdle } from '../../slices.ts';
 import {
+  db,
   hubSends,
   isSelfIdentity,
   jumpInChat,
@@ -305,9 +307,15 @@ export function useTimelineScroll(
   const saved = tapping ? t?.messages.find(m => m.id === focus) : undefined;
   const waiting = tapping && !t?.detached && (!saved || t?.from || (t?.loading && !t.older) || isArrivedCopy(saved));
   const early = waiting && tapContext.value;
-  const native = early && early.some(m => m.id === focus && convIds.includes(m.conversationId)) ? early : null;
+  const native = early && early.messages.some(m => m.id === focus && convIds.includes(m.conversationId)) ? early : null;
   const preview = !!(waiting && (native || saved));
-  const previewTail = preview ? (native ? 'native:' : 'kept:') + (native ?? t?.messages)?.at(-1)?.id : undefined;
+  const off = offline.value;
+  const locating = opening && missed !== focusKey && !saved && !native && !off && linkUi.value !== 'slow';
+  const msgs = useMemo(() => locating ? [] : previewMessages(t?.messages ?? [], saved, native),
+    [locating, native, t, tRev, t?.messages, saved]);
+  const tail = msgs.at(-1);
+  const layout = preview && tail ? tapLayout(msgs, db.conversations.get(tail.conversationId), native) : 'end';
+  const previewTail = preview ? layout + ':' + tail?.id : undefined;
   const needsFocus = () => scrolledTo.current !== focusKey || (placedTail.current && placedTail.current !== previewTail);
   const flushFocus = () => {
     if (!focus || !needsFocus()) return;
@@ -343,16 +351,6 @@ export function useTimelineScroll(
     flushFocus();
   });
 
-  // Keep the opening state until the requested window is ready. A slow or failed lookup
-  // still leaves the saved chat available, even if the notification had no offline copy.
-  const off = offline.value;
-  const locating = opening && missed !== focusKey && !saved && !native && !off && linkUi.value !== 'slow';
-  const msgs = useMemo(() => {
-    if (locating) return [];
-    if (native) return native;
-    if (t && saved && isArrivedCopy(saved)) return withPushContext(t.messages, saved);
-    return t?.messages ?? [];
-  }, [locating, native, t, tRev, t?.messages, saved]);
   /** How many messages the timeline held when this was drawn: a page is merged into `msgs` before the redraw it asks for (onScroll). */
   const heldDrawn = msgs.length;
   // Settings → Adversarial features, or the chat's own say: kept deleted and disappeared messages not shown at all.
@@ -1067,7 +1065,7 @@ export function useTimelineScroll(
   };
 
   return {
-    t, msgs, all, at, start, end, off, locating, preview, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, preview, layout, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   };

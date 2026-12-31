@@ -4,6 +4,7 @@
 import type * as P from '@dither-chat/protocol';
 import { CUT_QUALITIES as P_CUT_QUALITIES, CUT_WAITS, http, NETWORK_META, NETWORKS, postIdOf } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
+import { previewWindow } from '../arrived.ts';
 import { bearerOf, cookieOf } from '../auth.ts';
 import { parseCursor } from '../chats.ts';
 import { chatElsewhere } from '../elsewhere.ts';
@@ -137,7 +138,9 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
 
   // Individual message operations
   router.get(/^\/api\/messages\/([\w-]+)\/context$/, ({ match, num, ctx, ok, bad }) => {
-    const page = ctx.store.messageContext(match[1]!, Math.min(num('around') ?? 30, 100));
+    const preview = num('preview') === 1;
+    const page = ctx.store.messageContext(match[1]!, preview ? 5 : Math.min(num('around') ?? 30, 100));
+    if (preview && page) return ok(previewWindow(page, match[1]!) ?? {});
     return page ? ok(page) : bad('no such message', 404);
   });
 

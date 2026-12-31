@@ -1313,6 +1313,7 @@ interface Tables {
     failures: number;
     device: string | null;
     clears: number | null;
+    refreshes: number | null;
     last_error_at: number | null;
     last_test_at: number | null;
     last_arrived_at: number | null;

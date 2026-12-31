@@ -101,7 +101,7 @@ export const events = {
   crashes: { list: 'AppCrash[]' },
   'crashes.done': { ok: 'boolean', removed: 'number' },
   arrived: { list: 'ArrivedRecord[]' },
-  'tap.context': { messageId: 'string', messages: "import('@dither-chat/protocol').MessageView[]" },
+  'tap.context': { messageId: 'string', 'hasNewer?': 'boolean', 'cached?': 'boolean', messages: "import('@dither-chat/protocol').MessageView[]" },
   notifications: { items: '{ tag: string; ts?: number; keep?: boolean }[]' },
   'call.answer': { 'call?': 'string', 'conversationId?': 'string', 'accountId?': 'string' },
   'call.hangup': { 'key?': 'string' },

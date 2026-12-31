@@ -91,6 +91,11 @@ const gateServer = Bun.serve({
       if (Array.isArray(body?.events)) outcomes.push(...body.events);
       return Response.json({ applied: body?.events?.length ?? 0, enabled: true });
     }
+    if (url.pathname === '/api/messages/msg_race_partial_2/context' && url.searchParams.get('preview') === '1') {
+      return Response.json({ preview: true, hasNewer: false, messages: [
+        { id: 'msg_race_partial_2', conversationId: 'cnv_race_partial', kind: 'text' },
+      ] });
+    }
     const gate = avatarGates.get(url.pathname);
     if (gate) {
       gate.requested.resolve();
@@ -215,6 +220,7 @@ try {
       body: 'second line',
       conversationId: conv,
       messageId: 'msg_race_partial_2',
+      canReply: true,
       tier: 'quiet',
       alert: false,
       nid: 'nid_race_partial',
@@ -232,8 +238,22 @@ try {
     const dump = notifText(conv);
     check(dump.includes('newer unread line') && !dump.includes('older read line'), '3b. only lines newer than clearedUpTo remain');
 
-    // Clear up to baseTs + 1000 -> disappears along with dither-shade.
-    push({ clear: conv, upTo: baseTs + 1000, device: 'sub_emu' });
+    const cached = () => sh(`run-as ${PKG} cat files/arrived.json 2>/dev/null || true`).includes('p:cnv_race_partial');
+    check(await waitFor(cached, 10_000), 'the background push kept its matching text window');
+    const update = (ts: number, text: string) => push({
+      refreshOf: baseTs + 1000, ts, conversationId: conv, messageId: 'msg_race_follow', alert: false,
+      lines: [{ author: 'Cy', key: 'cy', body: 'newer unread line', ts: baseTs + 1000 }, { author: 'Cy', key: 'cy', body: text, ts }],
+    });
+    update(baseTs + 1500, 'fresh follow-up');
+    check(await waitFor(() => notifText(conv).includes('fresh follow-up'), 10_000), 'a refresh updates the active conversation');
+    check(notification(conv)?.actions.includes('Reply'), 'the updated row still offers Reply');
+    update(baseTs + 1400, 'delayed update');
+    push({ clear: conv, upTo: baseTs + 1400, device: 'sub_emu' });
+    check(await waitFor(() => {
+      const text = notifText(conv);
+      return text.includes('fresh follow-up') && !text.includes('newer unread line');
+    }, 10_000), 'a delayed refresh and partial read preserve only the newest line');
+    push({ clear: conv, upTo: baseTs + 1500, device: 'sub_emu' });
     check(await waitFor(() => !notification(conv) && !notification('dither-shade'), 5_000), '3c. clearing the newer line removes notification and shade summary');
 
     // A keep=true reminder is never suppressed by clearedUpTo.
