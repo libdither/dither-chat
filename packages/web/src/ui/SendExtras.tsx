@@ -33,6 +33,7 @@ interface ExtrasInput {
   reply: P.MessageView | null;
   /** The composer has something it could send now, and nothing stops it. */
   canSend: boolean;
+  noPreview?: boolean;
   /** Editing a message, or the conversation cannot be written in: none of this applies. */
   blocked: boolean;
   /** What the composer holds, its files uploaded (their upload ids): for Send later. */
@@ -72,7 +73,7 @@ export function useSendExtras(o: ExtrasInput) {
   }, [o.conv?.id]);
   const quiet = canSendSilently(o.sender);
   const pingable = !!o.reply && canReplyQuietly(o.sender);
-  const opts = { ...(silent && quiet ? { silent: true } : {}), ...(pingable && !mention ? { mentionReplied: false } : {}) };
+  const opts = { ...(o.noPreview ? { noPreview: true } : {}), ...(silent && quiet ? { silent: true } : {}), ...(pingable && !mention ? { mentionReplied: false } : {}) };
 
   const toggleMention = () => {
     const next = !mention;

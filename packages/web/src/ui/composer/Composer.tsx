@@ -36,6 +36,7 @@ import { ScheduledStrip, useSendExtras } from '../SendExtras.tsx';
 import { revealMessage } from '../timeline/jumps.ts';
 import { useComposerDraft } from './draft.ts';
 import { usePaneDrop } from './DropPane.tsx';
+import { useLinkPreview } from './LinkPreview.tsx';
 import { ReplyBanner } from './reply.tsx';
 
 // The phone's + panel is a chunk of its own, loaded at the first press of + (ui/panel/Panel.tsx).
@@ -127,15 +128,18 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const files = att.sendable;
   const {
     posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
-    ta, taEl, taRef, edit, cancelEdit,
+    ta, taEl, taRef, edit, cancelEdit, link, dismissed, dismissPreview,
   } = useComposerDraft({
     convId: targets.convId, draft, draftFlush, also, disabledReason, reply, queuedSend, canAttach, addFiles,
+    trackLinks: !!sender?.capabilities.includes('linkPreviews'),
     onEdit: () => {
       show({ kind: 'closed' });
       setQueuedFor(null);
       closePanel(true);
     },
   });
+  const previewUrl = !post && !disabledReason && !att.files.length && surface.kind !== 'poll' && link !== dismissed ? link : null;
+  const preview = useLinkPreview(targets.convId, sender?.id, previewUrl, dismissPreview);
   const submit = () => {
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
@@ -212,6 +216,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     sender,
     reply,
     canSend,
+    noPreview: !!dismissed || (!!previewUrl && !preview),
     blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: textNow.current.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {
@@ -577,6 +582,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
         </div>
       )}
       {!edit && reply && <ReplyBanner reply={reply} tkey={replyTimeline} replyToggle={extras.replyToggle} clearReply={clearReply} />}
+      {preview}
       {!edit && (
         <AttachedFiles
           files={att.files}

@@ -64,6 +64,8 @@ export type SendBody = {
   silent?: boolean;
   /** capability 'replyMention' */
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
   /** Internal (sendlater.ts): keep uploaded files on disk after this send for future repeating runs. */
   keepUploads?: boolean;
 };

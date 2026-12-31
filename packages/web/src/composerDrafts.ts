@@ -14,6 +14,9 @@ import { personChatOnRoute, type Route } from './routes.ts';
 import type { TransformKind } from './transforms.ts';
 import { refusalOf, type UploadJob } from './upload.ts';
 
+// Keep a preview dismissal beside the draft without changing the plain text that other readers expect.
+export const dismissedPreviewKey = (place: string) => `dither-chat:no-preview:${place}`;
+
 interface AttachedTransform {
   /** Effective target limit in bytes this item is being fitted to (bunch/batch/custom aware). */
   targetBytes: number;
