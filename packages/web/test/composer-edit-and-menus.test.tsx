@@ -207,7 +207,9 @@ describe('Draft link preview', () => {
   const path = '/api/conversations/cnv_1/link-preview';
   const url = 'https://example.com/mesa/hours';
   const field = () => dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
-  const close = () => dom.container.querySelector<HTMLButtonElement>('.composer-preview button');
+  const hide = () => dom.container.querySelector<HTMLButtonElement>('.composer-preview button[aria-label="Hide link preview"]');
+  const show = () => dom.container.querySelector<HTMLButtonElement>('.composer-preview button[aria-label="Show link preview"]');
+  const picture = () => dom.container.querySelector<HTMLButtonElement>('.preview-picture');
   const box = () => <Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />;
   const type = async (text: string) => {
     field().value = text;
@@ -223,7 +225,7 @@ describe('Draft link preview', () => {
 
   beforeEach(() => as('signal', 'linkPreviews', 'suppressEmbeds'));
 
-  test('only the first URL goes to the hub, and closing its card keeps the text through a remount and one send', async () => {
+  test('only the first URL goes to the hub, and hiding its card keeps the text through a remount and one send', async () => {
     using timers = holdTimers(350);
     const requests: unknown[] = [];
     answers.set(path, (o) => {
@@ -233,13 +235,13 @@ describe('Draft link preview', () => {
     await dom.mount(box());
     await type('hours');
     await type(`hours ${url} and https://example.org`);
-    expect(close()).not.toBeNull();
+    expect(hide()).not.toBeNull();
     timers.fire(350);
     await dom.flush();
     expect(requests).toEqual([{ accountId: 'acc_1', url }]);
     expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('Climbing hours');
     expect(dom.container.querySelector('.composer-preview img')?.getAttribute('src')).toBe('data:image/png;base64,AA==');
-    close()!.click();
+    hide()!.click();
     await dom.flush();
     expect(dom.document.activeElement).toBe(field());
     expect(field().value).toBe(`hours ${url} and https://example.org`);
@@ -248,7 +250,9 @@ describe('Draft link preview', () => {
     await dom.rerender(null);
     await dom.mount(box());
     expect(field().value).toBe(text);
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
+    expect(show()?.textContent).toBe('Show');
+    expect(picture()).toBeNull();
     expect(timers.pending()).toEqual([]);
     fireKey(field(), 'Enter');
     await dom.flush();
@@ -257,50 +261,117 @@ describe('Draft link preview', () => {
     await type(url);
     timers.fire(350);
     await dom.flush();
-    expect(close()).not.toBeNull();
+    expect(hide()).not.toBeNull();
     fireKey(field(), 'Enter');
     await dom.flush();
     expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
   });
 
-  test('closing a loading preview ignores its late result, and replacing the URL offers a new preview', async () => {
+  test('the thumbnail expands independently of sending, and Show restores it without a second lookup', async () => {
+    using timers = holdTimers(350);
+    const read = mock(() => ({ url, title: 'Gym', thumbnail: 'data:image/png;base64,AA==' }));
+    answers.set(path, read);
+    await dom.mount(box());
+    await type(url);
+    timers.fire(350);
+    await dom.flush();
+    expect(hide()?.textContent).toBe('Hide');
+    expect(picture()?.getAttribute('aria-expanded')).toBe('false');
+    picture()!.click();
+    await dom.flush();
+    expect(picture()?.getAttribute('aria-expanded')).toBe('true');
+    expect(phoneMock().closeTopLayer()).toBe(true);
+    await dom.flush();
+    expect(picture()?.getAttribute('aria-expanded')).toBe('false');
+    picture()!.click();
+    await dom.flush();
+    hide()!.click();
+    await dom.flush();
+    expect(picture()).toBeNull();
+    expect(show()?.textContent).toBe('Show');
+    expect(phoneMock().layerCount()).toBe(0);
+    show()!.click();
+    await dom.flush();
+    expect(picture()?.getAttribute('aria-expanded')).toBe('false');
+    expect(dom.document.activeElement).toBe(field());
+    expect(timers.pending()).toEqual([]);
+    expect(read).toHaveBeenCalledTimes(1);
+    picture()!.click();
+    await dom.flush();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
+    expect(dom.container.querySelector('.composer-preview')).toBeNull();
+    expect(phoneMock().layerCount()).toBe(0);
+  });
+
+  test('a hidden Discord draft stays quiet until Show, which clears the saved choice and keeps the embed', async () => {
+    using timers = holdTimers(350);
+    as('discord', 'suppressEmbeds');
+    const read = mock(() => ({ url, title: 'Gym' }));
+    answers.set(path, read);
+    await dom.mount(box());
+    await type(url);
+    hide()!.click();
+    await dom.flush();
+    await dom.rerender(null);
+    await dom.mount(box());
+    expect(timers.pending()).toEqual([]);
+    expect(read).not.toHaveBeenCalled();
+    show()!.click();
+    await dom.flush();
+    expect(field().value).toBe(url);
+    timers.fire(350);
+    await dom.flush();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(dom.container.querySelector('.composer-preview b')?.textContent).toBe('Gym');
+    await dom.rerender(null);
+    await dom.mount(box());
+    expect(hide()).not.toBeNull();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
+  });
+
+  test('hiding a loading preview ignores its late result, and replacing the URL offers a new preview', async () => {
     using timers = holdTimers(350);
     const slow = Promise.withResolvers<{ title: string }>();
     answers.set(path, () => slow.promise);
     await dom.mount(box());
     await type(url);
     timers.fire(350);
-    close()!.click();
+    hide()!.click();
     await dom.flush();
     slow.resolve({ title: 'Old' });
     await dom.flush();
-    expect(close()).toBeNull();
+    expect(show()).not.toBeNull();
+    expect(dom.container.querySelector('.composer-preview')?.textContent).not.toContain('Old');
     answers.set(path, () => ({ title: 'New' }));
     await type(url + '/new');
     timers.fire(350);
     await dom.flush();
     expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('New');
     await type('no link');
-    expect(close()).toBeNull();
+    expect(dom.container.querySelector('.composer-preview')).toBeNull();
   });
 
   test('Signal skips files, code, edits and a disabled phone setting even with the removal capability', async () => {
     using timers = holdTimers(350);
     await dom.mount(box());
     await type('`' + url + '`');
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
     setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt'), url: null, job: readyUpload() }]);
     await type(url);
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
     editing.value = makeMsg('edit', 'idn_self', url);
     await dom.flush();
     setDraftFiles('cnv_1', []);
     await dom.flush();
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
     as('signal', 'suppressEmbeds');
     editing.value = null;
     await dom.flush();
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
     expect(timers.pending()).toEqual([]);
   });
 
@@ -316,13 +387,13 @@ describe('Draft link preview', () => {
     setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt'), url: null, job: readyUpload() }]);
     await dom.mount(box());
     await type('<https://example.org>');
-    expect(close()).toBeNull();
+    expect(hide()).toBeNull();
     await type(body);
     timers.fire(350);
     await dom.flush();
     expect(requests).toEqual([{ accountId: 'acc_1', url }]);
-    expect(close()?.getAttribute('aria-label')).toBe('Remove all embeds after sending');
-    close()!.click();
+    expect(hide()?.title).toBe('Remove all embeds after sending');
+    hide()!.click();
     await dom.flush();
     fireKey(field(), 'Enter');
     await dom.flush();
@@ -337,13 +408,13 @@ describe('Draft link preview', () => {
     await type(url);
     timers.fire(350);
     await dom.flush();
-    expect(close()?.getAttribute('aria-label')).toContain('editing');
+    expect(hide()?.title).toContain('editing');
     expect(dom.container.querySelector('.composer-preview b')?.textContent).toBe('example.com');
     fireKey(field(), 'Enter');
     await dom.flush();
     expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
     await type(url + '/new');
-    close()!.click();
+    hide()!.click();
     await dom.flush();
     fireKey(field(), 'Enter');
     await dom.flush();
@@ -359,10 +430,11 @@ describe('Draft link preview', () => {
     timers.fire(350);
     await dom.flush();
     expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('Gym');
-    expect(close()?.getAttribute('aria-label')).toBe('Hide draft preview only');
-    close()!.click();
+    expect(hide()?.title).toBe('Hide draft preview only');
+    hide()!.click();
     await dom.flush();
-    expect(close()).toBeNull();
+    expect(show()?.textContent).toBe('Show');
+    expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('Hidden in draft only');
     fireKey(field(), 'Enter');
     await dom.flush();
     expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));

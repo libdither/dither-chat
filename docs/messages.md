@@ -47,11 +47,14 @@ request (the quiet rule: dither-accounts docs/signal.md), or unless your phone's
 ## Link previews you send
 
 When you type a link in a chat, the composer asks the hub for a card for the first HTTP or HTTPS URL outside
-code. On Discord, angle brackets around a URL already opt it out. Press **×** on the card, even while it loads,
-to dismiss it. The text and URLs stay intact. The choice stays with that draft until the first eligible URL
-changes, including when you reopen the draft. It carries through offline retries and Send later.
+code. On Discord, angle brackets around a URL already opt it out. Tap the picture to expand it in the composer.
+Tap again or press Escape to shrink it. This only changes the view.
 
-| Sending account | Keep the card | Press × |
+Press **Hide**, even while the card loads, to collapse it to one line. Press **Show** to bring it back.
+The text and URLs stay intact. The choice stays with the draft until the first eligible URL changes, including
+when you reopen the draft. It carries through offline retries and Send later.
+
+| Sending account | Keep the card | Press Hide |
 | --- | --- | --- |
 | Signal with **Generate link previews** on | The hub attaches the preview to a text message. | Send without a preview or another lookup. |
 | Discord with `suppressEmbeds` | Discord generates its own embeds, which may differ from the hub's preview. | Remove all embeds on the message immediately after sending. |

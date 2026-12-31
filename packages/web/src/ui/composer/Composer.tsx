@@ -129,7 +129,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
   const previewMode = sender && !post ? linkPreviewMode(sender.network, sender.capabilities) : null;
   const {
     posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
-    ta, taEl, taRef, edit, cancelEdit, link, dismissed, dismissPreview,
+    ta, taEl, taRef, edit, cancelEdit, link, previewHidden, togglePreview,
   } = useComposerDraft({
     convId: targets.convId, draft, draftFlush, also, disabledReason, reply, queuedSend, canAttach, addFiles,
     previewNetwork: previewMode ? sender?.network : undefined,
@@ -139,8 +139,8 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
       closePanel(true);
     },
   });
-  const previewUrl = !disabledReason && !(previewMode === 'attach' && att.files.length) && surface.kind !== 'poll' && link !== dismissed ? link : null;
-  const preview = useLinkPreview(targets.convId, sender, previewMode, previewUrl, dismissPreview);
+  const previewUrl = !disabledReason && !(previewMode === 'attach' && att.files.length) && surface.kind !== 'poll' ? link : null;
+  const preview = useLinkPreview(targets.convId, sender, previewMode, previewUrl, previewHidden, togglePreview);
   const submit = () => {
     // A slash command picked over the box runs instead of the text being sent (ui/apps, docs/apps.md).
     if (!edit && claimSend(targets.convId)) return;
@@ -218,7 +218,7 @@ export function Composer({ targets, placeholder, reply, clearReply, disabledReas
     reply,
     canSend,
     // A failed lookup says nothing about a network's own embed. Only an explicit dismissal removes it.
-    noPreview: previewMode === 'attach' ? !!dismissed || (!!previewUrl && !preview) : previewMode === 'remove' && !!link && link === dismissed,
+    noPreview: previewMode === 'attach' ? previewHidden || (!!previewUrl && !preview) : previewMode === 'remove' && previewHidden,
     blocked: !!edit || !!disabledReason || posting,
     draft: async () => ({ body: textNow.current.trim(), attachments: (await Promise.all(files.map((f) => f.job!.settle()))).map((u) => u.id) }),
     done: () => {

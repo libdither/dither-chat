@@ -276,9 +276,10 @@ export function useComposerDraft({
   };
   const curText = textNow.current;
   const link = previewNetwork && !edit ? firstLink(curText, previewNetwork) : null;
-  const dismissPreview = () => {
+  const previewHidden = !!link && dismissed === link;
+  const togglePreview = () => {
     flushDraft();
-    rememberDismissal(link);
+    rememberDismissal(previewHidden ? null : link);
     ta.current?.focus({ preventScroll: true });
   };
   useGrow(ta, curText, growState);
@@ -353,6 +354,6 @@ export function useComposerDraft({
 
   return {
     posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
-    ta, taEl, taRef, edit, cancelEdit, link, dismissed, dismissPreview,
+    ta, taEl, taRef, edit, cancelEdit, link, previewHidden, togglePreview,
   };
 }
