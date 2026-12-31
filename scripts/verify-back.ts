@@ -184,7 +184,9 @@ const graphWithoutLabels: LayerCase = {
   file: 'graph/GraphView.tsx',
   at: '#/people/graph',
   open: async () => {
-    await p.until(`!!document.querySelector('.pgt-filters-btn')`);
+    // The phone slides the graph into place, and revalidating a cached graph can replace its toolbar.
+    await p.until(`!!document.querySelector('.pgt-filters-btn') && !document.querySelector('.pgt-spin') &&
+      !document.querySelector('.center').getAnimations().length`);
     await click('.pgt-filters-btn');
     await p.until(`!!document.querySelector('.pgt-hide-labels')`);
     // Count what the actual graph paints once hidden, including initials, portraits and edge markers.
