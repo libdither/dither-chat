@@ -433,12 +433,14 @@ export class NotifyQueue {
     const previewSource = this.source(tag, s.message_id);
     const trigger = original && original.id !== s.message_id ? this.source(tag, original.id) : previewSource;
     const soundUntil = original ? Math.min(original.ts + STALE_SOUND_MS, trigger.until) : 0;
+    const owedForced = !!original?.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, original.id, level));
     const owed = original && original.ts > read && now < soundUntil && allowed(original.addressed) &&
-      !trigger.list && !trigger.quiet && level !== 'quiet' && (level !== 'digest' || original.forced) &&
-      (!watched || original.forced) ? original : undefined;
+      !trigger.list && !trigger.quiet && level !== 'quiet' && (level !== 'digest' || owedForced) &&
+      (!watched || owedForced) ? original : undefined;
+    const previewForced = !!s.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, s.message_id, level));
     const preview = (phone(r) || s.band === 'push') && s.trigger_ts > read && now < previewSource.until &&
-      (s.band === 'digest' || (!previewSource.list && (level !== 'digest' || s.forced))) &&
-      allowed(!!s.addressed) && (!watched || s.forced);
+      (s.band === 'digest' || (!previewSource.list && (level !== 'digest' || previewForced))) &&
+      allowed(!!s.addressed) && (!watched || previewForced);
     const id = preview ? s.message_id : owed?.id;
     if (!id) return this.drop(job);
     const nid = preview ? s.nid : owed!.nid;
@@ -486,7 +488,13 @@ export class NotifyQueue {
     }
     store.db.transaction(() => {
       // A renewal can move this row while the old endpoint is answering. A refusal there says nothing about its replacement.
-      if (!result.ok && !result.uncertain) undo?.(result.device);
+      if (!result.ok && !result.uncertain) {
+        undo?.(result.device);
+        // A partial read may have cancelled this job while the optimistic row hid an older visible notification.
+        if (!store.one('SELECT 1 FROM notify_job WHERE device = ? AND tag = ?', result.device, tag)) {
+          this.recoverClear(result.device, tag, this.clock.now());
+        }
+      }
       if (result.replaced || (result.device !== job.device && !result.ok)) return;
       if (result.ok && reserve) {
         const updated = store.db.query(`UPDATE notify_state SET phone_sound_at = ?, phone_sender = COALESCE(?, phone_sender),

@@ -117,6 +117,13 @@ export class Delivery {
     return this.triage.effectiveLevel(tag).level;
   }
 
+  chatForced(tag: string, messageId: string, level: string): boolean {
+    if (level === 'all') return true;
+    if (level === 'none') return false;
+    const author = this.store.one<{ person_id: string | null }>('SELECT i.person_id FROM message m JOIN identity i ON i.id = m.author_id WHERE m.id = ?', messageId);
+    return !!author?.person_id && this.store.rules().some((r) => r.scope === 'person' && r.target === author.person_id && r.level === 'all');
+  }
+
   state(tag: string) {
     return this.store.one<NotifyState>('SELECT * FROM notify_state WHERE tag = ?', tag);
   }
@@ -196,12 +203,14 @@ export class Delivery {
     const eligible = (last?: number | null, sender?: string | null, at?: number | null) =>
       Delivery.alert(last ?? undefined, level, forced || (addressed && (sender !== g.sender.key || now - (at ?? 0) >= 45_000)), now);
     const muted = level === 'push' && (this.computerFirst?.() ?? true) && this.elsewhere(now);
-    let reserved: number | undefined, ping: number | undefined, who: string | undefined;
+    let reserved = prev?.phone_sound_at ?? undefined;
+    let ping = prev?.phone_ping_at ?? undefined;
+    let who = prev?.phone_sender ?? undefined;
     if (prev) for (const p of this.phones) if (p.tag === conversationId) {
-      reserved = p.at;
-      if (p.sender) { who = p.sender; ping = p.at; }
+      if (reserved === undefined || p.at >= reserved) reserved = p.at;
+      if (p.sender && (ping === undefined || p.at >= ping)) { who = p.sender; ping = p.at; }
     }
-    const phone = eligible(reserved ?? prev?.phone_sound_at, who ?? prev?.phone_sender, ping ?? prev?.phone_ping_at);
+    const phone = eligible(reserved, who, ping);
     const alert = !muted && phone;
     const desktopAlert = eligible(prev?.desk_sound_at, prev?.desk_sender, prev?.desk_ping_at);
     const ts = g.lines.at(-1)?.ts ?? now;
@@ -221,7 +230,7 @@ export class Delivery {
     const priorFresh = prev?.desk_muted_ts && prev.desk_muted_ts > read && now - prev.desk_muted_ts < STALE_SOUND_MS;
     const stronger = priorFresh && ((prev.desk_muted_addressed && !addressed) || (prev.desk_muted_forced && !forced));
     const pending = muted && phone && !stronger ? [trigger, revision, messageId, +addressed, +forced, null]
-      : !alert && priorFresh
+      : (!alert || stronger) && priorFresh
         ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced, prev.desk_muted_nid]
         : [null, null, null, null, null, null];
     const db = this.store.db;

@@ -483,7 +483,7 @@ export class PushService {
       if (ok && android) this.browsers.forget(live.id, tags);
     });
     if (result.ok) sending?.done();
-    else sending?.undo();
+    else if (!result.uncertain) sending?.undo();
     return { tags, result };
   }
 

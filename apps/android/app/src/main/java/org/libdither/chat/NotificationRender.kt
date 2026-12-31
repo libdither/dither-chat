@@ -400,9 +400,9 @@ internal object NotificationRender {
         if (earlySuppressed) return PostResult.SUPPRESSED
 
         val pictures = HashMap<String, Bitmap?>()
-        fun picture(src: String?): Bitmap? = src?.let { pictures.getOrPut(it) { runCatching { Looks.picture(c, it) }.getOrNull() } }
-        // All of them at once first: one at a time, a slow hub ran out the wait.
+        // Prefetch all avatars outside clearLock; never trigger a blocking network fetch inside clearLock on a failed lookup.
         pictures.putAll(Looks.pictures(c, chat.pictures()))
+        fun picture(src: String?): Bitmap? = src?.let { pictures[it] }
 
         return synchronized(clearLock) {
             if (!keep && startGen != null && (clearGen[conv] ?: 0L) != startGen) return@synchronized PostResult.SUPPRESSED

@@ -286,7 +286,7 @@ self.addEventListener('message', (e) => {
       sounds = heard = undefined;
       clearedUpTo.clear();
       clearedGen.clear();
-      await caches.delete('dither-sounds');
+      await caches.delete('dither-sounds').catch(() => {});
     })]));
   }
   // Per-device cache budget (storage.ts): adjust the media byte ceiling, persist independently, and trim immediately if over.
