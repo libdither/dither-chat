@@ -1917,6 +1917,9 @@ profiles, reusing `scripts/browser.ts`, `scripts/perf-world.ts` and `scripts/slo
 - `phone`: 390 × 844 mobile, 4× CPU, 80 ms RTT / 20/10 Mbit/s
 - `lowend`: 390 × 844 mobile, 6× CPU, 300 ms RTT / 1.6/0.75 Mbit/s
 
+The runner marks the demo channel read before startup settles and waits for queued inbox sorting before each
+measurement. This keeps the first profile's read receipt and sidebar updates out of the scroll counts.
+
 Each profile performs eight upward scroll gestures alternating rapid flicks and reading pauses, recording per-frame
 timing (`frameP95`, `frameMax`, `jankFrames` > 33 ms, `slowFrames` > 50 ms), visual discontinuities on the message at
 the middle of the viewport (`snapBacks`, `pauseJumps`), top-edge stalls (`wallHits`, `wallStallMs`, `spinnerShows`),
