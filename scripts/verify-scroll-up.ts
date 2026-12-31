@@ -320,6 +320,8 @@ async function runProfile(hubPort: number, conv: WorldConv, prof: Profile): Prom
     // so startup loads never leak into the scroll measurement window.
     await page.until(`window.__ditherPerf && performance.getEntriesByName('dither:fresh').length > 0 && performance.getEntriesByName('dither:timeline').length > 0 && document.querySelectorAll('.timeline-scroll .msg').length >= 15`, 60_000);
     await settle(page, 800, 10_000);
+    // A queued startup sort can outlast the last render, as in verify-perf's inbox pass.
+    await page.until(`!window.__ditherPerf.held().inboxReorders`, 10_000);
 
     // Measure baseline before scrolling begins.
     const r0 = await getRenders(page);
@@ -454,14 +456,20 @@ async function main() {
   // Wait for demo accounts online and the hub's startup journal to stand still (as verify-perf.ts does),
   // so startup demo events don't fire InboxSidebar renders during the first scroll run.
   const accEnd = Date.now() + 30_000;
-  while (Date.now() < accEnd) {
+  for (;;) {
     const boot = (await fetch(`${base}/api/bootstrap`).then((r) => r.json())) as { accounts: { status: string; demo?: boolean }[] };
-    if (boot.accounts.every((a) => a.status === 'online')) {
+    if (boot.accounts.length && boot.accounts.every((a) => a.status === 'online')) {
       if (!boot.accounts.every((a) => a.demo)) throw new Error('not a demo hub');
       break;
     }
+    if (Date.now() >= accEnd) throw new Error('demo accounts not online');
     await Bun.sleep(200);
   }
+  // The seeded channel starts unread. Mark it read before the journal settles so the first
+  // profile measures the same chat as the rest, without a delayed read and sidebar reorder.
+  const big = world.open[0];
+  const read = await fetch(`${base}/api/conversations/${big.id}/read`, { method: 'POST', headers: { 'content-type': 'application/json', origin: base }, body: '{}' });
+  if (!read.ok) throw new Error(`marking the scroll channel read: ${read.status}`);
   let seq = -1;
   let still = Date.now();
   while (Date.now() - still < 5000) {
@@ -470,7 +478,6 @@ async function main() {
     if (now !== seq) (seq = now), (still = Date.now());
   }
 
-  const big = world.open[0];
   const builds = AB.length ? AB.map((dir, i) => ({ label: String.fromCharCode(65 + i), dir })) : [{ label: '', dir: web }];
   const allRuns: Record<string, Record<string, Metrics[]>> = Object.fromEntries(builds.map((b) => [b.label, Object.fromEntries(PROFILES.map((p) => [p.name, []]))]));
 
