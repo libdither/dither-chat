@@ -5,7 +5,7 @@
  * still), and for anything that takes longer than a moment.
  */
 import type { ReadonlySignal } from '@preact/signals';
-import { useEffect, useState } from 'preact/hooks';
+import { useEffect, useLayoutEffect, useState } from 'preact/hooks';
 import { bootFill, bootStatus, type FirstLoad } from '../firstload.ts';
 
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
@@ -35,9 +35,6 @@ function frame(angle: number, reveal = 16): string {
   return d;
 }
 
-let frames: string[] | null = null;
-const allFrames = () => (frames ??= Array.from({ length: FRAMES }, (_, i) => frame(-Math.PI * 0.75 + (i / FRAMES) * Math.PI * 2)));
-
 /** index.html drew the first frame already: carry on from it rather than dithering in again. */
 const drawnByPage = typeof document !== 'undefined' && !!document.getElementById('boot-static');
 
@@ -49,16 +46,13 @@ const SVG = 'http://www.w3.org/2000/svg';
 /** A frame moved `i` frames to the right, to sit in a strip. */
 const shift = (d: string, i: number) => (i ? d.replace(/M(\d+) /g, (_, x: string) => `M${Number(x) + i * N} `) : d);
 
-let sprite = false;
 /**
  * The frames side by side, once for the whole page: each orb shows one at a time by sliding the strip (styles.css),
  * which the compositor does without the page. Redrawing the path each frame was a layout each frame, 12 a second for
  * as long as anything loaded (docs/perf.md).
  */
-function ensureSprite() {
-  if (sprite || typeof document === 'undefined') return;
-  sprite = true;
-  const turn = allFrames().map(shift).join('');
+function makeSprite() {
+  const turn = Array.from({ length: FRAMES }, (_, i) => shift(frame(-Math.PI * 0.75 + (i / FRAMES) * Math.PI * 2), i)).join('');
   const reveal = Array.from({ length: REVEAL }, (_, k) => {
     const i = Math.floor((k * REVEAL_MS) / REVEAL / FRAME_MS);
     return shift(frame(-Math.PI * 0.75 + (i / FRAMES) * Math.PI * 2, k + 1), k);
@@ -67,11 +61,22 @@ function ensureSprite() {
   el.setAttribute('aria-hidden', 'true');
   el.setAttribute('style', 'position:absolute;width:0;height:0;overflow:hidden');
   el.innerHTML = `<symbol id="orb-turn" viewBox="0 0 ${N * FRAMES} ${N}"><path fill="currentColor" d="${turn}"/></symbol><symbol id="orb-in" viewBox="0 0 ${N * REVEAL} ${N}"><path fill="currentColor" d="${reveal}"/></symbol>`;
-  document.body.append(el);
+  return el;
+}
+
+// Build the strips once, but keep their hidden SVG in the document only while an orb uses it.
+let sprite: SVGSVGElement | undefined;
+let orbs = 0;
+function mountSprite() {
+  const el = (sprite ??= makeSprite());
+  if (++orbs === 1) document.body.append(el);
+  return () => {
+    if (--orbs === 0) el.remove();
+  };
 }
 
 export function DitherOrb({ size = 88, class: cls, appear = true }: { size?: number; class?: string; appear?: boolean }) {
-  ensureSprite();
+  useLayoutEffect(mountSprite, []);
   return (
     <span class={`dither-orb ${appear ? 'appear' : ''} ${cls ?? ''}`} style={{ width: `${size}px`, height: `${size}px` }} aria-hidden="true">
       {appear && (

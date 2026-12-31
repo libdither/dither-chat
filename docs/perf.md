@@ -1132,6 +1132,10 @@ frames side by side in a strip (an SVG `<symbol>` for the whole page) and slides
 back for three seconds at phone size and 4×, 2 layouts and 297–373 ms of main thread, against 42 layouts and 751 ms.
 It looks the same: the same 36 frames, 85 ms apart, and the 600 ms dither-in, as a strip of its 16 steps.
 
+The orbs share one cached SVG. The first orb attaches it before paint and the last one removes it on unmount.
+That keeps the settled page's DOM count the same whether a load finishes before or after the orb appears.
+Leaving the sprite attached added five elements to every later count on slower loads, including `long.reopen.nodes`.
+
 ## Long lists draw a window (2026-11-11)
 
 The inbox list drew every row it had: 495 on the perf world, 8,756 DOM nodes of the page's 11,018 at phone size,
