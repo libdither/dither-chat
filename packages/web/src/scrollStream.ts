@@ -143,12 +143,18 @@ export const JUMP_SHOW_PX = 200;
 /**
  * Count messages newly appended after `prevLastId` at the newest end of `all`.
  * Ignores initial load (`prevLastId === null`), prepended older pages, edits, and detached jumps.
+ * When `include` is provided, only matching messages (e.g. messages from others) are counted.
  */
-export function countArrivedAfter(all: readonly { id: string }[], prevLastId: string | null): number {
-  if (!prevLastId || !all.length) return 0;
-  if (all[all.length - 1].id === prevLastId) return 0;
-  for (let i = all.length - 2; i >= 0; i--) {
-    if (all[i].id === prevLastId) return all.length - 1 - i;
+export function countArrivedAfter<T extends { id: string }>(
+  all: readonly T[],
+  prevLastId: string | null,
+  include?: (m: T) => boolean,
+): number {
+  if (!prevLastId) return 0;
+  let count = 0;
+  for (let i = all.length - 1; i >= 0; i--) {
+    if (all[i].id === prevLastId) return count;
+    if (!include || include(all[i])) count++;
   }
   return 0;
 }

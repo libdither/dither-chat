@@ -154,6 +154,17 @@ test('countArrivedAfter counts only newly appended messages and ignores prepends
   expect(countArrivedAfter([...base, msg('m4', 400), msg('m5', 500), msg('m6', 600)], 'm3')).toBe(3);
   // Detached window replacement (prevLastId absent) -> 0.
   expect(countArrivedAfter([msg('old1', 10), msg('old2', 20)], 'm3')).toBe(0);
+  // Predicate filters out self-authored messages while counting messages from others.
+  const authored = (id: string, authorId: string) => ({ id, authorId });
+  const tail = [authored('m1', 'a'), authored('m2', 'b')];
+  expect(countArrivedAfter([...tail, authored('m3', 'me')], 'm2', (m) => m.authorId !== 'me')).toBe(0);
+  expect(
+    countArrivedAfter(
+      [...tail, authored('m3', 'me'), authored('m4', 'a'), authored('m5', 'me'), authored('m6', 'b')],
+      'm2',
+      (m) => m.authorId !== 'me',
+    ),
+  ).toBe(2);
 });
 
 test('jumpPillLabel formats detached, unread, and scrolled-up labels', () => {

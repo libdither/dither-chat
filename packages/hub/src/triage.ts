@@ -769,10 +769,11 @@ export class Triage {
   private decideByRules(messageId: string): Decision | null {
     const s = this.store;
     const m = s.one<Row>('SELECT * FROM message WHERE id = ?', messageId);
-    if (!m) return null;
+    if (!m || s.isSelf(m.author_id)) return null;
     const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', m.conversation_id)!;
     const author = m.author_id ? s.one<Row>('SELECT * FROM identity WHERE id = ?', m.author_id) : null;
     const person = author?.person_id ? s.one<Row>('SELECT * FROM person WHERE id = ?', author.person_id) : null;
+    if (person?.is_self) return null;
     const authorName = person?.name ?? author?.display_name ?? author?.handle ?? 'Someone';
     const reasons: string[] = [];
 
