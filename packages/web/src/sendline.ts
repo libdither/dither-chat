@@ -5,6 +5,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { atLeast, CUT_QUALITIES, cutQuality, seesEnd, type CutQuality, type JpegLayers } from '@dither-chat/protocol';
+import { bytes } from './format.ts';
 
 export interface FileState {
   status: 'packing' | 'uploading' | 'done' | 'failed' | 'cancelled';
@@ -33,7 +34,6 @@ export function hubQuality(f: FileState): CutQuality | null {
 }
 
 const worse = (a: CutQuality, b: CutQuality) => (CUT_QUALITIES.indexOf(a) < CUT_QUALITIES.indexOf(b) ? a : b);
-const mb = (n: number) => (n < 1024 * 1024 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 const clock = (ms: number) => {
   const s = Math.max(0, Math.ceil(ms / 1000));
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
@@ -81,5 +81,5 @@ export function sendLine(x: LineInput): { text: string; amber?: boolean } | null
     const rate = (sent - x.began.sent) / (x.now - x.began.at);
     left = ` · about ${secs((total - sent) / rate)} left`;
   }
-  return { text: `Sending · ${mb(sent)} of ${mb(total)}${left}` };
+  return { text: `Uploading to hub · ${bytes(sent) || '0 B'} of ${bytes(total)}${left}` };
 }

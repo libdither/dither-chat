@@ -38,6 +38,7 @@ const pendingOf = (e: OutboxEntry): PendingSend => ({
   accountId: e.accountId,
   files: e.files?.map((f) => f.name),
   failed: e.failed,
+  editing: e.editing,
 });
 
 /** This install of the app (activity.ts deviceId, read here without importing it): its own earlier sends never hold a send. */
@@ -144,9 +145,31 @@ function deliverInOrder(tempId: string): Promise<void> {
   return next;
 }
 
+// Each file's upload: the composer's, still going or done, or one carrying on from what the hub has. `again`:
+// the hub let them expire, so each begins anew.
+function jobsFor(o: OutboxEntry, again = false) {
+  const { tempId } = o;
+  const ids = (o.uploads ??= []);
+  const had = sendUploads.get(tempId) ?? [];
+  const jobs = o.files!.map((f, i) => {
+    const prev = had[i];
+    const j = !again && prev && prev.status.value !== 'cancelled' ? prev : new UploadJob(f.blob, f.name, f.type || 'application/octet-stream', { id: again ? undefined : ids[i] });
+    if (prev && j !== prev) prev.cancel();
+    ids[i] = j.id;
+    j.onId = (id) => ((ids[i] = id), outgoing.has(tempId) && void outbox.put(o));
+    // The progressive photo is what the hub has the bytes of: kept in its place, so a reload carries on the same file.
+    j.onPacked = (b) => ((o.files![i] = { ...o.files![i], blob: b }), outgoing.has(tempId) && void outbox.put(o));
+    return j;
+  });
+  sendUploads.set(tempId, jobs);
+  if (outgoing.has(tempId)) void outbox.put(o);
+  if (jobs.some((j) => j.status.value !== 'done')) setPending(tempId, { uploading: true });
+  return jobs;
+}
+
 async function deliver(tempId: string) {
   const o = outgoing.get(tempId);
-  if (!o || delivering.has(tempId)) return;
+  if (!o || o.editing || delivering.has(tempId)) return;
   // An older one of its chat waits for the hub (its post just failed): this waits behind it, so the hub takes them in
   // the order they were made (flushOutgoing sends the oldest first).
   if (pending.value.some((p) => p.conversationId === o.conversationId && p.queued && p.ts < o.ts && p.tempId !== tempId)) {
@@ -155,28 +178,8 @@ async function deliver(tempId: string) {
   }
   delivering.add(tempId);
   setPending(tempId, { queued: false, failed: undefined });
-  // Each file's upload: the composer's, still going or done, or one carrying on from what the hub has. `again`:
-  // the hub let them expire, so each begins anew.
-  const jobsFor = (again = false) => {
-    const ids = (o.uploads ??= []);
-    const had = sendUploads.get(tempId) ?? [];
-    const jobs = o.files!.map((f, i) => {
-      const prev = had[i];
-      const j = !again && prev && prev.status.value !== 'cancelled' ? prev : new UploadJob(f.blob, f.name, f.type || 'application/octet-stream', { id: again ? undefined : ids[i] });
-      if (prev && j !== prev) prev.cancel();
-      ids[i] = j.id;
-      j.onId = (id) => ((ids[i] = id), outgoing.has(tempId) && void outbox.put(o));
-      // The progressive photo is what the hub has the bytes of: kept in its place, so a reload carries on the same file.
-      j.onPacked = (b) => ((o.files![i] = { ...o.files![i], blob: b }), outgoing.has(tempId) && void outbox.put(o));
-      return j;
-    });
-    sendUploads.set(tempId, jobs);
-    if (outgoing.has(tempId)) void outbox.put(o);
-    if (jobs.some((j) => j.status.value !== 'done')) setPending(tempId, { uploading: true });
-    return jobs;
-  };
   const uploadAll = async (again = false) => {
-    const jobs = jobsFor(again);
+    const jobs = jobsFor(o, again);
     try {
       o.attachments = (await Promise.all(jobs.map((j) => j.settle()))).map((u) => u.id);
     } finally {
@@ -185,6 +188,8 @@ async function deliver(tempId: string) {
     if (outgoing.has(tempId)) void outbox.put(o);
   };
   const post = (attachments = o.attachments, waitForFiles = false) => {
+    // Once the request is in flight only the hub can safely pause delivery.
+    if (o.files?.length) setPending(tempId, { uploading: false, queued: false });
     // `ack: 'hub'`: answered as soon as the hub has it in its queue (one tick). The clientId is kept by the hub for
     // good, so going again after a lost answer, or after a reload, is the same send, never a second one.
     const body = {
@@ -213,14 +218,14 @@ async function deliver(tempId: string) {
       // the chat until they are in, or, should this device go away, as far as its photos came. A file that could not
       // even begin: the old way, all of them uploaded and then the send.
       if (o.files?.length && !o.attachments) {
-        jobs = jobsFor();
+        jobs = jobsFor(o);
         const ids = await idsOf(jobs);
-        if (!outgoing.has(tempId)) return;
+        if (!outgoing.has(tempId) || o.editing) return;
         if (ids) r = await post(ids, true);
       }
       if (!outgoing.has(tempId)) return;
       if (!r && o.files?.length && !o.attachments) await uploadAll();
-      if (!outgoing.has(tempId)) return;
+      if (!outgoing.has(tempId) || o.editing) return;
       r ??= await post();
     } catch (e: any) {
       if (!outgoing.has(tempId)) return;
@@ -228,7 +233,7 @@ async function deliver(tempId: string) {
       if (e?.status !== 410 || !o.files?.length || jobs?.some((j) => j.derived)) throw e;
       jobs = null;
       await uploadAll(true);
-      if (!outgoing.has(tempId)) return;
+      if (!outgoing.has(tempId) || o.editing) return;
       r = await post();
     }
     // Discarded on this device while the POST was in flight: ask the hub to cancel it if it is still open.
@@ -246,7 +251,7 @@ async function deliver(tempId: string) {
       pending.value = pending.value.filter((x) => x.tempId !== tempId);
     }
   } catch (e: any) {
-    if (!outgoing.has(tempId)) return;
+    if (!outgoing.has(tempId) || o.editing) return;
     // The hub said it has it after all (its list came on the socket meanwhile): nothing to keep.
     if (hubSends.value.rows.some((r) => r.clientId === tempId)) {
       forget(tempId);
@@ -342,10 +347,22 @@ export async function flushOutgoing() {
   if (flushing) return;
   flushing = true;
   try {
-    for (let next; (next = pending.value.filter((p) => p.queued && !delivering.has(p.tempId)).sort((a, b) => a.ts - b.ts)[0]); ) {
+    // On reload or reconnect a local edit still needs its uploads, even though it must not be posted.
+    for (const o of outgoing.values()) {
+      if (!o.editing || o.attachments) continue;
+      for (const j of sendUploads.get(o.tempId) ?? jobsFor(o)) j.retry();
+    }
+    for (;;) {
+      // A caption edit holds later sends in this chat only. Other conversations can still drain.
+      const blocked = new Set<string>();
+      const next = pending.value.filter((p) => p.queued).sort((a, b) => a.ts - b.ts).find((p) => {
+        if (p.editing) blocked.add(p.conversationId);
+        return !blocked.has(p.conversationId) && !delivering.has(p.tempId);
+      });
+      if (!next) break;
       await deliverInOrder(next.tempId);
       // Still queued: the hub went away again, and its coming back flushes the rest.
-      if (pending.value.some((p) => p.tempId === next.tempId && p.queued)) break;
+      if (pending.value.some((p) => p.tempId === next.tempId && p.queued && !p.editing)) break;
     }
   } finally {
     flushing = false;
@@ -372,22 +389,41 @@ export function discardSend(tempId: string) {
   outgoing.delete(tempId);
   void outbox.remove(tempId);
   pending.value = pending.value.filter((x) => x.tempId !== tempId);
+  if (o?.editing && connected.value) void flushOutgoing();
 }
 
-/**
- * Something you pressed on a send the hub has (sendqueue.ts): Send (held, in doubt, refused), Cancel, or Edit (the hub
- * cancels it, and its text comes back to the box, `refillBox`).
- */
-export async function sendAction(clientId: string, action: P.SendAction['action'], refillBox?: (row: P.SendRow) => void) {
+/** Pause/resume a caption before the hub takes the send. The same jobs, files and client id stay in the outbox. */
+function localCaption(clientId: string, change: P.SendAction) {
+  const o = outgoing.get(clientId);
+  const copy = pending.value.find((p) => p.tempId === clientId);
+  if (!o?.files?.length || !(copy?.queued || copy?.uploading)) throw new Error('The message is already on its way');
+  if (change.action === 'resume') {
+    if (!o.editing || typeof change.body !== 'string') throw new Error('This message is no longer paused for editing');
+    o.body = change.body;
+  }
+  o.editing = change.action === 'pause';
+  setPending(clientId, { editing: o.editing, body: o.body, queued: true });
+  void outbox.put(o);
+  if (!o.editing && connected.value) void flushOutgoing();
+  return o;
+}
+
+/** Send queue controls. Only the old text-only Edit action takes the send out of the queue. */
+export async function sendAction(clientId: string, change: P.SendAction) {
+  const { action } = change;
   try {
-    const row = await api<P.SendRow>(`/api/sends/${encodeURIComponent(clientId)}`, { body: { action } satisfies P.SendAction });
+    if ((action === 'pause' || action === 'resume') && !hubSends.peek().rows.some((r) => r.clientId === clientId)) {
+      return localCaption(clientId, change);
+    }
+    const row = await api<P.SendRow>(`/api/sends/${encodeURIComponent(clientId)}`, { body: change });
     putHubSend(row);
     if ((action === 'cancel' || action === 'edit') && (outgoing.has(clientId) || pending.value.some((x) => x.tempId === clientId))) {
       discardSend(clientId);
     }
-    if (action === 'edit') refillBox?.(row);
+    return row;
   } catch (e) {
     toast({ kind: 'error', title: action === 'send' ? 'Not sent' : 'Could not do that', body: (e as Error).message });
+    return false;
   }
 }
 

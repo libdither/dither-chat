@@ -7,7 +7,7 @@
  *   - its pieces go only as the test lets them (DevTools holds each PUT): the tile shows the hub's copy, blurry at
  *     first, and its badge says the quality the hub has, preview then fair then good, from the hub's own count;
  *   - sent while it uploads, the send is the hub's (its queue row waits for the file): the pending copy shows the tile
- *     and "Sending · …"; once the last piece lands the hub sends it whole;
+ *     and "Uploading to hub · …". Editing keeps the upload and holds delivery until save;
  *   - one sent the same way in another chat, where you wrote from another device and they answered meanwhile: once all
  *     up it is held (the chat moved on) and counts down, still showing the photo, then goes whole;
  *   - a photo sent the same way, and the link cut partway: the pending copy says what the hub has and when it
@@ -281,12 +281,19 @@ try {
         // From here until its message is drawn, the row keeps its tile: it never drops to the file's name
         // (docs/uploads.md "Once it is sent").
         await p.eval(`(window.__named = false, new MutationObserver(() => { if (document.querySelector('.pending .pending-file')) window.__named = true; }).observe(document.body, { subtree: true, childList: true }), true)`);
-        const line = await until('the pending line', async () => ((await pendLine()).startsWith('Sending') ? pendLine() : null), 10_000);
-        check(/^Sending · .+ of .+/.test(line), 'the pending copy says how much is up', line);
+        const line = await until('the pending line', async () => ((await pendLine()).startsWith('Uploading to hub') ? pendLine() : null), 10_000);
+        check(/^Uploading to hub · .+ of .+/.test(line), 'the pending copy says how much is up', line);
         await shot('pending-sending');
+        await p.eval(`document.querySelector('.pending button[title="Edit caption"]').click()`);
+        await p.until(`document.activeElement?.matches('.pending-caption')`);
+        await p.send('Input.insertText', { text: ' in bloom' });
       }
     }
-    const m = await until('the message on the hub', () => onHub(conv.id, '[pictures] the garden'), 20_000);
+    await p.until(`document.querySelector('.pending .pend-line')?.textContent === 'Uploaded to hub'`);
+    check(!(await onHub(conv.id, '[pictures] the garden')), 'the original caption did not go when the upload finished');
+    check(startedIds.length === 1, 'editing kept the original upload');
+    await enter();
+    const m = await until('the message with the edited caption', () => onHub(conv.id, '[pictures] the garden in bloom'), 20_000);
     const b = await hubBytes(m);
     const layers = jpegLayers(b);
     check(b.length === up.size && !!layers?.ends.length && layers.ends.at(-1) === b.length - 2, 'the hub sent it whole, as a progressive JPEG', {
@@ -357,7 +364,7 @@ try {
     );
     let got = 0;
     while (got < up.size) got = await letGo(up.id, up.size);
-    await p.until(`!!document.querySelector('.pending .pending-actions')`, 15_000);
+    await p.until(`!!document.querySelector('.pending.held .pending-actions')`, 15_000);
     const note = await p.eval<string>(`document.querySelector('.pending .pending-note')?.textContent ?? ''`);
     // The chat is open here: the hold counts down (Settings → Sending, 10 s), and it goes by itself.
     check(/came in since you wrote this\. Sends in \d+ s/.test(note), 'all up, it is held: the chat moved on', note);

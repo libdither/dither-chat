@@ -10,7 +10,7 @@ import type { CutQuality } from './jpegscans.ts';
  * - `sending`: handed to the account now.
  * - `sent`: the network named the message it became (two ticks).
  * - `held`: something came into the chat after what you could see when you pressed Send: it waits for you (Send,
- *   Edit, Cancel), or for the countdown while a device shows the chat.
+ *   Edit, Cancel), or for the countdown while a device shows the chat. A caption edit holds it without a countdown.
  * - `unsure`: in doubt: it reached the account and no answer said whether it went out. Waits for you.
  * - `failed`: refused, nothing went out (the account not connected, not allowed, a file too big).
  * - `cancelled`: you took it back before it went.
@@ -28,6 +28,8 @@ export interface SeenUpTo {
 
 /** Why a send is held: messages that came after what you saw, not sent by this queue before it. */
 export interface SendHold {
+  /** Delivery paused for a caption edit. Uploads continue, with no countdown or partial send. */
+  editing?: true;
   count: number;
   /** Their ids, at most 20, oldest first. */
   ids: string[];
@@ -86,7 +88,9 @@ export interface SendAccepted {
 
 /** POST /api/sends/:clientId */
 export interface SendAction {
-  action: 'send' | 'cancel' | 'edit';
+  action: 'send' | 'cancel' | 'edit' | 'pause' | 'resume';
+  /** Replacement caption on resume. An empty caption keeps the files. */
+  body?: string;
 }
 
 /** Settings → Sending (GET/PUT /api/send-settings). */

@@ -120,7 +120,7 @@ test('one waiting for its files says so, holds the sends behind it, and one sent
     ['p1', 'hub', null],
     ['t2', 'hub', 'p1'],
   ]);
-  expect(sendNote(shown[0], 5000)).toBe('The hub has it, and sends it once the files are in');
+  expect(sendNote(shown[0], 5000, 'Signal')).toBe('Queued for Signal');
   expect(sendNote(shown[1], 5000)).toBe('The hub has it · waiting on the message above');
   const [cut] = shownSends(['cnv_a'], [], [row('p1', { state: 'sent', messageId: 'msg_1', files: ['a.jpg'], cut: 'fair' })], nothingHere, 5000);
   expect(sendNote(cut, 5000)).toBe('Sent as far as it had come (fair)');
@@ -153,12 +153,28 @@ test('pendingActions offers Edit and Cancel on queued/uploading device and hub r
   expect(pendingActions(hubSent)).toEqual([]);
 });
 
-test('pendingActions omits Edit on file-only pending sends so attachments cannot be silently discarded', () => {
+test('file sends distinguish waiting, sending to the destination and editing, including on another device', () => {
+  const file = { files: ['a.jpg'] };
+  const [queued, sending, editing, behind] = shownSends(['cnv_a'], [], [
+    row('q', file),
+    row('s', { ...file, state: 'sending' }),
+    row('e', { ...file, state: 'held', filesComing: true, hold: { count: 0, ids: [], editing: true } }),
+    row('b', file),
+  ], nothingHere, 5000);
+  expect(sendNote(queued, 5000, 'Signal')).toBe('At hub · Queued for Signal');
+  expect(sendNote(sending, 5000, 'Signal')).toBe('Sending from hub to Signal…');
+  expect(pendingActions(sending)).toEqual([]);
+  expect(sendNote(editing, 5000)).toBe('Send paused');
+  expect(pendingActions(editing)).toEqual(['edit', 'cancel']);
+  expect(behind.behind).toBe('e');
+});
+
+test('file-only sends can gain a caption while queued but cannot lose attachments on failure', () => {
   const [devQueued] = shownSends(['cnv_a'], [copy('d1', { body: '', files: ['photo.jpg'], queued: true })], [], nothingHere, 5000);
   const [devUploading] = shownSends(['cnv_a'], [copy('d2', { body: '   ', files: ['photo.jpg'], uploading: true })], [], nothingHere, 5000);
   const [devFailed] = shownSends(['cnv_a'], [copy('d3', { body: '', files: ['photo.jpg'], failed: 'too big' })], [], nothingHere, 5000);
-  expect(pendingActions(devQueued)).toEqual(['cancel']);
-  expect(pendingActions(devUploading)).toEqual(['cancel']);
+  expect(pendingActions(devQueued)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(devUploading)).toEqual(['edit', 'cancel']);
   expect(pendingActions(devFailed)).toEqual(['send', 'discard']);
 
   const [hubFiles, hubBehind] = shownSends(
@@ -172,9 +188,9 @@ test('pendingActions omits Edit on file-only pending sends so attachments cannot
   const [hubUnsure] = shownSends(['cnv_a'], [], [row('h4', { body: '  ', files: ['d.jpg'], state: 'unsure' })], nothingHere, 5000);
   const [hubFailed] = shownSends(['cnv_a'], [], [row('h5', { body: '', files: ['e.jpg'], state: 'failed', error: 'refused' })], nothingHere, 5000);
 
-  expect(pendingActions(hubFiles)).toEqual(['cancel']);
-  expect(pendingActions(hubBehind)).toEqual(['cancel']);
-  expect(pendingActions(hubHeld)).toEqual(['send', 'cancel']);
+  expect(pendingActions(hubFiles)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(hubBehind)).toEqual(['edit', 'cancel']);
+  expect(pendingActions(hubHeld)).toEqual(['send', 'edit', 'cancel']);
   expect(pendingActions(hubUnsure)).toEqual(['send', 'discard']);
   expect(pendingActions(hubFailed)).toEqual(['send', 'discard']);
 });

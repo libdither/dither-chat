@@ -36,7 +36,8 @@ test('the hub can cut only after a scan whose next marker it has', () => {
 test('online: packing, then how much is up, and how long is left once it has been going a while', () => {
   const base = { online: true, held: true, cut, now: 10_000 };
   expect(sendLine({ ...base, files: [photo(0, { status: 'packing' })] })?.text).toBe('Packing…');
-  expect(sendLine({ ...base, files: [photo(500)] })?.text).toBe('Sending · 1 KB of 1 KB');
+  expect(sendLine({ ...base, files: [photo(0)] })?.text).toBe('Uploading to hub · 0 B of 1000 B');
+  expect(sendLine({ ...base, files: [photo(500)] })?.text).toBe('Uploading to hub · 500 B of 1000 B');
   const big = (sent: number): FileState => ({
     status: 'uploading',
     sent,
@@ -48,7 +49,7 @@ test('online: packing, then how much is up, and how long is left once it has bee
       files: [big(2 * 1024 * 1024)],
       began: { at: 0, sent: 1024 * 1024 },
     })?.text,
-  ).toBe('Sending · 2.0 MB of 4.0 MB · about 20 s left');
+  ).toBe('Uploading to hub · 2.0 MB of 4.0 MB · about 20 s left');
   expect(sendLine({ ...base, files: [photo(1000, { status: 'done' })] })).toBeNull();
 });
 

@@ -340,14 +340,29 @@ export class SendQueue {
 
   /**
    * You pressed something on a send: Send (a held one, one in doubt, a refused one: it goes now, unchecked), Cancel, or
-   * Edit (cancelled, and its text is yours to change in the box: the answer carries it).
+   * Edit (return text to the box). For a caption, pause and resume keep the same row and uploads.
    */
-  act(clientId: string, action: P.SendAction['action']): P.SendRow {
+  act(clientId: string, action: P.SendAction['action'], body?: string): P.SendRow {
     const r = this.row(clientId);
     if (!r) throw refuse('no such send', 404);
     if (r.state === 'sending') throw refuse('It is being sent now', 409);
     if (r.state === 'sent') throw refuse('That was sent already', 409);
-    if (action === 'send') {
+    const hold = view(r).hold;
+    if (hold?.editing && action !== 'resume' && action !== 'cancel') throw refuse('This message is paused for editing', 409);
+    if (action === 'pause') {
+      if ((r.state !== 'queued' && r.state !== 'held') || !JSON.parse(r.attachments).length) throw refuse('Cannot edit this caption now', 409);
+      const reason: P.SendHold = { count: 0, ids: [], ...hold, editing: true };
+      this.set(clientId, `state = 'held', hold_reason = ?, hold_until = NULL`, JSON.stringify(reason));
+      this.disarm(clientId);
+      this.changed();
+    } else if (action === 'resume') {
+      if (r.state !== 'held' || !hold?.editing) throw refuse('This message is no longer paused for editing', 409);
+      if (typeof body !== 'string' || body.length > BODY_MAX) throw refuse('Invalid caption');
+      // Keep the original seen position. New messages during the edit still get the usual hold.
+      this.set(clientId, `state = 'queued', body = ?, hold_reason = NULL`, body);
+      this.changed();
+      this.kick(r.conversation_id);
+    } else if (action === 'send') {
       if (r.state === 'cancelled') throw refuse('That was cancelled', 409);
       if (r.state !== 'queued') this.set(clientId, `state = 'queued', confirmed = 1, error = NULL, status = NULL, hold_until = NULL`);
       else this.set(clientId, 'confirmed = 1');
@@ -356,14 +371,14 @@ export class SendQueue {
       this.kick(r.conversation_id);
     } else if (action === 'cancel' || action === 'edit') {
       if (r.state !== 'cancelled') {
-        this.set(clientId, `state = 'cancelled', hold_until = NULL, files_coming = 0`);
+        this.set(clientId, `state = 'cancelled', hold_until = NULL, hold_reason = NULL, files_coming = 0`);
         this.disarm(clientId);
         this.d.dropFiles(JSON.parse(r.attachments));
         this.changed();
         // What waited behind it goes now.
         this.kick(r.conversation_id);
       }
-    } else throw refuse('action: send, cancel or edit');
+    } else throw refuse('Choose send, cancel, edit, pause or resume');
     return this.get(clientId)!;
   }
 
@@ -374,6 +389,7 @@ export class SendQueue {
     const s = this.settings().holdSeconds;
     let changed = false;
     for (const r of this.db.query(`SELECT * FROM send_queue WHERE state = 'held'`).all() as Row[]) {
+      if (view(r).hold?.editing) continue;
       const watched = this.d.watched(r.conversation_id);
       if (watched && r.hold_until === null && s > 0) {
         const until = this.clock.now() + s * 1000;
@@ -488,7 +504,13 @@ export class SendQueue {
 
   /** A piece came that finished an upload: a send waiting only on it goes now. */
   uploaded(id: string) {
-    for (const r of this.filesWaiting()) if ((JSON.parse(r.attachments) as string[]).includes(id) && this.filesIn(r)) this.kick(r.conversation_id);
+    // A held row can finish uploading too. Report that even when the worker cannot advance the queue.
+    const rows = this.db.query(`SELECT * FROM send_queue WHERE state IN ('queued', 'held') AND files_coming = 1`).all() as Row[];
+    for (const r of rows) {
+      if (!(JSON.parse(r.attachments) as string[]).includes(id) || !this.filesIn(r)) continue;
+      this.changed();
+      if (r.state === 'queued') this.kick(r.conversation_id);
+    }
   }
 
   /** Whether this upload went with a send: its next piece is answered 410, not "no such upload, begin again". */

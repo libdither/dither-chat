@@ -352,13 +352,18 @@ a slow send) can land after what made it wrong.
 | `queued` | one tick | the hub has it; goes when the ones before it in the chat are through | |
 | `sending` | one tick | handed to the account now | |
 | `sent` | two ticks | the network named the message it became | then the message's own receipts |
-| `held` | pause | the chat moved on while it waited | Send, Edit, Cancel; a countdown while watched |
+| `held` | pause | the chat moved on or delivery is paused for a caption edit | Send, Edit, Cancel for new arrivals. No countdown during an edit |
 | `unsure` | alert | in doubt: handed on, no answer said whether it went | Send again, Discard |
 | `failed` | alert | refused; goes again only when you say | Try again, Discard |
 | `cancelled` | (gone) | taken back before it went | |
 
 A queued row behind a held or in-doubt one, or one whose files are still coming, says "The hub has it · waiting on
-the message above"; the one waiting for its files says "The hub has it, and sends it once the files are in".
+the message above". The row waiting for files shows the upload to the hub and the queued destination separately.
+
+**Editing a pending caption.** On a queued or held file send, Edit sends `pause` to `POST /api/sends/:clientId`.
+The hub sets `hold.editing` and clears the countdown. Uploads can finish while the row stays held. Save & send
+posts `resume` with the new `body`, which can be empty. The hub checks for new arrivals as usual before dispatch.
+Before the first POST the device keeps the pause in the outbox. See [uploads](uploads.md#a-send-the-hub-holds).
 
 **Held when the chat moved on.** Each conversation counts first live arrivals in the same transaction that
 stores the message. The app chooses the highest `liveSeq` it saw in the sending conversation, even in a merged
@@ -378,8 +383,8 @@ Messages from another device or the network's own app count, even your own. No g
 with a bar at their side, and it has:
 
 - **Send**: it goes as it is (and is not checked again).
-- **Edit**: it is cancelled and its text goes back into the box, after what is there; its files do not (a tooltip says
-  so), so attach them again.
+- **Edit** opens the caption in place for a file send. For a text-only send it cancels the row and puts the text
+  back into the box after what is there.
 - **Cancel**.
 
 **The countdown.** While any device shows the chat (a computer or a phone: the `watching` the app says on its socket

@@ -41,7 +41,7 @@ function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
       sent.push({ body: b.body ?? '', bytes: files.map((f) => new Uint8Array(readFileSync(f.path))) });
       return Response.json({ ok: true, accountId: acc.id, messageId: `msg-${sent.length}` });
     },
-    watched: () => false,
+    watched: () => watching,
     broadcast: () => {},
     files: (ids: string[]) => uploads.names(ids),
     dropFiles: (ids: string[]) => uploads.remove(ids),
@@ -52,6 +52,7 @@ function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
     cut: (id: string) => uploads.cut(id, now),
     cutSettings: () => settings,
   };
+  let watching = false;
   const queue = new SendQueue(store, deps);
   uploads.onWhole = (id) => queue.uploaded(id);
   uploads.sent = (id) => queue.sentUpload(id);
@@ -64,6 +65,7 @@ function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
     uploads,
     queue,
     sent,
+    watch: () => { watching = true; queue.watchChanged(); },
     start,
     put,
     send,
@@ -86,6 +88,56 @@ function world(settings: P.CutSettings = { afterMs: 60_000, atLeast: 'fair' }) {
 }
 
 describe('a send whose files are still coming', () => {
+  test('editing keeps the upload and queue position, even when the last piece arrives before save', async () => {
+    const w = world({ afterMs: 60_000, atLeast: 'preview' });
+    const id = w.start(photo.length);
+    const half = Math.floor(photo.length / 2);
+    await w.put(id, photo, 0, half);
+    const first = w.picture([id]);
+    w.send('next', { body: 'after' });
+    expect(w.queue.act('c1', 'pause')).toMatchObject({ state: 'held', filesComing: true, hold: { editing: true } });
+    w.watch();
+    w.later(120_000);
+    w.queue.filesTick();
+    expect(w.queue.get('c1')).toMatchObject({ holdUntil: null, cut: null });
+    const q = w.restarted();
+    q.watchChanged();
+    await w.put(id, photo, half, photo.length);
+    expect(q.get('c1')).toMatchObject({ state: 'held', holdUntil: null, filesComing: false, hold: { editing: true } });
+    expect(w.sent).toEqual([]);
+    expect(() => q.act('c1', 'send')).toThrow();
+    expect(() => q.act('c1', 'resume')).toThrow();
+    expect(() => q.act('c1', 'resume', 'a'.repeat(20_001))).toThrow();
+    expect(q.act('c1', 'resume', 'new caption')).toMatchObject({ seq: first.seq, body: 'new caption' });
+    await q.settled('next');
+    expect(w.sent.map((s) => s.body)).toEqual(['new caption', 'after']);
+    expect(w.sent[0].bytes[0]).toEqual(photo);
+    expect(() => q.act('c1', 'pause')).toThrow();
+    q.stop();
+  });
+
+  test('resuming before the last byte keeps waiting for the same file and checks for new messages', async () => {
+    const w = world();
+    const id = w.start(photo.length);
+    await w.put(id, photo, 0, 100);
+    w.send('c1', { attachments: [id], waitForFiles: true, seenUpTo: { ts: w.now() } });
+    w.queue.act('c1', 'pause');
+    w.later(1);
+    w.message('m1', 'still there?');
+    expect(w.queue.act('c1', 'resume', 'here')).toMatchObject({ state: 'queued', filesComing: true, body: 'here' });
+    expect(() => w.queue.act('c1', 'resume', 'stale')).toThrow();
+    await w.put(id, photo, 100, photo.length);
+    expect(await w.queue.settled('c1')).toMatchObject({ state: 'held', hold: { count: 1 } });
+    w.watch();
+    expect(w.queue.get('c1')?.holdUntil).not.toBeNull();
+    expect(w.queue.act('c1', 'pause')).toMatchObject({ holdUntil: null, hold: { editing: true } });
+    expect(w.queue.act('c1', 'resume', '')).toMatchObject({ body: '' });
+    expect(await w.queue.settled('c1')).toMatchObject({ state: 'held' });
+    w.queue.act('c1', 'send');
+    await w.queue.settled('c1');
+    expect(w.sent).toEqual([{ body: '', bytes: [photo] }]);
+  });
+
   test('taken at once, sent when the last byte is in, and a repeat is the same row', async () => {
     const w = world();
     const id = w.start(photo.length);
@@ -281,6 +333,7 @@ describe('a send whose files are still coming', () => {
     await w.put(id, photo, 0, 1000);
     w.picture([id]);
     w.send('t1', { body: 'after it' });
+    w.queue.act('c1', 'pause');
     expect(w.queue.act('c1', 'cancel')).toMatchObject({ state: 'cancelled', filesComing: false });
     expect(await w.queue.settled('t1')).toMatchObject({ state: 'sent' });
     expect(w.sent.map((s) => s.body)).toEqual(['after it']);

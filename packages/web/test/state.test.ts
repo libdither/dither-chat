@@ -21,6 +21,7 @@ import { login } from '../src/login.ts';
 import { waits } from '../src/waits.ts';
 import { showTimeline } from '../src/client/banners.ts';
 import { dismissToastsWhere, toasts } from '../src/toasts.ts';
+import { UploadJob } from '../src/upload.ts';
 
 type StateMod = typeof import('../src/state.ts');
 
@@ -484,6 +485,41 @@ test('optimistic send posts to hub and reconciles into hubSends; refusal marks f
   expect(state.pending.value).toHaveLength(1);
   state.discardSend(state.pending.value[0]!.tempId);
   expect(state.pending.value).toHaveLength(0);
+});
+
+test('editing before the upload has an id keeps its job and posts only the new caption', async () => {
+  state.connect();
+  await waitUntil(() => state.loaded.value && state.connected.value);
+  const file = new File(['photo'], 'one.png', { type: 'image/png' });
+  const upload = { id: 'up_one', name: file.name, mime: file.type, size: file.size, received: 0 };
+  const start = Promise.withResolvers<P.UploadState>();
+  const calls: string[] = [];
+  const job = new UploadJob(file, file.name, file.type, {
+    transport: {
+      start: () => start.promise,
+      state: async () => upload,
+      put: async (id) => {
+        calls.push(id);
+        return { ...upload, received: file.size };
+      },
+      cancel: async () => { calls.push('cancel'); },
+    },
+  });
+  const posting = state.send('cnv_1', 'old', { files: [file], uploads: [job], replyTo: 'parent', silent: true });
+  const id = state.pending.value[0].tempId;
+  await waitUntil(() => state.pending.value.some((p) => p.tempId === id && !!p.uploading));
+  await state.sendAction(id, { action: 'pause' });
+  start.resolve(upload);
+  await Promise.all([posting, job.settle()]);
+  expect(state.uploadsOf(id)[0]).toBe(job);
+  expect(calls).toEqual([upload.id]);
+  const posts = () => hub!.requests.filter((r) => r.path === '/api/conversations/cnv_1/send').map((r) => r.body);
+  await state.send('cnv_1', 'after');
+  expect(posts()).toEqual([]);
+  await state.sendAction(id, { action: 'resume', body: 'new' });
+  await waitUntil(() => !state.pending.value.length);
+  expect(posts()).toMatchObject([{ body: 'new', clientId: id, replyTo: 'parent', silent: true, attachments: [upload.id] }, { body: 'after' }]);
+  expect(calls).toEqual([upload.id]);
 });
 
 test('reconnect performs incremental /api/sync, flushes queued offline sends, and falls back to full bootstrap on { full: true }', async () => {
