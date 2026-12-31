@@ -35,7 +35,7 @@ import { DEMO_SERVER_CAPS, DemoServers } from './demoservers.ts';
 import { DEMO_APP_CAPS, DemoApps } from './demoapps.ts';
 import { DEMO_THREAD_CAPS, DemoThreads } from './demothreads.ts';
 import { DEMO_MOD_CAPS, DemoModeration } from './demomod.ts';
-import { DEMO_SEND_CAPS, DemoSending } from './demosending.ts';
+import { DEMO_LINK_PREVIEW, DEMO_SEND_CAPS, DemoSending } from './demosending.ts';
 import { event, h, room, snow, tgUser, uuid, wgroup } from './demo-ids.ts';
 import { crowd } from './demo-crowd.ts';
 
@@ -902,7 +902,7 @@ const CONVS: DemoConv[] = [
       [26 * H, S.alice, 'are we still on for bouldering thursday?'],
       [26 * H - 4, S.self, 'yes! 7pm at Mesa?'],
       [25 * H, S.alice, "perfect. I'll bring the spare chalk bag"],
-      [20 * H, S.self, 'the gym moved its hours: https://example.com/mesa/hours', { embeds: [{ url: 'https://example.com/mesa/hours', provider: 'example.com', title: 'Mesa Climbing: hours', description: 'Open 6am to 11pm on weekdays.' }] }],
+      [20 * H, S.self, 'the gym moved its hours: https://example.com/mesa/hours', { embeds: [{ ...DEMO_LINK_PREVIEW, provider: 'example.com' }] }],
       [41, S.alice, "hey, can you grab my belay device from Theo's? I left it in his car"],
       [38, S.alice, 'no rush, just before thursday'],
     ],
@@ -2494,7 +2494,7 @@ class DemoAdapter implements InprocAdapter {
       ...(DEMO_MOD_CAPS[this.network] ?? []),
       ...(this.network === 'discord' ? DEMO_SEND_CAPS : []),
       // Signal takes a link preview off by an edit (demosending.ts).
-      ...(this.network === 'signal' ? (['suppressEmbeds'] as const) : []),
+      ...(this.network === 'signal' ? (['suppressEmbeds', 'linkPreviews'] as const) : []),
       // Voice calls, carried by the demo call room (democalls.ts).
       ...(this.network === 'discord' ? DEMO_CALL_CAPS : []),
       // The account's own client: a chat or a message shown in it, and on Discord the apps in its channels (demosurface.ts).
@@ -3159,7 +3159,7 @@ class DemoAdapter implements InprocAdapter {
         const timer = (demoPlaces.get(cmd.conversation)?.values.disappearing ?? DEMO_VALUES[cmd.conversation]?.disappearing ?? 0) as number;
         // A GIF's link from Discord's picker comes back drawn as the GIF, as Discord does (docs/media-kinds.md "GIFs").
         const gif = this.network === 'discord' ? DEMO_GIFS.find((g) => g.url === body?.trim()) : undefined;
-        const extra = { ...(cmd.viewOnce ? { viewOnce: true } : {}), ...(timer > 0 ? { expiresInSeconds: timer } : {}), ...(gif ? { embeds: [{ url: gif.url, provider: 'Klipy', video: { url: gif.src, width: gif.width, height: gif.height, gifv: true as const } }] } : {}) };
+        const extra = { ...(cmd.preview ? { embeds: [cmd.preview] } : {}), ...(cmd.viewOnce ? { viewOnce: true } : {}), ...(timer > 0 ? { expiresInSeconds: timer } : {}), ...(gif ? { embeds: [{ url: gif.url, provider: 'Klipy', video: { url: gif.src, width: gif.width, height: gif.height, gifv: true as const } }] } : {}) };
         this.emit({ t: 'message', live: true, message: { nativeId, conversation: cmd.conversation, author: this.self.nativeId, ts: Date.now(), body, replyTo: cmd.replyTo, kind, attachments, ...(Object.keys(extra).length ? { extra } : {}), ...(cmd.silent ? { silent: true } : {}) } });
         this.sent.set(nativeId, { body: cmd.body, att: attachments });
         reply({ nativeId });

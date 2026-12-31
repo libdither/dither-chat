@@ -1519,6 +1519,7 @@ CREATE TABLE IF NOT EXISTS send_queue (
   gif             INTEGER NOT NULL DEFAULT 0,
   view_once       INTEGER NOT NULL DEFAULT 0,
   silent          INTEGER NOT NULL DEFAULT 0,
+  no_preview      INTEGER NOT NULL DEFAULT 0,
   mention_replied INTEGER,                      -- 0: a reply without a ping; null: as the network does
   seen_ts         INTEGER,                      -- the newest message you could see when you pressed Send
   seen_id         TEXT,
@@ -1794,6 +1795,7 @@ CREATE TABLE IF NOT EXISTS send_later (
   attachments     TEXT NOT NULL DEFAULT '[]',
   files           TEXT NOT NULL DEFAULT '[]',
   silent          INTEGER NOT NULL DEFAULT 0,
+  no_preview      INTEGER NOT NULL DEFAULT 0,
   mention         INTEGER,
   due_at          INTEGER NOT NULL,
   state           TEXT NOT NULL,

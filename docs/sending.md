@@ -187,6 +187,8 @@ with Open and Remove, and More while Discord has more.
 
 ## Remove Embeds, Report
 
+Before sending on Signal, use **×** on the [draft preview](messages.md#link-previews-you-send) to keep just the link.
+
 Taking the link previews off a message, where the network lets you (capability `suppressEmbeds`,
 `POST /api/messages/:id/remove-previews`). The hub's copy keeps none once the network said yes: it drops them from
 the stored message itself, since an edit can come back with no extra at all and would leave them (`dropPreviews`).

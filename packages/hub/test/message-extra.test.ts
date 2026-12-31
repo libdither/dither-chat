@@ -13,7 +13,8 @@ import { extraView } from '../src/msgextra.ts';
 import { HubServer } from '../src/server.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
-import { firstLink, parsePreview, unfurl } from '../src/unfurl.ts';
+import { firstLink } from '@dither-chat/protocol';
+import { parsePreview, unfurl } from '../src/unfurl.ts';
 
 const SELF = 'self-aci';
 const ALICE = 'alice-aci';
@@ -223,37 +224,75 @@ describe('link previews', () => {
     const d = join(dir, 'unfurl');
     require('node:fs').mkdirSync(d, { recursive: true });
     const p = await unfurl('https://pub.example/page', d, 'one', { lookup, fetch, allowPrivate: false });
-    expect(p).toEqual({ url: 'https://pub.example/page', title: 'Page', image: join(d, 'one.img') });
+    expect(p).toEqual({ url: 'https://pub.example/page', title: 'Page', thumbnail: `data:image/png;base64,${Buffer.alloc(100).toString('base64')}` });
     expect(existsSync(join(d, 'one.html'))).toBe(false);
     expect(await unfurl('https://pub.example/big', d, 'two', { lookup, fetch, allowPrivate: false })).toEqual({ url: 'https://pub.example/big', title: 'Big' });
     expect(existsSync(join(d, 'two.img'))).toBe(false);
     for (const u of ['https://lan.example/page', 'https://pub.example/file.zip', 'https://pub.example/untitled']) expect(await unfurl(u, d, 'x', { lookup, fetch, allowPrivate: false })).toBeNull();
-    expect(readdirSync(d).sort()).toEqual(['one.img']);
+    expect(readdirSync(d)).toEqual([]);
   });
 
-  test('a send carries one only for an account that sends previews, and the hub deletes its picture after', async () => {
+  test('preview the link once, then send with a temporary picture or dismiss it for immediate and scheduled sends', async () => {
+    const requests: string[] = [];
     const page = Bun.serve({
       port: 0,
       hostname: '127.0.0.1',
-      fetch: (req) =>
-        new URL(req.url).pathname === '/pic.png'
+      fetch: (req) => {
+        const path = new URL(req.url).pathname;
+        requests.push(path);
+        return path === '/pic.png'
           ? new Response(new Uint8Array(64), { headers: { 'content-type': 'image/png' } })
-          : new Response('<title>Local page</title><meta property="og:description" content="here"><meta property="og:image" content="/pic.png">', { headers: { 'content-type': 'text/html' } }),
+          : new Response('<title>Local page</title><meta property="og:description" content="here"><meta property="og:image" content="/pic.png">', { headers: { 'content-type': 'text/html' } });
+      },
     });
     const was = process.env.DITHER_MEDIA_ALLOW_PRIVATE;
     process.env.DITHER_MEDIA_ALLOW_PRIVATE = '1'; // a page on this machine stands in for the internet
     try {
       const url = `http://127.0.0.1:${page.port}/post`;
-      let image: string | undefined;
-      answer = (cmd) => ((image = cmd.preview?.image), image && expect(existsSync(image)).toBe(true), { nativeId: `${SELF}:${T + 99}` });
+      const conversationId = hubId('cnv', 'signal', DM);
+      const path = `/api/conversations/${conversationId}`;
+      const draft = { accountId: sig.id, url };
+      const body = `look ${url}`;
+      const lookup = () => post(path + '/link-preview', draft);
+      caps(['send']);
       commands.length = 0;
-      await post(`/api/conversations/${hubId('cnv', 'signal', DM)}/send`, { body: `look ${url}` });
-      expect(commands.at(-1)!.cmd.preview).toBeUndefined(); // no 'linkPreviews': nothing fetched
-      caps(['send', 'viewed', 'resetSession', 'linkPreviews']);
-      await post(`/api/conversations/${hubId('cnv', 'signal', DM)}/send`, { body: `look ${url}` });
-      expect(commands.at(-1)!.cmd.preview).toEqual({ url, title: 'Local page', description: 'here', image: expect.stringContaining(join(dir, 'previews')) });
-      expect(existsSync(image!)).toBe(false);
+      expect(await lookup()).toEqual({ status: 200, body: null });
+      await post(path + '/send', { body });
+      expect(commands.map((c) => c.cmd.preview)).toEqual([undefined]);
+      caps(['send', 'linkPreviews']);
+      expect((await post(path + '/link-preview', { url, accountId: 'missing' })).status).toBe(409);
+      expect(requests).toEqual([]);
+      expect(await lookup()).toEqual({
+        status: 200,
+        body: { url, title: 'Local page', description: 'here', thumbnail: `data:image/png;base64,${Buffer.alloc(64).toString('base64')}` },
+      });
+      expect(readdirSync(join(dir, 'previews'))).toEqual([]);
+      expect(requests).toEqual(['/post', '/pic.png']);
+
+      commands.length = 0;
+      let during = false;
+      answer = (cmd) => {
+        during = !!cmd.preview?.image && existsSync(cmd.preview.image);
+        return { nativeId: `${SELF}:${T + 99}` };
+      };
+      expect((await post(path + '/send', { body })).status).toBe(200);
+      expect(during).toBe(true);
+      expect(commands.map((c) => c.cmd.preview)).toEqual([{ url, title: 'Local page', description: 'here', image: expect.stringContaining(join(dir, 'previews')) }]);
+      expect(readdirSync(join(dir, 'previews'))).toEqual([]);
+
+      commands.length = 0;
+      const later = `${body}/later`;
+      await post(path + '/send', { body, noPreview: true });
+      const scheduled = await post('/api/scheduled', { conversationId, body: later, noPreview: true, dueAt: Date.now() + 600_000 });
+      expect(scheduled.status).toBe(200);
+      expect((await post(`/api/scheduled/${scheduled.body.id}/send`)).body.state).toBe('sent');
+      caps(['send']);
+      expect(await lookup()).toEqual({ status: 200, body: null });
+      await post(path + '/send', { body });
+      expect(commands.map(({ cmd }) => [cmd.body, cmd.preview])).toEqual([[body, undefined], [later, undefined], [body, undefined]]);
+      expect(requests).toEqual(['/post', '/pic.png']);
     } finally {
+      caps(['send', 'viewed', 'resetSession']);
       answer = () => ({});
       if (was === undefined) delete process.env.DITHER_MEDIA_ALLOW_PRIVATE;
       else process.env.DITHER_MEDIA_ALLOW_PRIVATE = was;
