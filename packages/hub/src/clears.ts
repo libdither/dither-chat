@@ -66,6 +66,24 @@ const PHONE = /android|iphone|ipad|\bios\b/i;
 /** Activity events that mean a notification no longer shows on the device that sent them (sw.js `outcome`). */
 const GONE = new Set(['tapped', 'dismissed', 'suppressed', 'replied', 'blocked']);
 
+type Report = Pick<DeviceWord, 'event' | 'conversationId' | 'device' | 'messageId' | 'notificationId'>;
+
+/** A late alert may show lines newer than its triggering message. Prefer what actually went to the device. */
+function displayedTs(w: Report, one: (sql: string, id: string) => Row | null): number | undefined {
+  if (w.notificationId) {
+    const look = one('SELECT look FROM notification WHERE id = ?', w.notificationId)?.look;
+    if (look) {
+      try {
+        const parsed = JSON.parse(look);
+        if (parsed.keep === true) return;
+        const ts = parsed.lines?.at(-1)?.ts;
+        if (typeof ts === 'number') return ts;
+      } catch {}
+    }
+  }
+  if (w.messageId) return one('SELECT ts FROM message WHERE id = ?', w.messageId)?.ts;
+}
+
 type ClearRelay = 'chrome' | 'firefox';
 
 /**
@@ -124,11 +142,16 @@ export class BrowserClears {
    * What a device said happened to a notification (activity.ts `noted`): tapped, swiped, replied to, or closed at once
    * because the app was in sight, it no longer shows there. `device` is the registration's id, or its page's.
    */
-  noted(w: { event: string; conversationId: string | null; device: string }) {
+  noted(w: Report) {
     if (!GONE.has(w.event) || !w.conversationId || !w.device) return;
+    // Older clients report a discarded replacement as suppressed. Never forget a newer row on that evidence.
+    const through = w.event === 'suppressed'
+      ? displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null)
+      : Number.MAX_SAFE_INTEGER;
+    if (through == null) return;
     this.db
-      .query(`DELETE FROM active_notification WHERE tag = ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
-      .run(w.conversationId, w.device, w.device);
+      .query(`DELETE FROM active_notification WHERE tag = ? AND ts <= ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
+      .run(w.conversationId, through, w.device, w.device);
   }
 
   /**
@@ -217,7 +240,6 @@ export class BrowserClears {
 
   prune(now = Date.now()) {
     this.db.query(`DELETE FROM active_notification WHERE at <= ? OR (target_id != '' AND target_id NOT IN (SELECT id FROM push_subscription))`).run(now - FORGET_MS);
-    this.db.query('DELETE FROM push_sound WHERE expires_at <= ?').run(now);
     this.db.query('DELETE FROM push_clear WHERE at <= ?').run(now - KEEP_MS);
   }
 }
@@ -259,22 +281,7 @@ export function clearLateShown(
   w: Pick<DeviceWord, 'event' | 'notificationId' | 'conversationId' | 'messageId' | 'kind' | 'device'>,
 ): Promise<boolean> {
   if (w.event !== 'shown' || w.kind !== 'message' || !w.conversationId || !w.device) return Promise.resolve(false);
-  let msgTs: number | undefined;
-  if (w.messageId) {
-    const m = d.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', w.messageId);
-    if (typeof m?.ts === 'number') msgTs = m.ts;
-  }
-  if (msgTs === undefined && w.notificationId) {
-    const n = d.store.one<{ look: string | null }>('SELECT look FROM notification WHERE id = ?', w.notificationId);
-    if (n?.look) {
-      try {
-        const parsed = JSON.parse(n.look) as { lines?: { ts?: unknown }[]; keep?: unknown };
-        if (parsed.keep === true) return Promise.resolve(false);
-        const lastTs = parsed.lines?.at(-1)?.ts;
-        if (typeof lastTs === 'number') msgTs = lastTs;
-      } catch {}
-    }
-  }
+  const msgTs = displayedTs(w, (sql, id) => d.store.one<Row>(sql, id));
   if (typeof msgTs !== 'number') return Promise.resolve(false);
   if (d.delivery.readTs(w.conversationId) < msgTs) return Promise.resolve(false);
   return d.push.clearDevice(w.device, w.conversationId, msgTs).catch((e) => (d.failed(e), false));

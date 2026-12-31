@@ -366,11 +366,19 @@ describe('what triage knows, as features', () => {
     expect(now.votes).toBeNull();
     const later = seenAt(world, T0 + 2 * HOUR)[0].input;
     expect(later.level).toBe('digest');
-    expect(later.valueEndorsed).toBe(2.5);
+    expect(later.alerted).toBe(true);
+    expect(later.valueEndorsed).toBe(6.4);
+    conv.incoming[1].level = 'digest';
+    const inboxFollowup = seenAt(world, T0 + 2 * HOUR)[0].input;
+    expect(inboxFollowup.alerted).toBe(true);
+    expect(inboxFollowup.valueEndorsed).toBe(6.4);
+    const expired = seenAt(world, T0 + DAY)[0].input;
+    expect(expired.alerted).toBe(false);
+    expect(expired.valueEndorsed).toBe(2.5);
     expect(later.votes!.down).toBeCloseTo(1, 2);
     const f = rankFeatures(later, scoreConversation(later));
     expect([f.important, f.active, f.digest, f.notInteresting, f.votedUp]).toEqual([0, 0, 1, 0, 0]);
-    expect(f.valueEndorsed).toBeCloseTo(Math.log1p(2.5) / 3, 4);
+    expect(f.valueEndorsed).toBeCloseTo(Math.log1p(6.4) / 3, 4);
     expect(f.votedDown).toBeCloseTo(Math.log(2), 2);
   });
 

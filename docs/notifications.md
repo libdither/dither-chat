@@ -17,7 +17,7 @@ removed; `learn.ts` / `votes.ts` stay only for legacy opt-out (`DITHER_VALUE_LIV
 | Band | Loudness | Reaches you |
 | --- | --- | --- |
 | **Sound** | 80 to 100 | sounds, with a heads-up; a notification on a computer |
-| **Show** | 30 to 80 | silent and minimized: in the phone's shade only (no sound, status-bar icon or lock-screen card); a silent notification on a computer |
+| **Show** | 30 to 80 | silent in the phone's shade, with an in-app toast on an active desktop only when desktop use softened a Sound |
 | **Inbox** | 10 to 30 | nothing sent; listed in the inbox |
 | **Unread** | 0 to 10 | unread in its chat only |
 
@@ -75,7 +75,8 @@ Active chat use comes from a fresh foreground device heartbeat. A recent visit a
 notifications the model estimates minutes until a tap, message exposure, reply or dismissal separately during app use
 and away. For each state it uses up to 100 silent notifications sent between two hours and four weeks ago
 (`sent_at` substitutes for a missing in-app `shown_at`). Delays and misses are capped at 45 minutes. The model averages
-the loss at each observed delay, filling any shortfall below 30 samples with the loss at 20 minutes. Sound saves the
+the loss at each observed delay. Below 30 samples it fills the shortfall with the loss at five minutes during active
+app use and 20 minutes away. Sound saves the
 difference between this average and the loss at three minutes. This keeps the cost of missed notifications in the
 estimate even when most are seen quickly. Non-rule Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
 e.g. delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
@@ -762,7 +763,10 @@ conversation's unread lines, so the notification grows instead of being replaced
   time of the last accepted sound across restarts.
 - **Updates in flight.** A browser or Android device checks the row's timestamp immediately before posting.
   An older update cannot replace a newer visible row. A browser satisfies the push requirement with the same
-  short-lived silent notification it uses after a read. A read during delivery triggers another clear after
+  short-lived silent notification it uses after a read. An older push dropped this way leaves the newer row
+  tracked for read clears. When a late decision escalates a message, the notification keeps the most recent
+  displayed lines and timestamp while the earlier message still triggers the alert.
+  A read during delivery triggers another clear after
   acceptance, including for notices.
 - **One in-app banner per chat or email thread.** A new alert or a silent follow-up to an alert updates the banner
   in place and restarts its timer. Entering a chat or returning to its tab clears the banners for the conversations
@@ -918,9 +922,9 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
 - **Ten minutes, per-conversation and clear topics.** A clear lives 600 s at the push service (`TTL`): a browser away
   longer tidies up when the app opens. Desktop browser alerts use the same 600 s `TTL` (`DESKTOP_ALERT_TTL`) so a laptop
   asleep for hours does not wake up to a flood of stale alerts whose clears have already expired (phones and `keep`/test
-  pushes keep the default 24-hour TTL). Regular messages share a per-conversation `Topic` (`c_<16-char hash>`).
-  A silent follow-up omits the topic while a sound for that subscription and chat can still be at the relay
-  (`push_sound`), so the silent update cannot displace it. Clears use the separate header `Topic: clear` (RFC
+  pushes keep the default 24-hour TTL). Each conversation has separate Web Push topics for sounding
+  (`c_<16-char hash>`) and silent (`q_<16-char hash>`) updates. The relay keeps the latest of each kind, even when
+  requests arrive out of order. Clears use the separate header `Topic: clear` (RFC
   8030: at most 32 URL-safe base64 characters, per subscription), so a clear waiting at the push service is replaced by
   the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
   tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the

@@ -109,7 +109,18 @@ describe('value.ts physical interruption engine', () => {
     };
     const away = scoreValue({ ...common, priceCtx: { desk: false, inChat: false, hour: 14, weekend: false, sinceSoundMs: null } });
     const inChat = scoreValue({ ...common, priceCtx: { desk: false, inChat: true, silentDelaysMin: Array(30).fill(2), hour: 14, weekend: false, sinceSoundMs: null } });
-    expect(inChat.spoilageSoundMin).toBeLessThan(away.spoilageSoundMin);
+    const active = (silentDelaysMin?: number[]) => scoreValue({ ...common, priceCtx: { desk: false, inChat: true, hour: 14, sinceSoundMs: null, silentDelaysMin } });
+    expect(active().spoilageSoundMin).toBe(active(Array(30).fill(5)).spoilageSoundMin);
+    expect(active().spoilageSoundMin).toBeLessThan(away.spoilageSoundMin);
+    expect(inChat.spoilageSoundMin).toBeLessThan(active().spoilageSoundMin);
+    expect(active(Array(15).fill(20)).spoilageSoundMin).toBeCloseTo((active().spoilageSoundMin + away.spoilageSoundMin) / 2, 1);
+  });
+
+  test('direct value scoring gives mentions-only group chatter the same prior as capped triage', () => {
+    const facts = baseFacts({ shape: 'group', native: 'mentions', notify: false });
+    const part = basePart({ recent: 1 });
+    expect(endorsedMultiplier(facts, part)).toBe(endorsedMultiplier({ ...facts, cap: true }, part));
+    expect(endorsedMultiplier(facts, part)).toBeLessThan(endorsedMultiplier({ ...facts, notify: true }, part));
   });
 
   test('missed silent DMs count even with a fast median, with a gradual transition from the prior', () => {

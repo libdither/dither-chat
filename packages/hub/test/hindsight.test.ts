@@ -170,3 +170,34 @@ test('forgetting chat and author worth is independent, immediate, and survives r
     store.db.close();
   }
 });
+
+test('Forget survives a failed training worker before graceful shutdown', async () => {
+  const store = new Store(':memory:', () => null);
+  const loud = new LoudLearner(store);
+  try {
+    const now = Date.UTC(2026, 3, 1);
+    loud.learn(now);
+    const model = loud.model;
+    loud.setImplicitCache(now, []);
+    let failed = false;
+    loud.retrain.trainLoud = async () => {
+      failed = true;
+      throw new Error('worker unavailable');
+    };
+    const pending = loud.forgetAsync('want|conv:room', true, now);
+    expect(store.metaValue('attn_model')).toMatchObject({ model, rejected: ['want|conv:room'], stale: true });
+    await pending;
+    expect(failed).toBe(true);
+    const restored = new LoudLearner(store);
+    try {
+      expect(restored.rejectedKeys).toEqual(['want|conv:room']);
+      expect(restored.model).toEqual(model);
+      expect(restored.dailyDue(now)).toBe(true);
+    } finally {
+      restored.stop();
+    }
+  } finally {
+    loud.stop();
+    store.db.close();
+  }
+});

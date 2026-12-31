@@ -72,7 +72,7 @@ export function vapidHeader(keys: VapidKeys, endpoint: string, subject: string, 
   return `vapid t=${header}.${claims}.${b64u(sig)}, k=${keys.publicKey}`;
 }
 
-export const DEFAULT_PUSH_TTL = 86_400;
+const DEFAULT_PUSH_TTL = 86_400;
 
 type PushOutcome = 'ok' | 'gone' | 'failed';
 

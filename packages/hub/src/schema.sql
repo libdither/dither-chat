@@ -532,13 +532,6 @@ CREATE TABLE IF NOT EXISTS active_notification (
   PRIMARY KEY (target_id, tag)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS active_notification_tag ON active_notification(tag);
--- An offline relay can keep a Sound even after a local read clears the displayed row.
-CREATE TABLE IF NOT EXISTS push_sound (
-  sub_id TEXT NOT NULL,
-  tag TEXT NOT NULL,
-  expires_at INTEGER NOT NULL,
-  PRIMARY KEY (sub_id, tag)
-) WITHOUT ROWID;
 -- Each clear a browser registration was sent, for its cap, and for the next one within the push's ten minutes to
 -- carry again (it may take this one's place at the push service).
 CREATE TABLE IF NOT EXISTS push_clear (

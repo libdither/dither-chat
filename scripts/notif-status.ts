@@ -200,14 +200,15 @@ const shadowRows = db
   .all(since7) as Row[];
 
 // 7. Health & skew diagnostics: jev timeout rate, triage latency, silentDelay, ranker posterior std dev, mail/notice dismiss
+const unanswered = "(reasons LIKE '%too slow%' OR reasons LIKE '%local model did not answer%')";
 const jevRow = db
   .query(
     `SELECT count(*) AS total,
-            sum(CASE WHEN json_extract(facts, '$.judge') IS NULL AND reasons LIKE '%too slow%' THEN 1 ELSE 0 END) AS timed_out,
+            sum(CASE WHEN json_extract(facts, '$.judge') IS NULL AND ${unanswered} THEN 1 ELSE 0 END) AS timed_out,
             sum(CASE WHEN json_extract(facts, '$.judge') IS NOT NULL THEN 1 ELSE 0 END) AS judged
      FROM triage
      WHERE created_at >= ? AND decision != 'silent'
-       AND (json_extract(facts, '$.judge') IS NOT NULL OR reasons LIKE '%too slow%')`,
+       AND (json_extract(facts, '$.judge') IS NOT NULL OR ${unanswered})`,
   )
   .get(since7) as Row | null;
 const jevStats = {
@@ -336,7 +337,7 @@ if (notifBySource.length) {
 }
 
 console.log(
-  `\nDiagnostics: jev timeouts ${jevStats.timedOut}/${jevStats.eligible} (${jevStats.timeoutRate}%) | triage delay p50=${triageLatencySec.p50 ?? '—'}s p95=${triageLatencySec.p95 ?? '—'}s (n=${triageLatencySec.n}) | silentDelay away=${silentDelay.away.p50Min ?? '—'}m (n=${silentDelay.away.n}) active=${silentDelay.active.p50Min ?? '—'}m (n=${silentDelay.active.n})`,
+  `\nDiagnostics: jev timeouts or connection errors ${jevStats.timedOut}/${jevStats.eligible} (${jevStats.timeoutRate}%) | triage delay p50=${triageLatencySec.p50 ?? '—'}s p95=${triageLatencySec.p95 ?? '—'}s (n=${triageLatencySec.n}) | silentDelay away=${silentDelay.away.p50Min ?? '—'}m (n=${silentDelay.away.n}) active=${silentDelay.active.p50Min ?? '—'}m (n=${silentDelay.active.n})`,
 );
 if (rankDiag) {
   console.log(`Ranker (mail v${rankDiag.version ?? '?'}): repeat=${rankDiag.repeat ?? '—'} | max open sd=${rankDiag.maxOpenSd} (${rankDiag.maxOpenSdFeature}) | zero weights=${rankDiag.zeroWeights}`);

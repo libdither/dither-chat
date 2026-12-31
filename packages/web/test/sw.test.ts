@@ -1,46 +1,8 @@
 /** src/worker/sw.ts against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
 import { expect, test } from 'bun:test';
-import type { FromWorker, NotificationPayload, ToWorker } from '../src/worker/messages.ts';
+import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
 import { answerDesktopRing } from '../../../scripts/android-testpush.ts';
-import { compileWorker } from '../build/worker.ts';
-
-const src = await compileWorker();
-
-/** `showing`: the notifications already up, by tag and data; without it every tag has one, with no data. */
-function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => Promise<Response>; showing?: { tag: string; data?: any }[]; indexedDB?: unknown; windows?: unknown[] } = {}) {
-  const listeners: Record<string, (e: any) => void> = {};
-  const shown: { title: string; o: any }[] = [];
-  const closed: string[] = [];
-  const fetched: { url: string; body: any; method: string }[] = [];
-  const opened: string[] = [];
-  const posted: unknown[] = [];
-  const registration = {
-    showNotification: async (title: string, o: any) => void shown.push({ title, o }),
-    getNotifications: async ({ tag }: { tag: string }) =>
-      opts.showing
-        ? opts.showing.filter((n) => n.tag === tag).map((n) => ({ ...n, close: () => closed.push(`other:${tag}`) }))
-        : [{ close: () => closed.push(`other:${tag}`) }],
-  };
-  const self: any = { indexedDB: opts.indexedDB, registration, addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] = fn), clients: { matchAll: async () => opts.windows ?? [], openWindow: async (u: string) => { opened.push(u); return { postMessage: (data: unknown) => posted.push(data) }; } } };
-  const NotificationEvent: any = function () {};
-  if (opts.canReply !== false) NotificationEvent.prototype.reply = null;
-  const fetchStub = async (url: string, init: any) => {
-    fetched.push({ url, body: init.body ? JSON.parse(init.body) : undefined, method: init.method });
-    return (opts.fetch ?? (async () => Response.json({ ok: true })))(url, init);
-  };
-  // No waiting in a test: a timer runs at once (the "Noted" a mark leaves closes after one).
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'setTimeout', src)(self, fetchStub, NotificationEvent, {}, (fn: () => void) => fn());
-  const run = async (type: string, e: any) => {
-    let done: Promise<unknown> = Promise.resolve();
-    listeners[type]({ ...e, waitUntil: (p: Promise<unknown>) => (done = p) });
-    await done;
-  };
-  const push = (d: unknown) => run('push', { data: { json: () => d } });
-  const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
-  const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
-  const notify = (d: NotificationPayload) => run('message', { data: { t: 'notify', d } satisfies ToWorker });
-  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify, run };
-}
+import { src, worker } from '../../../scripts/push-worker-fixture.ts';
 
 const actions = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.action);
 
@@ -1654,9 +1616,12 @@ test('a clear push arriving before or during a message push suppresses it silent
 
 test('a late push uses a silent throwaway without closing or replacing the newer notification', async () => {
   const w = worker({ showing: [{ tag: 'room', data: { ts: 200 } }, { tag: 'dither:suppressed:room' }] });
-  await w.push({ title: 'Late', conversationId: 'room', lines: [{ author: 'Peer', body: 'Old', ts: 100 }] });
+  await w.notify({ title: 'Page', conversationId: 'room', ts: 100 });
+  expect(w.shown).toEqual([]);
+  await w.push({ title: 'Late', nid: 'old', conversationId: 'room', lines: [{ author: 'Peer', body: 'Old', ts: 100 }] });
   expect(w.shown.map((s) => s.o)).toMatchObject([{ tag: 'dither:suppressed:room', silent: true }]);
   expect(w.closed).toEqual(['other:dither:suppressed:room']);
+  expect(w.fetched.flatMap((f) => f.body.events).map((e) => e.event)).toEqual(['delivered']);
   await w.push({ title: 'Escalation', conversationId: 'room', ts: 200 });
   expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false });
 });

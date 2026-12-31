@@ -204,7 +204,7 @@ export function endorsedMultiplier(
     } else if (facts.group || facts.keyword) {
       m0 = 0.85;
     } else if (facts.shape === 'group') {
-      if (facts.cap || facts.native === 'none') {
+      if (facts.cap || facts.native === 'none' || groupInboxOnly(facts)) {
         m0 = 0.15;
       } else {
         const chatBond = facts.chatBond ?? 0;
@@ -430,7 +430,8 @@ export function scoreValue(input: ValueInput): ValueDecision {
   // Replace one of 30 prior observations with each actual sighting, then use the sample alone.
   const delays = input.priceCtx.silentDelaysMin ?? [];
   const prior = Math.max(0, 30 - delays.length);
-  const lossIfSilent = (prior * spoilageAt(DELAY_MIN.show) + delays.reduce((sum, d) => sum + spoilageAt(d), 0)) / (prior + delays.length);
+  const priorDelay = input.priceCtx.inChat ? 5 : DELAY_MIN.show;
+  const lossIfSilent = (prior * spoilageAt(priorDelay) + delays.reduce((sum, d) => sum + spoilageAt(d), 0)) / (prior + delays.length);
   const spoilageSoundMin = Math.max(0, lossIfSilent - spoilageAt(DELAY_MIN.sound));
   const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - lossIfSilent);
 

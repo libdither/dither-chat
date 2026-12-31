@@ -191,7 +191,8 @@ export class Delivery {
     }
     const prev = this.showing.get(conversationId);
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
-    const g = this.gather(conversationId, messageId, level);
+    // A late escalation is still triggered by this message, but must not roll the visible conversation back.
+    const g = this.gather(conversationId, messageId, level, level === 'push' ? prev?.ts : undefined);
     if (!g) return null;
     // A directed ping breaks through once per sender in 45 seconds. Always alert bypasses both burst rules.
     const eligible = (last: number | undefined, previous: Showing['phoneAddressed']) =>
@@ -265,8 +266,8 @@ export class Delivery {
     return this.triage.inbox.readTs(conversationId) ?? readPosition(this.store, conversationId).read;
   }
 
-  /** The conversation's unread lines from others, oldest first and ending with this message, within the push's budget. */
-  gather(conversationId: string, messageId: string, ownLevel?: Level): Omit<Grouped, 'alert'> | null {
+  /** Unread lines through the trigger or a newer displayed message, within the push budget. */
+  gather(conversationId: string, messageId: string, ownLevel?: Level, displayedThrough?: number): Omit<Grouped, 'alert'> | null {
     const s = this.store;
     const c = s.one<Row>('SELECT * FROM conversation WHERE id = ?', conversationId);
     if (!c) return this.triage.inbox.gatherDelivery(conversationId, messageId);
@@ -280,7 +281,7 @@ export class Delivery {
        FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN person p ON p.id = i.person_id LEFT JOIN triage t ON t.message_id = m.id
        WHERE m.conversation_id = ? AND m.ts <= ? ORDER BY m.ts DESC, m.id DESC LIMIT 40`,
       c.id,
-      m.ts,
+      Math.max(m.ts, displayedThrough ?? m.ts),
     );
     const lines: Line[] = [];
     const icons: Record<string, string> = {};
@@ -305,10 +306,17 @@ export class Delivery {
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';
       const body = (previewText(namedTokens(s, c.network, r.body), r.kind) || (r.extra?.includes('"shared"') ? sharedLine(JSON.parse(r.extra)) : null) || (r.kind === 'media' ? 'Sent an attachment' : '')).slice(0, BODY);
-      lines.push({ author, key, body, ts: r.ts });
+      if (lines.length < LINES) lines.push({ author, key, body, ts: r.ts });
       const icon = r.avatar_url ? s.media(r.avatar_url, r.seen_via ?? via) : r.person_avatar ? s.personPicture(r.person_id, r.person_avatar) : null;
       if (icon && small(icon)) icons[key] ??= icon;
       if (own) sender = { name: author, key, ...(icons[key] ? { icon: icons[key] } : {}) };
+    }
+    if (!sender && displayedThrough !== undefined && displayedThrough > m.ts) {
+      // More than a page of messages may have arrived during an outage. Keep the trigger's sender and marks.
+      const trigger = this.gather(conversationId, messageId, ownLevel);
+      if (!trigger || !lines.length) return trigger;
+      sender = trigger.sender;
+      if (trigger.tier && (!top || ORDER[trigger.tier] > ORDER[top])) top = trigger.tier;
     }
     if (!sender) return null;
     lines.reverse();

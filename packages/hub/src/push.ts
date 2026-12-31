@@ -6,7 +6,7 @@ import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL, DESKTOP_ALERT_TTL } from './clea
 import { FORGET_MS, type Read } from './delivery.ts';
 import { sendToAddress } from './fetchsafe.ts';
 import type { Store } from './store.ts';
-import { DEFAULT_PUSH_TTL, DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
+import { DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
 
 type Row = Record<string, any>;
 
@@ -68,8 +68,8 @@ const originOf = (endpoint: string) => {
  * after registering, before the ntfy app has connected, and whenever the app cannot run: never opened since install,
  * or stopped by battery optimisation.
  */
-/** Per-conversation RFC 8030 Topic so queued pushes for one chat collapse at the relay (distinct from `CLEAR_TOPIC`). */
-const convTopic = (tag: string) => `c_${createHash('sha256').update(tag).digest('base64url').slice(0, 16)}`;
+/** Separate RFC 8030 topics keep a delayed silent update from replacing an offline Sound in either send order. */
+const convTopic = (tag: string, sounds: boolean) => `${sounds ? 'c' : 'q'}_${createHash('sha256').update(tag).digest('base64url').slice(0, 16)}`;
 
 /** A phone, going by a registration's label ("Android app, Pixel", "Chrome on Android", "Safari on iOS"). */
 const PHONE = /android|iphone|ipad|\bios\b/i;
@@ -400,15 +400,7 @@ export class PushService {
       const rowExtra = !isPhone && opts?.desktopAlert !== undefined ? { ...extra, alert: opts.desktopAlert } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
       const ttl = !isPhone && !extra.keep && !extra.test ? DESKTOP_ALERT_TTL : undefined;
       const sounds = level === 'push' && (rowExtra.tier ?? 'push') === 'push' && rowExtra.alert !== false;
-      let topic: string | undefined;
-      if (tag && !extra.keep && !extra.test) {
-        const now = Date.now();
-        // Reserve before sending, so a concurrent silent update cannot collapse a pending Sound at the relay.
-        if (sounds) {
-          this.store.db.query('INSERT OR REPLACE INTO push_sound (sub_id, tag, expires_at) VALUES (?, ?, ?)').run(r.id, tag, now + (ttl ?? DEFAULT_PUSH_TTL) * 1000);
-        }
-        if (sounds || !this.store.one('SELECT 1 FROM push_sound WHERE sub_id = ? AND tag = ? AND expires_at > ?', r.id, tag, now)) topic = convTopic(tag);
-      }
+      const topic = tag && !extra.keep && !extra.test ? convTopic(tag, sounds) : undefined;
       // A ring can stop while the push service is still acknowledging it. Track its own tag immediately.
       if (ring) this.browsers.shown(r, ring, ts);
       const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }), { ...(ttl !== undefined ? { ttl } : {}), ...(topic ? { topic } : {}) });

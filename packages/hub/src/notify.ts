@@ -203,7 +203,9 @@ export class Notifier {
     const quietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
     const pushOpts = desktopAlert !== undefined ? { desktopAlert } : quietPhones ? { quietPhones: true } : undefined;
     const notifyTs = kind === 'message' ? (typeof ts === 'number' ? ts : msgTs) : undefined;
-    const isReadNow = () => typeof notifyTs === 'number' && !!delivery.readTs && delivery.readTs(conversationId) >= notifyTs;
+    // A read through the trigger cancels its late alert even if the row also shows newer messages.
+    const triggerTs = msgTs ?? notifyTs;
+    const isReadNow = () => typeof triggerTs === 'number' && !!delivery.readTs && delivery.readTs(conversationId) >= triggerTs;
     const send = server
       .warm(pictures(look, grouped))
       .then(async () => {

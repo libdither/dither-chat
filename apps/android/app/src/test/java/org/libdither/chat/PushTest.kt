@@ -41,6 +41,14 @@ class PushTest {
     }
 
     @Test
+    fun renewalNamesOnlyADifferentPreviousEndpoint() {
+        fun body(old: String?) = Push.subscribeBody("new", "public", "auth", "Test", old)
+        assertEquals("old", body("old").getString("oldEndpoint"))
+        assertFalse(body("new").has("oldEndpoint"))
+        assertFalse(body(null).has("oldEndpoint"))
+    }
+
+    @Test
     fun refusalError_preservesAllowlistServerAndHttpHint() {
         val withServer = Push.refusalError("""{"error":"push server not allowed","server":"push.example.net","http":true}""")
         assertEquals("push.error", withServer.getString("t"))

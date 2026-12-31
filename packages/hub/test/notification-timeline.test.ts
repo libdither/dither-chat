@@ -1,4 +1,6 @@
-import { expect, test } from 'bun:test';
+import { expect, setSystemTime, test } from 'bun:test';
+import { worker } from '../../../scripts/push-worker-fixture.ts';
+import { createNotifications } from '../src/runtime/notifications.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { ALERT_PIN, Attention, type ConvState } from '../src/attention.ts';
 import { Delivery } from '../src/delivery.ts';
@@ -69,7 +71,7 @@ function timeline() {
     }
     return d;
   }
-  return { store, att, delivery, sync, ingest, arrive, pushes, phone, left: cid('left'), right: cid('right'), [Symbol.dispose]: () => store.db.close() };
+  return { store, att, activity, triage, delivery, sync, ingest, arrive, pushes, phone, left: cid('left'), right: cid('right'), [Symbol.dispose]: () => store.db.close() };
 }
 
 test('DM timeline through triage, grouped delivery, read receipts, presence and inbox ordering', async () => {
@@ -148,4 +150,76 @@ test('a read on one account settles the shared alert even while another badge la
   f.sync();
   expect(f.delivery.read(start)).toEqual([{ id: f.left, upTo: start }]);
   expect(f.att.view(f.left)!.score).toBeLessThan(ALERT_PIN);
+});
+
+test('a recovered Sound for A updates the row through B and reaches the worker as an audible escalation', async () => {
+  setSystemTime(new Date(start));
+  try {
+    using f = timeline();
+    const { store, activity, triage, delivery } = f;
+    let offline = true;
+    triage.judge = async (body) => {
+      if (offline) throw new Error('offline');
+      return body.includes('now') ? 0.9 : 0.01;
+    };
+    const checks = new Map<number, () => Promise<void>>();
+    const deps = {
+      store, activity, triage, delivery, attention: f.att, devices: new Devices(store, triage),
+      loud: { prefs: () => ({ computerFirst: true }) },
+      timers: { every() {}, after(fn: () => Promise<void>, ms: number) { checks.set(ms, fn); } },
+    };
+    const runtime = createNotifications(deps as unknown as Parameters<typeof createNotifications>[0]);
+    const visible: { tag: string; data: { ts: number } }[] = [];
+    const client = worker({ showing: visible });
+    const accepted = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
+    const sent = activity.sent.bind(activity);
+    activity.sent = (nid, result, alert) => {
+      sent(nid, result, alert);
+      const { message_id } = store.one<{ message_id: string }>('SELECT message_id FROM notification WHERE id = ?', nid)!;
+      accepted.get(message_id + (alert ? '/sound' : '/show'))?.resolve();
+    };
+    const server = {
+      presence: () => ({ desktops: 0 }), usingChat: () => false, watched: () => false,
+      replyFields: () => ({}), warm: async () => {}, notify() {},
+    };
+    const relay = {
+      browsers: {}, desktops: () => [],
+      async notify(title: string, body: string, conversationId: string, extra: Record<string, unknown>) {
+        await client.push({ title, body, conversationId, ...extra });
+        return { devices: 1, accepted: 1 };
+      },
+    };
+    runtime.connect(server as any, relay as any);
+    const a = f.ingest(0, 'left', 'call now');
+    accepted.set(a + '/show', Promise.withResolvers<void>());
+    runtime.start();
+    await runtime.pending();
+    await accepted.get(a + '/show')!.promise;
+    expect(client.shown[0].o).toMatchObject({ tag: f.left, silent: true, data: { ts: start, messageId: a } });
+    expect(checks.has(20_000)).toBe(true);
+
+    offline = false;
+    setSystemTime(new Date(start + 10_000));
+    const b = f.ingest(1 / 6, 'left', 'later');
+    accepted.set(b + '/show', Promise.withResolvers<void>());
+    runtime.triageLater([b]);
+    await runtime.pending();
+    await accepted.get(b + '/show')!.promise;
+    expect(client.shown[1].o).toMatchObject({ tag: f.left, silent: true, data: { ts: start + 10_000, messageId: b } });
+    visible.push({ tag: f.left, data: client.shown[1].o.data });
+
+    setSystemTime(new Date(start + 20_000));
+    accepted.set(a + '/sound', Promise.withResolvers<void>());
+    await checks.get(20_000)!();
+    await accepted.get(a + '/sound')!.promise;
+    expect(client.shown[2].o).toMatchObject({ tag: f.left, silent: false, renotify: true, data: { ts: start + 10_000, messageId: a } });
+    expect(client.shown[2].o.body).toContain('later');
+    expect(store.metaValue('last_sound_at')).toBe(start + 20_000);
+    runtime.stop();
+    const restarted = createNotifications(deps as unknown as Parameters<typeof createNotifications>[0]);
+    expect(triage.momentOf!(start + 30_000).sinceSound).toBe(10_000);
+    restarted.stop();
+  } finally {
+    setSystemTime();
+  }
 });

@@ -159,16 +159,13 @@ object Notifications {
                 // Not a conversation: no shortcut, no Conversations section. One plain notification per group (tagged
                 // with it, so the hub's clear takes it away), sounding only when the hub says so.
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                val posted = NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
-                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
+                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
             } else if (conv != null) {
-                val posted = NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
-                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
+                NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
             } else {
                 val tag = request?.let { "request:$it" } ?: if (inbox) NotificationRender.DIGEST else "dither"
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                val posted = NotificationRender.post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet", ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
-                if (posted) NotificationRender.PostResult.SHOWN else NotificationRender.PostResult.SUPPRESSED
+                NotificationRender.post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet", ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
             }
             when (result) {
                 NotificationRender.PostResult.SHOWN -> outcome(app, nid, device, "shown", seen(app, d, tier, conv ?: notice?.let { "notice:$it" }))

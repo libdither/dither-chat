@@ -46,6 +46,7 @@ internal object NotificationRender {
     private val clearGen = HashMap<String, Long>()
     private var clearedCache: LinkedHashMap<String, Long>? = null
 
+    /** DROPPED leaves the visible notification and its hub clear tracking intact. */
     internal enum class PostResult { SHOWN, SUPPRESSED, DROPPED }
 
     internal fun clearGeneration(tag: String): Long = synchronized(clearLock) { clearGen[tag] ?: 0L }
@@ -328,7 +329,7 @@ internal object NotificationRender {
         device: String?,
         marks: Notifications.Marks?,
         startGen: Long? = null,
-    ): Boolean {
+    ): PostResult {
         val chat = Notifications.Chat(d)
         val keep = d.optBoolean("keep")
         val explicitNewest = newest(d)
@@ -338,7 +339,7 @@ internal object NotificationRender {
             else if (startGen != null && (clearGen[conv] ?: 0L) != startGen) true
             else filterUnreadLines(chat.lines, hasExplicitTs, loadCleared(c)[conv], keep = false).isEmpty()
         }
-        if (earlySuppressed) return false
+        if (earlySuppressed) return PostResult.SUPPRESSED
 
         val pictures = HashMap<String, Bitmap?>()
         fun picture(src: String?): Bitmap? = src?.let { pictures.getOrPut(it) { runCatching { Looks.picture(c, it) }.getOrNull() } }
@@ -346,12 +347,12 @@ internal object NotificationRender {
         pictures.putAll(Looks.pictures(c, chat.pictures()))
 
         return synchronized(clearLock) {
-            if (!keep && startGen != null && (clearGen[conv] ?: 0L) != startGen) return@synchronized false
+            if (!keep && startGen != null && (clearGen[conv] ?: 0L) != startGen) return@synchronized PostResult.SUPPRESSED
             val clearedUpTo = if (keep) null else loadCleared(c)[conv]
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
-            if (lines.isEmpty()) return@synchronized false
+            if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
-            if (newerShowing(c, conv, latestTs)) return@synchronized false
+            if (newerShowing(c, conv, latestTs)) return@synchronized PostResult.DROPPED
 
             val people = LinkedHashMap<String, Person>()
             fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
@@ -404,7 +405,7 @@ internal object NotificationRender {
             nm(c).notify(conv, ID, b.build())
             posted.record(conv, latestTs, SystemClock.elapsedRealtime())
             foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
-            true
+            PostResult.SHOWN
         }
     }
 
@@ -482,7 +483,7 @@ internal object NotificationRender {
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
-            if (newerShowing(c, key, latestTs)) return@synchronized PostResult.SUPPRESSED
+            if (newerShowing(c, key, latestTs)) return@synchronized PostResult.DROPPED
 
             val last = lines.last()
             val text = chat.text(last)
@@ -627,7 +628,7 @@ internal object NotificationRender {
         keep: Boolean = false,
         channel: String? = null,
         startGen: Long? = null,
-    ): Boolean {
+    ): PostResult {
         val b = Notification.Builder(c, channel ?: if (quiet) NotificationChannels.QUIET else NotificationChannels.MESSAGES)
             .setSmallIcon(look?.small ?: R.drawable.ic_notification)
             .setColor(look?.color ?: c.getColor(R.color.accent))
@@ -647,11 +648,11 @@ internal object NotificationRender {
         attachActions(c, b, tag, nid, device, marks, false, null, list = false)
         return synchronized(clearLock) {
             val clearedUpTo = if (keep) null else loadCleared(c)[tag]
-            if (isCleared(ts, clearedUpTo, keep, startGen, clearGen[tag] ?: 0L)) return@synchronized false
-            if (newerShowing(c, tag, ts)) return@synchronized false
+            if (isCleared(ts, clearedUpTo, keep, startGen, clearGen[tag] ?: 0L)) return@synchronized PostResult.SUPPRESSED
+            if (newerShowing(c, tag, ts)) return@synchronized PostResult.DROPPED
             nm(c).notify(tag, ID, b.build())
             posted.record(tag, ts, SystemClock.elapsedRealtime())
-            true
+            PostResult.SHOWN
         }
     }
 

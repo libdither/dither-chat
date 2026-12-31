@@ -1301,11 +1301,6 @@ interface Tables {
     why: string;
     at: number;
   };
-  push_sound: {
-    sub_id: string;
-    tag: string;
-    expires_at: number;
-  };
   push_subscription: {
     id: string;
     endpoint: string;

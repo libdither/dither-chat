@@ -1233,7 +1233,7 @@ export class Attention {
   /** Triage decided on a message: if it was folded already, add what the fold could not see yet. */
   triaged(messageId: string, d: { decision: P.TriageDecision; reasons: string[]; facts?: { question?: boolean } }, previous?: P.TriageDecision) {
     const db = this.store.db;
-    const m = db.query(`SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id
+    const m = db.query(`SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id, i.is_bot
       FROM message m LEFT JOIN identity i ON i.id = m.author_id
       WHERE m.id = ? AND m.deleted = 0 AND m.kind != 'system'`).get(messageId) as Row | null;
     if (!m) return;
@@ -1243,7 +1243,7 @@ export class Attention {
     const place = this.place(m.cid);
     if (!place) return;
     const s: ConvState = JSON.parse(row.state);
-    const question = !!d.facts?.question;
+    const question = !m.is_bot && !!d.facts?.question;
     // A late escalation changes the score, but the original Show or Inbox already counted toward noise.
     const counted = previous === 'push' || previous === 'quiet' || previous === 'digest' || s.lastPush?.id === messageId;
     if (lateTriage(s, place, { id: messageId, ts: m.ts, author: m.author_id, authorKey: m.person_id ?? m.author_id }, { pushed: !counted && (d.decision === 'push' || d.decision === 'quiet' || d.decision === 'digest'), question })) {
@@ -1321,9 +1321,9 @@ export class Attention {
       // A quieter follow-up cannot displace an unseen alert. Seek only within the pin window in this chat.
       const alert = db.query(
         `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view FROM message m CROSS JOIN triage t ON t.message_id = m.id
-         WHERE m.conversation_id = ? AND m.ts > ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
+         WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
          ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
-      ).get(cid, Math.max(read, dismissed), now - PIN_FOR) as Row | null;
+      ).get(cid, Math.max(read + 1, dismissed + 1, now - PIN_FOR)) as Row | null;
       alerted = !!alert;
       const t = alert ?? db.query('SELECT decision, score, reasons, loud, loud_view FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
       importance = t?.loud != null ? t.loud / 100 : (t?.score ?? null);

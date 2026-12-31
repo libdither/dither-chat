@@ -980,7 +980,7 @@ async function postInOrder<T>(tag: string, post: () => Promise<T>): Promise<T> {
  * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
  * it immediately so browser `userVisibleOnly` is satisfied without overwriting any newer or kept notification on `tag`.
  */
-async function show(d: Push, startGen?: number): Promise<{ tag: string; suppressed: boolean }> {
+async function show(d: Push, startGen?: number): Promise<{ tag: string; suppressed: boolean; stale?: boolean }> {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
@@ -988,11 +988,13 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   const ring = d.call && typeof d.call.id === 'string' ? d.call : null;
   if (ring) return { tag: await showRing(d, ring), suppressed: false };
   const tag = cal ? `calendar:${cal.eventKey}` : d.conversationId ?? (d.requestId ? `request:${d.requestId}` : d.inbox ? 'dither-inbox' : 'dither');
-  const suppressSilently = async () => {
+  const suppressSilently = async (stale = false) => {
+    // Only a Web Push event owes the browser a visible notification. A page request can simply stop.
+    if (startGen === undefined) return { tag, suppressed: true, stale };
     const tmp = `dither:suppressed:${tag}`;
     await self.registration.showNotification(d.title ?? 'dither-chat', { body: d.body ?? '', tag: tmp, silent: true });
     (await self.registration.getNotifications({ tag: tmp })).forEach((n) => n.close());
-    return { tag, suppressed: true };
+    return { tag, suppressed: true, stale };
   };
   if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
   const look = await looks(d);
@@ -1014,7 +1016,7 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   return postInOrder(tag, async () => {
     if (ts !== undefined) {
       const active = await self.registration.getNotifications({ tag });
-      if (active.some((n) => typeof n.data?.ts === 'number' && n.data.ts > ts)) return suppressSilently();
+      if (active.some((n) => typeof n.data?.ts === 'number' && n.data.ts > ts)) return suppressSilently(true);
     }
     if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
     await self.registration.showNotification(title, {
@@ -1232,7 +1234,7 @@ self.addEventListener('push', (e) => {
       const clearedEarly = wasCleared(d, startGen);
       const staleRead = !looking && !clearedEarly && !(await stillUnread(d));
       const quiet = (looking || clearedEarly || staleRead) && !d.test;
-      const { tag, suppressed: clearedInShow } = await show(quiet ? { ...d, alert: false } : d, startGen);
+      const { tag, suppressed: clearedInShow, stale } = await show(quiet ? { ...d, alert: false } : d, startGen);
       const suppress = quiet || clearedInShow || stoppedRings.has(tag) || wasCleared(d, startGen);
       if (suppress) {
         if (!clearedInShow) {
@@ -1250,7 +1252,8 @@ self.addEventListener('push', (e) => {
         performance.mark('dither:suppressed', { detail: tag });
       }
       await outcome(d, 'delivered');
-      await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
+      // A stale replacement left the newer row on screen. Only report delivery of the older push.
+      if (!stale) await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
       await keeping;
     })(),
   );

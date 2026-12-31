@@ -147,7 +147,7 @@ export class Hindsight {
     this.rejected = rejected;
     this.behCache.clear();
     // Only the want head affects worth. Timing, owed and ambient-only keys have their own scope.
-    const skip = new Set(rejected.map((key) => key.replace(/^want\|/, '')));
+    const skip = new Set(rejected.filter((key) => key.startsWith('want|')).map((key) => key.slice(5)));
     const convAcc = new Map<string, { prec: number; sum: number; n: number }>();
     const personAcc = new Map<string, { prec: number; sum: number; n: number }>();
     const expCounts = new Map<string, number>();

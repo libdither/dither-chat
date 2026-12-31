@@ -761,8 +761,9 @@ export class LoudLearner {
         this.implicitCache = { at: now, examples: gathered.loudImplicit };
       }
       const ex = [...this.answerExamples(now), ...(this.implicitCache?.examples ?? [])];
-      const model = await this.retrain.trainLoud(ex, this.rejected, now);
-      if (this.stopped) return;
+      const rejected = this.rejected;
+      const model = await this.retrain.trainLoud(ex, rejected, now);
+      if (this.stopped || this.rejected !== rejected) return;
       this.model = model;
       this.stale = false;
       this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true, policy: WAIT_POLICY_VERSION } satisfies Saved);
@@ -791,8 +792,12 @@ export class LoudLearner {
   onForget?: (keys: readonly string[], now: number) => void;
 
   private setRejected(key: string, rejected: boolean, now: number) {
-    this.rejected = rejected ? [...new Set([...this.rejected, key])] : this.rejected.filter((k) => k !== key);
-    this.onForget?.(this.rejected, now);
+    const keys = rejected ? [...new Set([...this.rejected, key])] : this.rejected.filter((k) => k !== key);
+    // A worker failure or restart must not undo Forget. The next successful fit clears stale.
+    this.store.setMetaValue('attn_model', { model: this.model, rejected: keys, marks: true, stale: true } satisfies Saved);
+    this.stale = true;
+    this.rejected = keys;
+    this.onForget?.(keys, now);
   }
 
   /** Forget something learned, for good, or let it be learned again (keys as learnedList gives them). */

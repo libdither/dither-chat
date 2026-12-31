@@ -285,7 +285,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     let wildcards = 0;
     let pushedUnread = false;
     let level: P.TriageDecision | null = null;
-    // The newest unread message triage put in a tier, as Attention.input reads it (`lastPush`).
+    // A fresh unread Sound takes precedence over quieter follow-ups, as in Attention.input.
     let told: (typeof c.incoming)[number] | null = null;
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
       const m = c.incoming[i];
@@ -295,7 +295,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
       const triaged = m.triagedAt == null || m.triagedAt <= t;
       if (m.pushed && triaged) {
         pushedUnread = true;
-        told ??= m;
+        if (!told || (told.level !== 'push' && m.level === 'push' && t - m.ts <= PIN_FOR)) told = m;
       }
       // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
       if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
