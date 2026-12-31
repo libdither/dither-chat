@@ -474,7 +474,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
                 <div class="msg-gutter" />
                 <div class="msg-main">
                   <PendingBody body={p.body} conversationId={p.conversationId} />
-                  {p.files.length ? <PendingFiles tempId={p.key} names={p.files} held={p.filesComing} /> : null}
+                  {p.files.length ? <PendingFiles send={p} /> : null}
                   <PendingNote s={p} />
                 </div>
               </div>

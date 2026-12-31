@@ -28,7 +28,7 @@ away.
   shows "Waiting for the hub" instead: it tries again when the hub is back, and does not hold a send.
 - **Send while files are still uploading**, and the message goes to the outbox as any send does (docs/sync.md). The
   hub takes it at once and holds it until the files are in (see "A send the hub holds"). Its pending copy shows the
-  tiles and a line: "Sending · 376 KB of 711 KB · about 4 s left". The composer is free at once.
+  tiles and a line reading "Uploading to hub · 376 KB of 711 KB · about 4 s left". The composer is free at once.
 - **Look before it goes.** Photos and videos in the row are tiles at their own shape (112px high, 84px on a phone,
   up to 220px wide), × in the corner, the name and size on a hover. A click opens one in a box over the chat, as
   other files open on a computer: as large as the window lets it be and never past its own size, with its name,
@@ -206,7 +206,13 @@ marked `filesComing` (`packages/hub/src/sendqueue.ts`). From then on the send is
 
 - **It heads its chat.** The sends after it in the chat, from any device, wait behind it ("waiting on the message
   above"), so they still go out in the order they were sent. The page uploads its files on, its own copy hidden behind
-  the hub's row, after a reload too; the row says "The hub has it, and sends it once the files are in".
+  the hub's row, after a reload too. The row names the destination, for example "Queued for Discord".
+- **Edit** pauses delivery and opens the caption below the files, even if the message had no text. The same files
+  keep uploading. The hub holds the row without a countdown or a partial send, including after a restart. Before
+  the hub takes the message, the device keeps the pause with the send in its outbox. **Close** leaves delivery
+  paused. **Edit** opens the caption again. Reloading restores the last saved caption and keeps the send paused.
+  **Save & send** resumes the original send with the new text, keeping
+  the reply, send options and place in the queue. **Cancel** on the paused row discards the send and files.
 - **Sent when the last byte lands** (`Uploads.onWhole`): the row stops waiting, and goes as any other (a chat that
   moved on meanwhile holds it, as it holds any send). The page stops uploading once the row no longer waits, and
   keeps showing the photos from its own copy until the row is through (sent, cancelled or failed), a held one too.
@@ -240,8 +246,11 @@ marked `filesComing` (`packages/hub/src/sendqueue.ts`). From then on the send is
 - **Another file**: a ring and "2.1 MB of 6.0 MB".
 - The ring and the counts are the hub's own count of what it has, never the browser's count of bytes sent. Amber
   while the hub is out of reach; a tick once it has all of it.
-- **The line** under a pending copy: "Packing…", then "Sending · 376 KB of 711 KB · about 4 s left". With the link
-  lost and the send with the hub: "Link lost · the hub has all 2, at least fair · sends as is in 4:12", or "waits: not all
+- **The line** under a pending copy reads "Packing…", then "Uploading to hub · 376 KB of 711 KB · about 4 s left".
+  During an edit the line changes to "Uploaded to hub" when the last file arrives. Once the hub hands the send to
+  the account the status reads "Sending from hub to Discord…" (or the chat's service). Only the first leg reports
+  bytes and time remaining. If the link drops while the hub waits for files, the line reads
+  "Link lost · the hub has all 2, at least fair · sends as is in 4:12", or "waits: not all
   fair yet", or "the hub waits for this phone" with Never set.
 - A piece that has moved nothing for 30 s (`STALL_MS`) is given up as no answer and tried again, so a link gone
   silent does not hang an upload.
@@ -388,7 +397,8 @@ DELETE /api/uploads/transforms/:jobId      cancels and kills the process group
   packed and what is left. `sendline.test.ts`: the line's words.
 - `scripts/verify-pictures.ts` (CI): a pasted photo made progressive in headless Chromium, its pieces held and let go
   one at a time over DevTools; at each, the badge says what the hub could send, worked out from the hub's own bytes.
-  Sent mid-upload, the hub takes it at once and sends it whole at the last byte. A second photo, sent and then cut off
+  Sent mid-upload, the hub takes it at once. Editing keeps the upload going through the last byte, then saving
+  sends the whole picture with its new caption. Another photo is sent and then cut off
   by cutting the link (`link-proxy.ts`): the pending copy says what the hub has and when it sends; a minute later the
   hub sends it cut after a whole layer, at least fair; back online, the page shows the message. Then Settings →
   Sending, kept on the hub.

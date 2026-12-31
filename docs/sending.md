@@ -234,8 +234,9 @@ network named the message, then the message's own receipts.
 
 A send is **held** when anything came into its chat after what you could see as you pressed Send (someone else's
 message, or your own from another device or app): "N new messages came in since you wrote this", with those messages
-marked, and **Send**, **Edit** (it is cancelled and its text goes back into the box; attach its files again) and
-**Cancel**. The sends behind it in the chat wait with it. A reply from a notification is held the same way when more
+marked, and **Send**, **Edit** and **Cancel**. For a text-only send, Edit cancels it and puts the text back in
+the box. For a [file send](uploads.md#a-send-the-hub-holds), Edit pauses delivery while the files keep uploading
+and opens the caption in place. The sends behind it in the chat wait with it. A reply from a notification is held the same way when more
 came after the message it answers, and the notification says "Reply waiting".
 
 **Settings → Sending**: how long a held send counts down before it goes by itself, from 0 to 120 seconds, default 10

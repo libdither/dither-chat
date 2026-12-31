@@ -1802,9 +1802,36 @@
   .pending.with-files {
     opacity: 1;
   }
-  .pending.with-files .msg-body,
-  .pending.with-files .pending-note {
+  .pending.with-files .msg-body {
     opacity: 0.6;
+  }
+  .pending.with-files:has(.pending-caption) .msg-body {
+    display: none;
+  }
+  .pending.with-files .pending-note {
+    font-size: 12px;
+  }
+  .pending.with-files.hub .pending-note {
+    color: var(--text-dim);
+  }
+  .pending.with-files .pending-caption {
+    display: block;
+    box-sizing: border-box;
+    width: min(100%, 36rem);
+    margin: 6px 0;
+    padding: 7px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-raised);
+    color: var(--text);
+    font: inherit;
+    resize: vertical;
+  }
+  .pending-caption:focus {
+    outline: 1px solid var(--accent);
+  }
+  .app.phone .pending.with-files .pending-actions button {
+    min-height: 42px;
   }
   .upload-bar {
     display: block;

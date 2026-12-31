@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
 import { cutSettings, loadCutSettings } from '../../cutsettings.ts';
 import { sendLine } from '../../sendline.ts';
+import type { ShownSend } from '../../sendrows.ts';
 import { release, urlOf } from '../../sentcopies.ts';
 import { connected, filesOf, uploadsOf } from '../../state.ts';
 import { Icon } from '../icons.tsx';
@@ -25,9 +26,12 @@ function useNow(on: boolean): number {
  * shape, showing what the hub has of each, other files by name with a ring; and a line for all of them: sending, how
  * much and how long, or with the link lost, what the hub has and when it sends them as they are.
  */
-export function PendingFiles({ tempId, names, held }: { tempId: string; names: string[]; held?: boolean }) {
+export function PendingFiles({ send }: { send: ShownSend }) {
+  const { key: tempId, files: names } = send;
+  const held = send.filesComing && send.mark === 'hub';
   const files = filesOf(tempId);
-  const jobs = uploadsOf(tempId);
+  // A live update can arrive before the final PUT answers. The hub already knows the file is complete.
+  const jobs = send.from === 'device' || send.filesComing ? uploadsOf(tempId) : [];
   const [urls, setUrls] = useState<(string | null)[]>([]);
   useEffect(() => {
     const shown = files.filter((f) => /^(image|video)\//.test(f.type));
@@ -35,6 +39,7 @@ export function PendingFiles({ tempId, names, held }: { tempId: string; names: s
     return () => shown.forEach((f) => release(f.blob));
   }, [files.length, tempId]);
   const states = jobs.map(fileState);
+  const uploaded = send.from === 'hub' ? !send.filesComing : states.length === names.length && states.every((s) => s.status === 'done');
   const online = connected.value;
   useEffect(() => void (held && loadCutSettings(true)), [held]);
   const going = states.some((s) => s.status !== 'done' && s.status !== 'cancelled');
@@ -64,7 +69,13 @@ export function PendingFiles({ tempId, names, held }: { tempId: string; names: s
           ),
         )}
       </div>
-      {line && <span class={`pend-line${line.amber ? ' amber' : ''}`}>{line.text}</span>}
+      {line ? (
+        <span class={`pend-line${line.amber ? ' amber' : ''}`}>{line.text}</span>
+      ) : send.filesComing && !jobs.length ? (
+        <span class="pend-line">Waiting for files at hub…</span>
+      ) : send.editing && uploaded ? (
+        <span class="pend-line">Uploaded to hub</span>
+      ) : null}
     </div>
   );
 }

@@ -604,7 +604,7 @@ test('Timeline shows detached jump-to-latest banner when viewing older context',
   expect(jumpBtn?.textContent).toContain('Older messages · Jump to latest');
 });
 
-test('PendingBody renders Markdown and mentions, and file-only pending sends omit Edit', async () => {
+test('PendingBody renders Markdown and mentions, and file-only pending sends offer a caption editor', async () => {
   db.identityByNative.set('discord:u_alice', 'idn_alice');
   timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: [], hasMore: false, loading: false });
   pending.value = [
@@ -621,7 +621,7 @@ test('PendingBody renders Markdown and mentions, and file-only pending sends omi
 
   const fileRow = dom.container.querySelector('[data-temp-id="p_file"]')!;
   expect(fileRow.querySelector('.msg-body')).toBeNull();
-  expect([...fileRow.querySelectorAll('.pending-actions button')].map((b) => b.textContent)).toEqual(['Cancel']);
+  expect([...fileRow.querySelectorAll('.pending-actions button')].map((b) => b.textContent)).toEqual(['Edit', 'Cancel']);
 });
 
 test('Timeline displays Saving/Deleting inline indicators and disables actions across regular, system, and call messages', async () => {

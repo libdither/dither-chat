@@ -346,7 +346,7 @@ export function registerMessageRoutes<C extends MessagesRouteContext>(router: Ro
   router.post(/^\/api\/sends\/([\w~#.:-]+)$/, async ({ match, ctx, json, ok, bad }) => {
     const b = await json<Partial<P.SendAction>>();
     try {
-      return ok(ctx.queue.act(match[1]!, b.action as P.SendAction['action']));
+      return ok(ctx.queue.act(match[1]!, b.action as P.SendAction['action'], b.body));
     } catch (e) {
       return bad((e as Error).message, (e as { status?: number }).status ?? 500);
     }

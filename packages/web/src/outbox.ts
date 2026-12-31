@@ -25,6 +25,8 @@ export interface OutboxEntry {
   tempId: string;
   conversationId: string;
   body: string;
+  /** A caption edit started before posting. Keep uploading but wait for an explicit resume, even after a reload. */
+  editing?: boolean;
   ts: number;
   accountId?: string;
   replyTo?: string;
