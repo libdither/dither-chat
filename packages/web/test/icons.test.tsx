@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
 import { ICON_SHAPES, Icon } from '../src/ui/icons.tsx';
+import { DitherOrb } from '../src/ui/Loader.tsx';
 
 let dom: DomEnv;
 
@@ -14,6 +15,23 @@ beforeEach(() => {
 
 afterEach(async () => {
   await dom.cleanup();
+});
+
+test('loading orbs share one sprite until the last unmount and reuse it on the next load', async () => {
+  const count = () => dom.document.getElementsByTagName('*').length;
+  const initial = count();
+  await dom.mount(<div><DitherOrb /><DitherOrb appear={false} /></div>);
+  const turn = dom.document.getElementById('orb-turn');
+  expect(dom.document.querySelectorAll('#orb-turn')).toHaveLength(1);
+  expect(dom.document.querySelectorAll('#orb-in')).toHaveLength(1);
+  await dom.rerender(<div><DitherOrb /></div>);
+  expect(dom.document.getElementById('orb-turn')).toBe(turn);
+  await dom.rerender(null);
+  expect(count()).toBe(initial);
+  await dom.rerender(<DitherOrb />);
+  expect(dom.document.getElementById('orb-turn')).toBe(turn);
+  await dom.rerender(null);
+  expect(count()).toBe(initial);
 });
 
 describe('Icon sprite', () => {
