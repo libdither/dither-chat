@@ -187,9 +187,10 @@ with Open and Remove, and More while Discord has more.
 
 ## Remove Embeds, Report
 
-Before sending, use **×** on the [draft preview](messages.md#link-previews-you-send). Signal omits the card.
+Before sending, use **Hide** on the [draft preview](messages.md#link-previews-you-send). **Show** restores it.
+With the preview hidden, Signal omits the card.
 On accounts that support removal, Discord suppresses all embeds after sending and Telegram edits the preview
-out. Where the sender has no control over previews, **×** hides the card in the draft only.
+out. Where the sender has no control over previews, **Hide** affects the draft only.
 
 Taking the link previews off a message, where the network lets you (capability `suppressEmbeds`,
 `POST /api/messages/:id/remove-previews`). The hub's copy keeps none once the network said yes: it drops them from
