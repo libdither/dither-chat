@@ -356,7 +356,7 @@ internal object NotificationRender {
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
             val alert = tier == "push" && d.optBoolean("alert", true)
-            if (newerShowing(c, conv, latestTs, alert)) return@synchronized PostResult.DROPPED
+            if (!keep && newerShowing(c, conv, latestTs, alert)) return@synchronized PostResult.DROPPED
 
             val people = LinkedHashMap<String, Person>()
             fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
@@ -651,7 +651,7 @@ internal object NotificationRender {
         look?.large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
         return postIfCurrent(
             cleared = { isCleared(ts, if (keep) null else loadCleared(c)[tag], keep, startGen, clearGen[tag] ?: 0L) },
-            stale = { newerShowing(c, tag, ts, !quiet) },
+            stale = { !keep && newerShowing(c, tag, ts, !quiet) },
         ) {
             b.setContentIntent(Notifications.open(c, hash, tag.hashCode()))
             attachActions(c, b, tag, nid, device, marks, false, null, list = false)
@@ -764,12 +764,15 @@ internal object NotificationRender {
             noteCleared(c, chat, upTo)
             val active = nm(c).activeNotifications
             val shown = active.firstOrNull { it.tag == chat && it.id == ID }?.notification
-            if (shown == null || (!shown.extras.getBoolean(KEEP) && !trim(c, chat, shown, upTo))) {
+            val keptShown = shown != null && (shown.extras.getBoolean(KEEP) || trim(c, chat, shown, upTo))
+            if (!keptShown) {
                 nm(c).cancel(chat, ID)
                 if (shown?.group == SHADE_GROUP || synchronized(changes) { shadeChanges[chat]?.first != null }) foldShade(c, removed = chat)
             }
             val row = active.firstOrNull { it.tag == "list:$chat" && it.id == ID }?.notification
-            if (row == null || !trimRow(c, "list:$chat", row, upTo)) unlist(c, chat)
+            val keptRow = row != null && trimRow(c, "list:$chat", row, upTo)
+            if (!keptRow) unlist(c, chat)
+            if (!keptShown && !keptRow) posted.record(chat, null, 0L)
         }
     }
 
@@ -894,6 +897,7 @@ internal object NotificationRender {
 
     /** A notification is gone. When it was a list row or a quiet shade row, its summary follows. */
     fun dismissed(c: Context, tag: String, shade: Boolean = false) {
+        synchronized(clearLock) { posted.record(tag.removePrefix("list:"), null, 0L) }
         if (shade) return foldShade(c, removed = tag)
         if (!tag.startsWith("list:")) return
         synchronized(changes) {

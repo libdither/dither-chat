@@ -186,10 +186,11 @@ try {
   // nothing shown.
   await away();
   const [a, b] = [conv, unread!.id];
-  await show({ ...alert, conversationId: a, lines: [{ ...alert.lines[0], ts: 1000 }] }, { ...alert, conversationId: b, lines: [{ ...alert.lines[0], ts: 5000 }] });
+  const step4 = Date.now() + 1000;
+  await show({ ...alert, conversationId: a, lines: [{ ...alert.lines[0], ts: step4 + 1000 }] }, { ...alert, conversationId: b, lines: [{ ...alert.lines[0], ts: step4 + 5000 }] });
   await until('both to show', async () => (await inWorker()).filter((n) => n.tag === a || n.tag === b).length === 2, 20_000, inWorker);
   const before = (await inWorker()).length;
-  await deliver({ clear: a, upTo: 2000, more: [{ clear: b, upTo: 4000 }, { clear: reminded.id, upTo: Date.now() }], device: 'test' });
+  await deliver({ clear: a, upTo: step4 + 2000, more: [{ clear: b, upTo: step4 + 4000 }, { clear: reminded.id, upTo: step4 + 6000 }], device: 'test' });
   const left = await until(
     'the clear to close the older one',
     async () => {
@@ -209,7 +210,7 @@ try {
   await until('the worker to see a focused visible window', async () => (await windows()).some((w) => w.focused && w.visibilityState === 'visible'));
   await p.evalWorker('/sw.js', `performance.clearMarks('dither:suppressed')`);
   const focusedTag = unread!.id;
-  await deliver({ ...alert, conversationId: focusedTag, lines: [{ ...alert.lines[0], ts: Date.now() }] });
+  await deliver({ ...alert, conversationId: focusedTag, lines: [{ ...alert.lines[0], ts: step4 + 10_000 }] });
   const suppressedMarks = () => p.evalWorker<string[]>('/sw.js', `performance.getEntriesByName('dither:suppressed').map((m) => m.detail)`);
   await until('the focused push to be suppressed', async () => (await suppressedMarks()).includes(focusedTag), 20_000, suppressedMarks);
   check(!(await inPage()).some((n) => n.tag === focusedTag), 'a push while a window is focused is suppressed and leaves no notification up', await inPage());
@@ -224,7 +225,7 @@ try {
   check(checkRead.unread === false, '/api/push/still-unread reports false for the read chat', checkRead);
   let staleUnread = '';
   for (const c of boot.conversations) {
-    if (c.id === conv || c.id === newer.id || c.id === reminded.id) continue;
+    if (c.id === conv || c.id === unread?.id || c.id === newer.id || c.id === reminded.id) continue;
     const r = (await (await call('GET', `/api/push/still-unread?tag=${encodeURIComponent(c.id)}&ts=${staleTs}`)).json()) as { unread: boolean };
     if (r.unread) {
       staleUnread = c.id;

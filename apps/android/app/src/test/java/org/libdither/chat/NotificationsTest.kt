@@ -26,6 +26,10 @@ class NotificationsTest {
         assertTrue(posted.newer("room", 20L, emptyList(), 11L))
         assertFalse(posted.newer("other", 20L, emptyList(), 11L))
         assertFalse(posted.newer("room", 40L, active, 11L))
+        // Clearing a notification forgets its pending timestamp immediately.
+        posted.record("room", null, 0L)
+        assertFalse(posted.newer("room", 20L, emptyList(), 11L))
+        posted.record("room", 30L, 10L)
         assertFalse(posted.newer("room", 20L, emptyList(), 5010L))
     }
 

@@ -1013,7 +1013,7 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
   const { title, body } = grouped(d);
   const ts = newest(d);
   return postInOrder(async () => {
-    if (ts !== undefined) {
+    if (!d.keep && ts !== undefined) {
       const active = await self.registration.getNotifications({ tag });
       if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert && !allowEqualDowngrade)))) {
         return suppressSilently(true);
