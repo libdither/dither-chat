@@ -66,6 +66,24 @@ const PHONE = /android|iphone|ipad|\bios\b/i;
 /** Activity events that mean a notification no longer shows on the device that sent them (sw.js `outcome`). */
 const GONE = new Set(['tapped', 'dismissed', 'suppressed', 'replied', 'blocked']);
 
+type Report = Pick<DeviceWord, 'event' | 'conversationId' | 'device' | 'messageId' | 'notificationId'>;
+
+/** A late alert may show lines newer than its triggering message. Prefer what actually went to the device. */
+function displayedTs(w: Report, one: (sql: string, id: string) => Row | null): number | 'keep' | undefined {
+  if (w.notificationId) {
+    const look = one('SELECT look FROM notification WHERE id = ?', w.notificationId)?.look;
+    if (look) {
+      try {
+        const parsed = JSON.parse(look);
+        if (parsed.keep === true) return 'keep';
+        const ts = parsed.lines?.at(-1)?.ts;
+        if (typeof ts === 'number') return ts;
+      } catch {}
+    }
+  }
+  if (w.messageId) return one('SELECT ts FROM message WHERE id = ?', w.messageId)?.ts;
+}
+
 type ClearRelay = 'chrome' | 'firefox';
 
 /**
@@ -112,7 +130,7 @@ export class BrowserClears {
   /** A push went to this registration (desktop browser or Android app): what it shows now, under this tag, up to `ts`. */
   shown(r: Row, tag: string, ts: number, now = Date.now()) {
     if (r.clears !== 1 && !clearRelay(r.endpoint, r.label)) return;
-    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at').run(r.id, tag, ts, now);
+    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at WHERE excluded.ts >= active_notification.ts').run(r.id, tag, ts, now);
   }
 
   /** A kept notification (a reminder) took the place of what showed under this tag there: no read closes it. */
@@ -124,11 +142,25 @@ export class BrowserClears {
    * What a device said happened to a notification (activity.ts `noted`): tapped, swiped, replied to, or closed at once
    * because the app was in sight, it no longer shows there. `device` is the registration's id, or its page's.
    */
-  noted(w: { event: string; conversationId: string | null; device: string }) {
+  noted(w: Report) {
     if (!GONE.has(w.event) || !w.conversationId || !w.device) return;
+    // Delayed activity for an old row cannot retire its replacement. Legacy devices may send no timestamp.
+    const shown = displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null);
+    if (shown === 'keep') return;
+    let through = shown ?? Number.MAX_SAFE_INTEGER;
+    // A delayed disappearance of a silent row (e.g. Show B) must not retire an equal-timestamp Sound escalation.
+    if (w.notificationId && typeof shown === 'number') {
+      const n = this.db.query('SELECT rowid AS rid, sent_at, alert FROM notification WHERE id = ?').get(w.notificationId) as Row | null;
+      if (n && n.alert !== 1) {
+        const newerSound = this.db
+          .query('SELECT 1 FROM notification WHERE conversation_id = ? AND id != ? AND alert = 1 AND (sent_at > ? OR (sent_at = ? AND rowid > ?)) LIMIT 1')
+          .get(w.conversationId, w.notificationId, n.sent_at, n.sent_at, n.rid);
+        if (newerSound) through -= 1;
+      }
+    }
     this.db
-      .query(`DELETE FROM active_notification WHERE tag = ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
-      .run(w.conversationId, w.device, w.device);
+      .query(`DELETE FROM active_notification WHERE tag = ? AND ts <= ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
+      .run(w.conversationId, through, w.device, w.device);
   }
 
   /**
@@ -210,7 +242,11 @@ export class BrowserClears {
   sending(sub: string, plan: ClearPlan, now = Date.now()): { done(): void; undo(): void } {
     const id = this.db.query('INSERT INTO push_clear (sub_id, at, free, tags) VALUES (?, ?, ?, ?)').run(sub, now, plan.free ? 1 : 0, JSON.stringify(plan.tags)).lastInsertRowid;
     return {
-      done: () => this.forget(sub, plan.tags),
+      done: () => {
+        // The reservation moves with the subscription even while this clear is in flight.
+        const current = this.db.query('SELECT sub_id FROM push_clear WHERE rowid = ?').get(id) as Row | null;
+        if (current) this.forget(current.sub_id, plan.tags);
+      },
       undo: () => void this.db.query('DELETE FROM push_clear WHERE rowid = ?').run(id),
     };
   }
@@ -258,22 +294,7 @@ export function clearLateShown(
   w: Pick<DeviceWord, 'event' | 'notificationId' | 'conversationId' | 'messageId' | 'kind' | 'device'>,
 ): Promise<boolean> {
   if (w.event !== 'shown' || w.kind !== 'message' || !w.conversationId || !w.device) return Promise.resolve(false);
-  let msgTs: number | undefined;
-  if (w.messageId) {
-    const m = d.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ?', w.messageId);
-    if (typeof m?.ts === 'number') msgTs = m.ts;
-  }
-  if (msgTs === undefined && w.notificationId) {
-    const n = d.store.one<{ look: string | null }>('SELECT look FROM notification WHERE id = ?', w.notificationId);
-    if (n?.look) {
-      try {
-        const parsed = JSON.parse(n.look) as { lines?: { ts?: unknown }[]; keep?: unknown };
-        if (parsed.keep === true) return Promise.resolve(false);
-        const lastTs = parsed.lines?.at(-1)?.ts;
-        if (typeof lastTs === 'number') msgTs = lastTs;
-      } catch {}
-    }
-  }
+  const msgTs = displayedTs(w, (sql, id) => d.store.one<Row>(sql, id));
   if (typeof msgTs !== 'number') return Promise.resolve(false);
   if (d.delivery.readTs(w.conversationId) < msgTs) return Promise.resolve(false);
   return d.push.clearDevice(w.device, w.conversationId, msgTs).catch((e) => (d.failed(e), false));

@@ -1,5 +1,5 @@
 /**
- * Physical value-of-attention and interruption engine (shadowing loudness.ts).
+ * Physical value-of-attention and interruption engine for live notification decisions.
  *
  * Every quantity is in physical units — expected minutes, endorsed attention minutes, and positive
  * opportunity-cost multipliers — with zero unitless 0-100 score brackets:
@@ -13,9 +13,9 @@
  *  3. Spoilage S(d) over delay d (endorsed minutes lost by waiting):
  *       combines ordinal can-wait half-lives [10m, 1h, 6h, 7d] with owed-reply urgency.
  *  4. Four-band physics rule:
- *       Sound wins over Show  iff  S(20m) - S(3m)   > lambda * switchMin + (lambda - 1) * min(actMin, 5)
- *       Show  wins over Inbox iff  S(240m) - S(20m) > c_shade (0.35 endorsed min)
- *       Inbox wins over Unread iff V                > c_row   (0.10 endorsed min)
+ *       Sound wins over Show  iff  E[S(silent)] - S(3m)   > lambda * switchMin + (lambda - 1) * min(actMin, 5)
+ *       Show  wins over Inbox iff  S(240m) - E[S(silent)] > c_shade (0.18 endorsed min)
+ *       Inbox wins over Unread iff V                > c_row   (0.24 endorsed min)
  */
 import type * as P from '@dither-chat/protocol';
 import { formatEstTime } from '@dither-chat/protocol';
@@ -44,8 +44,8 @@ export type MailKind = 'direct' | 'group' | 'automated' | 'newsletter';
 export interface PriceContext {
   /** Active desktop session outside chat (delivery.inUse). */
   desk: boolean;
-  /** Typical minutes to see a silent notification in this state, once observed often enough. */
-  silentDelayMin?: number;
+  /** Observed minutes to see silent notifications in this state, including misses. */
+  silentDelaysMin?: readonly number[];
   /** The app is actively in use on a device. */
   inChat?: boolean;
   /** Local hour 0..23 (fractional allowed). */
@@ -87,7 +87,7 @@ export function inferAttentionPrice(ctx: PriceContext, params: PriceParams = {})
   const clampAdj = (x?: number) => Math.max(-1.2, Math.min(1.2, x ?? 0));
   const swAdj = Math.exp(clampAdj(params.switchLog));
 
-  // Smooth cyclic circadian factor on switch cost (peaks ~02:30 at ~2.1x, softest ~19:00 at ~0.85x).
+  // Smooth cyclic circadian factor on switch cost (peaks near 02:30 at ~1.57×).
   const rad = (2 * Math.PI * ((ctx.hour % 24) + 24)) / 24;
   // cos(rad - 0.65) peaks near 02:30 (2.5h = 0.65 rad) and troughs near 14:30.
   const nightWave = Math.cos(rad - 0.65);
@@ -204,7 +204,7 @@ export function endorsedMultiplier(
     } else if (facts.group || facts.keyword) {
       m0 = 0.85;
     } else if (facts.shape === 'group') {
-      if (facts.cap || facts.native === 'none') {
+      if (facts.cap || facts.native === 'none' || groupInboxOnly(facts)) {
         m0 = 0.15;
       } else {
         const chatBond = facts.chatBond ?? 0;
@@ -335,9 +335,9 @@ export interface ValueDecision {
   estMin: number;
   /** Total expected endorsed value V in endorsed minutes. */
   endorsedMin: number;
-  /** Spoilage saved by Sound (3m) vs Show (20m) in endorsed minutes. */
+  /** Spoilage saved by Sound (3m) vs waiting for a silent notification in endorsed minutes. */
   spoilageSoundMin: number;
-  /** Spoilage saved by Show (20m) vs Inbox (4h) in endorsed minutes. */
+  /** Spoilage saved by a silent notification vs Inbox (4h) in endorsed minutes. */
   spoilageShowMin: number;
   /** Interruption cost of sounding now (lambda * switchMin + deferral premium) in endorsed minutes. */
   interruptCostMin: number;
@@ -360,6 +360,11 @@ function waitSpoilageFrac(wait: readonly [number, number, number, number], delay
     s += wait[i] * (1 - Math.pow(2, -delayMin / HALF_LIFE_MIN[i]));
   }
   return s;
+}
+
+/** Group chatter under mentions-only settings can still rank in the inbox. Explicit rules take precedence. */
+export function groupInboxOnly(f: Facts): boolean {
+  return f.shape === 'group' && f.notify === false && !f.mention && !f.reply && !f.keyword && !f.followed;
 }
 
 /** Evaluate physical value, spoilage, interruption cost, and resulting band. */
@@ -421,10 +426,14 @@ export function scoreValue(input: ValueInput): ValueDecision {
     return (epistemicV + urgentStakesV) * wf + owedV * (0.65 * wf + 0.35 * of);
   };
 
-  // If you were just in chat, you'll see a silent Show within ~5m anyway — sounding saves very little delay.
-  const showDelayMin = input.priceCtx.silentDelayMin ?? (input.priceCtx.inChat ? 5 : DELAY_MIN.show);
-  const spoilageSoundMin = Math.max(0, spoilageAt(showDelayMin) - spoilageAt(DELAY_MIN.sound));
-  const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - spoilageAt(showDelayMin));
+  // Average loss, not delay: a missed notification can cost much more than the median quick glance.
+  // Replace one of 30 prior observations with each actual sighting, then use the sample alone.
+  const delays = input.priceCtx.silentDelaysMin ?? [];
+  const prior = Math.max(0, 30 - delays.length);
+  const priorDelay = input.priceCtx.inChat ? 5 : DELAY_MIN.show;
+  const lossIfSilent = (prior * spoilageAt(priorDelay) + delays.reduce((sum, d) => sum + spoilageAt(d), 0)) / (prior + delays.length);
+  const spoilageSoundMin = Math.max(0, lossIfSilent - spoilageAt(DELAY_MIN.sound));
+  const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - lossIfSilent);
 
   // Interruption cost = context switch paid at current lambda + deferral premium on work that could wait for a break.
   const interruptCostMin = price.lambda * price.switchMin + Math.max(0, price.lambda - 1) * Math.min(estMin, MAX_DEFER_MIN);
@@ -439,7 +448,7 @@ export function scoreValue(input: ValueInput): ValueDecision {
   let band: P.LoudBand;
   if (input.rule === 'always') {
     band = input.silently || input.spoofed ? 'show' : 'sound';
-  } else if (input.rule === 'list') {
+  } else if (input.rule === 'list' || groupInboxOnly(input.facts)) {
     band = endorsedMin > ROW_COST_MIN * 0.5 ? 'inbox' : 'unread';
   } else if (spoilageSoundMin > interruptCostMin) {
     band = input.silently || input.spoofed || input.priceCtx.quietHours ? 'show' : 'sound';

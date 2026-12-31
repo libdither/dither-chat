@@ -112,6 +112,33 @@ describe('the service', () => {
     svc.remove({ endpoint: ep('a') });
   });
 
+  test('offline sounds and silent pushes collapse independently even when the relay receives them backwards', async () => {
+    const d = device();
+    const id = svc.subscribe({ endpoint: ep('ordered'), p256dh: d.p256dh, auth: d.auth64 }, 'Phone')!;
+    try {
+      const start = received.length;
+      const send = (ts: number, alert: boolean) => svc.notify('Room', 'Update', 'room', { tier: 'push', alert, ts });
+      await send(10, false);
+      await send(20, true);
+      await send(30, false);
+      await send(40, true);
+      const items = received.slice(start).map((r) => ({
+        topic: r.headers.get('topic')!, ts: JSON.parse(decrypt(r.body, d.ua, d.auth)).ts,
+      }));
+      const [quiet, sound] = items;
+      expect(quiet.topic).not.toBe(sound.topic);
+      expect(items.map((i) => i.topic)).toEqual([quiet.topic, sound.topic, quiet.topic, sound.topic]);
+      for (const item of items) expect(item.topic).toMatch(/^[A-Za-z0-9_-]{1,32}$/);
+      // The earlier silent request completes after the later Sound.
+      const pending = new Map<string, number>();
+      for (const i of [1, 0, 3, 2]) pending.set(items[i].topic, items[i].ts);
+      expect(pending.get(sound.topic)).toBe(40);
+      expect(pending.get(quiet.topic)).toBe(30);
+    } finally {
+      svc.remove({ id });
+    }
+  });
+
   test('a test push reaches only that device and works', async () => {
     const a = device();
     const b = device();
@@ -379,6 +406,39 @@ describe('push servers, allowed from the app', () => {
       expect((await post('/api/push/servers', { origin: 'https://ntfy.example.net' }, { origin: 'https://evil.example' })).status).toBe(403);
       const ok = await post('/api/push/servers', { origin: 'https://ntfy.example.net' }, { origin: url });
       expect(await ok.json()).toEqual({ ok: true, origin: 'https://ntfy.example.net', registered: 1 });
+      const oldEndpoint = new URL('/old', svc.servers().find((s) => s.devices === 1)!.origin).href;
+      const target = new URL('/new', oldEndpoint).href;
+      const oldId = svc.subscribe(sub(oldEndpoint), 'Android test', true)!;
+      store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run('mobile', oldId);
+      store.db.query("INSERT INTO device_rule VALUES (?, 'conversation', 'room', 'none')").run(oldId);
+      store.db.query("INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, 'room', 10, 20)").run(oldId);
+      store.db.query("INSERT INTO push_clear VALUES (?, 30, 0, '[]')").run(oldId);
+      const renewal = { subscription: { endpoint: target, keys: sub(target) }, oldEndpoint };
+      const rotated = await post('/api/push/subscribe', renewal);
+      const { id } = await rotated.json() as { id: string };
+      expect(rotated.status).toBe(200);
+      expect(id).not.toBe(oldId);
+      expect(store.one('SELECT id FROM push_subscription WHERE id = ?', oldId)).toBeNull();
+      expect(store.one('SELECT label, device, clears FROM push_subscription WHERE id = ?', id)).toEqual({ label: 'Android test', device: 'mobile', clears: 1 });
+      expect(svc.desktops()).not.toContain('mobile');
+      // Native clients also unsubscribe the retired endpoint for compatibility with older hubs.
+      expect((await post('/api/push/unsubscribe', { endpoint: oldEndpoint })).status).toBe(200);
+      expect(store.one("SELECT device, level FROM device_rule WHERE target = 'room'")).toEqual({ device: 'mobile', level: 'none' });
+      expect(store.one("SELECT target_id, ts FROM active_notification WHERE tag = 'room'")).toEqual({ target_id: id, ts: 10 });
+      expect(store.one("SELECT sub_id FROM push_clear WHERE at = 30")).toEqual({ sub_id: id });
+      expect(store.one('SELECT device FROM push_subscription WHERE id = ?', id)).toEqual({ device: 'mobile' });
+      // Unlinked muted subscription rotating into an already-linked replacement migrates its mute onto the page device key.
+      const unlinkedEp = new URL('/unlinked', oldEndpoint).href;
+      const linkedEp = new URL('/linked', oldEndpoint).href;
+      const unlinkedId = svc.subscribe(sub(unlinkedEp), 'Browser A')!;
+      const linkedId = svc.subscribe(sub(linkedEp), 'Browser A')!;
+      store.db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run('page-1', linkedId);
+      store.db.query("INSERT INTO device_rule VALUES (?, 'conversation', 'muted-room', 'none')").run(unlinkedId);
+      const rotatedLinked = await post('/api/push/subscribe', { subscription: { endpoint: linkedEp, keys: sub(linkedEp) }, oldEndpoint: unlinkedEp });
+      expect(rotatedLinked.status).toBe(200);
+      expect(store.one("SELECT device, level FROM device_rule WHERE target = 'muted-room'")).toEqual({ device: 'page-1', level: 'none' });
+      svc.remove({ id: linkedId });
+      svc.remove({ id });
       const asked = await post('/api/push/servers', { origin: 'ntfy.tail.ts.net', typed: true }, { origin: url });
       expect(asked.status).toBe(409);
       expect((await post('/api/push/servers', { origin: 'https://ntfy.example.net' }, {}, 'DELETE')).status).toBe(403);

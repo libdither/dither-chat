@@ -12,6 +12,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON, USAGE_HALF_LIFE } from '@dither-chat/protocol';
+import { readPosition } from './readposition.ts';
 import type { ReplyMarkChange, Store } from './store.ts';
 import type { Triage } from './triage.ts';
 import type { ActivityStore } from './activity.ts';
@@ -39,8 +40,8 @@ const DAY = 24 * HOUR;
 const FOLLOW_UP = HOUR;
 /** A group this size or smaller (you included) is talking to you. */
 const SMALL_GROUP = 6;
-/** 4 kept settled turns. 5 repairs turns counted before their messages were deleted. */
-const FEATURE_VERSION = 5;
+/** 4 kept settled turns. 5 repaired deleted turns. 6 reads group questions from facts. */
+const FEATURE_VERSION = 6;
 /** A conversation that got older messages folds again once none have arrived for this long. */
 const QUIET = 5_000;
 /** Scores move with time (an unanswered message ages, recency fades): all are recomputed this often. */
@@ -114,7 +115,7 @@ export interface FoldMessage {
   bot: boolean;
   mentionsMe: boolean;
   repliesToMe: boolean;
-  /** Triage's reasons say it asks a question. */
+  /** Triage detected a question. */
   question: boolean;
   pushed: boolean;
   /** Deleted, or a system line: moves the cursor, counts for nothing. */
@@ -721,7 +722,7 @@ const FOLD_SQL = `
   SELECT m.id, m.rowid AS rid, m.ts, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id,
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x JOIN identity xi ON xi.id = x.identity_id LEFT JOIN person xp ON xp.id = xi.person_id
-                 WHERE x.message_id = m.id AND (xp.is_self = 1 OR xi.id IN (SELECT self_identity FROM account))) AS reacted, t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question,
+                 WHERE x.message_id = m.id AND (xp.is_self = 1 OR xi.id IN (SELECT self_identity FROM account))) AS reacted, t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
          (SELECT rm.mark || ':' || rm.at FROM reply_mark rm WHERE rm.message_id = m.id AND rm.undone_at IS NULL) AS reply_mark
   FROM message m
   LEFT JOIN identity i ON i.id = m.author_id
@@ -809,10 +810,13 @@ export class Attention {
     const db = store.db;
     const v = db.query(`SELECT value FROM meta WHERE key = 'attention_version'`).get() as Row | null;
     if (v?.value !== String(FEATURE_VERSION)) {
-      if (v?.value === '4' && FEATURE_VERSION === 5) {
+      if (v?.value === '4' || v?.value === '5') {
+        // Only group turns use the question flag. Replay them in the normal sliced pump.
+        db.exec(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id IN
+          (SELECT id FROM conversation WHERE shape = 'group')`);
         // Version 4 already skipped deleted messages on replay. Only conversations with deletions since
         // message history began (the message_gone index) can need repair.
-        db.exec(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id IN
+        if (v.value === '4') db.exec(`UPDATE conv_feature SET stale_at = 0 WHERE conversation_id IN
           (SELECT conversation_id FROM message WHERE gone_how IS NOT NULL)`);
       } else {
         // Rows from another version mean something else: drop them, and the pump folds everything again.
@@ -1227,9 +1231,9 @@ export class Attention {
   }
 
   /** Triage decided on a message: if it was folded already, add what the fold could not see yet. */
-  triaged(messageId: string, d: { decision: P.TriageDecision; reasons: string[] }) {
+  triaged(messageId: string, d: { decision: P.TriageDecision; reasons: string[]; facts?: { question?: boolean } }, previous?: P.TriageDecision) {
     const db = this.store.db;
-    const m = db.query(`SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id
+    const m = db.query(`SELECT m.rowid AS rid, m.ts, m.conversation_id AS cid, m.author_id, i.person_id, i.is_bot
       FROM message m LEFT JOIN identity i ON i.id = m.author_id
       WHERE m.id = ? AND m.deleted = 0 AND m.kind != 'system'`).get(messageId) as Row | null;
     if (!m) return;
@@ -1239,11 +1243,13 @@ export class Attention {
     const place = this.place(m.cid);
     if (!place) return;
     const s: ConvState = JSON.parse(row.state);
-    const question = d.reasons.some((r) => r.includes('asks a question'));
-    if (lateTriage(s, place, { id: messageId, ts: m.ts, author: m.author_id, authorKey: m.person_id ?? m.author_id }, { pushed: d.decision === 'push' || d.decision === 'quiet' || d.decision === 'digest', question })) {
+    const question = !m.is_bot && !!d.facts?.question;
+    // A late escalation changes the score, but the original Show or Inbox already counted toward noise.
+    const counted = previous === 'push' || previous === 'quiet' || previous === 'digest' || s.lastPush?.id === messageId;
+    if (lateTriage(s, place, { id: messageId, ts: m.ts, author: m.author_id, authorKey: m.person_id ?? m.author_id }, { pushed: !counted && (d.decision === 'push' || d.decision === 'quiet' || d.decision === 'digest'), question })) {
       db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), m.cid);
-      this.pending.add(m.cid);
     }
+    this.pending.add(m.cid);
   }
 
   // ---------------------------------------------------------------- scoring
@@ -1292,18 +1298,13 @@ export class Attention {
     // An open message request waits under Requests, not in the inbox (add.ts); a network's notifications have a row
     // of their own (docs/feed.md).
     if (!c || QUIET_VARIANTS.has(c.variant) || (this.passHeldRequests ? this.passHeldRequests.has(cid) : requestHeld(db, cid))) return null;
-    // Across accounts, the most mentions and the most of them to you (not @everyone).
-    const v = db
-      .query(`SELECT MAX(unread) AS unread, MAX(mentions) AS mentions, MAX(mentions - wildcards) AS direct, MIN(COALESCE(last_read_ts, 0)) AS read FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`)
-      .get(cid) as Row;
-    const unread = v?.unread ?? 0;
-    const mentions = v?.mentions ?? 0;
-    const wildcards = Math.max(0, mentions - Math.max(0, v?.direct ?? 0));
+    const { read, unread, mentions, direct } = readPosition(this.store, cid);
+    const wildcards = Math.max(0, mentions - Math.max(0, direct));
     const listed = !!c.listed;
     if (!listed && !unread) return null;
     const row = db.query('SELECT state FROM conv_feature WHERE conversation_id = ?').get(cid) as Row | null;
     const state: ConvState = row ? JSON.parse(row.state) : freshState();
-    const pushedUnread = unread > 0 && !!state.lastPush && state.lastPush.ts > (v?.read ?? 0);
+    const pushedUnread = unread > 0 && !!state.lastPush && state.lastPush.ts > read;
     // Everything else only while it has something for you.
     if (!listed && !mentions && !pushedUnread) return null;
     const eff = this.triage.effectiveLevel(cid, this.passRules ? { rules: this.passRules, conv: c } : { conv: c });
@@ -1315,12 +1316,17 @@ export class Attention {
     let alerted = false;
     let importance: number | null = null;
     let valueEndorsed: number | null = null;
-    // Swiped away on the phone since: seen. It stays unread, and counts for nothing more here.
-    const seen = pushedUnread && ((db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row | null)?.at ?? 0) >= state.lastPush!.ts;
-    if (pushedUnread && !seen) {
-      const t = db.query('SELECT decision, score, reasons, loud, loud_view FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
+    const dismissed = pushedUnread ? (db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row).at ?? 0 : 0;
+    if (pushedUnread && state.lastPush!.ts > dismissed) {
+      // A quieter follow-up cannot displace an unseen alert. Seek only within the pin window in this chat.
+      const alert = db.query(
+        `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view FROM message m CROSS JOIN triage t ON t.message_id = m.id
+         WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
+         ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
+      ).get(cid, Math.max(read + 1, dismissed + 1, now - PIN_FOR)) as Row | null;
+      alerted = !!alert;
+      const t = alert ?? db.query('SELECT decision, score, reasons, loud, loud_view FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
       importance = t?.loud != null ? t.loud / 100 : (t?.score ?? null);
-      alerted = t?.decision === 'push' && now - state.lastPush!.ts <= PIN_FOR;
       if (!t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
       if (t?.loud_view) {
         try {

@@ -17,7 +17,7 @@ import { timedWrite } from '../stalls.ts';
 import type { Store } from '../store.ts';
 import type { TableRow } from '../store/rows.generated.ts';
 import { span, type Span } from '../trace.ts';
-import type { Triage } from '../triage.ts';
+import type { Decision, Triage } from '../triage.ts';
 import type { HubTimers } from './timers.ts';
 
 interface Dependencies {
@@ -35,9 +35,14 @@ export function createNotifications({ store, activity, attention, devices, deliv
   // The server needs the delivery callbacks at construction. Connect it before starting any adapter.
   let server: HubServer;
   let push: PushService;
-  /** When the last sound went out: a second one minutes later costs more (loudness.ts momentKeys). */
-  let lastSoundAt: number | null = null;
-  triage.momentOf = (now) => ({ desk: delivery.inUse(now), sinceSound: lastSoundAt !== null && lastSoundAt <= now ? now - lastSoundAt : null });
+  // Charge the next decision even while an avatar or relay is pending. Persist only accepted sounds.
+  let lastSoundAt = store.metaValue<number>('last_sound_at');
+  const reservations = new Set<{ at: number }>();
+  triage.momentOf = (now) => {
+    let last = lastSoundAt;
+    for (const { at } of reservations) if (last == null || at > last) last = at;
+    return { desk: delivery.inUse(now), sinceSound: last != null && last <= now ? now - last : null };
+  };
   // New requests from someone you know notify once (docs/add.md "Requests").
   const requestNotices = new RequestNotifier(store);
 
@@ -155,38 +160,44 @@ export function createNotifications({ store, activity, attention, devices, deliv
 
   /** How long after a decision the local model could not read in time it is asked again. */
   const LATE_JUDGE_MS = 20_000;
-  function scheduleLate(id: string, at: number) {
+  function scheduleLate(id: string, at: number, delay = LATE_JUDGE_MS) {
+    if (Date.now() + delay > at + MAX_WAIT_MS) return;
     // A desktop escalation still stores 'quiet'. Claim the one check before yielding to the model.
     let started = false;
     timers.after(() => {
       if (started) return;
       started = true;
-      return judgeLate(id, at);
-    }, LATE_JUDGE_MS);
+      return judgeLate(id, at, delay);
+    }, delay);
   }
 
   /** A message the local model was too slow for, read again: if it is an alert after all, it goes out as one. */
-  async function judgeLate(id: string, at: number) {
+  async function judgeLate(id: string, at: number, delay: number) {
     const eligible = () => {
       if (!running) return;
-      const m = store.one<TableRow<'message', 'conversation_id' | 'ts'>>(
-        `SELECT m.conversation_id, m.ts FROM message m JOIN triage t ON t.message_id = m.id
+      const m = store.one<TableRow<'message', 'conversation_id' | 'ts'> & { decision: Decision['decision'] }>(
+        `SELECT m.conversation_id, m.ts, t.decision FROM message m JOIN triage t ON t.message_id = m.id
          WHERE m.id = ? AND m.deleted = 0 AND t.decision NOT IN ('push', 'silent')`, id,
       );
-      return m && fresh(at, m.ts) ? m.conversation_id : undefined;
+      return m && fresh(at, m.ts) && isFreshLive(m.ts, Date.now(), STALE_SOUND_MS) ? m : undefined;
     };
     try {
       await store.callSetup.wait();
       if (!eligible()) return;
       const d = await triage.decide(id);
-      if (!running || !d || d.unjudged || (d.decision !== 'push' && !(d.decision === 'quiet' && d.deskToast))) return;
+      if (!running || !d) return;
+      if (d.unjudged) {
+        if (eligible()) scheduleLate(id, at, Math.min(5 * 60_000, delay * 2));
+        return;
+      }
+      if (d.decision !== 'push' && !(d.decision === 'quiet' && d.deskToast)) return;
       const conversationId = timedWrite('late triage decision', () =>
         store.db.transaction(() => {
-          const cid = eligible();
-          if (!cid) return;
+          const prior = eligible();
+          if (!prior) return;
           store.setTriage(id, d, d.facts);
-          attention.triaged(id, d);
-          return cid;
+          attention.triaged(id, d, prior.decision);
+          return prior.conversation_id;
         }).immediate(),
       );
       if (!conversationId) return;
@@ -288,8 +299,15 @@ export function createNotifications({ store, activity, attention, devices, deliv
       computerFirst: () => loud.prefs().computerFirst,
       maxAgeMs: STALE_LIVE_MS,
       maxSoundAgeMs: STALE_SOUND_MS,
+      reserveSound: (at) => {
+        const entry = { at };
+        reservations.add(entry);
+        return () => reservations.delete(entry);
+      },
       onSound: (at) => {
-        lastSoundAt = lastSoundAt === null ? at : Math.max(lastSoundAt, at);
+        if (lastSoundAt != null && lastSoundAt >= at) return;
+        lastSoundAt = at;
+        store.setMetaValue('last_sound_at', at);
       },
     });
   }

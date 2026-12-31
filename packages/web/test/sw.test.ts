@@ -1,46 +1,8 @@
 /** src/worker/sw.ts against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
 import { expect, test } from 'bun:test';
-import type { FromWorker, NotificationPayload, ToWorker } from '../src/worker/messages.ts';
+import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
 import { answerDesktopRing } from '../../../scripts/android-testpush.ts';
-import { compileWorker } from '../build/worker.ts';
-
-const src = await compileWorker();
-
-/** `showing`: the notifications already up, by tag and data; without it every tag has one, with no data. */
-function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => Promise<Response>; showing?: { tag: string; data?: any }[]; indexedDB?: unknown; windows?: unknown[] } = {}) {
-  const listeners: Record<string, (e: any) => void> = {};
-  const shown: { title: string; o: any }[] = [];
-  const closed: string[] = [];
-  const fetched: { url: string; body: any; method: string }[] = [];
-  const opened: string[] = [];
-  const posted: unknown[] = [];
-  const registration = {
-    showNotification: async (title: string, o: any) => void shown.push({ title, o }),
-    getNotifications: async ({ tag }: { tag: string }) =>
-      opts.showing
-        ? opts.showing.filter((n) => n.tag === tag).map((n) => ({ ...n, close: () => closed.push(`other:${tag}`) }))
-        : [{ close: () => closed.push(`other:${tag}`) }],
-  };
-  const self: any = { indexedDB: opts.indexedDB, registration, addEventListener: (t: string, fn: (e: any) => void) => (listeners[t] = fn), clients: { matchAll: async () => opts.windows ?? [], openWindow: async (u: string) => { opened.push(u); return { postMessage: (data: unknown) => posted.push(data) }; } } };
-  const NotificationEvent: any = function () {};
-  if (opts.canReply !== false) NotificationEvent.prototype.reply = null;
-  const fetchStub = async (url: string, init: any) => {
-    fetched.push({ url, body: init.body ? JSON.parse(init.body) : undefined, method: init.method });
-    return (opts.fetch ?? (async () => Response.json({ ok: true })))(url, init);
-  };
-  // No waiting in a test: a timer runs at once (the "Noted" a mark leaves closes after one).
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'setTimeout', src)(self, fetchStub, NotificationEvent, {}, (fn: () => void) => fn());
-  const run = async (type: string, e: any) => {
-    let done: Promise<unknown> = Promise.resolve();
-    listeners[type]({ ...e, waitUntil: (p: Promise<unknown>) => (done = p) });
-    await done;
-  };
-  const push = (d: unknown) => run('push', { data: { json: () => d } });
-  const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
-  const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
-  const notify = (d: NotificationPayload) => run('message', { data: { t: 'notify', d } satisfies ToWorker });
-  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify };
-}
+import { src, worker } from '../../../scripts/push-worker-fixture.ts';
 
 const actions = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.action);
 
@@ -1650,4 +1612,106 @@ test('a clear push arriving before or during a message push suppresses it silent
   } finally {
     Object.assign(g, saved);
   }
+});
+
+test('a late push uses a silent throwaway without closing or replacing the newer notification', async () => {
+  const w = worker({ showing: [{ tag: 'room', data: { ts: 200 } }, { tag: 'dither:suppressed:room' }] });
+  await w.notify({ title: 'Page', conversationId: 'room', ts: 100 });
+  expect(w.shown).toEqual([]);
+  await w.push({ title: 'Late', nid: 'old', conversationId: 'room', lines: [{ author: 'Peer', body: 'Old', ts: 100 }] });
+  expect(w.shown.map((s) => s.o)).toMatchObject([{ tag: 'dither:suppressed:room', silent: true }]);
+  expect(w.closed).toEqual(['other:dither:suppressed:room']);
+  expect(w.fetched.flatMap((f) => f.body.events).map((e) => e.event)).toEqual(['delivered']);
+  await w.push({ title: 'Escalation', conversationId: 'room', ts: 200 });
+  expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false });
+});
+
+test('at the same display time a Sound upgrades a Show and a late silent update cannot take its actions', async () => {
+  const visible: { tag: string; data: any }[] = [];
+  const w = worker({ showing: visible });
+  const show = { conversationId: 'room', ts: 200, messageId: 'later', tier: 'quiet', alert: false };
+  const sound = { ...show, tier: 'push', alert: true, messageId: 'trigger', seenMessageId: 'later', replyTo: 'trigger' };
+  await w.push(show);
+  visible.push({ tag: 'room', data: w.shown[0].o.data });
+  await w.push(sound);
+  expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false, data: { alert: true, messageId: 'trigger' } });
+  visible[0].data = w.shown[1].o.data;
+  await w.push(show);
+  await w.push({ ...show, tier: 'push' });
+  expect(w.shown.slice(2).map((s) => s.o.tag)).toEqual(['dither:suppressed:room', 'dither:suppressed:room']);
+  await w.push(sound);
+  expect(w.shown[4].o).toMatchObject({ tag: 'room', silent: false });
+  await w.push({ ...show, ts: 201 });
+  expect(w.shown[5].o).toMatchObject({ tag: 'room', silent: true });
+});
+
+test('a paused focused-page Show cleanup does not close an equal-timestamp Sound escalation', async () => {
+  const closed: any[] = [];
+  const visible: { tag: string; data: any; close: () => void }[] = [];
+  const windows = [{ focused: true, visibilityState: 'visible', url: 'https://chat.example/' }];
+  const pauseShow = Promise.withResolvers<void>();
+  const showStarted = Promise.withResolvers<void>();
+  const w = worker({ showing: visible, windows });
+  const baseShow = w.registration.showNotification;
+  w.registration.showNotification = async (title: string, o: any) => {
+    if (o.data?.nid === 'n-show') {
+      showStarted.resolve();
+      await pauseShow.promise;
+    }
+    await baseShow(title, o);
+    const idx = visible.findIndex((n) => n.tag === o.tag);
+    const entry = { tag: o.tag, data: o.data, close() { closed.push(o.data); const i = visible.indexOf(entry); if (i >= 0) visible.splice(i, 1); } };
+    if (idx >= 0) visible[idx] = entry;
+    else visible.push(entry);
+  };
+  const showTask = w.push({ nid: 'n-show', conversationId: 'room', ts: 200, messageId: 'b', tier: 'quiet', alert: false });
+  await showStarted.promise;
+  windows[0].focused = false;
+  windows[0].visibilityState = 'hidden';
+  const soundTask = w.push({ nid: 'n-sound', conversationId: 'room', ts: 200, messageId: 'a', seenMessageId: 'b', tier: 'push', alert: true });
+  pauseShow.resolve();
+  await Promise.all([showTask, soundTask]);
+  expect(visible).toHaveLength(1);
+  expect(visible[0].data).toMatchObject({ nid: 'n-sound', alert: true });
+  expect(closed.some((d) => d?.nid === 'n-sound')).toBe(false);
+});
+
+test('pictures load together but each tag finishes posting before another reads the registration', async () => {
+  const g: any = globalThis;
+  const saved = { OffscreenCanvas: g.OffscreenCanvas, Path2D: g.Path2D, createImageBitmap: g.createImageBitmap };
+  // Use the fallback icon after both picture requests reach the worker's fetch.
+  g.OffscreenCanvas = g.Path2D = class {};
+  g.createImageBitmap = async () => null;
+  try {
+    const release = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const w = worker({ fetch: async (url) => {
+      events.push(url);
+      await release.promise;
+      return new Response(null, { status: 404 });
+    } });
+    w.registration.getNotifications = async ({ tag }) => {
+      events.push('read ' + tag);
+      return [];
+    };
+    w.registration.showNotification = async (_, options) => {
+      events.push('show ' + options.tag);
+      await Promise.resolve();
+      events.push('done ' + options.tag);
+    };
+    const notify = (tag: string) => w.notify({ conversationId: tag, ts: 10, icon: '/media/' + tag, network: 'matrix' });
+    const both = Promise.all([notify('first'), notify('second')]);
+    expect(events).toEqual(['/media/first', '/media/second']);
+    release.resolve();
+    await both;
+    expect(events.slice(2)).toEqual(['read first', 'show first', 'done first', 'read second', 'show second', 'done second']);
+  } finally {
+    Object.assign(g, saved);
+  }
+});
+
+test('subscription rotation tells the hub which device to renew', async () => {
+  const w = worker();
+  await w.run('pushsubscriptionchange', { oldSubscription: { endpoint: 'old' }, newSubscription: { toJSON: () => ({ endpoint: 'new' }) } });
+  expect(w.fetched).toMatchObject([{ url: '/api/push/subscribe', body: { oldEndpoint: 'old', subscription: { endpoint: 'new' } } }]);
 });

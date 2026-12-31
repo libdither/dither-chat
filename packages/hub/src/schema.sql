@@ -526,7 +526,9 @@ CREATE TABLE IF NOT EXISTS active_notification (
   tag       TEXT NOT NULL,                   -- the chat, mail thread or group of notices
   ts        INTEGER NOT NULL,                -- the newest message it showed
   at        INTEGER NOT NULL,                -- when it was sent
-  top       TEXT,                            -- highest tier in burst ('digest' | 'quiet' | 'push'), for target_id = ''
+  top       TEXT,                            -- highest display tier, for target_id = ''
+  phone_sound_at INTEGER,                    -- most recent Sound in the phone burst (excludes desk-silenced pushes)
+  desk_sound_at  INTEGER,                    -- most recent Sound in the desktop burst
   PRIMARY KEY (target_id, tag)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS active_notification_tag ON active_notification(tag);

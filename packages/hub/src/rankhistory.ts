@@ -285,7 +285,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     let wildcards = 0;
     let pushedUnread = false;
     let level: P.TriageDecision | null = null;
-    // The newest unread message triage put in a tier, as Attention.input reads it (`lastPush`).
+    // A fresh unread Sound takes precedence over quieter follow-ups, as in Attention.input.
     let told: (typeof c.incoming)[number] | null = null;
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
       const m = c.incoming[i];
@@ -295,7 +295,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
       const triaged = m.triagedAt == null || m.triagedAt <= t;
       if (m.pushed && triaged) {
         pushedUnread = true;
-        told ??= m;
+        if (!told || (told.level !== 'push' && m.level === 'push' && t - m.ts <= PIN_FOR)) told = m;
       }
       // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
       if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
@@ -512,7 +512,7 @@ const FOLD = `
   SELECT m.id, m.ts, m.conversation_id AS cid, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id,
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
-         t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question,
+         t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
          t.decision, t.score, t.created_at AS triaged_at,
          CASE WHEN m.ts >= ? AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}

@@ -168,7 +168,7 @@ that is:
 - in a DM,
 - a mention of you,
 - a reply to your message,
-- in a small group (6 or fewer, you included): a question (triage said "asks a question"), or the first message
+- in a small group (6 or fewer, you included): a question (triage stored `facts.question`), or the first message
   within an hour after yours.
 
 Bots never address you, and neither does @everyone or @here (`mentions_all`): those notify like a mention and count as
@@ -369,8 +369,11 @@ weight stays full for the first day, then fades gently (4-day half-life) so week
 pinned near the top. In the learned order's `mentions` feature an `@everyone` is half a mention. An unread busy group
 you never take part in therefore does not need you, and a mention in it lifts it.
 
-Where triage put the conversation's newest unread message that it put in a tier at all (an alert, a Conversation or
-the list: [notifications.md](notifications.md)) counts too (`Attention.input`):
+For a shared conversation the inbox and delivery both use the furthest read marker across accounts. Reading on
+one account clears the alert even if another account's badge is behind. Network badge counts remain separate.
+When a tiered message is unread, the hub looks for the newest Sound after both that marker and the last swipe,
+within the past day. It supplies the pin and its reason even if a quieter message followed. Without one, the
+latest tiered unread supplies the usual score ([notifications.md](notifications.md), `Attention.input`).
 
 - **A Conversation message** adds `pinged`, 15 points, and the row's reason is triage's first reason for it.
 - **An alert** adds those 15 and 40 more (`alerted`), and 1,000 on top of the whole score, the formula's or the

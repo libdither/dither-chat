@@ -16,6 +16,57 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun delayedPicturesCannotReplaceANewerRow() {
+        val posted = Notifications.PostedTimes(5000L)
+        val active = listOf(Notifications.Display(20L, alert = false))
+        assertTrue(posted.newer("room", 10L, active, 0L))
+        assertFalse(posted.newer("room", 20L, active, 0L))
+        assertFalse(posted.newer("room", null, active, 0L))
+        posted.record("room", 30L, 10L)
+        assertTrue(posted.newer("room", 20L, emptyList(), 11L))
+        assertFalse(posted.newer("other", 20L, emptyList(), 11L))
+        assertFalse(posted.newer("room", 40L, active, 11L))
+        // Clearing a notification forgets its pending timestamp immediately.
+        posted.record("room", null, 0L)
+        assertFalse(posted.newer("room", 20L, emptyList(), 11L))
+        posted.record("room", 30L, 10L)
+        assertFalse(posted.newer("room", 20L, emptyList(), 5010L))
+    }
+
+    @Test
+    fun droppedPostsNeverBuildOrUpdatePendingIntents() {
+        val posted = Notifications.PostedTimes(5000L)
+        val actions = mutableListOf<String>()
+        fun attempt(ts: Long, alert: Boolean, target: String, cleared: Boolean = false) =
+            NotificationRender.postIfCurrent(
+                cleared = { cleared },
+                stale = { posted.newer("room", ts, emptyList(), 1L, alert) },
+            ) {
+                actions.add(target)
+                posted.record("room", ts, 1L, alert)
+            }
+        assertEquals(NotificationRender.PostResult.SHOWN, attempt(20L, false, "later"))
+        assertEquals(NotificationRender.PostResult.SHOWN, attempt(20L, true, "trigger"))
+        assertEquals(NotificationRender.PostResult.DROPPED, attempt(20L, false, "later"))
+        assertEquals(NotificationRender.PostResult.DROPPED, attempt(10L, true, "older"))
+        assertEquals(NotificationRender.PostResult.SUPPRESSED, attempt(30L, true, "read", cleared = true))
+        assertEquals(listOf("later", "trigger"), actions)
+        val active = listOf(Notifications.Display(20L, alert = true))
+        assertTrue(posted.newer("room", 20L, active, 6000L, alert = false))
+        assertFalse(posted.newer("room", 20L, active, 6000L, alert = true))
+        assertFalse(posted.newer("room", 21L, active, 6000L, alert = false))
+    }
+
+    @Test
+    fun inlineReplyAcknowledgesTheNewestLineWhileMarksStayOnTheTrigger() {
+        val payload = JSONObject().put("messageId", "trigger")
+        assertEquals("trigger", Notifications.seenMessageId(payload))
+        payload.put("seenMessageId", "later")
+        assertEquals("later", Notifications.seenMessageId(payload))
+        assertEquals("trigger", Notifications.marksOf(payload, "push")?.messageId)
+    }
+
+    @Test
     fun theTappedMessageIsIndependentOfActivityLogging() {
         assertEquals("/inbox/c/cnv_1?n=n1&nm=msg_1", Notifications.chatHash("cnv_1", "n1", "msg_1"))
         assertEquals("/inbox/c/cnv_1?nm=msg_2", Notifications.chatHash("cnv_1", null, "msg_2"))

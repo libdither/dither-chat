@@ -99,7 +99,7 @@ test('a group mention can go away under newer chatter, and late triage cannot br
   expect(flush()?.owedSince).toBe(second);
   remove('ping');
   expect(flush()?.owedSince).toBeNull();
-  att.triaged(mid('ping'), { decision: 'push', reasons: ['asks a question'] });
+  att.triaged(mid('ping'), { decision: 'push', reasons: [], facts: { question: true } });
   flush();
   expect(state().turn?.addressed).toBeNull();
   expect(state().lastPush).toBeNull();
@@ -220,3 +220,19 @@ test('a full rescore started before a deletion cannot send the old arrow after t
   expect(deleted).toBe(true);
   expect(events).toEqual([]);
 });
+
+for (const late of [false, true]) {
+  test(`a bot question in a small group opens no owed reply when triage finishes ${late ? 'after' : 'before'} the fold`, () => {
+    store.ingest(acc, { t: 'identity', identity: { nativeId: 'helper', isBot: true } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'chat', shape: 'group', participants: ['me', 'peer', 'helper'] } });
+    say('chatter', first);
+    say('prompt', second, { author: 'helper', body: 'Still there?' });
+    if (late) flush();
+    const d = { decision: 'digest' as const, score: 0.4, reasons: [], facts: { question: true }, decidedBy: 'model' as const };
+    store.setTriage(mid('prompt'), d, d.facts);
+    att.triaged(mid('prompt'), d);
+    flush();
+    expect(state().turn?.addressed).toBeNull();
+    expect(att.view(cid)?.owedSince).toBeNull();
+  });
+}

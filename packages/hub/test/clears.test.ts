@@ -9,9 +9,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { worker } from '../../../scripts/push-worker-fixture.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
+import { Devices } from '../src/devices.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
 import { Store } from '../src/store.ts';
@@ -373,6 +376,39 @@ describe('who gets a clear', () => {
     expect(nRow.alert).toBe(1);
   });
 
+  test('a late acknowledgement leaves the newer row intact and topics follow the per-device alert', async () => {
+    await push.notify('Room', 'Update', 'protected', { tier: 'push', ts: 20 }, [], 'push', { desktopAlert: false });
+    alerted('protected', 10, ['app']);
+    expect(shownRow('app', 'protected')).toEqual({ ts: 20 });
+    const phone = sent.find((s) => s.to === 'app')!;
+    const desktop = sent.find((s) => s.to === 'chrome')!;
+    expect(desktop.body.alert).toBe(false);
+    expect(desktop.headers.Topic).not.toBe(phone.headers.Topic);
+  });
+
+  test('Sounds today counts successful sounding deliveries once, across sources and devices', () => {
+    const activity = new ActivityStore(store);
+    const loud = new LoudLearner(store);
+    try {
+      const now = new Date(2026, 4, 14, 12).getTime();
+      const record = (id: string, ok: boolean, sounds: boolean, at = now) => {
+        const nid = activity.notification({ kind: 'message', messageId: id }, at)!;
+        activity.sent(nid, { devices: 2, accepted: ok ? 2 : 1, to: [
+          { id: 'desk', android: false, label: 'Desktop', sounds, ok },
+          { id: 'mobile', android: true, label: 'Phone', sounds: sounds && ok, ok: true },
+        ] });
+      };
+      record('yesterday', true, true, now - DAY);
+      record('ntc_one', true, true);
+      record('mml_two', true, true);
+      record('burst', true, false);
+      record('failed', false, true);
+      expect(loud.view(now).soundsToday).toBe(2);
+    } finally {
+      loud.stop();
+    }
+  });
+
   test('desktop alert pushes use short TTL and per-conversation Topic; phones keep 24h TTL; keep/test omit them', async () => {
     await push.notify('Ann', 'are you around', 'cnv_topic', { lines: [{ author: 'Ann', key: 'k', body: 'are you around', ts: 100 }], tier: 'push' });
     const byTo = Object.fromEntries(sent.map((s) => [s.to, s]));
@@ -533,6 +569,16 @@ describe('the caps', () => {
     expect(clears('firefox').map((s) => s.body.clear)).toEqual(['cnv_new2']);
   });
 
+  test('pre-burst databases gain both clocks without treating a visible high tier as a sound', () => {
+    store.db.exec(`ALTER TABLE active_notification DROP COLUMN phone_sound_at;
+      ALTER TABLE active_notification DROP COLUMN desk_sound_at;
+      INSERT INTO active_notification (target_id, tag, ts, at, top) VALUES ('', 'room', 1, 2, 'push')`);
+    store.db.close();
+    store = new Store(join(dir, 'hub.sqlite'), () => null);
+    expect(store.one("SELECT phone_sound_at, desk_sound_at, top FROM active_notification WHERE tag = 'room'"))
+      .toEqual({ phone_sound_at: null, desk_sound_at: null, top: 'push' });
+  });
+
   test('an older database gets the refill column and the index that finds a device\'s latest stay', () => {
     // As it was before them.
     store.db.exec('DROP INDEX visit_device; ALTER TABLE push_subscription DROP COLUMN refilled_at');
@@ -615,6 +661,140 @@ test('a round: open pages hear `cleared` once, the app and the browsers get thei
 });
 
 describe('clear-vs-show races on the hub', () => {
+  test('a muted unlinked registration stays excluded when it rotates during avatar warming', async () => {
+    const triage = new Triage(store);
+    const devices = new Devices(store, triage);
+    const account = store.createAccount({ network: 'matrix', label: 'Test', color: '#000', adapter: 'matrix' });
+    store.ingest(account, { t: 'conversation', conversation: { nativeId: 'muted', shape: 'group' } });
+    const cid = store.one<{ id: string }>("SELECT id FROM conversation WHERE native_id = 'muted'")!.id;
+    const old = row('app');
+    store.db.query("INSERT INTO device_rule VALUES (?, 'conversation', ?, 'none')").run(old.id, cid);
+    const warm = Promise.withResolvers<void>();
+    const notifier = new Notifier({
+      store, push, devices, activity: new ActivityStore(store), delivery: new Delivery(store, triage),
+      server: { notify() {}, warm: () => warm.promise, watched: () => false },
+    });
+    const targets: string[] = [];
+    push.transport = (async (url: string) => {
+      targets.push(url);
+      return new Response('', { status: 201 });
+    }) as unknown as typeof fetch;
+    expect(notifier.message('Room', 'Update', cid, 'trigger', [], {}, 'message', 'push')).toBe(true);
+    const endpoint = old.endpoint + '-renewed';
+    const id = push.subscribe({ endpoint, p256dh: old.p256dh, auth: old.auth }, 'Mobile', true, old.endpoint)!;
+    expect(devices.quietOn(cid, false)).toEqual([id]);
+    warm.resolve();
+    await notifier.last;
+    expect(targets).toContain(ENDPOINTS.chrome[0]);
+    expect(targets).not.toContain(endpoint);
+  });
+
+  test('a relay acknowledgement follows rotations to the live clear target and cannot revive a removed registration', async () => {
+    const old = row('app');
+    const renew = (endpoint: string, previous: string, clears = false) =>
+      push.subscribe({ endpoint, p256dh: old.p256dh, auth: old.auth }, 'Mobile', clears, previous)!;
+    store.db.query('UPDATE push_subscription SET clears = 0 WHERE id = ?').run(old.id);
+    const first = old.endpoint + '-first';
+    const next = old.endpoint + '-next';
+    const upgraded = renew(first, old.endpoint, true);
+    expect(store.one('SELECT clears FROM push_subscription WHERE id = ?', upgraded)).toEqual({ clears: 1 });
+    const transport = push.transport;
+    const sentTo: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    push.transport = (async (url: string, init: RequestInit) => {
+      sentTo.push(url);
+      if (url === first) {
+        started.resolve();
+        await release.promise;
+      }
+      return transport(ENDPOINTS.app[0], init);
+    }) as unknown as typeof fetch;
+    const skip = Object.values(ids).filter((id) => id !== old.id);
+    const pending = push.notify('Room', 'Update', 'room', { ts: 10 }, skip);
+    await started.promise;
+    const middle = renew(next, first);
+    const live = renew(next + '-live', next);
+    release.resolve();
+    expect((await pending).accepted).toBe(1);
+    const tracked = () => store.raw("SELECT target_id FROM active_notification WHERE tag = 'room'");
+    expect(tracked()).toEqual([{ target_id: live }]);
+    expect(store.one('SELECT id FROM push_subscription WHERE id = ?', middle)).toBeNull();
+    await push.clear('room', 10);
+    expect(sentTo).toEqual([first, next + '-live']);
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: 'room', upTo: 10, device: live }]);
+    expect(tracked()).toEqual([]);
+
+    push.transport = (async () => {
+      push.remove({ id: live });
+      return new Response('', { status: 201 });
+    }) as unknown as typeof fetch;
+    expect((await push.notify('Room', 'Update', 'room', { ts: 20 }, skip)).accepted).toBe(1);
+    expect(tracked()).toEqual([]);
+  });
+
+  test('a delayed dismissal of an earlier notification leaves the newer one tracked', () => {
+    const activity = new ActivityStore(store);
+    const older = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'old' })!;
+    activity.composed(older, { title: 'Room', body: 'First', computerInUse: false, look: { tier: 'quiet', lines: [{ author: 'Peer', body: 'First', ts: 10 }] } });
+    alerted('room', 20, ['chrome']);
+    push.browsers.noted({ event: 'dismissed', conversationId: 'room', device: ids.chrome, notificationId: older });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A delayed suppression for a silent Show sharing an equal display timestamp must not retire a later Sound.
+    const showB = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'msg-b' })!;
+    activity.composed(showB, { title: 'Room', body: 'Second', computerInUse: false, look: { tier: 'quiet', lines: [{ author: 'Peer', body: 'Second', ts: 20 }] } });
+    store.db.query('UPDATE notification SET alert = 0 WHERE id = ?').run(showB);
+    const soundA = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'msg-a' })!;
+    activity.composed(soundA, { title: 'Room', body: 'First', computerInUse: false, look: { tier: 'push', lines: [{ author: 'Peer', body: 'First', ts: 10 }, { author: 'Peer', body: 'Second', ts: 20 }] } });
+    store.db.query('UPDATE notification SET alert = 1 WHERE id = ?').run(soundA);
+    push.browsers.noted({ event: 'suppressed', conversationId: 'room', device: ids.chrome, notificationId: showB });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A keep: true reminder must not retire a newer tracked message row either.
+    const reminder = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'rem' })!;
+    activity.composed(reminder, { title: 'Room', body: 'Remind', computerInUse: false, look: { tier: 'push', keep: true, lines: [{ author: 'Peer', body: 'Remind', ts: 5 }] } });
+    push.browsers.noted({ event: 'dismissed', conversationId: 'room', device: ids.chrome, notificationId: reminder });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+
+    // A visit linked to an older notification passes its ids so a newer row stays tracked.
+    activity.noted = (w) => push.browsers.noted(w);
+    activity.visits([{ id: 'v-old', device: ids.chrome, at: 30, start: 25, end: 30, conversationId: 'room', pushId: older } as any]);
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+  });
+
+  test('a rejected older push and its activity leave the visible row eligible for a read clear', async () => {
+    const activity = new ActivityStore(store);
+    activity.noted = (w) => push.browsers.noted(w);
+    const tag = 'ordered';
+    const showing: { tag: string; data: { ts: number } }[] = [];
+    const client = worker({ showing, fetch: async (url, init) => {
+      if (url === '/api/activity/notifications') activity.events(JSON.parse(init.body).events);
+      return Response.json({ ok: true });
+    } });
+    const send = async (ts: number) => {
+      const nid = activity.notification({ kind: 'message', conversationId: tag, messageId: 'line-' + ts })!;
+      activity.composed(nid, { title: 'Room', body: 'Update', computerInUse: false, look: { tier: 'push', lines: [{ author: 'Peer', body: 'Update', ts }] } });
+      await push.notify('Room', 'Update', tag, { tier: 'push', nid, ts });
+      const payload = sent.find((s) => s.to === 'chrome' && s.body.nid === nid)!.body;
+      await client.push(payload);
+      return nid;
+    };
+    const newer = await send(200);
+    showing.push({ tag, data: client.shown[0].o.data });
+    const older = await send(100);
+    expect(client.shown[1].o).toMatchObject({ tag: 'dither:suppressed:ordered', silent: true });
+    expect(store.one('SELECT event FROM notification_event WHERE notification_id = ?', older)).toEqual({ event: 'delivered' });
+    expect(shownRow('chrome', tag)).toEqual({ ts: 200 });
+    // A legacy worker can still report suppression. The hub checks the timestamp of its composed lines.
+    activity.events([{ id: older, device: ids.chrome, event: 'suppressed' }]);
+    expect(shownRow('chrome', tag)).toEqual({ ts: 200 });
+    await push.clearBrowsers([{ id: tag, upTo: 200 }]);
+    expect(clears('chrome').map((s) => s.body.clear)).toEqual([tag]);
+    activity.events([{ id: newer, device: ids.app, event: 'suppressed' }]);
+    expect(shownRow('app', tag)).toBeNull();
+  });
+
   test('a late `shown` report from an Android device for an already-read chat triggers a targeted catch-up clear once', async () => {
     const delivery = new Delivery(store, new Triage(store));
     const activity = new ActivityStore(store);

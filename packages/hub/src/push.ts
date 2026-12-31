@@ -41,6 +41,7 @@ interface Pending {
   origin: string;
   at: number;
   clears: boolean;
+  oldEndpoint?: string;
 }
 
 function relayName(endpoint: string): string {
@@ -67,8 +68,8 @@ const originOf = (endpoint: string) => {
  * after registering, before the ntfy app has connected, and whenever the app cannot run: never opened since install,
  * or stopped by battery optimisation.
  */
-/** Per-conversation RFC 8030 Topic so queued pushes for one chat collapse at the relay (distinct from `CLEAR_TOPIC`). */
-const convTopic = (tag: string) => `c_${createHash('sha256').update(tag).digest('base64url').slice(0, 16)}`;
+/** Separate RFC 8030 topics keep a delayed silent update from replacing an offline Sound in either send order. */
+const convTopic = (tag: string, sounds: boolean) => `${sounds ? 'c' : 'q'}_${createHash('sha256').update(tag).digest('base64url').slice(0, 16)}`;
 
 /** A phone, going by a registration's label ("Android app, Pixel", "Chrome on Android", "Safari on iOS"). */
 const PHONE = /android|iphone|ipad|\bios\b/i;
@@ -95,6 +96,8 @@ function explain(status: number, detail: string): string {
 export class PushService {
   private relays: string[];
   private pending = new Map<string, Pending>();
+  // Track only outstanding requests. Each successful renewal moves their clear bookkeeping to the new id.
+  private readonly inFlight = new Set<{ id: string }>();
   /** Tests swap these for a local endpoint; real use never does. */
   allow: (endpoint: string) => boolean = (e) => this.source(e) !== null;
   transport: typeof fetch = fetch;
@@ -214,7 +217,7 @@ export class PushService {
     for (const [k, p] of this.pending) {
       if (p.origin !== origin) continue;
       this.pending.delete(k);
-      if (this.subscribe(p.target, p.label, p.clears)) n++;
+      if (this.subscribe(p.target, p.label, p.clears, p.oldEndpoint)) n++;
     }
     return n;
   }
@@ -242,20 +245,50 @@ export class PushService {
   // ---------------------------------------------------------------- devices
 
   /** `clears`: the device closes a notification on a `{ clear }` push and shows nothing (the Android app since 0.7). */
-  subscribe(t: PushTarget, label?: string, clears = false): string | null {
+  subscribe(t: PushTarget, label?: string, clears = false, oldEndpoint?: string): string | null {
     const name = label?.trim().slice(0, 80) ?? '';
     if (!this.allow(t.endpoint)) {
       const origin = originOf(t.endpoint);
       if (origin && /^https?:$/.test(new URL(origin).protocol)) {
         this.prune();
         this.pending.delete(t.endpoint);
-        this.pending.set(t.endpoint, { target: t, label: name || 'A device', origin, at: Date.now(), clears });
+        this.pending.set(t.endpoint, { target: t, label: name || 'A device', origin, at: Date.now(), clears, oldEndpoint });
         while (this.pending.size > MAX_PENDING) this.pending.delete(this.pending.keys().next().value!);
       }
       return null;
     }
     this.pending.delete(t.endpoint);
     const id = fingerprint(t.endpoint);
+    if (oldEndpoint) {
+      // A worker renewal has no device settings. Move the registration and its rules to the new fingerprint.
+      const db = this.store.db;
+      const old = db.query('SELECT id, device, label, clears FROM push_subscription WHERE endpoint = ?').get(oldEndpoint) as Row | null;
+      if (old) {
+        db.transaction(() => {
+          this.register(t, id, old.label, clears || old.clears === 1);
+          if (old.id !== id) {
+            db.query('UPDATE push_subscription SET device = COALESCE(?, device) WHERE id = ?').run(old.device, id);
+            const dest = (db.query('SELECT device FROM push_subscription WHERE id = ?').get(id) as Row | null)?.device || id;
+            if (dest !== old.id) {
+              db.query('UPDATE OR IGNORE device_rule SET device = ? WHERE device = ?').run(dest, old.id);
+              db.query('DELETE FROM device_rule WHERE device = ?').run(old.id);
+            }
+            db.query('UPDATE OR IGNORE active_notification SET target_id = ? WHERE target_id = ?').run(id, old.id);
+            db.query('UPDATE push_clear SET sub_id = ? WHERE sub_id = ?').run(id, old.id);
+            this.remove({ id: old.id });
+          }
+        })();
+        for (const target of this.inFlight) if (target.id === old.id) target.id = id;
+        return id;
+      }
+      // A duplicate change event can arrive after the old endpoint was retired.
+      const existing = db.query('SELECT clears FROM push_subscription WHERE id = ?').get(id) as Row | null;
+      if (existing) clears ||= existing.clears === 1;
+    }
+    return this.register(t, id, name, clears);
+  }
+
+  private register(t: PushTarget, id: string, name: string, clears: boolean) {
     this.store.db
       .query(
         `INSERT INTO push_subscription (id, endpoint, p256dh, auth, label, created_at, clears) VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -289,6 +322,20 @@ export class PushService {
   /** The device says a test push reached it. Only tests ask for this, so the hub learns nothing about reading. */
   arrived(id: string) {
     this.store.db.query('UPDATE push_subscription SET last_arrived_at = ? WHERE id = ?').run(Date.now(), id);
+  }
+
+  /** A relay can acknowledge a retired endpoint. Only update the live registration, if it still exists. */
+  private async trackedDelivery(r: Row, payload: unknown, opts: { ttl?: number; topic?: string }, finish: (target: Row, ok: boolean) => void) {
+    const target = { id: r.id };
+    this.inFlight.add(target);
+    try {
+      const res = await this.deliver(r, payload, opts);
+      const live = this.store.one<Row>('SELECT id, endpoint, label, clears FROM push_subscription WHERE id = ?', target.id);
+      if (live) finish(live, res.ok);
+      return res;
+    } finally {
+      this.inFlight.delete(target);
+    }
   }
 
   private async deliver(r: Row, payload: unknown, opts: { ttl?: number; topic?: string } = {}): Promise<{ ok: boolean; error?: string; code?: string }> {
@@ -346,7 +393,7 @@ export class PushService {
   /**
    * Each device's payload names the device, so what it reports back about the push (activity.ts) says where it happened.
    * `quiet`: devices whose own rules keep this off them (devices.ts), by device id or, unlinked, by push id.
-   * `opts.desktopAlert`: keep desktop push registrations sounding when `extra.alert` was silenced only for phones.
+   * `opts.desktopAlert`: override the phone's alert flag when the desktop burst differs.
    * `opts.quietPhones`: silence phone registrations (e.g. a held reminder while a computer is in use).
    */
   async notify(
@@ -370,18 +417,20 @@ export class PushService {
     const tag = conversationId && !extra.calendar && !extra.call ? conversationId : null;
     const one = async (r: Row) => {
       const isPhone = r.clears === 1 || PHONE.test(r.label ?? '');
-      const rowExtra = !isPhone && opts?.desktopAlert && extra.alert === false ? { ...extra, alert: true } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
+      const rowExtra = !isPhone && opts?.desktopAlert !== undefined ? { ...extra, alert: opts.desktopAlert } : isPhone && opts?.quietPhones && extra.alert !== false ? { ...extra, alert: false } : extra;
       const ttl = !isPhone && !extra.keep && !extra.test ? DESKTOP_ALERT_TTL : undefined;
-      const topic = tag && !extra.keep && !extra.test ? convTopic(tag) : undefined;
+      const sounds = level === 'push' && (rowExtra.tier ?? 'push') === 'push' && rowExtra.alert !== false;
+      const topic = tag && !extra.keep && !extra.test ? convTopic(tag, sounds) : undefined;
       // A ring can stop while the push service is still acknowledging it. Track its own tag immediately.
       if (ring) this.browsers.shown(r, ring, ts);
-      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }), { ...(ttl !== undefined ? { ttl } : {}), ...(topic ? { topic } : {}) });
-      if (ring && !res.ok) this.browsers.replaced(r, ring);
-      if (res.ok && tag) {
-        if (extra.keep) this.browsers.replaced(r, tag);
-        else this.browsers.shown(r, tag, ts);
-      }
-      const sounds = level === 'push' && (rowExtra.tier ?? 'push') === 'push' && rowExtra.alert !== false;
+      const payload = pushPayload(title, body, conversationId, { ...rowExtra, device: r.id });
+      const res = await this.trackedDelivery(r, payload, { ttl, topic }, (live, ok) => {
+        if (ring && !ok) this.browsers.replaced(live, ring);
+        if (ok && tag) {
+          if (extra.keep) this.browsers.replaced(live, tag);
+          else this.browsers.shown(live, tag, ts);
+        }
+      });
       return { ...res, sounds };
     };
     const [results] = await Promise.all([Promise.all(rows.map(one)), this.toTopic(title, body, conversationId, level, clickHash(extra))]);
@@ -410,11 +459,11 @@ export class PushService {
     ) as Row[];
     await Promise.all(
       rows.map(async (r) => {
-        const res = await this.deliver(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id });
-        if (res.ok) {
-          if (upTo !== undefined) this.browsers.forget(r.id, [{ id: tag, upTo }]);
-          else this.browsers.replaced(r, tag);
-        }
+        await this.trackedDelivery(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id }, {}, (live, ok) => {
+          if (!ok) return;
+          if (upTo !== undefined) this.browsers.forget(live.id, [{ id: tag, upTo }]);
+          else this.browsers.replaced(live, tag);
+        });
       }),
     );
   }
@@ -429,8 +478,9 @@ export class PushService {
     if (!rows.length) return false;
     const results = await Promise.all(
       rows.map(async (r) => {
-        const res = await this.deliver(r, { clear: tag, upTo, device: r.id });
-        if (res.ok) this.browsers.forget(r.id, [{ id: tag, upTo }]);
+        const res = await this.trackedDelivery(r, { clear: tag, upTo, device: r.id }, {}, (live, ok) => {
+          if (ok) this.browsers.forget(live.id, [{ id: tag, upTo }]);
+        });
         return res.ok;
       }),
     );
@@ -460,7 +510,7 @@ export class PushService {
 
   /** Registrations that are not phones (by the label the page gave): only an alert reaches them. */
   desktops(): string[] {
-    return (this.store.db.query('SELECT id, device, label FROM push_subscription').all() as Row[]).filter((r) => !PHONE.test(r.label ?? '')).map((r) => r.device || r.id);
+    return (this.store.db.query('SELECT id, device, label, clears FROM push_subscription').all() as Row[]).filter((r) => r.clears !== 1 && !PHONE.test(r.label ?? '')).map((r) => r.device || r.id);
   }
 
   async test(ref: { id?: string; endpoint?: string }) {

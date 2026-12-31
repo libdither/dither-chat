@@ -32,6 +32,7 @@ interface Push extends NotificationPayload {
   test?: boolean;
   device?: string;
   messageId?: string;
+  seenMessageId?: string;
   mailThreadId?: string;
   requestId?: string;
   canReply?: boolean;
@@ -962,12 +963,24 @@ function grouped(d: Push) {
   };
 }
 
+// Chromium reads the entire registration even for a single tag. Keep reads and posts together across chats,
+// with all picture fetches outside this queue. A failed post must not block the next one.
+let posting = Promise.resolve();
+function postInOrder<T>(post: () => Promise<T>): Promise<T> {
+  const result = posting.then(post);
+  posting = result.then(() => {}, () => {});
+  return result;
+}
+
+const notificationsFor = (tag: string) => postInOrder(() => self.registration.getNotifications({ tag }));
+const postStatus = (title: string, options: NotificationOptions) => postInOrder(() => self.registration.showNotification(title, options));
+
 /**
  * Shows a notification from the hub's payload (webpush.ts pushPayload, or a page's notify event).
  * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
  * it immediately so browser `userVisibleOnly` is satisfied without overwriting any newer or kept notification on `tag`.
  */
-async function show(d: Push, startGen?: number): Promise<{ tag: string; suppressed: boolean }> {
+async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Promise<{ tag: string; suppressed: boolean; stale?: boolean }> {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
@@ -975,15 +988,16 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   const ring = d.call && typeof d.call.id === 'string' ? d.call : null;
   if (ring) return { tag: await showRing(d, ring), suppressed: false };
   const tag = cal ? `calendar:${cal.eventKey}` : d.conversationId ?? (d.requestId ? `request:${d.requestId}` : d.inbox ? 'dither-inbox' : 'dither');
-  const suppressSilently = async () => {
+  const suppressSilently = async (stale = false) => {
+    // Only a Web Push event owes the browser a visible notification. A page request can simply stop.
+    if (startGen === undefined) return { tag, suppressed: true, stale };
     const tmp = `dither:suppressed:${tag}`;
     await self.registration.showNotification(d.title ?? 'dither-chat', { body: d.body ?? '', tag: tmp, silent: true });
     (await self.registration.getNotifications({ tag: tmp })).forEach((n) => n.close());
-    return { tag, suppressed: true };
+    return { tag, suppressed: true, stale };
   };
-  if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
+  if (startGen !== undefined && wasCleared(d, startGen)) return postInOrder(() => suppressSilently());
   const look = await looks(d);
-  if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
   // Its tier (docs/notifications.md): an alert, a Conversation or a list row. A hub from before the tiers says only
   // `level`: 'quiet' for what is silent, else an alert.
   const tier = d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push');
@@ -997,22 +1011,32 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   // without sound or vibration.
   const alert = tier === 'push' && (d.alert ?? true);
   const { title, body } = grouped(d);
-  await self.registration.showNotification(title, {
-    body,
-    tag,
-    renotify: alert,
-    silent: !alert,
-    icon: look.icon,
-    badge: look.badge,
-    // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
-    // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
-    actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+  const ts = newest(d);
+  return postInOrder(async () => {
+    if (!d.keep && ts !== undefined) {
+      const active = await self.registration.getNotifications({ tag });
+      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert && !allowEqualDowngrade)))) {
+        return suppressSilently(true);
+      }
+    }
+    if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
+    await self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: alert,
+      silent: !alert,
+      icon: look.icon,
+      badge: look.badge,
+      // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
+      // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
+      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, seenMessageId: d.seenMessageId, calendar: cal, ts, alert, keep: d.keep === true || undefined },
+      actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+    });
+    // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
+    // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
+    performance.mark('dither:shown', { detail: tag });
+    return { tag, suppressed: false };
   });
-  // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
-  // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
-  performance.mark('dither:shown', { detail: tag });
-  return { tag, suppressed: false };
 }
 
 // A clear can arrive while the worker is fetching a picture or before the message/ring push arrives.
@@ -1049,18 +1073,20 @@ function wasCleared(d: Push, startGen: number): boolean {
 async function showRing(d: Push, ring: NonNullable<Push['call']>) {
   const look = await looks(d);
   const tag = ring.tag || `call:${ring.id}`;
-  const alert = d.alert !== false && !stoppedRings.has(tag);
-  const actions = [...(ring.canAnswer ? [{ action: 'answer', title: 'Answer' }] : []), ...(ring.canDecline ? [{ action: 'decline', title: 'Decline' }] : [])];
-  await self.registration.showNotification(d.title ?? 'Incoming call', {
-    body: d.body ?? '',
-    tag,
-    renotify: alert,
-    silent: !alert,
-    requireInteraction: true,
-    icon: look.icon,
-    badge: look.badge,
-    data: { conversationId: d.conversationId, call: ring.id, device: d.device },
-    actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+  await postInOrder(async () => {
+    const alert = d.alert !== false && !stoppedRings.has(tag);
+    const actions = [...(ring.canAnswer ? [{ action: 'answer', title: 'Answer' }] : []), ...(ring.canDecline ? [{ action: 'decline', title: 'Decline' }] : [])];
+    await self.registration.showNotification(d.title ?? 'Incoming call', {
+      body: d.body ?? '',
+      tag,
+      renotify: alert,
+      silent: !alert,
+      requireInteraction: true,
+      icon: look.icon,
+      badge: look.badge,
+      data: { conversationId: d.conversationId, call: ring.id, device: d.device },
+      actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+    });
   });
   return tag;
 }
@@ -1088,7 +1114,7 @@ async function clear(d: Push) {
     } else {
       noteCleared(c.clear, c.upTo);
     }
-    for (const n of await self.registration.getNotifications({ tag: c.clear })) {
+    for (const n of await notificationsFor(c.clear)) {
       if (n.data?.keep === true) continue;
       const ts = n.data?.ts;
       if (typeof c.upTo !== 'number' || typeof ts !== 'number' || ts <= c.upTo) n.close();
@@ -1211,11 +1237,19 @@ self.addEventListener('push', (e) => {
       const clearedEarly = wasCleared(d, startGen);
       const staleRead = !looking && !clearedEarly && !(await stillUnread(d));
       const quiet = (looking || clearedEarly || staleRead) && !d.test;
-      const { tag, suppressed: clearedInShow } = await show(quiet ? { ...d, alert: false } : d, startGen);
+      const origAlert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);
+      const { tag, suppressed: clearedInShow, stale } = await show(quiet ? { ...d, alert: false } : d, startGen, staleRead);
       const suppress = quiet || clearedInShow || stoppedRings.has(tag) || wasCleared(d, startGen);
       if (suppress) {
         if (!clearedInShow) {
-          for (const n of await self.registration.getNotifications({ tag })) {
+          for (const n of await notificationsFor(tag)) {
+            const ts = newest(d);
+            if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts > ts) continue;
+            // Do not close a replacement (e.g. an equal-timestamp Sound) posted while this focused-page push waited.
+            if (looking && !staleRead && !clearedEarly && !stoppedRings.has(tag)) {
+              if (d.nid && n.data?.nid && n.data.nid !== d.nid) continue;
+              if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts === ts && n.data?.alert && !origAlert) continue;
+            }
             if (!looking && !staleRead && !stoppedRings.has(tag)) {
               if (n.data?.keep === true) continue;
               const upTo = clearedUpTo.get(tag);
@@ -1227,7 +1261,8 @@ self.addEventListener('push', (e) => {
         performance.mark('dither:suppressed', { detail: tag });
       }
       await outcome(d, 'delivered');
-      await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
+      // A stale replacement left the newer row on screen. Only report delivery of the older push.
+      if (!stale) await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
       await keeping;
     })(),
   );
@@ -1238,7 +1273,7 @@ self.addEventListener('pushsubscriptionchange', (e) => {
     (async () => {
       const key = e.oldSubscription?.options?.applicationServerKey;
       const sub = e.newSubscription ?? (key ? await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) : null);
-      if (sub) await fetch('/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });
+      if (sub) await fetch('/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON(), oldEndpoint: e.oldSubscription?.endpoint }) });
     })(),
   );
 });
@@ -1250,9 +1285,9 @@ self.addEventListener('pushsubscriptionchange', (e) => {
 async function sendReply(n: Notification, conv: string, text: string, replyTo?: string) {
   let error = null;
   let held = null;
-  // It names the message it answers, so the hub holds it if more came into the chat since (docs/sync.md "The send
-  // queue").
-  const seen = typeof n.data?.messageId === 'string' ? { seenUpTo: { id: n.data.messageId } } : {};
+  // A late alert answers the trigger but may already show messages that followed it.
+  const seenId = n.data?.seenMessageId ?? n.data?.messageId;
+  const seen = typeof seenId === 'string' ? { seenUpTo: { id: seenId } } : {};
   try {
     const res = await fetch(`/api/conversations/${conv}/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ body: text, replyTo, ...seen }), signal: AbortSignal.timeout(60_000) });
     const answer = await res.json().catch(() => null);
@@ -1266,18 +1301,18 @@ async function sendReply(n: Notification, conv: string, text: string, replyTo?: 
     const k = held.hold?.count ?? 0;
     const why = held.state === 'held' ? `${k} new message${k === 1 ? '' : 's'} came in` : 'It waits behind an earlier message of yours that is held or may not have gone out';
     await outcome(n.data, 'replied');
-    await self.registration.showNotification('Reply waiting', { body: `${why}. Open the chat to send it, edit it or cancel it. You wrote: ${text}`.slice(0, 1000), tag: n.tag, renotify: true, requireInteraction: true, icon: '/icon-192.png', badge: '/icon-192.png', data: { conversationId: conv, keep: true } });
+    await postStatus('Reply waiting', { body: `${why}. Open the chat to send it, edit it or cancel it. You wrote: ${text}`.slice(0, 1000), tag: n.tag, renotify: true, requireInteraction: true, icon: '/icon-192.png', badge: '/icon-192.png', data: { conversationId: conv, keep: true } });
     return;
   }
   if (!error) {
     await outcome(n.data, 'replied');
     n.close();
-    for (const other of await self.registration.getNotifications({ tag: n.tag })) other.close();
+    for (const other of await notificationsFor(n.tag)) other.close();
     return;
   }
   // Same tag: it takes the place of the one replied to. What was typed stays readable, since nothing else kept it, so
   // no read of the chat closes it (`keep`: clear above, shade.ts), only a tap or a swipe.
-  await self.registration.showNotification('Reply not sent', { body: `${error}. You wrote: ${text}`.slice(0, 1000), tag: n.tag, renotify: true, requireInteraction: true, icon: '/icon-192.png', badge: '/icon-192.png', data: { conversationId: conv, keep: true } });
+  await postStatus('Reply not sent', { body: `${error}. You wrote: ${text}`.slice(0, 1000), tag: n.tag, renotify: true, requireInteraction: true, icon: '/icon-192.png', badge: '/icon-192.png', data: { conversationId: conv, keep: true } });
 }
 
 /**
@@ -1298,13 +1333,13 @@ async function sendMark(n: Notification, mark: Mark, mid: string) {
   }
   const o = { tag: n.tag, silent: true, icon: '/icon-192.png', badge: '/icon-192.png' };
   if (error) {
-    await self.registration.showNotification('Answer not saved', { ...o, body: `${mark.title}: ${error}.`, data: { conversationId: n.data?.conversationId } });
+    await postStatus('Answer not saved', { ...o, body: `${mark.title}: ${error}.`, data: { conversationId: n.data?.conversationId } });
     return;
   }
-  await self.registration.showNotification(`Noted: ${mark.title}`, { ...o, body: mark.said, data: { conversationId: n.data?.conversationId, noted: true } });
+  await postStatus(`Noted: ${mark.title}`, { ...o, body: mark.said, data: { conversationId: n.data?.conversationId, noted: true } });
   await new Promise((r) => setTimeout(r, NOTED_MS));
   // Only the "Noted": a push for the chat may have taken its place since.
-  for (const shown of await self.registration.getNotifications({ tag: n.tag })) if (shown.data?.noted) shown.close();
+  for (const shown of await notificationsFor(n.tag)) if (shown.data?.noted) shown.close();
 }
 
 self.addEventListener('notificationclick', (e) => {

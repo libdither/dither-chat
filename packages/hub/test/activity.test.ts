@@ -221,10 +221,10 @@ describe('the log on the hub', () => {
           .run(sent, +active, active ? sent + 8 * MIN : null, nid);
       }
     }
-    expect(triage.silentDelay(NOW, true)).toBe(8);
-    expect(triage.silentDelay(NOW, false)).toBe(30);
+    expect(triage.silentDelays(NOW, true)).toEqual(Array(8).fill(8));
+    expect(triage.silentDelays(NOW, false)).toEqual(Array(8).fill(45));
     a.setSettings({ enabled: false });
-    expect(triage.silentDelay(NOW, true)).toBeUndefined();
+    expect(triage.silentDelays(NOW, true)).toBeUndefined();
   });
 
   test('a resent batch changes nothing; a later snapshot of the same visit only grows it', () => {

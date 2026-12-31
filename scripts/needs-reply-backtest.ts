@@ -97,7 +97,7 @@ function collect(db: Database): Turn[] {
     SELECT m.id, m.ts, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id, r.author_id AS reply_author, ${FACTS_SQL},
            EXISTS (SELECT 1 FROM reaction x JOIN identity xi ON xi.id = x.identity_id LEFT JOIN person xp ON xp.id = xi.person_id
                    WHERE x.message_id = m.id AND (xp.is_self = 1 OR xi.id IN (SELECT self_identity FROM account))) AS reacted,
-           t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question,
+           t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
            (SELECT rm.mark || ':' || rm.at FROM reply_mark rm WHERE rm.message_id = m.id AND rm.undone_at IS NULL) AS reply_mark
     FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
     WHERE m.conversation_id = ? ORDER BY m.ts, m.rowid`);

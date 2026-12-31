@@ -588,7 +588,7 @@ export class LoudLearner {
       ...(base.part ? { part: base.part } : {}),
       owed: null,
       moment: { desk: keys.includes('desk'), hour, sinceSound: keys.includes('burst5') ? MIN : keys.includes('burst30') ? 10 * MIN : null },
-      ...(lv.rule === 'Always alert' ? { rule: 'always' as const } : lv.rule === 'List only' ? { rule: 'list' as const } : {}),
+      ...(lv.rule === 'Always alert' ? { rule: 'always' as const } : lv.rule === 'List only' || lv.rule === 'Mentions only' ? { rule: 'list' as const } : {}),
     };
   }
 
@@ -761,8 +761,9 @@ export class LoudLearner {
         this.implicitCache = { at: now, examples: gathered.loudImplicit };
       }
       const ex = [...this.answerExamples(now), ...(this.implicitCache?.examples ?? [])];
-      const model = await this.retrain.trainLoud(ex, this.rejected, now);
-      if (this.stopped) return;
+      const rejected = this.rejected;
+      const model = await this.retrain.trainLoud(ex, rejected, now);
+      if (this.stopped || this.rejected !== rejected) return;
       this.model = model;
       this.stale = false;
       this.store.setMetaValue('attn_model', { model: this.model, rejected: this.rejected, marks: true, policy: WAIT_POLICY_VERSION } satisfies Saved);
@@ -784,15 +785,30 @@ export class LoudLearner {
     if (this.dailyDue(now)) this.learn(now, true, outcomes);
   }
 
+  get rejectedKeys(): readonly string[] {
+    return this.rejected;
+  }
+
+  onForget?: (keys: readonly string[], now: number) => void;
+
+  private setRejected(key: string, rejected: boolean, now: number) {
+    const keys = rejected ? [...new Set([...this.rejected, key])] : this.rejected.filter((k) => k !== key);
+    // A worker failure or restart must not undo Forget. The next successful fit clears stale.
+    this.store.setMetaValue('attn_model', { model: this.model, rejected: keys, marks: true, stale: true } satisfies Saved);
+    this.stale = true;
+    this.rejected = keys;
+    this.onForget?.(keys, now);
+  }
+
   /** Forget something learned, for good, or let it be learned again (keys as learnedList gives them). */
   forget(key: string, rejected: boolean, now = Date.now()) {
-    this.rejected = rejected ? [...new Set([...this.rejected, key])] : this.rejected.filter((k) => k !== key);
+    this.setRejected(key, rejected, now);
     this.learn(now);
   }
 
   /** Off-main-thread variant of `forget` for HTTP handlers. */
   async forgetAsync(key: string, rejected: boolean, now = Date.now()): Promise<void> {
-    this.rejected = rejected ? [...new Set([...this.rejected, key])] : this.rejected.filter((k) => k !== key);
+    this.setRejected(key, rejected, now);
     await this.learnAsync(now);
   }
 
@@ -815,7 +831,10 @@ export class LoudLearner {
   view(now = Date.now()): P.AttentionStateView {
     const day = new Date(now);
     day.setHours(0, 0, 0, 0);
-    const sounds = this.store.one<Row>(`SELECT COUNT(*) AS n FROM triage INDEXED BY triage_created WHERE created_at >= ? AND decision = 'push'`, day.getTime())?.n ?? 0;
+    const sounds = this.store.one<Row>(`SELECT COUNT(*) AS n FROM notification n INDEXED BY notification_sent
+      WHERE n.sent_at BETWEEN ? AND ? AND n.accepted > 0 AND n.alert = 1
+        AND (NOT EXISTS (SELECT 1 FROM notification_device d WHERE d.notification_id = n.id)
+             OR EXISTS (SELECT 1 FROM notification_device d WHERE d.notification_id = n.id AND d.ok = 1 AND d.sounds = 1))`, day.getTime(), now)?.n ?? 0;
     return {
       mode: this.mode,
       prefs: this.prefs(),

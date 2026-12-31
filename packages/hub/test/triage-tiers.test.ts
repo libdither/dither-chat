@@ -291,6 +291,22 @@ describe('your rules', () => {
     store.setRule('space', guild, null);
   });
 
+  test('network mentions-only caps active group chatter but lets a direct mention through', async () => {
+    const room = 'group:mentions';
+    store.ingest(sig, { t: 'conversation', conversation: { nativeId: room, shape: 'group', participants: ['sigme', 'x', 'y'], mute: { level: 'mentions' } } });
+    post(sig, room, 'sigme', 'Is the group ready?');
+    const id = post(sig, room, 'x', 'we leave now');
+    const ambient = await decide(id);
+    expect(ambient.loud?.rule).toBe('Mentions only');
+    expect(loud.loudNow(id)).toBeLessThan(30);
+    expect(ambient.facts).toMatchObject({ native: 'mentions', notify: false, cap: true });
+    expect(ambient.decision).toBe('digest');
+    expect(asked).toEqual([]);
+    const mention = await say(sig, room, 'x', 'we need you now', { mentionsSelf: true });
+    expect(mention.facts?.notify).toBe(true);
+    expect(mention.decision).toBe('push');
+  });
+
   test('a place muted on its network is capped the same way', async () => {
     const m = await say(d, 'muted', 'bob', 'look at this now', { mentionsSelf: true });
     // Muted in Discord: capped at inbox, never asks local model.
@@ -455,7 +471,7 @@ describe('the local model, slow or missing', () => {
     expect(slow.unjudged).toBe(true);
     expect(slow.facts!.judge).toBeUndefined();
     expect(slow.probs!.alert).toBe(UNJUDGED);
-    expect(slow.reasons).toContain('The local model was too slow: checking again');
+    expect(slow.reasons).toContain('The local model did not answer: checking again');
     // Asked again once it answers (main.ts does, a little later): sounds after all.
     triage.judge = judge;
     const late = await triage.decide(store.one<{ id: string }>('SELECT id FROM message ORDER BY rowid DESC LIMIT 1')!.id, clock);
@@ -463,7 +479,7 @@ describe('the local model, slow or missing', () => {
     expect(late!.unjudged).toBeUndefined();
   });
 
-  test('no answer, or an error: nothing sounds by chance, and nothing is owed', async () => {
+  test('only a transport failure needs another judgment', async () => {
     triage.judge = async () => null;
     const none = await say(d, 'dm', 'ann', 'come now');
     expect(none.decision).toBe('quiet');
@@ -474,7 +490,7 @@ describe('the local model, slow or missing', () => {
     };
     const down = await say(d, 'dm', 'ann', 'come now');
     expect(down.decision).toBe('quiet');
-    expect(down.unjudged).toBeUndefined();
+    expect(down.unjudged).toBe(true);
   });
 
   test('no local model at all: only your rules sound, and a keyword is not one', async () => {

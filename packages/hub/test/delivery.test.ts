@@ -39,19 +39,16 @@ describe('one notification per conversation', () => {
   test('the rule: only an alert sounds, on the first of a burst, a rise to an alert, or one to you', () => {
     const t = 1_000_000;
     expect(Delivery.alert(undefined, 'push', false, t)).toBe(true);
-    const prev = { at: t, ts: t, top: 'push' as const };
+    const prev = t;
     expect(Delivery.alert(prev, 'push', false, t + 60_000)).toBe(false);
     expect(Delivery.alert(prev, 'push', true, t + 60_000)).toBe(true);
     expect(Delivery.alert(prev, 'push', false, t + BURST_MS)).toBe(true);
-    // A rise: the burst was a Conversation or a list row so far, and now something cannot wait.
-    expect(Delivery.alert({ ...prev, top: 'quiet' }, 'push', false, t + 60_000)).toBe(true);
-    expect(Delivery.alert({ ...prev, top: 'digest' }, 'push', false, t + 60_000)).toBe(true);
     // A Conversation and a list row never sound: first of a burst or not, to you or not, whatever came before.
     for (const tier of ['quiet', 'digest'] as const) {
       expect(Delivery.alert(undefined, tier, true, t)).toBe(false);
       expect(Delivery.alert(undefined, tier, false, t)).toBe(false);
       expect(Delivery.alert(prev, tier, true, t + 60_000)).toBe(false);
-      expect(Delivery.alert({ ...prev, top: tier }, tier, true, t + BURST_MS)).toBe(false);
+      expect(Delivery.alert(prev, tier, true, t + BURST_MS)).toBe(false);
     }
   });
 
@@ -148,6 +145,29 @@ describe('one notification per conversation', () => {
     ].sort((a, b) => a.id.localeCompare(b.id)));
     const third = restart();
     expect(third.restore(t + 61_000)).toBe(0);
+  });
+
+  test('desk and phone bursts survive restart, extend on Sound only, and respect a full lull', () => {
+    const t = Date.now() + 15 * 3_600_000;
+    const cid = conv('dm');
+    const initial = new Delivery(store, new Triage(store));
+    initial.liveDesktop = () => true;
+    say('desk', 'dm', 'ann', t, 'First');
+    expect(initial.plan(cid, msg('desk'), 'push', false, t)).toMatchObject({ alert: false, desktopAlert: true });
+    const d = new Delivery(store, new Triage(store));
+    d.restore(t + 1);
+    d.keepTop = 3_600_000;
+    const send = (minute: number, level: 'push' | 'quiet') => {
+      const at = t + minute * 60_000;
+      const id = 'burst-' + minute;
+      say(id, 'dm', 'ann', at, 'Update', level);
+      return d.plan(cid, msg(id), level, false, at)!;
+    };
+    expect(send(2, 'push')).toMatchObject({ alert: true, desktopAlert: false });
+    expect(send(6, 'push').alert).toBe(false);
+    expect(send(10, 'push').alert).toBe(false);
+    expect(send(14, 'quiet')).toMatchObject({ alert: false, tier: 'push' });
+    expect(send(15, 'push').alert).toBe(true);
   });
 
   test('a burst keeps its highest tier: after an alert, a silent row in between does not make the next alert sound again', () => {
@@ -602,6 +622,7 @@ test('onSound skips pushes cancelled during warm() and fires for desktop-only al
   let nextTo: { ok: boolean; sounds: boolean }[] | undefined;
   const sounds: number[] = [];
   let pushCalls = 0;
+  const pending = new Set<number>();
   const notifier = new Notifier({
     store: {
       one: () => ({ ts: now - 1000 }),
@@ -638,13 +659,19 @@ test('onSound skips pushes cancelled during warm() and fires for desktop-only al
       },
       watched: () => false,
     } as any,
+    reserveSound: (at) => {
+      pending.add(at);
+      return () => pending.delete(at);
+    },
     onSound: (at) => sounds.push(at),
     now: () => now,
   });
 
   // 1. Read during warm(): push is skipped, so onSound must NOT fire.
   expect(notifier.message('Ann', 'hi', 'c1', 'm1', [], {}, 'message', 'push', 0.9)).toBe(true);
+  expect(pending.has(now)).toBe(true);
   await notifier.last;
+  expect(pending.size).toBe(0);
   expect(pushCalls).toBe(0);
   expect(sounds).toEqual([]);
 
@@ -656,7 +683,9 @@ test('onSound skips pushes cancelled during warm() and fires for desktop-only al
     { ok: false, sounds: true },
   ];
   expect(notifier.message('Ann', 'hi mixed', 'c1', 'm2', [], {}, 'message', 'push', 0.9)).toBe(true);
+  expect(pending.has(now)).toBe(true);
   await notifier.last;
+  expect(pending.size).toBe(0);
   expect(pushCalls).toBe(1);
   expect(sounds).toEqual([]);
 
@@ -666,7 +695,38 @@ test('onSound skips pushes cancelled during warm() and fires for desktop-only al
     { ok: true, sounds: true },
   ];
   expect(notifier.message('Ann', 'hi again', 'c1', 'm3', [], {}, 'message', 'push', 0.9)).toBe(true);
+  expect(pending.has(now)).toBe(true);
   await notifier.last;
+  expect(pending.size).toBe(0);
   expect(pushCalls).toBe(2);
   expect(sounds).toEqual([now]);
+});
+
+test('a notice group read during relay delivery clears both device types through the shown timestamp', async () => {
+  const { Notifier } = await import('../src/notify.ts');
+  const st = new Store(':memory:', () => null);
+  try {
+    const sent = Promise.withResolvers<{ accepted: number; devices: number }>();
+    const cleared: unknown[] = [];
+    let read = 0;
+    const notifier = new Notifier({
+      store: st,
+      activity: { notification: () => null, sent: () => {}, skipped: () => {} },
+      devices: { addressed: () => false, quietOn: () => [] },
+      delivery: { listDue: () => true, conversationDue: () => true, plan: () => null, readTs: () => read },
+      push: {
+        desktops: () => [], notify: () => sent.promise,
+        clear: async (id, upTo) => { cleared.push({ id, upTo }); },
+        clearBrowsers: async (reads) => { cleared.push(...reads); },
+      },
+      server: { watched: () => false, warm: async () => {}, notify: () => {} },
+    });
+    notifier.notice({ id: 'notice', group: 'group', title: 'Update', body: 'Ready', reasons: [], level: 'push', importance: 1, addressed: true, ts: 50, look: { network: 'notice' } });
+    read = 60;
+    sent.resolve({ devices: 2, accepted: 2 });
+    await notifier.last;
+    expect(cleared).toEqual(Array(2).fill({ id: 'group', upTo: 50 }));
+  } finally {
+    st.db.close();
+  }
 });

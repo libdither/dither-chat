@@ -2,6 +2,7 @@
  * System, session, account, device, push, and notification rule routes.
  */
 import { route } from './contract.ts';
+import { readPosition } from '../readposition.ts';
 import type * as P from '@dither-chat/protocol';
 import { CALENDAR_URL_DEFAULT, NETWORK_META, NETWORKS, RULE_LEVELS, calendarAccountUrl, http } from '@dither-chat/protocol';
 import { ASK_LEVEL, isChatKind } from '../accounts-manager.ts';
@@ -202,10 +203,10 @@ export function registerAccountRoutes<C extends AccountsRouteContext>(router: Ro
   router.post('/api/push/subscribe', async ({ ctx, json, ok, bad }) => {
     const push = ctx.opts.push;
     if (!push) return bad('push is not available', 404);
-    const b = await json<{ subscription: { endpoint?: string; keys?: { p256dh?: string; auth?: string } }; label?: string; clears?: boolean }>();
+    const b = await json<{ subscription: { endpoint?: string; keys?: { p256dh?: string; auth?: string } }; label?: string; clears?: boolean; oldEndpoint?: string }>();
     const sub = b.subscription;
     if (!sub?.endpoint || !sub.keys?.p256dh || !sub.keys?.auth) return bad('that is not a push subscription');
-    const id = push.subscribe({ endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth }, b.label, b.clears === true);
+    const id = push.subscribe({ endpoint: sub.endpoint, p256dh: sub.keys.p256dh, auth: sub.keys.auth }, b.label, b.clears === true, typeof b.oldEndpoint === 'string' ? b.oldEndpoint : undefined);
     if (id) {
       ctx.opts.devices?.touch();
       return ok({ id });
@@ -249,7 +250,7 @@ export function registerAccountRoutes<C extends AccountsRouteContext>(router: Ro
     if (!tag || !Number.isFinite(ts)) return bad('tag and ts are required');
     const readAt = ctx.opts.readTs
       ? ctx.opts.readTs(tag)
-      : (ctx.store.one<{ ts: number | null }>(`SELECT MAX(last_read_ts) AS ts FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, tag)?.ts ?? 0);
+      : readPosition(ctx.store, tag).read;
     return ok({ unread: readAt < ts });
   });
 

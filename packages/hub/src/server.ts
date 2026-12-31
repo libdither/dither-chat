@@ -514,7 +514,8 @@ export class HubServer {
     });
     this.theirAnswers = new Answers({ db: store.db, clocks: this.clocks });
     this.closeness = new Closeness({ store, file: opts.matches?.file ?? null, log: (l) => console.log(l) });
-    this.hindsight = new Hindsight(store.db);
+    this.hindsight = new Hindsight(store.db, triage.loud?.rejectedKeys);
+    if (triage.loud) triage.loud.onForget = (keys, now) => this.hindsight.refit(now, keys);
     this.hindsight.priorsOf = () => this.closeness.peekPriors();
     this.hindsight.bondsOf = () => triage.bonds?.() ?? null;
     triage.hindsight = this.hindsight;

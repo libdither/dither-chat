@@ -41,6 +41,8 @@ interface Tables {
     ts: number;
     at: number;
     top: string | null;
+    phone_sound_at: number | null;
+    desk_sound_at: number | null;
   };
   activity_now: {
     conversation_id: string;

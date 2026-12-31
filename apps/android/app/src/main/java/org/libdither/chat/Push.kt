@@ -79,9 +79,10 @@ object Push {
         Thread { runCatching { Hub.request(c, "POST", "/api/push/unsubscribe", JSONObject().put("endpoint", old)) } }.start()
     }
 
-    internal fun subscribeBody(url: String, p256dh: String, auth: String, model: String): JSONObject {
+    internal fun subscribeBody(url: String, p256dh: String, auth: String, model: String, oldEndpoint: String? = null): JSONObject {
         val sub = JSONObject().put("endpoint", url).put("keys", JSONObject().put("p256dh", p256dh).put("auth", auth))
         return JSONObject().put("subscription", sub).put("label", "Android app, $model").put("clears", true)
+            .apply { if (oldEndpoint != null && oldEndpoint != url) put("oldEndpoint", oldEndpoint) }
     }
 
     internal fun refusalError(text: String): JSONObject {
@@ -97,7 +98,7 @@ object Push {
         val p = Hub.prefs(c)
         val old = p.getString("push.endpoint", null)
         Thread {
-            val (code, text) = runCatching { Hub.request(c, "POST", "/api/push/subscribe", subscribeBody(e.url, keys.pubKey, keys.auth, Build.MODEL)) }
+            val (code, text) = runCatching { Hub.request(c, "POST", "/api/push/subscribe", subscribeBody(e.url, keys.pubKey, keys.auth, Build.MODEL, old)) }
                 .getOrElse { 0 to (it.message ?: "network error") }
             if (code !in 200..299) {
                 Log.w(TAG, "the hub refused the endpoint: $code")

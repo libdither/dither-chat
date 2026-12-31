@@ -435,7 +435,7 @@ export class ActivityStore {
    * kept for where you saw it (notification_device).
    */
   sent(id: string, r: { devices: number; accepted: number; to?: SentTo[] }, alert?: boolean) {
-    const anySound = r.to?.some((t) => t.sounds !== undefined) ? r.to.some((t) => t.sounds) : alert;
+    const anySound = r.to?.some((t) => t.sounds !== undefined) ? r.to.some((t) => t.ok && t.sounds) : alert;
     this.db.query('UPDATE notification SET devices = ?, accepted = ?, alert = ? WHERE id = ?').run(r.devices, r.accepted, anySound === undefined ? null : +anySound, id);
     if (!r.to?.length) return;
     const put = this.db.query('INSERT OR REPLACE INTO notification_device (notification_id, device, label, android, sounds, ok) VALUES (?, ?, ?, ?, ?, ?)');
@@ -552,13 +552,13 @@ export class ActivityStore {
 
   /** A visit that started from a tap: the notification's first visit, and its tap if no device said so. */
   private link(v: P.VisitRecord) {
-    const n = this.db.query('SELECT id, sent_at, conversation_id FROM notification WHERE id = ?').get(v.pushId!) as Row | null;
+    const n = this.db.query('SELECT id, sent_at, conversation_id, message_id FROM notification WHERE id = ?').get(v.pushId!) as Row | null;
     if (!n) return;
     this.db.query('UPDATE notification SET visit_id = COALESCE(visit_id, ?) WHERE id = ?').run(v.id, n.id);
     const at = Math.max(v.start, n.sent_at);
     const fresh = this.db.query('INSERT OR IGNORE INTO notification_event (notification_id, device, event, at) VALUES (?, ?, ?, ?)').run(n.id, v.device, 'tapped', at).changes;
     this.db.query('UPDATE notification SET tapped_at = MIN(COALESCE(tapped_at, ?), ?) WHERE id = ?').run(at, at, n.id);
-    if (fresh) this.noted?.({ event: 'tapped', conversationId: n.conversation_id ?? null, device: v.device, at });
+    if (fresh) this.noted?.({ event: 'tapped', conversationId: n.conversation_id ?? null, device: v.device, notificationId: n.id, messageId: n.message_id ?? null, at });
   }
 
   /** The conversations these notifications were about. */

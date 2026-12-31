@@ -29,7 +29,7 @@ import { describeActivity, type ActivityStore, type Features } from './activity.
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
 import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, residualWantDelta, wantPrior, type Participation } from './loudness.ts';
-import { isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
+import { groupInboxOnly, isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
 import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
 import type { Hindsight } from './hindsight.ts';
@@ -62,7 +62,7 @@ export interface Decision {
   keyword?: string;
   /** A rule of yours made it sound: the model does not decide. */
   forced?: boolean;
-  /** The local model was asked and did not answer in time: the caller may decide again later (`late`). */
+  /** The local model timed out or could not be reached. A late check may still escalate the decision. */
   unjudged?: boolean;
   /** Softened from Sound to Show only because a computer is in use: keep phone silent, still toast an active desktop. */
   deskToast?: boolean;
@@ -122,17 +122,13 @@ export class Triage {
   hindsight: Hindsight | null = null;
   /** Whether the physical value engine decides live (default true unless DITHER_VALUE_LIVE=0). */
   valueLive = isValueLive();
-  private delays = new Map<boolean, { at: number; delay?: number }>();
+  private delays = new Map<boolean, { at: number; times: number[] }>();
 
-  /**
-   * Median time to see a silent notification. Includes dismissals as sightings (a swipe proves you saw it), falls back
-   * to `sent_at` when in-app rows have no Android `shown_at`, caps unlogged clears at 45m (desktop/native reads clear
-   * phone rows without reporting `visible_at`), and bounds the result to [3, 15]m active / [5, 30]m away.
-   */
-  silentDelay(now: number, active: boolean): number | undefined {
+  /** Silent sightings by app state. A swipe counts as seeing it. Unobserved clears count as 45-minute misses. */
+  silentDelays(now: number, active: boolean): readonly number[] | undefined {
     if (!this.activity?.enabled) return undefined;
     const hit = this.delays.get(active);
-    if (hit && now >= hit.at && now - hit.at < 5 * 60_000) return hit.delay;
+    if (hit && now >= hit.at && now - hit.at < 5 * 60_000) return hit.times;
     const minute = 60_000;
     const rows = this.store.raw<Row>(
       `SELECT sent_at, shown_at, visible_at, tapped_at, replied_at, dismissed_at FROM notification INDEXED BY notification_sent
@@ -141,21 +137,14 @@ export class Triage {
       now - 28 * 24 * 60 * minute, now - 120 * minute, +active,
     );
     const missCap = 45;
-    const times = rows
-      .map((r) => {
-        const base = r.shown_at ?? r.sent_at;
-        return Math.min(
-          missCap,
-          ...[r.visible_at, r.tapped_at, r.replied_at, r.dismissed_at]
-            .filter((at) => at != null && at >= base)
-            .map((at) => (at - base) / minute),
-        );
-      })
-      .sort((a, b) => a - b);
-    const [lo, hi] = active ? [3, 15] : [5, 30];
-    const delay = times.length >= 8 ? Math.max(lo, Math.min(hi, times[Math.floor(times.length / 2)])) : undefined;
-    this.delays.set(active, { at: now, delay });
-    return delay;
+    const times = rows.map((r) => {
+      const base = r.shown_at ?? r.sent_at;
+      return Math.min(missCap, ...[r.visible_at, r.tapped_at, r.replied_at, r.dismissed_at]
+        .filter((at) => at != null && at >= base)
+        .map((at) => (at - base) / minute));
+    });
+    this.delays.set(active, { at: now, times });
+    return times;
   }
 
   private interactions: InteractionLog | null = null;
@@ -439,6 +428,8 @@ export class Triage {
       return;
     }
     const f = d.facts;
+    const mentionsOnly = !d.forced && !f.cap && groupInboxOnly(f);
+    if (mentionsOnly) f.cap = true;
     const m = this.store.one<Row>('SELECT conversation_id, ts, body FROM message WHERE id = ?', messageId);
     if (!m) return;
     const log = this.interact();
@@ -572,7 +563,7 @@ export class Triage {
       priceCtx: {
         desk: moment.desk,
         inChat,
-        silentDelayMin: this.silentDelay(now, inChat),
+        silentDelaysMin: this.silentDelays(now, inChat),
         hour: dNow.getHours() + dNow.getMinutes() / 60,
         weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
         sinceSoundMs: moment.sinceSound,
@@ -599,7 +590,7 @@ export class Triage {
     }
     const finalBand = useVal ? shadowVal.band : out.band;
     const finalLoudness = useVal ? (d.forced ? (silently ? 79 : 100) : valueLoudness(shadowVal)) : out.loudness;
-    const ruleLabel = d.forced ? 'Always alert' : f.cap ? 'List only' : undefined;
+    const ruleLabel = d.forced ? 'Always alert' : mentionsOnly ? 'Mentions only' : f.cap ? 'List only' : undefined;
     const finalReasons = useVal ? valueReasons(shadowVal, { rule: ruleLabel, silently: wasSilenced, part }) : out.reasons.slice(0, 10);
 
     if (useVal) {
@@ -632,7 +623,7 @@ export class Triage {
     d.probs = { alert: round(alert ?? UNJUDGED), important: round(out.parts.want) };
     d.decidedBy = d.forced ? 'rules' : 'model';
     if (!d.forced) {
-      if (d.unjudged) d.reasons.push('The local model was too slow: checking again');
+      if (d.unjudged) d.reasons.push('The local model did not answer: checking again');
       if (d.keyword && !f.cap) d.reasons.unshift(`Says “${d.keyword}”, one of your keywords`);
       else if (d.keyword && f.cap) d.reasons.push(`Says “${d.keyword}”, one of your keywords: kept in the inbox here`);
       const loudLines = finalReasons
@@ -644,7 +635,7 @@ export class Triage {
     if (wasSilenced) d.reasons.unshift('Sent silently: it never alerts');
   }
 
-  /** Ask the local model, for at most `judgeTimeoutMs`. null: it has no answer; undefined: it did not answer in time. */
+  /** Ask the local model, for at most `judgeTimeoutMs`. null: it has no answer; undefined: timeout or transport failure. */
   private async ask(body: string): Promise<number | null | undefined> {
     const text = body.slice(0, JUDGE_CHARS).trim();
     if (!this.judge || !text) return null;
@@ -652,15 +643,16 @@ export class Triage {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       return await Promise.race([
-        this.judge(text, ac.signal).catch(() => null),
+        this.judge(text, ac.signal),
         new Promise<undefined>((r) => {
           timer = setTimeout(() => {
-            // Resolve undefined before aborting so a rejected judge promise can never win the microtask race as null.
             r(undefined);
             ac.abort();
           }, this.judgeTimeoutMs);
         }),
       ]);
+    } catch {
+      return undefined;
     } finally {
       clearTimeout(timer);
     }
