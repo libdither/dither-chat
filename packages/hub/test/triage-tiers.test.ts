@@ -610,3 +610,15 @@ test('live incoming-call offer log messages stay silent while missed calls still
   const missed = await say(d, 'dm', 'ann', '📞 Missed voice call', { kind: 'call' });
   expect(missed.decision).not.toBe('silent');
 });
+
+test('messages authored by self never get a triage decision', async () => {
+  const selfMsg = post(d, 'dm', 'me', 'come now urgent');
+  expect(await triage.decide(selfMsg, clock)).toBeNull();
+  const aliasId = store.ensureIdentity(d, 'self-alias');
+  const existingSelf = store.one<{ id: string }>('SELECT id FROM person WHERE is_self = 1')?.id;
+  const selfPerson = existingSelf ?? 'per_self_test';
+  if (!existingSelf) store.db.query(`INSERT INTO person (id, name, is_self, updated_at) VALUES (?, 'Me', 1, ?)`).run(selfPerson, clock);
+  store.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(selfPerson, aliasId);
+  const aliasMsg = post(d, 'dm', 'self-alias', 'come now urgent');
+  expect(await triage.decide(aliasMsg, clock)).toBeNull();
+});

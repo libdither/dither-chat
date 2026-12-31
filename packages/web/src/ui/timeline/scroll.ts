@@ -909,19 +909,23 @@ export function useTimelineScroll(
   }, [tkey]);
   // A message of your own just sent goes to the newest end, from wherever the view was (Discord does the same). Only
   // one sent from this device: the hub's rows show every device's sends, and one from the phone moves no other view.
-  const sent = useRef(0);
+  const sent = useRef<{ key: string; seen: Set<string> } | null>(null);
   useLayoutEffect(() => {
-    const n = mine.filter((p) => sentHere.has(p.key)).length;
-    const grew = n > sent.current;
-    sent.current = n;
+    const keys = mine.filter((p) => sentHere.has(p.key)).map((p) => p.key);
+    const prev = sent.current;
+    if (!prev || prev.key !== tkey) return void (sent.current = { key: tkey, seen: new Set(keys) });
+    const grew = keys.some((k) => !prev.seen.has(k));
+    prev.seen = new Set(keys);
     const el = scroller.current;
-    if (!grew || !el || end !== all.length) return;
+    if (!grew || !el) return;
     cancelJumpGlide.current?.();
     cancelJumpGlide.current = null;
     stopJumpHold();
     following.current = true;
     away.value = false;
     newCount.value = 0;
+    if (drawn.current.to !== null) draw(null, null, false);
+    if (t?.detached) void toLatest(tkey);
     el.scrollTop = 0;
     topSeen.current = 0;
   });
@@ -969,7 +973,7 @@ export function useTimelineScroll(
     fade(row);
   }, [t, at, mine.length]);
 
-  // Count newly arrived messages below the view while scrolled up (ignores prepends, edits, glides, and initial load).
+  // Count newly arrived messages from others below the view while scrolled up (ignores prepends, edits, glides, and initial load).
   const lastTail = useRef<{ key: string; id?: string }>({ key: tkey });
   useEffect(() => {
     const prev = lastTail.current;
@@ -978,7 +982,7 @@ export function useTimelineScroll(
     const el = scroller.current;
     if (following.current || jumping.current || !el) return;
     if (drawn.current.to === null && Math.abs(el.scrollTop) < 40) return;
-    const added = countArrivedAfter(all, prev.id);
+    const added = countArrivedAfter(all, prev.id, (m) => !isSelfIdentity(m.authorId));
     if (added > 0) newCount.value += added;
   }, [tkey, tailId, !!t?.detached]);
 

@@ -26,7 +26,7 @@ mock.module('../src/state.ts', () => ({
 }));
 mock.module('../src/phone.ts', phoneMock);
 
-const { changed, flush } = await import('../src/versions.ts');
+const { changed, flush, timelineChanged } = await import('../src/versions.ts');
 const { tapContext } = await import('../src/arrived.ts');
 const { db: storeDb } = await import('../src/store.ts');
 const { unreadOnOpen } = await import('../src/ui/timeline/window.tsx');
@@ -1472,4 +1472,47 @@ test('clicking an in-DOM quote clears any pending off-page reveal so the earlier
     contextRequest = undefined;
     dom.window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
   }
+});
+
+test('Timeline does not show a new-message alert pill for messages sent by self while scrolled up', async () => {
+  const baseTs = 1_700_000_000_000;
+  const initial = [
+    makeMsg('m1', 'idn_alice', 'Earlier message', baseTs),
+    makeMsg('m2', 'idn_alice', 'Latest before scroll', baseTs + 1000),
+  ];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: initial, hasMore: false, loading: false, fetchedAt: Date.now() });
+
+  await dom.mount(<Timeline tkey="c:cnv_1" convIds={['cnv_1']} onReply={() => {}} />);
+  const scroller = dom.container.querySelector<HTMLElement>('.timeline-scroll')!;
+  let top = 0;
+  Object.defineProperty(scroller, 'scrollTop', { get: () => top, set: (v: number) => (top = v), configurable: true });
+  Object.defineProperty(scroller, 'scrollHeight', { get: () => 2000, configurable: true });
+  Object.defineProperty(scroller, 'clientHeight', { get: () => 600, configurable: true });
+
+  // Scroll up 80px (past the 40px bottom band, under JUMP_SHOW_PX = 200).
+  top = -80;
+  scroller.dispatchEvent(new Event('scroll'));
+  await dom.flush();
+  expect(dom.container.querySelector('.jump-latest')).toBeNull();
+
+  // A message from self arrives (e.g. sent from another device or echoed after scrolling up): no new-message alert pill.
+  const withSelf = [...initial, makeMsg('m3', 'idn_self', 'Sent by me', baseTs + 2000)];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: withSelf, hasMore: false, loading: false, fetchedAt: Date.now() });
+  timelineChanged('c:cnv_1');
+  flush();
+  await dom.flush();
+  expect(dom.container.querySelector('.jump-latest')).toBeNull();
+
+  // A mixed batch of self + peer messages counts only the peer's message.
+  const withMixed = [
+    ...withSelf,
+    makeMsg('m4', 'idn_self', 'Another self message', baseTs + 3000),
+    makeMsg('m5', 'idn_alice', 'Reply from Alice', baseTs + 4000),
+  ];
+  timelines.set('c:cnv_1', { key: 'c:cnv_1', messages: withMixed, hasMore: false, loading: false, fetchedAt: Date.now() });
+  timelineChanged('c:cnv_1');
+  flush();
+  await dom.flush();
+  const pill = dom.container.querySelector('.jump-latest.has-new');
+  expect(pill?.textContent).toBe('1 new message');
 });
