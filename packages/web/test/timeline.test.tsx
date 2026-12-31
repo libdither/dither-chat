@@ -1037,7 +1037,7 @@ test('Android can show replies before sync and only the real page can mark the c
   const { promise, resolve } = Promise.withResolvers<void>();
   contextRequest = promise;
   try {
-    tapContext.value = [target, makeMsg('reply', 'idn_bob', 'New reply', 3000)];
+    tapContext.value = { messages: [target, makeMsg('reply', 'idn_bob', 'New reply', 3000)], hasNewer: true };
     await draw();
     expect(dom.container.querySelector('#m-msg_tap')).toBeTruthy();
     expect(dom.container.querySelector('#m-reply')).toBeTruthy();

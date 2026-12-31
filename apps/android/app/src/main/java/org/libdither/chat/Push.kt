@@ -5,6 +5,9 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONObject
 import org.unifiedpush.android.connector.FailedReason
@@ -24,6 +27,8 @@ object Push {
     const val INSTANCE = "default"
     var vapid: String? = null
     private val main by lazy { Handler(Looper.getMainLooper()) }
+    // Best effort only. Never delay the push copy, a notification or a tap behind network I/O.
+    private val previews = ThreadPoolExecutor(0, 1, 10, TimeUnit.SECONDS, ArrayBlockingQueue(2), ThreadPoolExecutor.DiscardOldestPolicy())
     private val ridLock = Any()
     private val pendingRegisterRids = ArrayList<Any>()
 
@@ -150,13 +155,31 @@ object Push {
      * DebugPushReceiver hands its payloads here too, so the emulator tests take the same path as a real push.
      */
     fun arrived(c: Context, d: JSONObject) {
-        Notifications.show(c, d)
-        // The message's copy, or the reads, for the page's next start, and for one open now (Arrived.kt).
         val app = c.applicationContext
+        val refresh = d.has("refreshOf")
+        if (!refresh) Notifications.show(c, d)
+        // Serialize refreshes with each other. A dismissed or replaced row receives no more copies.
         Arrived.work.execute {
+            if (refresh && !runCatching { NotificationRender.refresh(app, d) }.getOrDefault(false)) return@execute
             runCatching { Arrived.keep(app, d) }
                 .onSuccess { r -> arrivedEvent(r)?.let(::toPage) }
                 .onFailure { Log.w(TAG, "arrived not kept", it) }
+        }
+        if (!refresh && MainActivity.resumed == null && !d.optBoolean("keep") && d.has("conv")) {
+            val id = d.optString("messageId")
+            val conv = d.optString("conversationId")
+            val origin = Hub.origin(app)
+            val at = System.currentTimeMillis()
+            if (origin != null && conv.isNotEmpty() && id.matches(Regex("msg_[A-Za-z0-9_-]+"))) {
+                val session = Arrived.generation()
+                previews.execute {
+                    if (System.currentTimeMillis() - at > 1_500 || Hub.origin(app) != origin || Arrived.generation() != session) return@execute
+                    val page = runCatching { Hub.tapContext(origin, id, background = true) }.getOrNull() ?: return@execute
+                    Arrived.work.execute {
+                        if (Hub.origin(app) == origin) runCatching { Arrived.savePreview(app.filesDir, origin.toString(), id, conv, page, at, session) }
+                    }
+                }
+            }
         }
         // A test asks to be confirmed, so Settings can tell "ntfy took it" from "it reached the phone".
         val device = testConfirmationId(d)

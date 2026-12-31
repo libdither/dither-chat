@@ -79,7 +79,7 @@ type Payload = { rid?: number | null; error?: string | null } & (
   | { t: 'crashes'; list: AppCrash[] }
   | { t: 'crashes.done'; ok: boolean; removed: number }
   | { t: 'arrived'; list: ArrivedRecord[] }
-  | { t: 'tap.context'; messageId: string; messages: import('@dither-chat/protocol').MessageView[] }
+  | { t: 'tap.context'; messageId: string; hasNewer?: boolean; cached?: boolean; messages: import('@dither-chat/protocol').MessageView[] }
   | { t: 'notifications'; items: { tag: string; ts?: number; keep?: boolean }[] }
   | { t: 'call.answer'; call?: string; conversationId?: string; accountId?: string }
   | { t: 'call.hangup'; key?: string }

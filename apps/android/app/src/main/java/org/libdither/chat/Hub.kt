@@ -3,7 +3,6 @@ package org.libdither.chat
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -184,10 +183,13 @@ object Hub {
         bytesAcrossOrigins(origins(c).map { it.toString() }, path, timeoutMs, maxBytes, ::cookieOf)
 
     /** Ephemeral preview for this WebView only. Never try a different origin or wait for a full page. */
-    fun tapContext(origin: Uri, messageId: String): JSONArray? {
-        val path = "/api/messages/$messageId/context?around=10"
-        val body = bytesAcrossOrigins(listOf(origin.toString()), path, 4_000, 256 * 1024, ::cookieOf) ?: return null
-        return JSONObject(body.toString(Charsets.UTF_8)).optJSONArray("messages")
+    fun tapContext(origin: Uri, messageId: String, background: Boolean = false): JSONObject? {
+        val query = if (background) "preview=1&around=5" else "around=10"
+        val body = bytesAcrossOrigins(listOf(origin.toString()), "/api/messages/$messageId/context?$query",
+            if (background) 1_500 else 4_000, if (background) 32 * 1024 else 256 * 1024, ::cookieOf) ?: return null
+        val page = JSONObject(body.toString(Charsets.UTF_8))
+        if (background && !page.optBoolean("preview")) return null
+        return page.takeIf { it.optJSONArray("messages") != null }
     }
 
     internal fun bytesAcrossOrigins(

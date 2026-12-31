@@ -21,8 +21,8 @@ interface NotifierDeps {
   store: Pick<Store, 'notifyLook' | 'one'> & Partial<Pick<Store, 'messageView' | 'conversationView' | 'messages'>>;
   activity: Pick<ActivityStore, 'notification' | 'sent' | 'skipped'> & Partial<Pick<ActivityStore, 'composed'>>;
   devices: Pick<Devices, 'addressed' | 'quietOn'>;
-  push: Pick<PushService, 'desktops' | 'notify'> & Partial<Pick<PushService, 'clear' | 'clearBrowsers'>>;
-  delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse' | 'readTs'>>;
+  push: Pick<PushService, 'desktops' | 'notify'> & Partial<Pick<PushService, 'clear' | 'clearBrowsers' | 'refresh'>>;
+  delivery: Pick<Delivery, 'listDue' | 'conversationDue' | 'plan'> & Partial<Pick<Delivery, 'inUse' | 'readTs' | 'gather' | 'refreshed'>>;
   server: Pick<HubServer, 'notify' | 'warm' | 'watched'> & Partial<Pick<HubServer, 'watchedOnPhone'>>;
   /** The computer comes first (Settings): a chat being read on a computer gets no push. Absent: it does. */
   computerFirst?: () => boolean;
@@ -111,6 +111,46 @@ export class Notifier {
     }).catch((e) => (console.error('push failed', e), jobFailed('push: request', e))).finally(release);
   }
 
+  // One pending update per conversation. Collect follow-ups for the first five
+  // seconds, then send at most twice a minute, independently of the alert clocks.
+  private refreshes = new Map<string, { id: string; ts: number; due: number; next: number }>();
+
+  private queueRefresh(chat: string, id: string, ts: number, now: number) {
+    const prev = this.refreshes.get(chat);
+    if (prev && prev.ts >= ts) return;
+    const next = prev?.next ?? 0;
+    this.refreshes.set(chat, { id, ts, due: Math.max(next, prev?.due || now + 5_000), next });
+  }
+
+  /** Driven by the hub's read sweep. Only otherwise eligible, capped Show messages get here. */
+  async flushRefreshes(now = Date.now()) {
+    const { push, delivery, devices, store, server } = this.d;
+    const sent: Promise<void>[] = [];
+    for (const [chat, row] of this.refreshes) {
+      if (!row.due && now >= row.next) this.refreshes.delete(chat);
+      if (!row.due || now < row.due) continue;
+      row.due = 0;
+      row.next = now + 30_000;
+      const read = delivery.readTs?.(chat) ?? 0;
+      if (read >= row.ts || server.watchedOnPhone?.(chat) || ((this.d.computerFirst?.() ?? true) && server.watched(chat))) continue;
+      if (!push.refresh || !store.messageView || !store.conversationView) continue;
+      const copy = arrivedCopy(store as Required<NotifierDeps['store']>, chat, row.id);
+      if (!copy || copy.message.triage?.decision !== 'quiet') continue;
+      const group = delivery.gather?.(chat, row.id, 'quiet');
+      if (!group?.lines.length || group.lines.at(-1)?.ts !== row.ts) continue;
+      const payload = { conversationId: chat, messageId: row.id, seenMessageId: group.seenMessageId, ts: row.ts, alert: false, lines: group.lines };
+      const arrived = fitArrived({ ...payload, refreshOf: Number.MAX_SAFE_INTEGER }, copy, PUSH_BYTES,
+        () => store.messages?.(chat, { ts: row.ts, id: row.id }, 3).messages ?? []);
+      const quiet = devices.quietOn(chat, devices.addressed(row.id));
+      sent.push(push.refresh(chat, row.ts, { ...payload, arrived: arrived ?? undefined }, quiet, now, read).then(async accepted => {
+        if (!accepted) return;
+        delivery.refreshed?.(chat, row.ts);
+        if ((delivery.readTs?.(chat) ?? 0) >= row.ts) await push.clear?.(chat, row.ts);
+      }));
+    }
+    await Promise.all(sent);
+  }
+
   /** The words and the moment it went out with, for where you saw it (docs/notifications.md). */
   private compose(nid: string, title: string, body: string, look: ComposedLook) {
     try {
@@ -150,6 +190,7 @@ export class Notifier {
       const watchedHere = ((this.d.computerFirst?.() ?? true) && server.watched(conversationId)) || !!server.watchedOnPhone?.(conversationId);
       const skip = alreadyRead ? 'read' : stale ? 'stale' : !hold.rule && watchedHere ? 'watched' : hold.capped && !delivery.conversationDue(conversationId) ? 'capped' : null;
       if (skip) {
+        if (skip === 'capped' && tier === 'quiet' && msgTs !== undefined) this.queueRefresh(conversationId, messageId, msgTs, now);
         activity.skipped({ messageId, conversationId, why: skip });
         return false;
       }
@@ -159,6 +200,7 @@ export class Notifier {
         downgraded = true;
       }
     }
+    this.refreshes.delete(conversationId);
     const nid = activity.notification({ kind, messageId, conversationId });
     // Devices whose own rules keep this off them: their push is not sent, and their open pages show no toast.
     const addressed = kind === 'message' && devices.addressed(messageId);

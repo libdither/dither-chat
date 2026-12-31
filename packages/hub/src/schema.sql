@@ -510,6 +510,7 @@ CREATE TABLE IF NOT EXISTS push_subscription (
   -- added later (synced automatically onto older databases by syncSchemaColumns)
   device          TEXT,
   clears          INTEGER,
+  refreshes       INTEGER,                   -- Android can update an existing conversation without posting a new one
   last_error_at   INTEGER,
   last_test_at    INTEGER,
   last_arrived_at INTEGER,                   -- the device said a test push reached it

@@ -46,8 +46,9 @@ const helloAgain = new RetryLater(5_000, 5 * 60_000);
 export async function sayHello(force = false) {
   if (!connected.value) return;
   const endpoint = await pushEndpoint();
-  const clears = !!android && !!endpoint && takesClear(android.info.value?.version);
-  const body = { id: deviceId(), label: thisDeviceLabel(), endpoint, ...(clears ? { clears } : {}) };
+  const refreshes = android?.info.value?.opens.includes('notifications.refresh');
+  const clears = !!android && !!endpoint && (refreshes || takesClear(android.info.value?.version));
+  const body = { id: deviceId(), label: thisDeviceLabel(), endpoint, ...(clears ? { clears, refreshes } : {}) };
   const key = JSON.stringify(body);
   if (!force && key === said) return;
   said = key;

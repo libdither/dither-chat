@@ -108,7 +108,7 @@ try {
     return !!r && r.height > 0 && Math.abs((r.top + r.bottom - box.top - box.bottom) / 2) < 1;
   })()`;
 
-  // 3. A tap with just the target in the push stays centered as the offline warning appears.
+  // 3. A tap on the latest message stays by the composer as the offline warning appears.
   await p.goto(`${url}/#/inbox/c/${conv.id}?nm=${message.id}`);
   const shown = `document.querySelectorAll('.timeline-scroll .msg').length > 0 && [...document.querySelectorAll('.timeline-scroll .msg')].some((e) => e.textContent.includes(${JSON.stringify(BODY)}))`;
   try {
@@ -119,7 +119,11 @@ try {
   }
   await p.until(`document.querySelector('.timeline-scroll .arrived-sep')?.textContent.includes('Offline')`, 20_000);
   check(await p.eval<boolean>(`document.querySelector('.arrived-sep + .msg')?.textContent.includes(${JSON.stringify(BODY)})`), 'the offline warning sits just above the message');
-  check(await p.eval<boolean>(centered(message.id)), 'a push without extra context stays centered through the offline warning');
+  check(await p.eval<boolean>(`(() => {
+    const row = document.getElementById('m-${message.id}').getBoundingClientRect();
+    const box = document.querySelector('.timeline-scroll').getBoundingClientRect();
+    return !document.querySelector('.tap-below, .tap-check') && Math.abs(box.bottom - row.bottom) < 24;
+  })()`), 'the latest push stays by the composer without speculative replies through the offline warning');
   if (shots) await p.shot(join(shots, 'arrived-chat.png'));
   await p.eval(`history.back()`);
   await p.until(`!!document.querySelector('[data-row]')`, 10_000).catch(() => {});
@@ -155,11 +159,11 @@ try {
   };
   const gap = await say('Missed before the notification');
   const pushed = await say('Only this message was pushed');
-  const openPush = async (pushed: P.MessageView, tap?: { before: P.MessageView[] }) => {
+  const openPush = async (pushed: P.MessageView, tap?: { before: P.MessageView[]; latest: P.MessageView }) => {
     await hub.kill('SIGTERM');
     const copy: P.PushArrived = {
-      message: pushed, ...tap, lastMessageAt: pushed.ts, vantages: arrived.vantages,
-      lastMessage: { id: pushed.id, authorId: pushed.authorId, ts: pushed.ts, kind: pushed.kind, text: pushed.body },
+      message: pushed, before: tap?.before, lastMessageAt: tap?.latest.ts ?? pushed.ts, vantages: arrived.vantages,
+      lastMessage: { id: tap?.latest.id ?? pushed.id, authorId: pushed.authorId, ts: tap?.latest.ts ?? pushed.ts, kind: pushed.kind, text: tap?.latest.body ?? pushed.body },
     };
     await p.send('ServiceWorker.startWorker', { scopeURL: reg.scopeURL });
     await p.send('ServiceWorker.deliverPushMessage', { origin: url, registrationId: reg.registrationId, data: JSON.stringify({ title: 'Someone', body: pushed.body, conversationId: conv.id, arrived: copy }) });
@@ -199,7 +203,7 @@ try {
   const before = await say('Where should we meet?');
   const tapped = await say('Meet by the gate');
   const later = await say('A longer follow-up after the alert. '.repeat(60));
-  await openPush(tapped, { before: [before] });
+  await openPush(tapped, { before: [before], latest: later });
   await p.until(`document.querySelector('.tap-below')?.offsetHeight > 0 && document.getElementById('m-${before.id}')`, 20_000);
   check(await p.eval<boolean>(centered(tapped.id)), 'the tapped row is centered with preceding context and space for replies offline');
   await hub.restart();

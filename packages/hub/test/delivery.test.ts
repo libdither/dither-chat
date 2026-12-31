@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BURST_MS, capped, CONVERSATION_EVERY, Delivery, FORGET_MS, LIST_EVERY } from '../src/delivery.ts';
+import { Notifier } from '../src/notify.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 
@@ -29,7 +30,7 @@ describe('one notification per conversation', () => {
     store.ingest(sg, { t: 'identity', identity: { nativeId: 'bo', displayName: 'Bo', contact: true } });
     store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'dm', shape: 'direct', participants: ['ann'] } });
     store.ingest(sg, { t: 'conversation', conversation: { nativeId: 'fam', shape: 'group', name: 'Family', avatarUrl: 'fam.png', participants: ['ann', 'bo'] } });
-    for (const g of ['club', 'crew', 'band', 'team']) store.ingest(sg, { t: 'conversation', conversation: { nativeId: g, shape: 'group', name: g, participants: ['ann', 'bo'] } });
+    for (const g of ['club', 'crew', 'band', 'team', 'updates']) store.ingest(sg, { t: 'conversation', conversation: { nativeId: g, shape: 'group', name: g, participants: ['ann', 'bo'] } });
   });
   afterAll(() => {
     store.db.close();
@@ -247,6 +248,44 @@ describe('one notification per conversation', () => {
     store.markRead(conv('band'), t + LIST_EVERY + 1);
     expect(d.read(t + LIST_EVERY + 2).map((r) => r.id)).toEqual([conv('band')]);
     expect(d.listDue(conv('band'), t + LIST_EVERY + 60_000)).toBe(true);
+  });
+
+  test('silent updates coalesce, respect reads and leave the ten-minute clock alone', async () => {
+    const chat = conv('updates');
+    const d = new Delivery(store, new Triage(store));
+    const t = Date.now();
+    say('first', 'updates', 'ann', t, 'Hello', 'quiet');
+    d.plan(chat, msg('first'), 'quiet', false, t);
+    let now = t;
+    const sent: object[] = [];
+    const notifier = new Notifier({
+      now: () => now, delivery: d, store,
+      devices: { addressed: () => false, quietOn: () => [] },
+      activity: { notification: () => { throw Error('unexpected alert'); }, sent: () => {}, skipped: () => {} },
+      server: { watched: () => false, notify: () => {}, warm: async () => {} },
+      push: { desktops: () => [], notify: async () => { throw Error('unexpected push'); },
+        refresh: async (_chat, _ts, payload) => { sent.push(payload); return true; } },
+    });
+    const follow = (id: string, ms: number) => {
+      now = t + ms;
+      say(id, 'updates', 'bo', now, id, 'quiet');
+      notifier.message('Bo', id, chat, msg(id), [], {}, 'message', 'quiet', null, { capped: true });
+    };
+    follow('second', 1000);
+    follow('third', 2000);
+    await notifier.flushRefreshes(t + 5000);
+    expect(sent).toBeEmpty();
+    await notifier.flushRefreshes(t + 10000);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({ alert: false, messageId: msg('third'), arrived: { message: { id: msg('third') } } });
+    expect(d.conversationDue(chat, t + CONVERSATION_EVERY)).toBe(true);
+    follow('fourth', 12000);
+    await notifier.flushRefreshes(t + 20000);
+    expect(sent).toHaveLength(1);
+    store.markRead(chat, t + 12000);
+    await notifier.flushRefreshes(t + 40000);
+    expect(sent).toHaveLength(1);
+    expect(d.read(t + 40000)).toEqual([{ id: chat, upTo: t + 2000 }]);
   });
 
   test('which pushes are capped: a silent Conversation in a group or channel, not a DM and not about you', () => {

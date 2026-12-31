@@ -29,7 +29,7 @@ export class Devices {
    * A page says which device it is, and which push endpoint it holds, if any. Returns true when the list changed.
    * Rules set on the push registration before it was linked move to the device.
    */
-  hello(id: string, label: string, endpoint: string | null, now = Date.now(), clears = false): boolean {
+  hello(id: string, label: string, endpoint: string | null, now = Date.now(), clears = false, refreshes = false): boolean {
     const db = this.store.db;
     const name = label.trim().slice(0, 80) || 'A device';
     const before = db.query('SELECT label FROM device WHERE id = ?').get(id) as Row | null;
@@ -40,6 +40,7 @@ export class Devices {
       // The Android app's page says its app takes a `{ clear }` push (push.ts): a registration made before the app
       // said so when it registered keeps the endpoint it had, so it never said so again until now.
       if (sub && clears) db.query('UPDATE push_subscription SET clears = 1 WHERE id = ? AND clears IS NOT 1').run(sub.id);
+      if (sub) db.query('UPDATE push_subscription SET refreshes = ? WHERE id = ? AND refreshes IS NOT ?').run(+(clears && refreshes), sub.id, +(clears && refreshes));
       if (sub && sub.device !== id) {
         db.transaction(() => {
           db.query('UPDATE push_subscription SET device = ? WHERE id = ?').run(id, sub.id);

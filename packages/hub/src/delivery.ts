@@ -221,6 +221,14 @@ export class Delivery {
     return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(desktopAlert !== alert ? { desktopAlert } : {}) };
   }
 
+  /** Extend read clearing through a silent refresh without moving the alert or cap clock. */
+  refreshed(id: string, ts: number) {
+    const row = this.showing.get(id);
+    if (!row || ts <= row.ts) return;
+    row.ts = ts;
+    this.persist(id, row);
+  }
+
   /** A computer is in use (the loudness's moment, loudness.ts). */
   inUse(now = Date.now()): boolean {
     if (this.liveDesktop?.(now)) return true;

@@ -9,7 +9,8 @@
  *      with an inline warning about earlier messages, and its row in the list shows it;
  *   4. a second push while the app is open and offline: the open page shows it at once;
  *   5. the hub is back: its answer replaces both copies (it never had them), the line goes, and the app's records go;
- *   6. no crash or ANR of the app in logcat.
+ *   6. with the app closed, a push without a copy fetches a real window. A cold offline tap shows the next line too.
+ *   7. no crash or ANR of the app in logcat.
  * Pushes come in through the debug build's DebugPushReceiver, which takes the same path as a UnifiedPush message
  * (Push.arrived): an emulator has no distributor.
  *
@@ -121,7 +122,7 @@ try {
   sh(`am force-stop ${PKG}`);
 
   // 2. The hub gone; a push about a new message, with its copy.
-  const boot = (await (await fetch(`${url}/api/bootstrap`)).json()) as { conversations: P.ConversationView[] };
+  const boot = (await (await fetch(`${url}/api/bootstrap`)).json()) as P.Bootstrap;
   const conv = boot.conversations.filter((c) => c.shape === 'group' && c.lastMessageAt).sort((a, b) => b.lastMessageAt! - a.lastMessageAt!)[0];
   if (!conv) throw new Error('the demo world has no group with messages');
   const last = ((await (await fetch(`${url}/api/conversations/${conv.id}/messages?limit=1`)).json()) as { messages: P.MessageView[] }).messages[0];
@@ -176,7 +177,37 @@ try {
   );
   check(await waitFor(() => records().length === 0, 15_000), "the app's records are deleted", records());
 
-  // 6. Nothing died.
+  // 6. No arrived copy or saved page contains these lines. The only source is the receipt-time GET.
+  sh(`am force-stop ${PKG}`);
+  const author = boot.identities.find(i => i.network === conv.network && !boot.accounts.some(a => a.selfIdentityId === i.id))!;
+  const say = async (body: string) => {
+    const r = await fetch(`${url}/api/accounts/${conv.vantages[0].accountId}/action`, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ action: 'say', args: { conversation: conv.nativeId, author: author.nativeId, body } }),
+    });
+    if (!r.ok) throw Error('demo message failed');
+    let id: string | undefined;
+    await waitFor(async () => {
+      const { messages } = await fetch(`${url}/api/conversations/${conv.id}/messages`).then(r => r.json()) as { messages: P.MessageView[] };
+      id = messages.find(m => m.body === body)?.id;
+      return !!id;
+    }, 10_000);
+    if (!id) throw Error('demo message missing');
+    return id;
+  };
+  const target = 'Meet by the gate';
+  const reply = 'The gate beside the lake';
+  const id = await say(target);
+  await say(reply);
+  push({ title: 'Group', body: target, messageId: id, conversationId: conv.id, conv: { shape: 'group', title: 'Group' } });
+  if (!await waitFor(() => records().includes('p:' + conv.id), 10_000)) throw Error('no background preview');
+  sh(`am force-stop ${PKG}`);
+  await stopHub();
+  sh(`am start -W -n ${PKG}/org.libdither.chat.MainActivity --es hash '/inbox/c/${conv.id}?nm=${id}' >/dev/null`);
+  await attach();
+  check(await until(`${shown(target)} && ${shown(reply)}`, 60_000), 'a cold offline tap shows both the target and a later, unpushed line');
+
+  // 7. Nothing died.
   const dead = deaths();
   check(dead.length === 0, 'no crash or ANR of the app in logcat', dead.slice(0, 3));
 } catch (e) {

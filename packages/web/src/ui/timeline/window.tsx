@@ -187,7 +187,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
   const tapSeq = notificationTapSeq.value;
   const targetFocus = focus ?? openedId ?? undefined;
   const {
-    t, msgs, all, at, start, end, off, locating, preview, showOlderLoading, mine,
+    t, msgs, all, at, start, end, off, locating, preview, layout, showOlderLoading, mine,
     scroller, inner, onScroll, scrollToVirtual, onWindowChange, itemCount, itemIdxByMsgId,
     away, newCount, jumpLatest, actionSlots, flash, refShaded, onUnshade, onQuote, onHead, onTag,
   } = useTimelineScroll(tkey, convIds, targetFocus, chat, stream, { fromNotification: !focus && !!openedId, seq: focus ? 0 : tapSeq });
@@ -346,7 +346,8 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     }
     // Use the unread divider's own row when the first push is also the first unread message.
     // Its key stays put when sync moves New to the start of the missing replies.
-    const fromPush = isArrivedCopy(m) && !(prev && isArrivedCopy(prev));
+    const missing = prev && prev.conversationId === m.conversationId && prev.liveSeq != null && m.liveSeq != null && m.liveSeq > prev.liveSeq + 1;
+    const fromPush = isArrivedCopy(m) && (missing || !prev || !isArrivedCopy(prev));
     const shared = fromPush && phone.value && i === unreadFrom;
     if (i === unreadFrom && !shared) {
       flushQuiet();
@@ -446,7 +447,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
     <div class="timeline-wrap">
       <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
-          {preview && <div class="tap-above" aria-hidden="true" />}
+          {layout === 'more' && <div class="tap-above" aria-hidden="true" />}
           {!preview && t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}
           {/* Out of reach, what is not on the device waits for the hub, said rather than spun (Offline.tsx); its
               coming back draws this again, and the scroll check after it loads them. */}
@@ -482,7 +483,11 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
           {/* Next unread topic (docs/threads.md "Next unread"): one mount for a thread's page and a channel's stream. */}
           {!tkey.startsWith('p:') && convIds[0] && <NextUnreadBar at={convIds[0]} stream={!tkey.startsWith('c:')} bottom={end === all.length && !t?.detached && msgs.length > 0} />}
           <TheirDayHost />
-          {preview && <div class="tap-below" aria-hidden="true"><i /><i /><i /><i /><i /></div>}
+          {(layout === 'more' || (layout === 'check' && !off)) && (
+            <div class={layout === 'more' ? 'tap-below' : 'tap-check'} role="status">
+              {off ? 'Newer messages available when online' : layout === 'more' ? 'Loading newer messages…' : 'Checking for replies…'}
+            </div>
+          )}
         </div>
       </div>
       {!preview && <JumpLatestPill detached={!!t?.detached} away={away} newCount={newCount} onJump={jumpLatest} />}

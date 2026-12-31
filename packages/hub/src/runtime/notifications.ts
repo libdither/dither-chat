@@ -275,6 +275,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     () =>
       span('notifications: read and requests', {}, () => {
         void clearRead({ delivery, push, live: (ev) => store.dirty.extra.push(ev), failed: pushClearFailed });
+        if (running) void notifier?.flushRefreshes().catch(e => jobFailed('push: refresh', e));
         for (const n of requestNotices.due()) deliverRequest(n);
         // Rings the network left hanging stop, as missed (callstate.ts).
         sweepCalls(store);

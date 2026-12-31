@@ -175,7 +175,7 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
             m.optBoolean(BridgeField.PAGE) && sdkInt >= 30
 
         internal fun opensForSdk(sdkInt: Int): List<String> =
-            listOf("app", "appInfo", "notifications", "notifications.clear", "notifications.list", "file", "upload", "device", "camera", "crashes.done", "share.targets") +
+            listOf("app", "appInfo", "notifications", "notifications.clear", "notifications.list", "notifications.refresh", "file", "upload", "device", "camera", "crashes.done", "share.targets") +
                 (if (sdkInt >= 30) listOf("keyboard") else emptyList()) +
                 (if (sdkInt >= 31) listOf("linkSettings") else emptyList()) + "links"
 
@@ -363,13 +363,19 @@ class Bridge(private val activity: MainActivity, private val origin: Uri) : WebV
     fun prefetchTap(hash: String?) {
         val visit = ++tap
         val id = Notifications.tappedMessage(hash) ?: return
-        tapWork.execute {
-            if (tap != visit) return@execute
-            val messages = runCatching { Hub.tapContext(origin, id) }.getOrNull() ?: return@execute
+        fun offer(page: JSONObject, cached: Boolean) {
+            val event = BridgeEvent.TAP_CONTEXT.message().put(BridgeField.MESSAGE_ID, id)
+                .put(BridgeField.MESSAGES, page.getJSONArray("messages")).put(BridgeField.CACHED, cached)
+            if (page.has("hasNewer")) event.put(BridgeField.HAS_NEWER, page.optBoolean("hasNewer"))
             activity.runOnUiThread {
-                if (activity.bridge === this && tap == visit)
-                    send(BridgeEvent.TAP_CONTEXT.message().put(BridgeField.MESSAGE_ID, id).put(BridgeField.MESSAGES, messages))
+                if (activity.bridge === this && tap == visit) send(event)
             }
+        }
+        Arrived.work.execute {
+            if (tap == visit) runCatching { Arrived.preview(activity.filesDir, origin.toString(), id) }.getOrNull()?.let { offer(it, true) }
+        }
+        tapWork.execute {
+            if (tap == visit) runCatching { Hub.tapContext(origin, id) }.getOrNull()?.let { offer(it, false) }
         }
     }
 

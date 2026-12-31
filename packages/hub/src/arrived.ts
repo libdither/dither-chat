@@ -19,11 +19,23 @@ const bytes = (v: unknown) => Buffer.byteLength(JSON.stringify(v));
 export function arrivedCopy(store: { messageView(id: string): P.MessageView | null; conversationView(id: string): P.ConversationView | null }, conversationId: string, messageId: string): P.PushArrived | null {
   const m = store.messageView(messageId);
   const c = store.conversationView(conversationId);
-  if (!m || !c || m.conversationId !== conversationId || m.deleted) return null;
+  if (!m || !c || m.conversationId !== conversationId || m.deleted || m.disappears) return null;
   const message = pushMessage(m);
   // The list's preview of this same message says what its body says: sent once (the device fills it in).
   const lastMessage = c.lastMessage && c.lastMessage.id === m.id && c.lastMessage.text === m.body ? { ...c.lastMessage, text: '' } : c.lastMessage;
   return { message, lastMessage, lastMessageAt: c.lastMessageAt, vantages: c.vantages };
+}
+
+// The phone can fetch a short window before a tap. Only cache contiguous, durable
+// plain texts, never deleted content, edit history, media or disappearing messages.
+export function previewWindow(page: P.MessageContext, id: string) {
+  const safe = (m: P.MessageView) => !m.deleted && !m.disappears && m.kind === 'text' && !m.attachments.length;
+  const i = page.messages.findIndex(m => m.id === id);
+  if (i < 0 || !safe(page.messages[i])) return null;
+  let a = i, b = i + 1;
+  while (a && safe(page.messages[a - 1])) a--;
+  while (b < page.messages.length && safe(page.messages[b])) b++;
+  return { preview: true, messages: page.messages.slice(a, b).map(pushMessage), hasNewer: page.hasNewer || b < page.messages.length };
 }
 
 function pushMessage(m: P.MessageView): P.MessageView {

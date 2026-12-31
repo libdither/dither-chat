@@ -12,12 +12,16 @@ import java.util.concurrent.Executors
  * "A copy in the push"; the page's side is packages/web/src/arrived.ts). A WebView has no service worker push, so the
  * app keeps what src/worker/sw.ts keeps in a browser, as the same records, in a file, and hands them to each page that
  * says hello, and to an open page as they come. The page tells it which it has caught up past (`arrived.done`), and
- * those go; on sign-out, all of them. At most [MAX], none older than [KEEP_MS]. Holds what the notification itself
- * showed, on this phone only. The file is read and written on [work], one job at a time, never on the main thread.
+ * those go, and on sign-out all of them go. At most [MAX] records, including up to [MAX_PREVIEWS] short-lived
+ * windows for matching taps. The file is read and written on [work], one job at a time, never on the main thread.
  */
 object Arrived {
     private const val FILE = "arrived.json"
     private const val MAX = 300
+    private const val PREVIEW_MS = 15 * 60_000L
+    private const val MAX_PREVIEWS = 8
+    @Volatile private var generation = 0L
+    private var caughtUp = 0L
     private const val KEEP_MS = 3L * 24 * 3600 * 1000
 
     /** Where the file is read and written: in order, off the main thread. */
@@ -42,16 +46,45 @@ object Arrived {
             if (was != null && r.optString("kind") == "clear" && was.optLong("upTo") > r.optLong("upTo")) r.put("upTo", was.optLong("upTo"))
             byKey[r.getString("key")] = r
         }
-        val kept = byKey.values.filter { at - it.optLong("at") <= KEEP_MS }.sortedByDescending { it.optLong("at") }.take(MAX)
+        val kept = byKey.values.filter {
+            at - it.optLong("at") <= if (it.optString("kind") == "preview") PREVIEW_MS else KEEP_MS
+        }.sortedByDescending { it.optLong("at") }.take(MAX)
         write(dir, kept)
         return records
     }
+
+    /** A prefetch may finish after sign-out or after sync consumed the original push. */
+    internal fun generation() = generation
+
+    @Synchronized
+    internal fun savePreview(dir: File, origin: String, id: String, conv: String, page: JSONObject, at: Long, session: Long) {
+        if (generation != session || at <= caughtUp) return
+        val rows = page.optJSONArray("messages") ?: return
+        if (rows.length() !in 1..11) return
+        val msgs = (0 until rows.length()).map { rows.optJSONObject(it) ?: return }
+        if (msgs.none { it.optString("id") == id } || msgs.any { it.optString("conversationId") != conv ||
+                it.optBoolean("deleted") || it.has("disappears") || it.optString("kind") != "text" }) return
+        val key = "p:$conv"
+        val all = read(dir)
+        if (all.any { it.optString("key") == key && it.optLong("at") > at }) return
+        val entry = JSONObject().put("key", key).put("kind", "preview").put("at", at)
+            .put("origin", origin).put("id", id).put("page", page)
+        val previews = all.filter { it.optString("kind") == "preview" && it.optString("key") != key && at - it.optLong("at") <= PREVIEW_MS }
+            .sortedByDescending { it.optLong("at") }.take(MAX_PREVIEWS - 1)
+        write(dir, (all.filter { it.optString("kind") != "preview" } + previews + entry).sortedByDescending { it.optLong("at") }.take(MAX))
+    }
+
+    /** A background window is only ever sent on a matching tap, never in the inbox overlay. */
+    @Synchronized
+    internal fun preview(dir: File, origin: String, id: String, now: Long = System.currentTimeMillis()): JSONObject? =
+        read(dir).firstOrNull { it.optString("kind") == "preview" && it.optString("origin") == origin &&
+            it.optString("id") == id && now - it.optLong("at") in 0..PREVIEW_MS }?.optJSONObject("page")
 
     /** Everything kept, for a page that said hello; none older than [KEEP_MS]. */
     fun list(c: Context, now: Long = System.currentTimeMillis()): JSONArray = list(c.filesDir, now)
 
     @Synchronized
-    internal fun list(dir: File, now: Long): JSONArray = JSONArray().also { a -> read(dir).filter { now - it.optLong("at") <= KEEP_MS }.forEach { a.put(it) } }
+    internal fun list(dir: File, now: Long): JSONArray = JSONArray().also { a -> read(dir).filter { it.optString("kind") != "preview" && now - it.optLong("at") <= KEEP_MS }.forEach { a.put(it) } }
 
     /** The page caught up with the hub as of `upTo` (its clock, which is this phone's): what came before goes. */
     fun done(c: Context, upTo: Long) = done(c.filesDir, upTo)
@@ -59,6 +92,10 @@ object Arrived {
     @Synchronized
     internal fun done(dir: File, upTo: Long) {
         val all = read(dir)
+        if (upTo >= 9_007_199_254_740_991L) { // Number.MAX_SAFE_INTEGER from forgetArrived
+            generation++
+            caughtUp = 0L
+        } else caughtUp = maxOf(caughtUp, upTo)
         val left = all.filter { it.optLong("at") > upTo }
         if (left.size != all.size) write(dir, left)
     }

@@ -1,7 +1,8 @@
 /** src/arrived.ts: pushes' copies laid over the snapshot until the hub answers. The hub's side: packages/hub/test/arrived.test.ts. */
 import { beforeEach, expect, test } from 'bun:test';
 import type * as P from '@dither-chat/protocol';
-import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, receiveTapContext, tapContext, withPushContext, type ArrivedRecord } from '../src/arrived.ts';
+import { addArrived, carryArrived, dropArrived, hasArrivedOverlay, heldEnds, isArrivedCopy, openArrived, planOverlay, reopenArrived, resetArrived, stripArrived, receiveTapContext, tapContext, type ArrivedRecord } from '../src/arrived.ts';
+import { previewMessages, tapLayout } from '../src/ui/timeline/tap.ts';
 import { db, inbox, timelines, notificationMessage, notificationTapSeq, route } from '../src/store.ts';
 import { seenUpTo } from '../src/sendrows.ts';
 import { upsertInto } from '../src/syncmodel.ts';
@@ -244,7 +245,7 @@ test('the push preview fills in missing context without changing the inbox, page
     msg('old', 900), { ...kept, body: 'stale' }, before, msg('wrong', 1150, { conversationId: 'cnv_b' }), msg('late', 1300),
   ] })]);
   openArrived(true);
-  const preview = withPushContext(page.messages, target);
+  const preview = previewMessages(page.messages, target);
   expect(preview).toEqual([kept, before, target]);
   expect(isArrivedCopy(before)).toBe(true);
   expect(heldEnds(preview)).toEqual(heldEnds([kept]));
@@ -252,7 +253,7 @@ test('the push preview fills in missing context without changing the inbox, page
   expect(inbox.value).toEqual([target]);
   const updated = { ...target, body: 'confirmed' };
   upsertInto(page.messages, updated);
-  expect(withPushContext(page.messages, updated)).toEqual([kept, updated]);
+  expect(previewMessages(page.messages, updated)).toEqual([kept, updated]);
 });
 
 test('a native response belongs only to the current tap and room', () => {
@@ -266,11 +267,41 @@ test('a native response belongs only to the current tap and room', () => {
   receiveTapContext(target.id, [{ ...target, deleted: true }]);
   expect(tapContext.value).toBeNull();
   receiveTapContext(target.id, window);
-  expect(tapContext.value).toEqual(window);
+  receiveTapContext(target.id, [target], false, true);
+  expect(tapContext.value?.messages).toEqual(window);
   notificationTapSeq.value++;
   expect(tapContext.value).toBeNull();
   receiveTapContext(target.id, window);
   route.value = { view: 'inbox' };
   receiveTapContext(target.id, window);
   expect(tapContext.value).toBeNull();
+});
+
+test('tap placement uses the end of the returned window, then evidence from the chat and its pace', () => {
+  const tail = msg('b', 1_000);
+  const chat = conv('cnv_a', tail.ts);
+  chat.lastMessage!.id = tail.id;
+  const dm = { ...chat, shape: 'direct' as const };
+  const response = { messages: [tail], hasNewer: false };
+  expect(tapLayout([tail], dm, null, 301_000)).toBe('end');
+  expect(tapLayout([tail], chat, null, 301_000)).toBe('check');
+  expect(tapLayout([tail], chat, null, 70_000)).toBe('end');
+  expect(tapLayout([msg('a', 999), tail], chat, null, 70_000)).toBe('check');
+  expect(tapLayout([tail], chat, response, 301_000)).toBe('end');
+  expect(tapLayout([tail], chat, { ...response, cached: true }, 301_000)).toBe('check');
+  expect(tapLayout([tail], dm, { ...response, hasNewer: true }, 1_001)).toBe('more');
+  expect(tapLayout([msg('a', tail.ts)], dm, null, 1_001)).toBe('more');
+});
+
+test('a cached window combines with overlapping pushes and their context without moving sync cursors', () => {
+  db.conversations.set('cnv_a', conv('cnv_a', 1000));
+  const page = { key: 'c:cnv_a', messages: [msg('saved', 1000)], hasMore: true, loading: true };
+  timelines.set(page.key, page);
+  const first = msg('one', 1100), middle = msg('two', 1200), last = msg('three', 1300);
+  addArrived([pushed(last, 2, 3, { before: [first, middle] }), pushed(first, 1, 1)]);
+  openArrived(true);
+  const result = previewMessages(page.messages, first, { cached: true, messages: [first], hasNewer: false });
+  expect(result.map(m => m.id)).toEqual(['saved', 'one', 'two', 'three']);
+  expect(page.messages.map(m => m.id)).toEqual(['saved', 'one', 'three']);
+  expect(heldEnds(page.messages).newestId).toBe('saved');
 });

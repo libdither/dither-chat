@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { SentTo } from './activity.ts';
 import type * as P from '@dither-chat/protocol';
 import { BrowserClears, CLEAR_TOPIC, CLEAR_TTL, DESKTOP_ALERT_TTL } from './clears.ts';
-import { FORGET_MS, type Read } from './delivery.ts';
+import { CONVERSATION_EVERY, FORGET_MS, type Read } from './delivery.ts';
 import { sendToAddress } from './fetchsafe.ts';
 import type { Store } from './store.ts';
 import { DEFAULT_SERVERS, extraRelays, fingerprint, isBrowserRelay, pushPayload, resolvesPrivate, sendPush, serverOrigin, type PushTarget, type VapidKeys } from './webpush.ts';
@@ -262,12 +262,12 @@ export class PushService {
     if (oldEndpoint) {
       // A worker renewal has no device settings. Move the registration and its rules to the new fingerprint.
       const db = this.store.db;
-      const old = db.query('SELECT id, device, label, clears FROM push_subscription WHERE endpoint = ?').get(oldEndpoint) as Row | null;
+      const old = db.query('SELECT id, device, label, clears, refreshes FROM push_subscription WHERE endpoint = ?').get(oldEndpoint) as Row | null;
       if (old) {
         db.transaction(() => {
           this.register(t, id, old.label, clears || old.clears === 1);
           if (old.id !== id) {
-            db.query('UPDATE push_subscription SET device = COALESCE(?, device) WHERE id = ?').run(old.device, id);
+            db.query('UPDATE push_subscription SET device = COALESCE(?, device), refreshes = ? WHERE id = ?').run(old.device, old.refreshes, id);
             const dest = (db.query('SELECT device FROM push_subscription WHERE id = ?').get(id) as Row | null)?.device || id;
             if (dest !== old.id) {
               db.query('UPDATE OR IGNORE device_rule SET device = ? WHERE device = ?').run(dest, old.id);
@@ -338,7 +338,7 @@ export class PushService {
     }
   }
 
-  private async deliver(r: Row, payload: unknown, opts: { ttl?: number; topic?: string } = {}): Promise<{ ok: boolean; error?: string; code?: string }> {
+  private async deliver(r: Row, payload: unknown, opts: { ttl?: number; topic?: string; urgency?: 'normal' } = {}): Promise<{ ok: boolean; error?: string; code?: string }> {
     const db = this.store.db;
     try {
       const g = await this.guard(r.endpoint);
@@ -437,6 +437,18 @@ export class PushService {
     // Each registration it went to, for where you saw it (activity.ts notification_device).
     const to = rows.map((r, i) => ({ id: r.id as string, label: (r.label as string) ?? '', android: r.clears === 1, sounds: !!results[i]?.sounds, ok: !!results[i]?.ok }));
     return { devices: rows.length, accepted: results.filter((r) => r.ok).length, to };
+  }
+
+  /** Only update a row this registration already received. Its original timestamp identifies
+   * the row even if an intermediate refresh was lost. Never replace a queued alert at the relay. */
+  async refresh(tag: string, ts: number, payload: object, quiet: string[], now: number, read: number): Promise<boolean> {
+    const rows = this.store.db.query(
+      `SELECT p.*, a.ts AS base FROM push_subscription p JOIN active_notification a ON a.target_id = p.id
+       WHERE p.clears = 1 AND p.refreshes = 1 AND a.tag = ? AND a.ts < ? AND a.at > ? AND a.ts > ?`,
+    ).all(tag, ts, now - CONVERSATION_EVERY, read) as Row[];
+    const results = await Promise.all(rows.filter(r => !quiet.includes(r.device || r.id)).map(r =>
+      this.deliver(r, { ...payload, refreshOf: r.base }, { ttl: 60, urgency: 'normal', topic: 'r_' + convTopic(tag, false) })));
+    return results.some(r => r.ok);
   }
 
   /**
