@@ -117,6 +117,7 @@ export class TimeGraphCanvas {
   private bridgeEdges: BridgeEdge[] = [];
 
   private vis = new Set<TPlace>();
+  private labelsHidden = false;
   private labelled = new Set<TPlace>();
   private labelsHit: LabelHit[] = [];
   private markers: EdgeMarker[] = [];
@@ -228,6 +229,16 @@ export class TimeGraphCanvas {
     this.stale = true;
     this.dirty = true;
     this.recomputeSelection();
+  }
+
+  setLabelsHidden(hidden: boolean) {
+    if (this.labelsHidden === hidden) return;
+    this.labelsHidden = hidden;
+    this.labelsHit = [];
+    this.labelled.clear();
+    // Paint the new view before the browser can show a frame with the old labels.
+    this.resize();
+    if (this.W && this.H) this.draw();
   }
 
   onPOVChanged() {
@@ -441,9 +452,11 @@ export class TimeGraphCanvas {
   private resize() {
     const b = this.host.getBoundingClientRect();
     if (!b.width || !b.height) return;
+    const dpr = Math.min(2, devicePixelRatio || 1);
+    if (this.W === b.width && this.H === b.height && this.dpr === dpr) return;
     this.W = b.width;
     this.H = b.height;
-    this.dpr = Math.min(2, devicePixelRatio || 1);
+    this.dpr = dpr;
     this.cv.width = Math.round(this.W * this.dpr);
     this.cv.height = Math.round(this.H * this.dpr);
     this.dirty = true;
@@ -581,7 +594,7 @@ export class TimeGraphCanvas {
       if (!gr.path) continue;
       const em = this.placeStrength(gr, act);
       const hot = this.isSelectedPlace(gr.q) || this.hoverG === gr.q || act?.kind === 'hoverPerson';
-      const quiet = !mini && !act && !hot && !this.labelled.has(gr) ? 0.45 : 1;
+      const quiet = !this.labelsHidden && !mini && !act && !hot && !this.labelled.has(gr) ? 0.45 : 1;
       ctx.fillStyle = this.pc(gr, Math.min(0.45, (hot ? 0.16 : 0.09) * em * (mini ? 3.5 : 1) * (quiet < 1 ? 0.65 : 1)));
       ctx.fill(gr.path, 'evenodd');
       if (!mini) {
@@ -720,7 +733,7 @@ export class TimeGraphCanvas {
     }
     const hollow = n.rank < 0 && !n.isFocal;
     ctx.globalAlpha = al;
-    const img = !hollow && r > 8.5 && n.pic ? this.getPic(n.pic) : null;
+    const img = !this.labelsHidden && !hollow && r > 8.5 && n.pic ? this.getPic(n.pic) : null;
     if (img) {
       ctx.save();
       ctx.beginPath();
@@ -773,7 +786,7 @@ export class TimeGraphCanvas {
         }
       }
     }
-    if (!img && r > 9.5) {
+    if (!this.labelsHidden && !img && r > 9.5) {
       ctx.fillStyle = hollow ? this.T.dim : '#fff';
       ctx.font = `700 ${Math.round(r * (n.you ? 0.62 : 0.78))}px system-ui,sans-serif`;
       ctx.textAlign = 'center';
@@ -886,6 +899,7 @@ export class TimeGraphCanvas {
                   : 1
         : 0.14;
       this.drawFace(n, x, y, r, al, ring, activePlaceG);
+      if (this.labelsHidden) continue;
       if (r > 4.5) this.boxes.push({ x, y, w: r * 2 + 3, h: r * 2 + 3, soft: r < (overview ? 11.5 : 8) && !n.isFocal, face: !n.isFocal });
       const show =
         must ||
@@ -901,16 +915,18 @@ export class TimeGraphCanvas {
         named.push({ n, x, y, r, on, must, key: !!act && activeStrong.has(n) });
       }
     }
-    named.sort((a, b) => (b.must ? 9 : b.key ? 2 + (activeRel.get(b.n) ?? 0) : b.n.s) - (a.must ? 9 : a.key ? 2 + (activeRel.get(a.n) ?? 0) : a.n.s));
     this.drawEdgeMarkers(activeRel);
-    if (overview && !act) {
-      this.drawPlaceNames(overview, act);
-      this.drawPeopleNames(named, overview);
-    } else {
-      this.drawPeopleNames(named, overview);
-      this.drawPlaceNames(overview, act);
+    if (!this.labelsHidden) {
+      named.sort((a, b) => (b.must ? 9 : b.key ? 2 + (activeRel.get(b.n) ?? 0) : b.n.s) - (a.must ? 9 : a.key ? 2 + (activeRel.get(a.n) ?? 0) : a.n.s));
+      if (overview && !act) {
+        this.drawPlaceNames(overview, act);
+        this.drawPeopleNames(named, overview);
+      } else {
+        this.drawPeopleNames(named, overview);
+        this.drawPlaceNames(overview, act);
+      }
+      this.drawEdgeBadges();
     }
-    this.drawEdgeBadges();
     if (this.tw.mini) this.drawMiniMap(activeRel);
   }
 
@@ -1142,6 +1158,7 @@ export class TimeGraphCanvas {
       ctx.stroke();
       ctx.globalAlpha = 1;
       this.drawFace(k.n, k.x, k.y, 12, 1, this.T.accent, -1);
+      if (this.labelsHidden) continue;
       this.boxes.push({ x: k.x, y: k.y, w: 40, h: 40 });
       const s = shortText(k.n.label, 12) + (k.more.length ? ' +' + k.more.length : '');
       ctx.font = '600 10.5px system-ui,sans-serif';
@@ -1390,7 +1407,7 @@ export class TimeGraphCanvas {
     } else if (e.key === 'i' || e.key === 'I') {
       this.cb.onToggleAside?.();
     } else if (e.key === 'y') this.cb.onDoubleClickPerson(this.state.nodes[0]);
-    else if (e.key === 'Escape') this.cb.onClickItem(null, false);
+    else if (e.key === 'Escape' && !this.labelsHidden) this.cb.onClickItem(null, false);
     else if (e.key === 'ArrowLeft') this.fly(this.camT.x - step / this.cam.k, this.camT.y);
     else if (e.key === 'ArrowRight') this.fly(this.camT.x + step / this.cam.k, this.camT.y);
     else if (e.key === 'ArrowUp') this.fly(this.camT.x, this.camT.y - step / this.cam.k);
