@@ -122,6 +122,19 @@ internal object NotificationRender {
         }
     }
 
+    private fun shownTime(n: Notification, list: Boolean): Long? =
+        if (list) n.extras.getLongArray(LINE_TS)?.maxOrNull() ?: n.`when`.takeIf { it > 0 }
+        else if (n.extras.containsKey(TS)) n.extras.getLong(TS) else null
+
+    /** Under clearLock, before changing either representation of the chat. Equal times allow a late escalation. */
+    private fun newerShowing(c: Context, tag: String, incoming: Long?): Boolean {
+        if (incoming == null) return false
+        val active = nm(c).activeNotifications
+            .filter { it.id == ID && (it.tag == tag || it.tag == "list:$tag") }
+            .mapNotNull { shownTime(it.notification, it.tag != tag) }.maxOrNull()
+        return posted.newer(tag, incoming, active, SystemClock.elapsedRealtime())
+    }
+
     /** Active non-summary, non-call notifications for WebView catch-up tidying (`notifications.list`). */
     fun activeItems(c: Context): JSONArray = synchronized(clearLock) {
         val out = JSONArray()
@@ -133,11 +146,7 @@ internal object NotificationRender {
             if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) continue
             val isList = rawTag.startsWith("list:")
             val tag = if (isList) rawTag.removePrefix("list:") else rawTag
-            val ts = if (isList) {
-                n.extras.getLongArray(LINE_TS)?.maxOrNull() ?: n.`when`.takeIf { it > 0 }
-            } else {
-                if (n.extras.containsKey(TS)) n.extras.getLong(TS) else null
-            }
+            val ts = shownTime(n, isList)
             val keep = !isList && n.extras.getBoolean(KEEP)
             out.put(JSONObject().apply {
                 put("tag", tag)
@@ -167,6 +176,7 @@ internal object NotificationRender {
     private const val KEEP = "org.libdither.chat.keep"
     /** How long this app's own note of what it posted or cancelled stands in for the system's list. */
     private const val SETTLE_MS = 5_000L
+    private val posted = Notifications.PostedTimes(SETTLE_MS)
     /** A time in milliseconds is taken from this for the sort key, so that the newer comes first; fourteen digits. */
     private const val MAX_TS = 99_999_999_999_999L
 
@@ -340,6 +350,8 @@ internal object NotificationRender {
             val clearedUpTo = if (keep) null else loadCleared(c)[conv]
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized false
+            val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
+            if (newerShowing(c, conv, latestTs)) return@synchronized false
 
             val people = LinkedHashMap<String, Person>()
             fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
@@ -382,7 +394,6 @@ internal object NotificationRender {
             // Not even a new one may sound: a notification in a group that leaves alerting to the group's summary is
             // muted, and neither summary ever alerts. setSilent (Android 12+) does exactly this; this also works on 10 and 11.
             if (!alert || tier == "quiet") b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
-            val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
             b.addExtras(
                 Bundle().apply {
                     latestTs?.let { putLong(TS, it) }
@@ -391,6 +402,7 @@ internal object NotificationRender {
             )
             attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null }, shade = tier == "quiet")
             nm(c).notify(conv, ID, b.build())
+            posted.record(conv, latestTs, SystemClock.elapsedRealtime())
             foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
             true
         }
@@ -449,7 +461,8 @@ internal object NotificationRender {
     ): PostResult {
         val chat = Notifications.Chat(d)
         val keep = d.optBoolean("keep")
-        val hasExplicitTs = newest(d) != null
+        val explicitNewest = newest(d)
+        val hasExplicitTs = explicitNewest != null
         val earlySuppressed = synchronized(clearLock) {
             if (keep) false
             else if (startGen != null && (clearGen[key] ?: 0L) != startGen) true
@@ -468,6 +481,8 @@ internal object NotificationRender {
             val clearedUpTo = if (keep) null else loadCleared(c)[key]
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
+            val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
+            if (newerShowing(c, key, latestTs)) return@synchronized PostResult.SUPPRESSED
 
             val last = lines.last()
             val text = chat.text(last)
@@ -520,6 +535,7 @@ internal object NotificationRender {
                     nm(c).cancel(key, ID)
                     if (inShade) foldShade(c, removed = key)
                     nm(c).notify(tag, ID, b.build())
+                    posted.record(key, latestTs, SystemClock.elapsedRealtime())
                     note(tag, row)
                 }
                 summarize(c, rows)
@@ -632,7 +648,9 @@ internal object NotificationRender {
         return synchronized(clearLock) {
             val clearedUpTo = if (keep) null else loadCleared(c)[tag]
             if (isCleared(ts, clearedUpTo, keep, startGen, clearGen[tag] ?: 0L)) return@synchronized false
+            if (newerShowing(c, tag, ts)) return@synchronized false
             nm(c).notify(tag, ID, b.build())
+            posted.record(tag, ts, SystemClock.elapsedRealtime())
             true
         }
     }

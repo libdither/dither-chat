@@ -1,0 +1,151 @@
+import { expect, test } from 'bun:test';
+import { ActivityStore } from '../src/activity.ts';
+import { ALERT_PIN, Attention, type ConvState } from '../src/attention.ts';
+import { Delivery } from '../src/delivery.ts';
+import { Devices } from '../src/devices.ts';
+import { Notifier } from '../src/notify.ts';
+import { Store } from '../src/store.ts';
+import { Triage } from '../src/triage.ts';
+
+const MIN = 60_000;
+const start = new Date(2026, 4, 12, 14).getTime();
+
+function timeline() {
+  const store = new Store(':memory:', () => null);
+  const account = store.createAccount({ network: 'matrix', label: 'Test', color: '#000', adapter: 'matrix' });
+  store.ingest(account, { t: 'status', status: 'online', self: { nativeId: 'self', displayName: 'Me' } });
+  const acc = store.account(account.id)!;
+  for (const peer of ['left', 'right']) {
+    store.ingest(acc, { t: 'identity', identity: { nativeId: peer, displayName: peer, contact: true } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: peer, shape: 'direct', participants: ['self', peer] } });
+  }
+  const cid = (name: string) => store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', name)!.id;
+  let now = start;
+  const activity = new ActivityStore(store);
+  activity.setSettings({ enabled: true, retentionDays: 365 });
+  const phone = { watching: null as string | null };
+  activity.usingChat = () => phone.watching !== null;
+  const triage = new Triage(store, activity);
+  triage.judge = async (body) => body.includes('now') ? 0.9 : 0.01;
+  const delivery = new Delivery(store, triage);
+  delivery.keepTop = 60 * MIN;
+  triage.momentOf = (at) => ({ desk: delivery.inUse(at), sinceSound: null });
+  const att = new Attention(store, triage, () => now);
+  att.rescoreAll();
+  const sync = () => {
+    const changes = store.flush();
+    att.sync(changes.flatMap((ev) => ev.t === 'conversation' ? [ev.conversation.id] : []));
+    while (att.busy) att.sync([]);
+  };
+  const ingest = (minute: number, name: string, body: string) => {
+    now = start + minute * MIN;
+    const [id] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: 'line-' + minute, conversation: name, author: name, body, ts: now } });
+    sync();
+    return id;
+  };
+  const pushes: { phone: boolean; desk: boolean; tier: unknown }[] = [];
+  const notifier = new Notifier({
+    store, activity, delivery, devices: new Devices(store, triage), now: () => now,
+    server: { watched: () => false, watchedOnPhone: (id) => id === phone.watching, notify: () => {}, warm: async () => {} },
+    push: {
+      desktops: () => ['desktop'],
+      notify: async (_title, _body, _cid, extra, skip, level, opts) => {
+        const phone = level === 'push' && extra.alert !== false;
+        const desk = !skip?.includes('desktop') && (opts?.desktopAlert ?? phone);
+        pushes.push({ phone, desk, tier: extra.tier });
+        return { devices: 2, accepted: 2 };
+      },
+    },
+  });
+  async function arrive(minute: number, name: string, body: string) {
+    const id = ingest(minute, name, body);
+    const d = (await triage.decide(id, now))!;
+    store.setTriage(id, d, d.facts);
+    att.triaged(id, d);
+    sync();
+    if (d.decision === 'push' || d.decision === 'quiet') {
+      notifier.message(d.title, d.body, cid(name), id, d.reasons, {}, 'message', d.decision, d.score, { rule: d.forced });
+      await notifier.last;
+    }
+    return d;
+  }
+  return { store, att, delivery, sync, ingest, arrive, pushes, phone, left: cid('left'), right: cid('right'), [Symbol.dispose]: () => store.db.close() };
+}
+
+test('DM timeline through triage, grouped delivery, read receipts, presence and inbox ordering', async () => {
+  using f = timeline();
+  const score = (cid: string) => f.att.view(cid)!.score;
+  expect((await f.arrive(0, 'left', 'call now')).decision).toBe('push');
+  expect((await f.arrive(1, 'right', 'later')).decision).toBe('quiet');
+  expect(score(f.left)).toBeGreaterThan(score(f.right) + 900);
+  expect((await f.arrive(30, 'left', 'later')).decision).toBe('quiet');
+  expect(score(f.left)).toBeGreaterThan(ALERT_PIN);
+  expect((await f.arrive(33, 'left', 'call now')).decision).toBe('push');
+  expect(f.pushes[2]).toEqual({ tier: 'push', phone: false, desk: false });
+  expect(f.pushes[3]).toEqual({ tier: 'push', phone: true, desk: true });
+
+  const read = start + 33 * MIN;
+  f.store.markRead(f.left, read);
+  f.sync();
+  expect(f.delivery.read(read)).toEqual([{ id: f.left, upTo: read }]);
+  expect(score(f.left)).toBeLessThan(ALERT_PIN);
+  expect(score(f.left)).toBeLessThan(score(f.right));
+
+  f.delivery.liveDesktop = () => true;
+  f.store.setRule('conversation', f.left, 'all');
+  expect((await f.arrive(40, 'left', 'at the desk')).forced).toBe(true);
+  expect(f.pushes[4]).toEqual({ tier: 'push', phone: false, desk: true });
+  f.store.setRule('conversation', f.left, null);
+  f.delivery.liveDesktop = () => false;
+  expect((await f.arrive(42, 'left', 'call now')).decision).toBe('push');
+  expect(f.pushes[5]).toEqual({ tier: 'push', phone: true, desk: false });
+  expect(score(f.left)).toBeGreaterThan(ALERT_PIN);
+  f.store.setRule('conversation', f.left, 'all');
+  await f.arrive(43, 'left', 'another alert');
+  expect(f.pushes[6]).toEqual({ tier: 'push', phone: true, desk: true });
+
+  f.phone.watching = f.right;
+  await f.arrive(44, 'right', 'call now');
+  expect(f.pushes).toHaveLength(7);
+  expect(f.store.one('SELECT why FROM push_skip WHERE conversation_id = ?', f.right)).toEqual({ why: 'watched' });
+  f.store.markRead(f.right, start + 44 * MIN);
+  f.sync();
+  expect(score(f.left)).toBeGreaterThan(score(f.right) + 900);
+});
+
+test('an older escalation pins across an Inbox follow-up without counting either message twice', () => {
+  using f = timeline();
+  const first = f.ingest(1, 'left', 'please call');
+  const next = f.ingest(2, 'left', 'ok');
+  const apply = (id: string, decision: 'quiet' | 'digest' | 'push', previous?: 'quiet') => {
+    const d = { decision, reasons: [decision === 'push' ? 'Call' : 'Update'], score: 0.8, decidedBy: 'model' as const };
+    f.store.setTriage(id, d);
+    f.att.triaged(id, d, previous);
+    f.sync();
+  };
+  const state = (): ConvState => JSON.parse(f.store.one<{ state: string }>('SELECT state FROM conv_feature WHERE conversation_id = ?', f.left)!.state);
+  apply(first, 'quiet');
+  apply(next, 'digest');
+  const before = state().pushed;
+  apply(first, 'push', 'quiet');
+  expect(state().pushed).toBe(before);
+  expect(state().lastPush?.id).toBe(next);
+  expect(f.att.view(f.left)!.score).toBeGreaterThan(ALERT_PIN);
+  expect(f.att.view(f.left)!.reasons).toContain('Alerted you: Call');
+  // A swipe between the two timestamps applies to the alert, even with the newer unread Inbox row.
+  f.store.db.query("INSERT INTO notification (id, kind, conversation_id, sent_at, dismissed_at) VALUES ('swipe', 'message', ?, ?, ?)").run(f.left, start + MIN, start + MIN + 1);
+  f.att.rescoreAll(start + 2 * MIN);
+  expect(f.att.view(f.left)!.score).toBeLessThan(ALERT_PIN);
+});
+
+test('a read on one account settles the shared alert even while another badge lags', async () => {
+  using f = timeline();
+  const other = f.store.createAccount({ network: 'matrix', label: 'Second', color: '#111', adapter: 'matrix' });
+  f.store.ingest(other, { t: 'conversation', conversation: { nativeId: 'left', shape: 'direct' } });
+  await f.arrive(0, 'left', 'call now');
+  expect(f.att.view(f.left)!.score).toBeGreaterThan(ALERT_PIN);
+  f.store.ingest(other, { t: 'read', conversation: 'left', upToTs: start });
+  f.sync();
+  expect(f.delivery.read(start)).toEqual([{ id: f.left, upTo: start }]);
+  expect(f.att.view(f.left)!.score).toBeLessThan(ALERT_PIN);
+});

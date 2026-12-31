@@ -34,6 +34,7 @@ function fixture() {
   const sent: string[] = [];
   const errors: ErrorRecord[] = [];
   const later: (() => Promise<void>)[] = [];
+  const delays: number[] = [];
   const judged: string[] = [];
   const attempts: Attrs[] = [];
   setTraceSink((rec) => {
@@ -48,13 +49,13 @@ function fixture() {
     const notifications = createNotifications({
       store, activity: {}, attention: { triaged }, devices: {}, delivery: {}, loud: {},
       triage: { decide(id: string) { judged.push(id); return decide(id); } },
-      timers: { every() {}, after(fn: () => Promise<void>) { later.push(fn); } },
+      timers: { every() {}, after(fn: () => Promise<void>, delay: number) { later.push(fn); delays.push(delay); } },
     } as unknown as Parameters<typeof createNotifications>[0]);
     notifications.connect({ replyFields: () => ({}) } as any, { browsers: {} } as any);
     return notifications;
   }
   return {
-    get store() { return store; }, message, worker, send, sent, judged, attempts, errors, later,
+    get store() { return store; }, message, worker, send, sent, judged, attempts, errors, later, delays,
     get outcomes() { return attempts.map((a) => a.outcome); },
     pending: () => store.takePendingTriage(0),
     decision: (id: string) => store.one<{ decision: string }>('SELECT decision FROM triage WHERE message_id = ?', id)?.decision,
@@ -289,4 +290,32 @@ test('conversation forced Always-alert rule sets hold.rule=true in delivery', as
   expect(f.sent).toEqual([id]);
   expect(holds).toHaveLength(1);
   expect(holds[0]).toMatchObject({ rule: true });
+});
+
+test('outage checks back off until recovery, bounded by the original arrival', async () => {
+  using f = fixture();
+  const [id] = f.message('outage');
+  const w = f.worker(async () => f.judged.length < 4 ? { ...alert, decision: 'digest', unjudged: true } : alert);
+  w.start();
+  await w.pending();
+  expect(f.delays).toEqual([20_000]);
+  await f.later[0]();
+  await f.later[1]();
+  expect(f.delays).toEqual([20_000, 40_000, 80_000]);
+  expect(f.sent).toEqual([]);
+  await f.later[2]();
+  expect(f.sent).toEqual([id]);
+  expect(f.later).toHaveLength(3);
+});
+
+test('an outage never schedules another check beyond the half-hour ceiling', async () => {
+  using f = fixture();
+  f.message('still-down');
+  const w = f.worker(async () => ({ ...alert, decision: 'digest', unjudged: true }));
+  w.start();
+  await w.pending();
+  setSystemTime(new Date(now + halfHour - 1));
+  await f.later[0]();
+  expect(f.delays).toEqual([20_000]);
+  expect(f.sent).toEqual([]);
 });

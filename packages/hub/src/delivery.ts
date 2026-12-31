@@ -1,3 +1,4 @@
+import { readPosition } from './readposition.ts';
 import type { Store } from './store.ts';
 import { previewText } from './store.ts';
 import { sharedLine } from './feed.ts';
@@ -61,10 +62,7 @@ export interface Line {
 /** What a push about a message carries besides its title and body (docs/notifications.md, "One per conversation"). */
 export interface Grouped {
   alert: boolean;
-  /**
-   * True when the burst itself wanted to sound, and `alert` was forced false solely because a computer is in use:
-   * stripped before serializing to phones, and used to keep desktop push registrations sounding (push.ts).
-   */
+  /** Desktop override when its burst differs from the phone's. Stripped before serialization. */
   desktopAlert?: boolean;
   /**
    * The highest tier among the lines it shows: the row's tier. A list message in a chat whose unread alert or
@@ -82,17 +80,18 @@ interface Showing {
   /** When the last push about it went out, and the newest message it showed. */
   at: number;
   ts: number;
-  /** The highest tier in this burst: a rise to an alert sounds again. */
+  /** Highest display tier, independent of either sound burst. */
   top: Level;
-  /** The most recent addressed alert, independent of silent row refreshes. */
-  addressed?: { sender: string; at: number };
+  phoneSoundAt?: number;
+  deskSoundAt?: number;
+  phoneAddressed?: { sender: string; at: number };
+  deskAddressed?: { sender: string; at: number };
 }
 
 /**
  * Delivery is per conversation, while triage stays per message: each conversation has one notification on a device,
- * updated as messages come. Only an alert sounds: on the first one after a quiet spell, when the tier rises to an
- * alert, or for one to you; every other update changes the row silently. Reading the conversation anywhere takes it
- * off the phones.
+ * updated as messages come. Phones and desktops have separate sound bursts. Addressed messages and explicit
+ * rules can break through. Reading the conversation anywhere takes the row off the devices.
  */
 export class Delivery {
   private showing = new Map<string, Showing>();
@@ -116,10 +115,11 @@ export class Delivery {
   private persist(cid: string, s: Showing) {
     this.store.db
       .query(
-        `INSERT INTO active_notification (target_id, tag, ts, at, top) VALUES ('', ?, ?, ?, ?)
-         ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at, top = excluded.top`,
+        `INSERT INTO active_notification (target_id, tag, ts, at, top, phone_sound_at, desk_sound_at) VALUES ('', ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at, top = excluded.top,
+           phone_sound_at = excluded.phone_sound_at, desk_sound_at = excluded.desk_sound_at`,
       )
-      .run(cid, s.ts, s.at, s.top);
+      .run(cid, s.ts, s.at, s.top, s.phoneSoundAt ?? null, s.deskSoundAt ?? null);
   }
 
   private forget(cid: string) {
@@ -129,17 +129,17 @@ export class Delivery {
   /**
    * After a restart: what went out lately and may still be showing, from `active_notification` (chats, mail threads
    * and notice groups, whether the activity log is on or off). Falls back to unread legacy `notification` rows from
-   * before `active_notification` existed so upgrading mid-burst keeps working.
+   * before `active_notification` existed. Legacy rows preserve the display tier without inventing sound times.
    */
   restore(now = Date.now()): number {
     const cutoff = now - FORGET_MS;
     this.store.db.query(`DELETE FROM active_notification WHERE target_id = '' AND at <= ?`).run(cutoff);
-    const active = this.store.raw<Row>(`SELECT tag AS cid, at, ts, top FROM active_notification WHERE target_id = '' AND at > ?`, cutoff);
+    const active = this.store.raw<Row>(`SELECT tag AS cid, at, ts, top, phone_sound_at, desk_sound_at FROM active_notification WHERE target_id = '' AND at > ?`, cutoff);
     let restored = 0;
     for (const r of active) {
       if (this.showing.has(r.cid)) continue;
       const top: Level = r.top === 'push' || r.top === 'quiet' || r.top === 'digest' ? r.top : 'digest';
-      this.showing.set(r.cid, { at: r.at, ts: r.ts, top });
+      this.showing.set(r.cid, { at: r.at, ts: r.ts, top, phoneSoundAt: r.phone_sound_at ?? undefined, deskSoundAt: r.desk_sound_at ?? undefined });
       restored++;
     }
     const rows = this.store.raw<Row>(
@@ -159,11 +159,9 @@ export class Delivery {
     return restored;
   }
 
-  /** The rule alone, for one message in one conversation. */
-  static alert(prev: Showing | undefined, level: Level, addressed: boolean, now: number): boolean {
-    if (level !== 'push') return false;
-    if (!prev || now - prev.at >= BURST_MS) return true;
-    return prev.top !== 'push' || addressed;
+  /** One device class. Only a Sound starts or extends its five-minute lull. */
+  static alert(last: number | undefined, level: Level, addressed: boolean, now: number): boolean {
+    return level === 'push' && (last === undefined || now - last >= BURST_MS || addressed);
   }
 
   /** May a list row for this conversation go out now? Not when one went out in the last `LIST_EVERY`. */
@@ -195,25 +193,29 @@ export class Delivery {
     const fresh = prev && now - prev.at < BURST_MS ? prev : undefined;
     const g = this.gather(conversationId, messageId, level);
     if (!g) return null;
-    // The first directed ping still breaks through. Group successive pings from the same sender for 45 seconds.
-    const previous = fresh?.addressed;
-    const repeat = addressed && previous?.sender === g.sender.key && now - previous.at < 45_000;
-    const rawAlert = Delivery.alert(fresh, level, addressed, now) && (forced || !repeat);
-    const quietPhones = (this.computerFirst?.() ?? true) && this.elsewhere(now);
-    const alert = rawAlert && !quietPhones;
+    // A directed ping breaks through once per sender in 45 seconds. Always alert bypasses both burst rules.
+    const eligible = (last: number | undefined, previous: Showing['phoneAddressed']) =>
+      Delivery.alert(last, level, forced || (addressed && (previous?.sender !== g.sender.key || now - previous.at >= 45_000)), now);
+    const quietPhones = level === 'push' && (this.computerFirst?.() ?? true) && this.elsewhere(now);
+    const alert = !quietPhones && eligible(prev?.phoneSoundAt, prev?.phoneAddressed);
+    const desktopAlert = eligible(prev?.deskSoundAt, prev?.deskAddressed);
     const ts = g.lines.at(-1)?.ts ?? now;
     const kept = prev && now - prev.at < Math.max(BURST_MS, this.keepTop) ? prev : undefined;
-    // For a downgraded late message (`capTier`), preserve only an active 5-minute burst (`fresh`) so it neither
-    // resets burst suppression nor refreshes an older `keepTop` hour-window alert into muting the next real Sound.
+    // A stale downgrade should not revive the hour-long display tier after a lull.
     const held = capTier ? fresh : kept;
     const top = held && ORDER[held.top] > ORDER[level] ? held.top : level;
-    const next: Showing = { at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
-    if (addressed && rawAlert) next.addressed = { sender: g.sender.key, at: now };
-    else if (previous) next.addressed = previous;
+    const next: Showing = { ...prev, at: now, ts: Math.max(ts, prev?.ts ?? 0), top };
+    // Successive Sound messages extend the burst even when coalesced. Show never extends either clock.
+    if (level === 'push') {
+      if (!quietPhones) next.phoneSoundAt = now;
+      next.deskSoundAt = now;
+      if (addressed && alert) next.phoneAddressed = { sender: g.sender.key, at: now };
+      if (addressed && desktopAlert) next.deskAddressed = { sender: g.sender.key, at: now };
+    }
     this.showing.set(conversationId, next);
     this.persist(conversationId, next);
     const rowTier = this.keepTop && (!g.tier || ORDER[top] > ORDER[g.tier]) ? top : g.tier;
-    return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(rawAlert && quietPhones ? { desktopAlert: true } : {}) };
+    return { ...g, ...(rowTier ? { tier: rowTier } : {}), alert, ...(desktopAlert !== alert ? { desktopAlert } : {}) };
   }
 
   /** A computer is in use (the loudness's moment, loudness.ts). */
@@ -260,7 +262,7 @@ export class Delivery {
 
   /** Read up to this time anywhere: a chat's read marker, or a mail thread's own. */
   readTs(conversationId: string): number {
-    return this.triage.inbox.readTs(conversationId) ?? this.store.one<Row>(`SELECT MAX(last_read_ts) AS ts FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, conversationId)?.ts ?? 0;
+    return this.triage.inbox.readTs(conversationId) ?? readPosition(this.store, conversationId).read;
   }
 
   /** The conversation's unread lines from others, oldest first and ending with this message, within the push's budget. */
@@ -271,7 +273,7 @@ export class Delivery {
     const m = s.one<Row>('SELECT ts FROM message WHERE id = ?', messageId);
     if (!m) return null;
     const via = s.vantageAccounts('conversation', c.id)[0] ?? null;
-    const readTs = s.one<Row>(`SELECT MAX(last_read_ts) AS ts, MAX(unread) AS unread FROM vantage WHERE target_kind = 'conversation' AND target_id = ?`, c.id);
+    const position = readPosition(s, c.id);
     const rows = s.raw<Row>(
       `SELECT m.id, m.ts, m.body, m.kind, m.extra, m.deleted, m.author_id, i.display_name, i.handle, i.avatar_url, i.seen_via, i.person_id,
               p.name AS person_name, p.avatar_url AS person_avatar, t.decision
@@ -287,7 +289,7 @@ export class Delivery {
     let top: Level | null = null;
     for (const r of rows) {
       const own = r.id === messageId;
-      if (!own && r.ts <= (readTs?.ts ?? 0)) break;
+      if (!own && r.ts <= position.read) break;
       if (!own && s.isSelf(r.author_id)) {
         // Signal sends and self-attributed system events leave earlier messages unread.
         if (c.network === 'signal') continue;
@@ -313,7 +315,7 @@ export class Delivery {
     const shape = c.shape === 'direct' ? 'direct' : c.shape === 'channel' || c.shape === 'thread' ? 'channel' : 'group';
     const convIcon = shape === 'direct' ? sender.icon : this.groupIcon(c, via);
     const g: Omit<Grouped, 'alert'> = {
-      count: Math.max(readTs?.unread ?? 0, others),
+      count: Math.max(position.unread, others),
       conv: { title: this.triage.placeName(c), shape, ...(convIcon ? { icon: convIcon } : {}) },
       sender,
       lines,

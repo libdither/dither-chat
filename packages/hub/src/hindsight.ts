@@ -45,7 +45,7 @@ const AUDIT_PROB = 0.2;
 /** Default personal EVOI threshold (endorsed minutes saved over 30d). */
 const DEFAULT_ASK_BAR = 6.0;
 const ASK_BAR_META = 'hindsight_ask_bar';
-/** Cache behavioral passive priors per conversation for 5 minutes. */
+/** Cache behavioral passive priors per conversation and author for 5 minutes. */
 const BEH_CACHE_MS = 5 * MIN;
 
 /** Rating -> target multiplier m (endorsed min / actual min). */
@@ -101,7 +101,7 @@ export class Hindsight {
   /** Called after answering or dismissing a question so the inbox/triage updates immediately. */
   onChange?: (conversationId: string) => void;
 
-  constructor(private db: Database) {
+  constructor(private db: Database, private rejected: readonly string[] = []) {
     this.loadAskBar();
     this.refit(Date.now());
   }
@@ -143,12 +143,17 @@ export class Hindsight {
   }
 
   /** Recompute conjugate Normal-Normal posteriors from `session_feedback`, `attn_answer`, and mail/notice marks. */
-  refit(now = Date.now()) {
+  refit(now = Date.now(), rejected = this.rejected) {
+    this.rejected = rejected;
+    this.behCache.clear();
+    // Only the want head affects worth. Timing, owed and ambient-only keys have their own scope.
+    const skip = new Set(rejected.map((key) => key.replace(/^want\|/, '')));
     const convAcc = new Map<string, { prec: number; sum: number; n: number }>();
     const personAcc = new Map<string, { prec: number; sum: number; n: number }>();
     const expCounts = new Map<string, number>();
 
     const add = (map: Map<string, { prec: number; sum: number; n: number }>, key: string, y: number, w: number, obsVar: number) => {
+      if (skip.has(`${map === convAcc ? 'conv' : 'author'}:${key}`)) return;
       let s = map.get(key);
       if (!s) map.set(key, (s = { prec: 1 / PRIOR_VAR, sum: 0, n: 0 }));
       const p = w / obsVar;
@@ -173,7 +178,7 @@ export class Hindsight {
     for (const r of fbRows) {
       answered++;
       const cid = r.cid as string;
-      expCounts.set(cid, (expCounts.get(cid) ?? 0) + 1);
+      if (!skip.has(`conv:${cid}`)) expCounts.set(cid, (expCounts.get(cid) ?? 0) + 1);
       const age = Math.max(0, now - Number(r.rated_at));
       const w = Math.pow(0.5, age / HALF_LIFE_MS);
       const rating = r.rating as P.HindsightRating;
@@ -321,14 +326,15 @@ export class Hindsight {
    * rules, and graph neighbors — reducing uncertainty automatically for obvious chats without asking.
    */
   behavioralEstimate(conversationId: string, personKey: string | null, now = Date.now()): BehavioralEstimate {
-    const cached = this.behCache.get(conversationId);
-    if (cached && now - cached.at < BEH_CACHE_MS) return cached;
+    const key = `${conversationId}\0${personKey ?? ''}`;
+    const cached = this.behCache.get(key);
+    if (cached && now >= cached.at && now - cached.at < BEH_CACHE_MS) return cached;
 
     if (conversationId.startsWith('mth_') && this.hasMailTables()) {
-      return this.mailBehavioralEstimate(conversationId, personKey, now);
+      return this.cacheBeh(key, this.mailBehavioralEstimate(conversationId, personKey, now));
     }
     if (conversationId.startsWith('ntg_')) {
-      return this.noticeBehavioralEstimate(conversationId, personKey, now);
+      return this.cacheBeh(key, this.noticeBehavioralEstimate(conversationId, personKey, now));
     }
 
     const factors: P.WorthFactor[] = [];
@@ -581,7 +587,7 @@ export class Hindsight {
     }
     const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
     const est: BehavioralEstimate = { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now };
-    return this.cacheBeh(conversationId, est);
+    return this.cacheBeh(key, est);
   }
 
   /** Fraction of [spanStart, now] observed outside hub/account observation gaps, plus total gap duration. */
@@ -594,8 +600,8 @@ export class Hindsight {
     return { cov: clamp(1 - gapMs / span, 0.1, 1), gapMs };
   }
 
-  private cacheBeh(conversationId: string, est: BehavioralEstimate): BehavioralEstimate {
-    this.behCache.set(conversationId, est);
+  private cacheBeh(key: string, est: BehavioralEstimate): BehavioralEstimate {
+    this.behCache.set(key, est);
     if (this.behCache.size > 500) {
       const oldest = this.behCache.keys().next().value;
       if (oldest) this.behCache.delete(oldest);
@@ -783,7 +789,7 @@ export class Hindsight {
       });
     }
     const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
-    return this.cacheBeh(threadId, { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now });
+    return { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now };
   }
 
   /** Passive behavioral worth estimation for a notice group (`ntg_*`). */
@@ -860,7 +866,7 @@ export class Hindsight {
       });
     }
     const variance = Math.max(0.08, 1 / prec, gapFloor);
-    return this.cacheBeh(groupId, { mean, variance, evidence: evidence * obsCov, ambiguousDwell: false, factors, at: now });
+    return { mean, variance, evidence: evidence * obsCov, ambiguousDwell: false, factors, at: now };
   }
 
   /**
@@ -1006,7 +1012,6 @@ export class Hindsight {
         .run(id, conversationId, personKey, actualMin, before.multiplier, 0, before.dropPct, 1.0, now, rating, now);
     }
 
-    this.behCache.delete(conversationId);
     this.refit(now);
     const after = this.worthDetail(conversationId, personKey, now);
     this.onChange?.(conversationId);
@@ -1137,7 +1142,6 @@ export class Hindsight {
     this.db.query(`UPDATE session_feedback SET rating = ?, rated_at = ? WHERE id = ?`).run(rating, now, id);
     this.askBar = Math.max(2.0, this.askBar * 0.95);
     this.saveAskBar();
-    this.behCache.delete(row.cid as string);
     this.refit(now);
     const afterPost = this.posteriorFor(row.cid as string, (row.pk as string | null) ?? null, now);
     const afterMult = round2(Math.exp(afterPost.mean));

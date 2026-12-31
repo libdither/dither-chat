@@ -12,6 +12,7 @@ import type * as P from '@dither-chat/protocol';
 import { ActivityStore } from '../src/activity.ts';
 import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
 import { Store } from '../src/store.ts';
@@ -373,6 +374,49 @@ describe('who gets a clear', () => {
     expect(nRow.alert).toBe(1);
   });
 
+  test('a pending sound keeps its relay slot until that target’s TTL expires', async () => {
+    const sound = push.notify('Room', 'Alert', 'protected', { tier: 'push', ts: 10 });
+    const silent = push.notify('Room', 'Follow-up', 'protected', { tier: 'push', alert: false, ts: 20 });
+    await Promise.all([sound, silent]);
+    expect(sent.filter((s) => s.body.ts === 10 && s.headers.Topic)).toHaveLength(Object.keys(ENDPOINTS).length);
+    expect(sent.filter((s) => s.body.ts === 20 && !s.headers.Topic)).toHaveLength(Object.keys(ENDPOINTS).length);
+    // A late acknowledgement must also leave the newer row intact on the hub.
+    alerted('protected', 10, ['app']);
+    expect(shownRow('app', 'protected')).toEqual({ ts: 20 });
+    reset();
+    store.db.query('UPDATE push_sound SET expires_at = expires_at - ?').run((DESKTOP_ALERT_TTL + 1) * 1000);
+    await push.notify('Room', 'Silent', 'protected', { tier: 'quiet', ts: 30 }, [], 'quiet');
+    expect(sent.find((s) => s.to === 'chrome')!.headers.Topic).toBeDefined();
+    expect(sent.find((s) => s.to === 'phoneChrome')!.headers.Topic).toBeUndefined();
+    reset();
+    await push.notify('Room', 'New sound', 'protected', { tier: 'push', ts: 40 }, [], 'push', { desktopAlert: false });
+    expect(sent.find((s) => s.to === 'app')!.headers.Topic).toBeDefined();
+    expect(sent.find((s) => s.to === 'chrome')!.body.alert).toBe(false);
+  });
+
+  test('Sounds today counts successful sounding deliveries once, across sources and devices', () => {
+    const activity = new ActivityStore(store);
+    const loud = new LoudLearner(store);
+    try {
+      const now = new Date(2026, 4, 14, 12).getTime();
+      const record = (id: string, ok: boolean, sounds: boolean, at = now) => {
+        const nid = activity.notification({ kind: 'message', messageId: id }, at)!;
+        activity.sent(nid, { devices: 2, accepted: ok ? 2 : 1, to: [
+          { id: 'desk', android: false, label: 'Desktop', sounds, ok },
+          { id: 'mobile', android: true, label: 'Phone', sounds: sounds && ok, ok: true },
+        ] });
+      };
+      record('yesterday', true, true, now - DAY);
+      record('ntc_one', true, true);
+      record('mml_two', true, true);
+      record('burst', true, false);
+      record('failed', false, true);
+      expect(loud.view(now).soundsToday).toBe(2);
+    } finally {
+      loud.stop();
+    }
+  });
+
   test('desktop alert pushes use short TTL and per-conversation Topic; phones keep 24h TTL; keep/test omit them', async () => {
     await push.notify('Ann', 'are you around', 'cnv_topic', { lines: [{ author: 'Ann', key: 'k', body: 'are you around', ts: 100 }], tier: 'push' });
     const byTo = Object.fromEntries(sent.map((s) => [s.to, s]));
@@ -531,6 +575,16 @@ describe('the caps', () => {
     reset();
     await push.clearBrowsers([{ id: 'cnv_new2', upTo: 2 }], Date.now() + 1);
     expect(clears('firefox').map((s) => s.body.clear)).toEqual(['cnv_new2']);
+  });
+
+  test('pre-burst databases gain both clocks without treating a visible high tier as a sound', () => {
+    store.db.exec(`ALTER TABLE active_notification DROP COLUMN phone_sound_at;
+      ALTER TABLE active_notification DROP COLUMN desk_sound_at;
+      INSERT INTO active_notification (target_id, tag, ts, at, top) VALUES ('', 'room', 1, 2, 'push')`);
+    store.db.close();
+    store = new Store(join(dir, 'hub.sqlite'), () => null);
+    expect(store.one("SELECT phone_sound_at, desk_sound_at, top FROM active_notification WHERE tag = 'room'"))
+      .toEqual({ phone_sound_at: null, desk_sound_at: null, top: 'push' });
   });
 
   test('an older database gets the refill column and the index that finds a device\'s latest stay', () => {

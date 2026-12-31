@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { LoudLearner } from '../src/loudlearn.ts';
 import { Hindsight } from '../src/hindsight.ts';
 import { Store } from '../src/store.ts';
 
@@ -112,4 +113,60 @@ describe('hindsight.ts passive worth estimation & on-demand calibration', () => 
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test('cached group closeness is specific to each author and distinct from the group estimate', () => {
+  const store = new Store(':memory:', () => null);
+  try {
+    const acc = store.createAccount({ network: 'signal', label: 'Test', color: '#000', adapter: 'signal' });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'room', shape: 'group' } });
+    const cid = store.one<{ id: string }>('SELECT id FROM conversation')!.id;
+    const h = new Hindsight(store.db);
+    const now = Date.UTC(2026, 3, 1);
+    h.bondsOf = () => new Map([['close', [2026 * 12 + 2, 2000]]]);
+    const close = h.behavioralEstimate(cid, 'close', now);
+    expect(close.factors.some((f) => f.label === 'Close group circle')).toBe(true);
+    expect(h.behavioralEstimate(cid, 'other', now).mean).toBeLessThan(close.mean);
+    expect(h.behavioralEstimate(cid, null, now).mean).toBeLessThan(close.mean);
+    expect(h.behavioralEstimate(cid, 'close', now + MIN)).toBe(close);
+  } finally {
+    store.db.close();
+  }
+});
+
+test('forgetting chat and author worth is independent, immediate, and survives refits and restart', async () => {
+  const store = new Store(':memory:', () => null);
+  const loud = new LoudLearner(store);
+  try {
+    const now = Date.now();
+    const h = new Hindsight(store.db, loud.rejectedKeys);
+    loud.onForget = (keys, at) => h.refit(at, keys);
+    const passive = h.posteriorFor('room', 'peer', now);
+    h.rateConversation('room', 'peer', 'more', now);
+    const before = h.posteriorFor('room', 'peer', now);
+    expect(h.neighborLogMult.has('peer')).toBe(true);
+    const cached = h.behavioralEstimate('room', 'peer', now);
+    loud.forget('want|conv:room', true, now);
+    expect(h.behavioralEstimate('room', 'peer', now)).not.toBe(cached);
+    expect(h.worthDetail('room', null, now).ratings).toBe(0);
+    expect(h.posteriorFor('room', 'peer', now).mean).toBeLessThan(before.mean);
+    expect(h.neighborLogMult.has('peer')).toBe(true);
+    const pending = loud.forgetAsync('want|author:peer', true, now);
+    expect(h.neighborLogMult.has('peer')).toBe(false);
+    await pending;
+    const neutral = h.posteriorFor('room', 'peer', now + 11 * MIN);
+    expect(neutral).toEqual(passive);
+    const restored = new LoudLearner(store);
+    try {
+      expect(new Hindsight(store.db, restored.rejectedKeys).posteriorFor('room', 'peer', now)).toEqual(passive);
+    } finally {
+      restored.stop();
+    }
+    loud.forget('want|conv:room', false, now);
+    expect(h.posteriorFor('room', 'peer', now).mean).toBeGreaterThan(neutral.mean);
+    expect(h.neighborLogMult.has('peer')).toBe(false);
+  } finally {
+    loud.stop();
+    store.db.close();
+  }
 });

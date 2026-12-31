@@ -229,6 +229,22 @@ object Notifications {
 
     internal fun marksOf(d: JSONObject, tier: String): Marks? = NotificationRender.marksOf(d, tier)
 
+    /** Android can lag behind notify(). Bridge that gap when two avatar downloads finish together.
+     * Called under the same lock as the active-notifications check and notify(). */
+    internal class PostedTimes(private val settleMs: Long) {
+        private val posted = HashMap<String, Pair<Long, Long>>()
+
+        fun newer(tag: String, incoming: Long?, active: Long?, now: Long): Boolean {
+            if (incoming == null) return false
+            posted.values.removeIf { now - it.second >= settleMs }
+            return (active != null && active > incoming) || (posted[tag]?.first ?: incoming) > incoming
+        }
+
+        fun record(tag: String, ts: Long?, now: Long) {
+            if (ts == null) posted.remove(tag) else posted[tag] = ts to now
+        }
+    }
+
     internal fun newest(d: JSONObject): Long? = NotificationRender.newest(d)
 
     internal fun unreadAfter(ts: LongArray, upTo: Long?): List<Int> = NotificationRender.unreadAfter(ts, upTo)

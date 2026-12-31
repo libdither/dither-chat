@@ -98,7 +98,7 @@ describe('value.ts physical interruption engine', () => {
     expect(casualDesk.interruptCostMin).toBeGreaterThan(casualDesk.spoilageSoundMin);
   });
 
-  test('active in-chat state lowers show delay so phone sound does not fire unnecessarily', () => {
+  test('fast in-app sightings reduce the gain from sounding', () => {
     const common = {
       facts: baseFacts(),
       part: basePart(),
@@ -108,8 +108,23 @@ describe('value.ts physical interruption engine', () => {
       pReply: 0.7,
     };
     const away = scoreValue({ ...common, priceCtx: { desk: false, inChat: false, hour: 14, weekend: false, sinceSoundMs: null } });
-    const inChat = scoreValue({ ...common, priceCtx: { desk: false, inChat: true, hour: 14, weekend: false, sinceSoundMs: null } });
+    const inChat = scoreValue({ ...common, priceCtx: { desk: false, inChat: true, silentDelaysMin: Array(30).fill(2), hour: 14, weekend: false, sinceSoundMs: null } });
     expect(inChat.spoilageSoundMin).toBeLessThan(away.spoilageSoundMin);
+  });
+
+  test('missed silent DMs count even with a fast median, with a gradual transition from the prior', () => {
+    const value = (silentDelaysMin: number[]) => scoreValue({
+      facts: baseFacts(), part: basePart(), wait: [0.9, 0.1, 0, 0], readMin: 0.4, replyMin: 1.5, pReply: 0.7,
+      priceCtx: { desk: false, hour: 14, sinceSoundMs: null, silentDelaysMin },
+    });
+    const quick = Array(30).fill(3);
+    const misses = Array(30).fill(45);
+    const mixed = value([...quick.slice(0, 20), ...misses.slice(0, 10)]);
+    expect(value(quick).spoilageSoundMin).toBe(0);
+    expect(mixed.band).toBe('sound');
+    expect(mixed.spoilageSoundMin).toBeCloseTo(value(misses).spoilageSoundMin / 3, 1);
+    expect(value(quick.slice(0, 15)).spoilageSoundMin).toBeCloseTo(value([]).spoilageSoundMin / 2, 1);
+    expect(value([...quick, ...quick]).spoilageSoundMin).toBe(0);
   });
 
   test('effective independence discounts tight-circle group pile-ons but keeps weak-tie bridges intact', () => {
@@ -216,7 +231,7 @@ describe('value.ts physical interruption engine', () => {
     }
   });
 
-  test('silentDelay counts dismissals, falls back to sent_at for in-app rows, and bounds away/active medians', () => {
+  test('silent delays count dismissals, use sent_at for in-app rows and include unseen outcomes', () => {
     const dir = mkdtempSync(join(tmpdir(), 'dither-silent-delay-'));
     const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
     try {
@@ -239,19 +254,16 @@ describe('value.ts physical interruption engine', () => {
         const sent = now - (300 + i * 10) * MIN;
         ins.run(`in${i}`, `mi${i}`, sent, null, sent + 2 * MIN, null, 1);
       }
-      const away = triage.silentDelay(now, false)!;
-      expect(away).toBeGreaterThanOrEqual(11);
-      expect(away).toBeLessThanOrEqual(13);
-      const active = triage.silentDelay(now, true)!;
-      expect(active).toBe(3); // clamped to [3, 15]
+      const away = triage.silentDelays(now, false)!;
+      expect(away).toEqual([...Array(6).fill(12 - 1 / 60), ...Array(4).fill(45)]);
+      expect(triage.silentDelays(now, true)).toEqual(Array(10).fill(2));
 
-      // Even if all away notifications go unseen (unlogged clears), silentDelay stays capped at 30m (never 120m).
       store.db.exec(`DELETE FROM notification`);
       for (let i = 0; i < 10; i++) {
         const sent = now - (300 + i * 10) * MIN;
         ins.run(`u${i}`, `mu${i}`, sent, sent, null, null, 0);
       }
-      expect(triage.silentDelay(now + 10 * MIN, false)).toBe(30);
+      expect(triage.silentDelays(now + 10 * MIN, false)).toEqual(Array(10).fill(45));
     } finally {
       store.db.close();
       rmSync(dir, { recursive: true, force: true });

@@ -112,7 +112,7 @@ export class BrowserClears {
   /** A push went to this registration (desktop browser or Android app): what it shows now, under this tag, up to `ts`. */
   shown(r: Row, tag: string, ts: number, now = Date.now()) {
     if (r.clears !== 1 && !clearRelay(r.endpoint, r.label)) return;
-    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at').run(r.id, tag, ts, now);
+    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at WHERE excluded.ts >= active_notification.ts').run(r.id, tag, ts, now);
   }
 
   /** A kept notification (a reminder) took the place of what showed under this tag there: no read closes it. */
@@ -217,6 +217,7 @@ export class BrowserClears {
 
   prune(now = Date.now()) {
     this.db.query(`DELETE FROM active_notification WHERE at <= ? OR (target_id != '' AND target_id NOT IN (SELECT id FROM push_subscription))`).run(now - FORGET_MS);
+    this.db.query('DELETE FROM push_sound WHERE expires_at <= ?').run(now);
     this.db.query('DELETE FROM push_clear WHERE at <= ?').run(now - KEEP_MS);
   }
 }

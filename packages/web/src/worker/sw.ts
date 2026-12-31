@@ -962,6 +962,19 @@ function grouped(d: Push) {
   };
 }
 
+// Fetch pictures concurrently, but serialize the final timestamp check and post for each tag.
+const posting = new Map<string, Promise<void>>();
+async function postInOrder<T>(tag: string, post: () => Promise<T>): Promise<T> {
+  const result = (posting.get(tag) ?? Promise.resolve()).then(post);
+  const done = result.then(() => {}, () => {});
+  posting.set(tag, done);
+  try {
+    return await result;
+  } finally {
+    if (posting.get(tag) === done) posting.delete(tag);
+  }
+}
+
 /**
  * Shows a notification from the hub's payload (webpush.ts pushPayload, or a page's notify event).
  * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
@@ -997,22 +1010,30 @@ async function show(d: Push, startGen?: number): Promise<{ tag: string; suppress
   // without sound or vibration.
   const alert = tier === 'push' && (d.alert ?? true);
   const { title, body } = grouped(d);
-  await self.registration.showNotification(title, {
-    body,
-    tag,
-    renotify: alert,
-    silent: !alert,
-    icon: look.icon,
-    badge: look.badge,
-    // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
-    // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-    data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, calendar: cal, ts: newest(d), keep: d.keep === true || undefined },
-    actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+  const ts = newest(d);
+  return postInOrder(tag, async () => {
+    if (ts !== undefined) {
+      const active = await self.registration.getNotifications({ tag });
+      if (active.some((n) => typeof n.data?.ts === 'number' && n.data.ts > ts)) return suppressSilently();
+    }
+    if (startGen !== undefined && wasCleared(d, startGen)) return suppressSilently();
+    await self.registration.showNotification(title, {
+      body,
+      tag,
+      renotify: alert,
+      silent: !alert,
+      icon: look.icon,
+      badge: look.badge,
+      // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
+      // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
+      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, calendar: cal, ts, keep: d.keep === true || undefined },
+      actions: actions.slice(0, self.Notification?.maxActions ?? 2),
+    });
+    // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
+    // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
+    performance.mark('dither:shown', { detail: tag });
+    return { tag, suppressed: false };
   });
-  // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
-  // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
-  performance.mark('dither:shown', { detail: tag });
-  return { tag, suppressed: false };
 }
 
 // A clear can arrive while the worker is fetching a picture or before the message/ring push arrives.
@@ -1216,6 +1237,8 @@ self.addEventListener('push', (e) => {
       if (suppress) {
         if (!clearedInShow) {
           for (const n of await self.registration.getNotifications({ tag })) {
+            const ts = newest(d);
+            if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts > ts) continue;
             if (!looking && !staleRead && !stoppedRings.has(tag)) {
               if (n.data?.keep === true) continue;
               const upTo = clearedUpTo.get(tag);
@@ -1238,7 +1261,7 @@ self.addEventListener('pushsubscriptionchange', (e) => {
     (async () => {
       const key = e.oldSubscription?.options?.applicationServerKey;
       const sub = e.newSubscription ?? (key ? await self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }) : null);
-      if (sub) await fetch('/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON() }) });
+      if (sub) await fetch('/api/push/subscribe', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ subscription: sub.toJSON(), oldEndpoint: e.oldSubscription?.endpoint }) });
     })(),
   );
 });

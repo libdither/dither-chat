@@ -435,7 +435,7 @@ export class ActivityStore {
    * kept for where you saw it (notification_device).
    */
   sent(id: string, r: { devices: number; accepted: number; to?: SentTo[] }, alert?: boolean) {
-    const anySound = r.to?.some((t) => t.sounds !== undefined) ? r.to.some((t) => t.sounds) : alert;
+    const anySound = r.to?.some((t) => t.sounds !== undefined) ? r.to.some((t) => t.ok && t.sounds) : alert;
     this.db.query('UPDATE notification SET devices = ?, accepted = ?, alert = ? WHERE id = ?').run(r.devices, r.accepted, anySound === undefined ? null : +anySound, id);
     if (!r.to?.length) return;
     const put = this.db.query('INSERT OR REPLACE INTO notification_device (notification_id, device, label, android, sounds, ok) VALUES (?, ?, ?, ?, ?, ?)');

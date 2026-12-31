@@ -50,13 +50,14 @@ steps, each with its delay and its interruption cost (a sound 3 minutes; worth s
 worth showing within 3 hours, 30 to 55; the inbox 8 hours; unread a day); the step picked is the one worth most, and
 the number sits within that step's range by how clearly it won. The two middle steps are both **Show**: they keep the
 number where it was before the bands were four, so nothing that sounded sounds more or less. There is **no budget**:
-nothing caps the sounds a day. Settings shows how many sounded today, for your information, and has one nudge on what
-was learned: **Less readily / As it learned / More readily**.
+nothing caps the sounds a day. With activity logging on, **Sounds today** counts each notification once when at
+least one relay accepted a sounding delivery. A silent update or a failed send adds nothing. This measures what the
+hub sent. The OS can still silence it. Settings also offers **Less readily / As it learned / More readily**.
 
 Your rules stay absolute: Always alert is 100, Mute 0, List only (and natively muted places) cap strictly at Inbox
 (below 30, never pushing to devices), and a message its sender sent silently goes no higher than show. Nothing explores on
-sounds: no message is made louder to learn from it. A notification's row keeps its loudest band for an hour, so a
-quieter message after a sound does not take its place silently.
+sounds: no message is made louder to learn from it. A notification's row keeps its loudest band for an hour for display. Silent
+updates leave the phone and desktop sound clocks alone.
 
 Several Show notifications fold into one row of the shade on Android, *N chats* ([android.md](android.md)); the fold is
 only how they look, each still comes when its message does. Browsers group an app's notifications themselves.
@@ -72,10 +73,11 @@ desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-sm
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
 Active chat use comes from a fresh foreground device heartbeat. A recent visit alone cannot set it. For silent
 notifications the model estimates minutes until a tap, message exposure, reply or dismissal separately during app use
-and away. It takes the median of up to 100 silent notifications sent between two hours and four weeks ago (falling back
-to `sent_at` for in-app rows without Android `shown_at`). Unlogged clears count as 45 minutes, and the estimate stays
-between 3 and 15 minutes during use and 5 and 30 minutes away, falling back to 5 during use and 20 away until there are
-eight observations for that state. Non-rule Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
+and away. For each state it uses up to 100 silent notifications sent between two hours and four weeks ago
+(`sent_at` substitutes for a missing in-app `shown_at`). Delays and misses are capped at 45 minutes. The model averages
+the loss at each observed delay, filling any shortfall below 30 samples with the loss at 20 minutes. Sound saves the
+difference between this average and the loss at three minutes. This keeps the cost of missed notifications in the
+estimate even when most are seen quickly. Non-rule Sound alerts for chat messages older than 30 minutes (`STALE_SOUND_MS`,
 e.g. delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
 (`STALE_LIVE_MS`); mail and notices stop notifying altogether past 60 minutes (`MAIL_TRIAGE.freshMs` /
 `NOTICE_TRIAGE.freshMs`) and also downgrade non-rule Sound alerts past 30 minutes.
@@ -355,8 +357,10 @@ notification tap (0.15, never one right after a sound), or a long unprompted ope
 swiping away unopened (0.1), ignoring a notified burst for a day (0.08), or ignoring an unaddressed burst (0.03) is
 negative. Brief passive opens do not inflate want. Interaction features (`&you` / `&!you`) carry tighter L2 penalties
 than main effects so a single mark moves a place smoothly without exploding it. *What it learned* in Settings lists
-what moved most, each with **Forget**. A feed answer also stands as a mark: Show or Inbox on one that sounded as Alert
-was wrong, Sound on one that did not as Should have alerted.
+what moved most, each with **Forget**. Forgetting a chat or author immediately refits live worth estimates without
+that chat's or author's observations and clears cached estimates. The two scopes are independent. Choosing Show
+or Inbox on a card that sounded also marks the alert as wrong. Choosing Sound on a silent one marks it as an
+alert you wanted.
 
 ### Settings
 
@@ -407,25 +411,13 @@ For every new live message from someone else, in this order (`triage.ts`, `Triag
 2. **An alert by rule**, when its author is a person set to Always alert, or its place is set to Always alert. No
    chance decides, and the local model is not asked. A keyword is not such a rule: it makes the message about you
    ([Rules](#rules), Keywords).
-3. **Its importance**, a chance, for every message ([Importance](#importance)).
-4. **Is it a Conversation?** A rule over who wrote when ([Conversation](#conversation)).
-5. **Does it alert?** If it is a Conversation, or you marked this place or this person "should have alerted" in the
-   last 90 days, the local model reads it, and it is an alert when its alert chance is 0.5 or more
-   ([Alert](#alert)).
-6. **Otherwise** a Conversation stays one, and anything else is on the list when its importance is at or above your
-   level, and below the list when it is not.
+3. **Automatic** uses the value model above. The network's settings, recent participation, who is speaking,
+   whether they addressed you and the local urgency estimate all contribute. List only and network mutes cap
+   ordinary messages at Inbox. A group set to mentions only has the same cap for unaddressed messages.
+   A sender's silent flag caps the result at Show ([rich-messages.md](rich-messages.md)).
 
-A place kept to the list (you set it to List only, or it is muted on its own network) is never a Conversation and
-never read for an alert: its messages are on the list or below it. A message its sender sent silently (Discord's
-@silent) never alerts, whatever decided it: it stays a Conversation or a list row ([rich-messages.md](rich-messages.md)).
-
-Every decision is stored with its reasons in words, the deciding one first ("A direct message", "Reads as urgent: the
-local model's answer is 0.31 against a bar of 0.05", "On the list: importance 72%, at or over your level of 60%"), so
-the app can say why, and with the facts it was made from (`learn.ts` `Facts`), so your marks can be learned from. When
-what was learned moved a message out of the tier it would have started in, the first reason says so ("Alert, learned
-from your marks (was Conversation)") with the one or two features that moved it most, and `decidedBy` is `learned`.
-Raised onto the list it says "List, learned from what you opened (was Below the list)": importance learns its yes from
-what you opened and answered, and only "Less like this" says no (`learn.ts` `learnedFrom`).
+The hub stores the decision, its reasons for display and its facts for learning. The inbox uses the stored question
+flag to recognize questions in small groups, even when the network would have notified you anyway.
 
 The hub saves each eligible message and its pending triage entry together. Triage runs in arrival order. A failure
 before the decision commits is logged and leaves the entry for the next start. The worker skips deleted messages
@@ -434,6 +426,9 @@ is still working. A decision and the removal of its pending entry commit togethe
 callback cannot send a second alert. A crash between that commit and delivery can still cost the alert.
 
 ## Conversation
+
+The Conversation, Alert and Importance sections describe the earlier tiers and their replay results.
+The four bands above govern live chat delivery.
 
 People talking with you. A rule over who wrote when, never over what was said, and nothing in it is fitted
 (`tiers.ts` `conversing`). A message is a Conversation when its place is not kept to the list, it is not from a bot
@@ -509,12 +504,11 @@ of the 14 passed 0.05 and 4 of the other 62 did; at 0.2, 4 of the 14 and 1 of th
 in, most urgent messages stay silent Conversations until a mark of yours raises them. That is the price of not
 sounding many times a day.
 
-**When it is slow or absent.** A decision waits for the local model at most three seconds (`judgeTimeoutMs`). If
-the message went out silently while waiting for an answer, the hub checks it once more 20 seconds later
-(`runtime/notifications.ts` `judgeLate`). An answer that arrived in the meantime can turn the same row into an
-alert. An earlier alert, including a desktop toast, rules out that second check. When jev is down or gives no
-answer, only your rules can trigger an alert. A message without an answer has an alert chance of 0.02
-(`UNJUDGED`) and cannot alert whatever was learned.
+**When it is slow or absent.** A decision waits at most three seconds for the local model (`judgeTimeoutMs`).
+After a timeout or connection failure on a message that did not alert or toast, the hub tries again after 20 seconds,
+then doubles the interval up to five minutes. It stops after half an hour, when the message is too old to sound or
+when a decision is final. A late answer can escalate the same row once. An empty message or disabled model needs no
+retry.
 
 `DITHER_ALERT_MODEL` chooses what reads: `jev` (the default), `keyword` (a demo hub's default, so its world is the
 same every time: 0.6 for a text with an urgent word such as "urgent", "asap", "call me" or "tonight", 0.01 without),
@@ -526,8 +520,8 @@ opening something says it mattered, not that it could not wait.
 
 ## Importance
 
-The chance that you would want to see a message. It decides the list for everything that is not a Conversation or an
-alert, sorts the phone's list, and counts in the inbox's order. No language model reads anything for it.
+The old importance model estimated the chance that you would want to see a message. This section records how it
+ranked messages before the list was retired.
 
 **Where it starts** (`learn.ts` `prior`): from the network's own notification setting for the place.
 
@@ -549,8 +543,8 @@ and with several accounts the loudest wins. Where nothing is set it is the netwo
 notify on every message, channels and threads on mentions. Signal does not say which groups you muted in its app
 (signal-cli keeps no group mutes), so every Signal group starts at 0.8 until you say otherwise here.
 
-So before anything is learned, the list at the default level is what the network would have notified you about and
-is not a Conversation, with the few messages elsewhere that are strongly about you. That was a median of 14.5 chats
+Before training, the default list included what the network would have notified you about outside Conversations
+and a few messages elsewhere that were strongly about you. That was a median of 14.5 chats
 a day (22 at most).
 
 **What it learns from**, on top of the start (`votes.ts`, `labels.ts`):
@@ -734,19 +728,8 @@ about is where importance starts ([above](#importance)). And a place **muted on 
 category or its server, a timed mute until it runs out) is kept to the list, as List only is, with the reason
 "Muted in Discord: kept to the list"; its importance starts from how much the message is about you.
 
-## The list's level
-
-The importance at which a message reaches the list: 0.6 to begin with (`learn.ts` `THRESHOLDS`), and yours to set in
-Settings. `PUT /api/triage/level { level }` takes 0.01 to 0.99 and answers the policy view; it holds for messages
-decided from then on. `GET /api/triage/policy` gives `thresholds: { alert: 0.5, important: <your level> }`,
-`bars: { direct: 0.05, other: 0.2 }` and `preview`, so the setting can say what a level means before you choose it:
-for each of the levels 0.1 to 0.9, how many chats a day the list would have held over the last week. A chat counts
-once a day, when one of its messages outside the Conversation tier reached that importance (`votes.ts` `preview`).
-A week of decisions takes a second or more to read on a busy hub, so it is read in the background, six hours of them
-at a time, and stands for an hour (`refreshPreview`); only the first request for the policy after a start waits for it.
-
-In the replay, with what the model learns from the two weeks before: 0.6 was about 17 chats a day, 0.5 about 38,
-0.4 about 56, and 0.9 about 9.
+In a group where the network would stay silent (`notify === false`), ordinary chatter can reach Inbox at most.
+Mentions, replies to you, keywords, replies to followed posts and Always alert can still get through.
 
 ## One notification per conversation
 
@@ -754,12 +737,10 @@ Triage decides per message; delivery is per conversation (`packages/hub/src/deli
 notification for each conversation (its tag is the conversation id), and every push about it carries the
 conversation's unread lines, so the notification grows instead of being replaced by the latest message.
 
-- **Who gets what** (`notify.ts` `Notifier.message`). An alert goes to every device its own rules do not keep it off
-  ([devices.md](devices.md)) and to open pages. A Conversation message and a list row go only to push registrations
-  whose label says they are a phone (Android, iPhone, iPad, iOS), and to open pages as an entry in the list, never as
-  a toast or a desktop notification: the live event is `{ t: 'notify', …, level }` with `level` `quiet` or `digest`,
-  and no `level` for an alert. An ntfy topic (`DITHER_NTFY_URL`) gets all three, at low priority unless it is an
-  alert.
+- **Who gets what** (`notify.ts` `Notifier.message`). Sound goes to eligible devices and open pages. Show goes
+  silently to phones and updates open pages. A Sound softened to Show by desktop use can still toast there
+  (`deskToast`). Inbox and Unread chat messages stay in the app. When a browser renews a subscription, it supplies
+  the old endpoint so the hub can carry over the label, device association, rules and clear support.
 - **What a push carries**, besides `title`, `body`, `icon` and the rest: `tier` (`push`, `quiet` or `digest`),
   `importance` (0 to 1, where known), `messageId` (so the row can be marked from where it shows), `lines` (the last
   six messages from others since you last read the conversation or wrote there (Signal uses only the last read), on the list or above, oldest first
@@ -773,16 +754,16 @@ conversation's unread lines, so the notification grows instead of being replaced
   only this message's: a list message in a channel where a mention of you is still unread updates that Conversation
   row, it does not turn it into a list row, and a later message in a chat with an unread alert leaves it an alert's
   row. Only this message's own tier decides whether it sounds and which devices get it.
-- **When it sounds** (`alert`): only for an alert, when it is the first push about the conversation in five minutes
-  (`BURST_MS`), or comes after only silent ones in this burst, or mentions or replies to you. Repeated mentions or replies by the
-  same sender in the next 45 seconds update silently, unless an explicit alert rule applies. Every other update
-  changes the notification silently. When *the computer comes first* is on, nothing buzzes phones while a computer is
-  actively in use — detected over the live socket (`server.ts` `presence`, `delivery.ts` `liveDesktop`, falling back to
-  recent unclosed visits with `exit IS NULL` in the last two minutes) — while desktop push registrations and open pages
-  still keep `alert: true` (`push.ts` `desktopAlert`). Held alerts (reminders, held sends) keep phones silent
-  the same way while a computer is in use. When a computer in use softens a Sound-worthy message down to Show
-  (`triage.ts` `deskToast`), the phone still gets only a silent shade row while active desktop pages still show an
-  in-app toast so urgent messages are never silently dropped while you sit at your desk.
+- **When it sounds** (`alert`). Phones and desktops each sound after a five-minute lull in Sound messages for
+  that class. Each eligible Sound restarts its clock, including one folded into the burst. A mention or reply can
+  break through, with repeats by the same sender silent for 45 seconds. Always alert bypasses both limits.
+  With *the computer comes first*, a computer in use silences phones without starting or extending their burst.
+  A Show update never extends either clock. The hub reserves the interruption cost while sending and saves the
+  time of the last accepted sound across restarts.
+- **Updates in flight.** A browser or Android device checks the row's timestamp immediately before posting.
+  An older update cannot replace a newer visible row. A browser satisfies the push requirement with the same
+  short-lived silent notification it uses after a read. A read during delivery triggers another clear after
+  acceptance, including for notices.
 - **One in-app banner per chat or email thread.** A new alert or a silent follow-up to an alert updates the banner
   in place and restarts its timer. Entering a chat or returning to its tab clears the banners for the conversations
   it shows. Opening a person's chat through one email also clears banners for the other threads and direct messages
@@ -809,11 +790,6 @@ conversation's unread lines, so the notification grows instead of being replaced
   352 a day (median 151, 1,366 at most) to 105 (median 79, 197 at most), and all pushes from 423 a day to 176. Of
   582 times a chat was opened after a push, none would have lost its only push; with no read ending the ten minutes
   it would have been 25. Five minutes kept 120 a day, fifteen 98 and thirty 90: past ten little more goes.
-- **The phone's list.** A list row reaches the phones only as [the phone's list](#the-phones-list) allows.
-- **The list's ten minutes** (`LIST_EVERY`). A list row is not pushed when any push about its chat went out in the
-  last ten minutes, so a busy channel is one row brought up to date now and then, not a stream of pushes. The message
-  is still on the list in the app, and the row's next push carries it among its lines. In the replay that was about
-  126 list pushes a day while you were away.
 - **Read elsewhere, gone here.** A notification closes on every device once its chat is read anywhere: open pages,
   the Android app and, within limits, desktop browsers ([below](#read-elsewhere-gone-here)).
 - **Seen.** Swiping a notification away is reported as `dismissed` (`POST /api/activity/notifications`), and the hub
@@ -942,8 +918,9 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
 - **Ten minutes, per-conversation and clear topics.** A clear lives 600 s at the push service (`TTL`): a browser away
   longer tidies up when the app opens. Desktop browser alerts use the same 600 s `TTL` (`DESKTOP_ALERT_TTL`) so a laptop
   asleep for hours does not wake up to a flood of stale alerts whose clears have already expired (phones and `keep`/test
-  pushes keep the default 24-hour TTL). Regular message pushes carry a per-conversation `Topic` (`c_<16-char hash>`), so
-  bursts for one chat collapse to the latest update at the relay; clears use the separate header `Topic: clear` (RFC
+  pushes keep the default 24-hour TTL). Regular messages share a per-conversation `Topic` (`c_<16-char hash>`).
+  A silent follow-up omits the topic while a sound for that subscription and chat can still be at the relay
+  (`push_sound`), so the silent update cannot displace it. Clears use the separate header `Topic: clear` (RFC
   8030: at most 32 URL-safe base64 characters, per subscription), so a clear waiting at the push service is replaced by
   the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
   tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the
@@ -1152,33 +1129,8 @@ notifies once. (Before calendar accounts it came as POST /api/calendar/notify, w
 
 ## The shadow model
 
-Next to the live model a **candidate** learns, and only watches (`votes.ts`, `shadow.ts`). Its chances are kept
-with every decision (`triage.shadow`); it decides nothing. It learns from the same marks and old votes, and from
-everything you did in the last two weeks, not only the newest ten in each conversation. And it weighs more:
-
-- **Interaction features** (`interact.ts`), numbers worked out as of each message from only what came before, kept
-  with the decision in `triage_input` when `DITHER_ACTIVITY_FEATURES=1` ([activity.md](activity.md)), and learned as
-  one slope each across all places (held by 10, `NUMERIC` in `learn.ts`):
-
-  | Feature | What |
-  | --- | --- |
-  | `rr:conv`, `rr:author` | how often you write in the conversation within half an hour of a message there, and after this author's messages anywhere: decayed (30-day half-life), smoothed, as log-odds against 5% |
-  | `engaged`, `alt` | you wrote there in the last 15 minutes; how often you answered someone there in the last half hour, log(1 + n) |
-  | `since:seen` | log(1 + hours) since you last opened the conversation (or its DM peer) or wrote there, less a day's worth |
-  | `device:active` | a visit on any device was in use in the last 2 minutes |
-  | `open:rate` | how often you opened its pushes within the hour, as log-odds against 30% |
-
-- **Content features** from message embeddings (`emb`, `knn`), behind `DITHER_EMBEDDINGS=1` (held by 5): embedded in the
-  background so live triage never stalls on `/v1/embed`, and read afresh for training since a labelled message's probe
-  score is cross-fitted. See [embeddings.md](embeddings.md).
-
-It has no say in alerts or Conversations, so what it would change is the list. `GET /api/triage/shadow`
-(`P.TriageShadowView`, counts only) says so for the last week: of the decisions outside the Conversation tier that
-have a shadow (`decided`), how many were on the list as decided (`live`), how many its importance would have put there
-at your level (`shadow`), and how many both did (`both`). How it sorts says it in one line under what the live model
-learned. It is switched on only if the replay and a week in shadow agree it is better at the same size of list or a
-smaller one. In the replay, learning from everything you did (without the extra features) made the list twice as long
-for seven more opened chats ([above](#importance)).
+The candidate model and list-level slider were retired with the old tiers. Historical decisions may still carry
+shadow scores. Neither a list threshold nor a shadow comparison is exposed in Settings.
 
 ## What was removed
 
@@ -1252,8 +1204,8 @@ dry run.
 
 ## API and storage
 
-`POST /api/messages/:id/feedback` (marks), `GET /api/triage/policy`, `PUT /api/triage/level`,
-`POST /api/triage/policy/relearn`, `POST /api/triage/factors/:key { rejected }`, `GET /api/triage/shadow`,
+`POST /api/messages/:id/feedback` (marks), `GET /api/triage/policy`,
+`POST /api/triage/policy/relearn`, `POST /api/triage/factors/:key { rejected }`,
 `PUT /api/rules`, `GET /api/inbox`, `GET /api/model/scores` ([scorecard.md](scorecard.md)).
 
 The scale: `GET /api/loudness/state` (the mode, your settings, sounds today, cards asked and answered today, what
@@ -1279,5 +1231,7 @@ looked like and where it went in `notification` (`title`, `body`, `look`, `compu
 and `notification_event.seen`; the scale's model in `meta` (`attn_model`) and your settings (`attention_prefs`). `triage` (`decision`, `score`, `reasons`, `decided_by`, `facts` as JSON, `probs` and `shadow` as JSON
 chances, `alert_mark`, `less_mark`, `marked_at`, `was`, and from before the tiers `feedback`, `explore`,
 `propensity`); the models in `meta` (`triage_policy`: `model`, `rejected`, and `candidate` for the shadow);
-`list_level` and `tiers_at` in `meta` too; the phone's list in `phone_episode` and `phone_snooze`; the scorecard in `model_score`; active delivery/burst state and what each clear-capable device (Android or desktop browser) currently shows in `active_notification`, browser clears in `push_clear` (ids and times only), and when a push last reached a Firefox while its page was in use in `push_subscription.refilled_at`. Triage rows older than 90 days go when nothing can be
+the migration marker `tiers_at` and the last accepted sound time `last_sound_at` in `meta`. The scorecard lives in
+`model_score`. The display tier, per-class sound clocks and per-device rows live in `active_notification`. Browser
+clears use `push_clear`, and `push_subscription.refilled_at` tracks the last active Firefox delivery. Triage rows older than 90 days go when nothing can be
 learned from them ([deploy.md](deploy.md#backups-and-upkeep)).

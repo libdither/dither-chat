@@ -39,7 +39,7 @@ function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => 
   const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
   const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
   const notify = (d: NotificationPayload) => run('message', { data: { t: 'notify', d } satisfies ToWorker });
-  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify };
+  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify, run };
 }
 
 const actions = (w: ReturnType<typeof worker>) => w.shown.at(-1)!.o.actions.map((a: any) => a.action);
@@ -1650,4 +1650,19 @@ test('a clear push arriving before or during a message push suppresses it silent
   } finally {
     Object.assign(g, saved);
   }
+});
+
+test('a late push uses a silent throwaway without closing or replacing the newer notification', async () => {
+  const w = worker({ showing: [{ tag: 'room', data: { ts: 200 } }, { tag: 'dither:suppressed:room' }] });
+  await w.push({ title: 'Late', conversationId: 'room', lines: [{ author: 'Peer', body: 'Old', ts: 100 }] });
+  expect(w.shown.map((s) => s.o)).toMatchObject([{ tag: 'dither:suppressed:room', silent: true }]);
+  expect(w.closed).toEqual(['other:dither:suppressed:room']);
+  await w.push({ title: 'Escalation', conversationId: 'room', ts: 200 });
+  expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false });
+});
+
+test('subscription rotation tells the hub which device to renew', async () => {
+  const w = worker();
+  await w.run('pushsubscriptionchange', { oldSubscription: { endpoint: 'old' }, newSubscription: { toJSON: () => ({ endpoint: 'new' }) } });
+  expect(w.fetched).toMatchObject([{ url: '/api/push/subscribe', body: { oldEndpoint: 'old', subscription: { endpoint: 'new' } } }]);
 });

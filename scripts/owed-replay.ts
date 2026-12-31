@@ -48,7 +48,7 @@ function collect(db: Database): OwedTurn[] {
     SELECT m.id, m.ts, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id, r.author_id AS reply_author,
            EXISTS (SELECT 1 FROM reaction x JOIN identity xi ON xi.id = x.identity_id LEFT JOIN person xp ON xp.id = xi.person_id
                    WHERE x.message_id = m.id AND (xp.is_self = 1 OR xi.id IN (SELECT self_identity FROM account))) AS reacted,
-           t.decision IN ('push', 'quiet', 'digest') AS pushed, t.reasons LIKE '%asks a question%' AS question
+           t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question
     FROM message m LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
     WHERE m.conversation_id = ? ORDER BY m.ts, m.rowid`);
   const out: OwedTurn[] = [];
@@ -118,7 +118,7 @@ const pct = (x: number) => `${(100 * x).toFixed(0)}%`;
 const f = (x: number, d = 3) => (Number.isFinite(x) ? x.toFixed(d) : 'n/a');
 
 function measure(label: string, ts: RatedTurn[], ws: Weigh[]) {
-  const answered = ts.filter(answeredInTime).length;
+  const answered = ts.filter((t) => answeredInTime(t)).length;
   console.log(`\n== ${label}: ${ts.length} turns, ${ts.length - answered} not answered in time`);
   if (!ts.length) return;
   const hours = new Map<string, { yes: number; no: number }>();
@@ -144,7 +144,7 @@ function measure(label: string, ts: RatedTurn[], ws: Weigh[]) {
       const xs = open.map((t) => ({ s: w.chance(t, age), y: answeredInTime(t) }));
       return `${w.name}: log loss ${f(logLoss(xs))}, AUC ${f(auc(xs))}`;
     });
-    console.log(`  open at ${age / HOUR} h (${open.length}, ${pct(open.filter(answeredInTime).length / (open.length || 1))} answered): ${line.join(' | ')}`);
+    console.log(`  open at ${age / HOUR} h (${open.length}, ${pct(open.filter((t) => answeredInTime(t)).length / (open.length || 1))} answered): ${line.join(' | ')}`);
   }
   const late = ts.filter((t) => answeredInTime(t) && openFor(t) > 3 * HOUR);
   const above = (w: Weigh, t: RatedTurn, age: number) => w.chance(t, age) * WEIGHTS.owed >= WEIGHTS.needs;

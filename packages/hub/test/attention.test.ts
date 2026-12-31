@@ -485,8 +485,8 @@ describe('incremental features in the hub', () => {
     flush();
     expect(state('trio').turn?.addressed ?? null).toBeNull();
     const id = store.one<{ id: string }>('SELECT id FROM message WHERE native_id = ?', q)!.id;
-    const d = { decision: 'push' as const, score: 0.7, reasons: ['Smart: asks a question, small group (3)'], decidedBy: 'rules' as const };
-    store.setTriage(id, d);
+    const d = { decision: 'push' as const, score: 0.7, reasons: ['Every message here'], facts: { question: true }, decidedBy: 'rules' as const };
+    store.setTriage(id, d, d.facts);
     att.triaged(id, d);
     const s = state('trio');
     expect(s.turn?.kind).toBe('question');

@@ -41,6 +41,8 @@ interface Tables {
     ts: number;
     at: number;
     top: string | null;
+    phone_sound_at: number | null;
+    desk_sound_at: number | null;
   };
   activity_now: {
     conversation_id: string;
@@ -1298,6 +1300,11 @@ interface Tables {
     conversation_id: string;
     why: string;
     at: number;
+  };
+  push_sound: {
+    sub_id: string;
+    tag: string;
+    expires_at: number;
   };
   push_subscription: {
     id: string;

@@ -16,6 +16,19 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun delayedPicturesCannotReplaceANewerRow() {
+        val posted = Notifications.PostedTimes(5000L)
+        assertTrue(posted.newer("room", 10L, 20L, 0L))
+        assertFalse(posted.newer("room", 20L, 20L, 0L))
+        assertFalse(posted.newer("room", null, 20L, 0L))
+        posted.record("room", 30L, 10L)
+        assertTrue(posted.newer("room", 20L, null, 11L))
+        assertFalse(posted.newer("other", 20L, null, 11L))
+        assertFalse(posted.newer("room", 40L, 30L, 11L))
+        assertFalse(posted.newer("room", 20L, null, 5010L))
+    }
+
+    @Test
     fun theTappedMessageIsIndependentOfActivityLogging() {
         assertEquals("/inbox/c/cnv_1?n=n1&nm=msg_1", Notifications.chatHash("cnv_1", "n1", "msg_1"))
         assertEquals("/inbox/c/cnv_1?nm=msg_2", Notifications.chatHash("cnv_1", null, "msg_2"))

@@ -72,6 +72,8 @@ export function vapidHeader(keys: VapidKeys, endpoint: string, subject: string, 
   return `vapid t=${header}.${claims}.${b64u(sig)}, k=${keys.publicKey}`;
 }
 
+export const DEFAULT_PUSH_TTL = 86_400;
+
 type PushOutcome = 'ok' | 'gone' | 'failed';
 
 /** The relays browsers actually use. Anything else is refused, so the hub cannot be aimed at arbitrary hosts. */
@@ -220,7 +222,7 @@ export async function sendPush(target: PushTarget, payload: unknown, keys: Vapid
       Authorization: vapidHeader(keys, target.endpoint, subject),
       'Content-Encoding': 'aes128gcm',
       'Content-Type': 'application/octet-stream',
-      TTL: String(opts.ttl ?? 86_400),
+      TTL: String(opts.ttl ?? DEFAULT_PUSH_TTL),
       Urgency: 'high',
       ...(opts.topic ? { Topic: opts.topic } : {}),
     },

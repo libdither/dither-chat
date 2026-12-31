@@ -30,7 +30,9 @@ interface NotifierDeps {
   maxAgeMs?: number;
   /** Downgrade non-rule Sound ('push') alerts older than this (ms) to silent Show ('quiet') so reconnect catch-ups never buzz. */
   maxSoundAgeMs?: number;
-  /** Called when an accepted notification actually plays a sound on at least one device (including desktop-only alerts). */
+  /** Reserve the interruption cost immediately. Release it on completion, cancellation or failure. */
+  reserveSound?: (at: number) => () => void;
+  /** A relay accepted a sounding push for at least one device (including desktop-only alerts). */
   onSound?: (at: number) => void;
   /** Clock for `maxAgeMs`; defaults to `Date.now`. */
   now?: () => number;
@@ -92,6 +94,23 @@ export class Notifier {
 
   constructor(private d: NotifierDeps) {}
 
+  /** Read state can advance while the relay is accepting a push, before its per-device row is recorded. */
+  private track(
+    send: Promise<Awaited<ReturnType<PushService['notify']>> | null>,
+    nid: string | null, at: number, sounds: boolean, id: string, ts: number | undefined,
+  ) {
+    const { activity, delivery, push } = this.d;
+    const release = sounds ? this.d.reserveSound?.(at) : undefined;
+    this.last = send.then(async (r) => {
+      if (!r) return;
+      if (nid) activity.sent(nid, r, sounds);
+      if (soundedDelivery(r, sounds)) this.d.onSound?.(at);
+      if (r.accepted > 0 && ts !== undefined && delivery.readTs && delivery.readTs(id) >= ts) {
+        await Promise.all([push.clear?.(id, ts), push.clearBrowsers?.([{ id, upTo: ts }])]);
+      }
+    }).catch((e) => (console.error('push failed', e), jobFailed('push: request', e))).finally(release);
+  }
+
   /** The words and the moment it went out with, for where you saw it (docs/notifications.md). */
   private compose(nid: string, title: string, body: string, look: ComposedLook) {
     try {
@@ -152,7 +171,7 @@ export class Notifier {
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
-    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    const pageAlert = grouped ? desktopAlert ?? grouped.alert : undefined;
     server.notify({
       t: 'notify',
       messageId,
@@ -182,10 +201,10 @@ export class Notifier {
     const didSound = sounds || !!desktopAlert;
     if (nid) this.compose(nid, title, body, lookOf(extra, tier));
     const quietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
-    const pushOpts = desktopAlert ? { desktopAlert: true } : quietPhones ? { quietPhones: true } : undefined;
+    const pushOpts = desktopAlert !== undefined ? { desktopAlert } : quietPhones ? { quietPhones: true } : undefined;
     const notifyTs = kind === 'message' ? (typeof ts === 'number' ? ts : msgTs) : undefined;
     const isReadNow = () => typeof notifyTs === 'number' && !!delivery.readTs && delivery.readTs(conversationId) >= notifyTs;
-    this.last = server
+    const send = server
       .warm(pictures(look, grouped))
       .then(async () => {
         // Re-check after warming avatars: a chat read while warm() waited needs no push at all.
@@ -194,18 +213,8 @@ export class Notifier {
           return null;
         }
         return pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level);
-      })
-      .then(async (r) => {
-        if (!r) return;
-        if (nid) activity.sent(nid, r, sounds);
-        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
-        // If the chat was read while push.notify() was in flight, clearRead() may already have emptied delivery.showing
-        // before browsers.shown() inserted the device's active_notification row: clear it right away.
-        if (r.accepted > 0 && isReadNow() && typeof notifyTs === 'number') {
-          await Promise.all([push.clear?.(conversationId, notifyTs), push.clearBrowsers?.([{ id: conversationId, upTo: notifyTs }])]);
-        }
-      })
-      .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+      });
+    this.track(send, nid, now, didSound, conversationId, notifyTs);
     return true;
   }
 
@@ -244,7 +253,7 @@ export class Notifier {
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
-    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    const pageAlert = grouped ? desktopAlert ?? grouped.alert : undefined;
     server.notify({
       t: 'notify',
       messageId: n.messageId,
@@ -268,10 +277,10 @@ export class Notifier {
     const didSound = sounds || !!desktopAlert;
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, tier));
     const mailQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
-    const mailPushOpts = desktopAlert ? { desktopAlert: true } : mailQuietPhones ? { quietPhones: true } : undefined;
+    const mailPushOpts = desktopAlert !== undefined ? { desktopAlert } : mailQuietPhones ? { quietPhones: true } : undefined;
     const mailTs = typeof ts === 'number' ? ts : n.ts;
     const mailReadNow = () => typeof mailTs === 'number' && !!delivery.readTs && delivery.readTs(n.threadId) >= mailTs;
-    this.last = server
+    const send = server
       .warm(pictures(n.look, grouped))
       .then(async () => {
         if (mailReadNow()) {
@@ -279,16 +288,8 @@ export class Notifier {
           return null;
         }
         return mailPushOpts ? push.notify(n.title, n.body, n.threadId, extra, skip, level, mailPushOpts) : push.notify(n.title, n.body, n.threadId, extra, skip, level);
-      })
-      .then(async (r) => {
-        if (!r) return;
-        if (nid) activity.sent(nid, r, sounds);
-        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
-        if (r.accepted > 0 && mailReadNow() && typeof mailTs === 'number') {
-          await Promise.all([push.clear?.(n.threadId, mailTs), push.clearBrowsers?.([{ id: n.threadId, upTo: mailTs }])]);
-        }
-      })
-      .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+      });
+    this.track(send, nid, now, didSound, n.threadId, mailTs);
     return true;
   }
 
@@ -331,7 +332,7 @@ export class Notifier {
     const desktopAlert = planned?.desktopAlert;
     const grouped = planned ? (({ desktopAlert: _, ...rest }) => rest)(planned) : null;
     const ts = grouped?.lines.at(-1)?.ts;
-    const pageAlert = grouped ? grouped.alert || !!desktopAlert : undefined;
+    const pageAlert = grouped ? desktopAlert ?? grouped.alert : undefined;
     server.notify({
       t: 'notify',
       messageId: n.id,
@@ -355,13 +356,10 @@ export class Notifier {
     const didSound = sounds || !!desktopAlert;
     if (nid) this.compose(nid, n.title, n.body, lookOf(extra, tier));
     const noticeQuietPhones = !planned && level === 'push' && (this.d.computerFirst?.() ?? true) && !!delivery.inUse?.();
-    const noticePushOpts = desktopAlert ? { desktopAlert: true } : noticeQuietPhones ? { quietPhones: true } : undefined;
-    this.last = (noticePushOpts ? push.notify(n.title, n.body, n.group, extra, skip, level, noticePushOpts) : push.notify(n.title, n.body, n.group, extra, skip, level))
-      .then((r) => {
-        if (nid) activity.sent(nid, r, sounds);
-        if (soundedDelivery(r, didSound)) this.d.onSound?.(now);
-      })
-      .catch((e) => (console.error('push failed', e), jobFailed('push: request', e)));
+    const noticePushOpts = desktopAlert !== undefined ? { desktopAlert } : noticeQuietPhones ? { quietPhones: true } : undefined;
+    const send = noticePushOpts ? push.notify(n.title, n.body, n.group, extra, skip, level, noticePushOpts) : push.notify(n.title, n.body, n.group, extra, skip, level);
+    // By the time the relay answers, shown_ts is populated. Only clear when the whole displayed group is read.
+    this.track(send, nid, now, didSound, n.group, ts ?? n.ts);
     return true;
   }
 }
