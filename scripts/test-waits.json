@@ -15,7 +15,6 @@
     "packages/adapter-whatsapp/test/adapter.test.ts": {"sleep": 7, "dateNow": 4},
     "packages/hub/test/calls.test.ts": {"sleep": 1},
     "packages/hub/test/import-discord.test.ts": {"sleep": 1},
-    "packages/hub/test/imports.test.ts": {"sleep": 1},
     "packages/hub/test/liveview.test.ts": {"sleep": 1},
     "packages/hub/test/mail-attention.test.ts": {"sleep": 1, "dateNow": 1},
     "packages/hub/test/mail-classify.test.ts": {"sleep": 1, "dateNow": 1},

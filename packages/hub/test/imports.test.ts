@@ -3,8 +3,7 @@
  * hashed, sniffed, counted with the passphrase, and forgotten. Also a folder copied in by hand.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { BadPassphrase, censusLegacy, censusV2, isPassphrase, sniffLegacy } from '../src/imports/signal-backup.ts';
@@ -12,11 +11,12 @@ import { HubServer, mediaSigner } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { SYNTHETIC_PASSPHRASE, syntheticBackup, syntheticV2 } from './fixtures/synthetic-backup.ts';
+import { memTempDir } from './fixtures/memdir.ts';
 import { makeZip } from './fixtures/zip.ts';
 import { unzip, zipEntries } from '../src/imports/zip.ts';
 import { cleanRelPath } from '../src/uploads.ts';
 
-const dir = mkdtempSync(join(tmpdir(), 'dither-imports-'));
+const dir = memTempDir('dither-imports-');
 const backup = syntheticBackup();
 const backupPath = join(dir, 'synthetic.backup');
 writeFileSync(backupPath, backup);
@@ -123,13 +123,11 @@ describe('import sources over HTTP', () => {
     const res = await fetch(base + path, (init?.body !== undefined && !(init.body instanceof Uint8Array) ? { ...init, body: JSON.stringify(init.body), headers: { 'content-type': 'application/json' } } : init) as RequestInit);
     return { status: res.status, data: (await res.json()) as T };
   };
-  const until = async (id: string, done: (v: P.ImportSourceView) => boolean) => {
-    for (let i = 0; i < 200; i++) {
-      const v = (await json<P.ImportSourceView>(`/api/imports/${id}`)).data;
-      if (done(v)) return v;
-      await Bun.sleep(25);
-    }
-    throw new Error('timed out');
+  const checked = async (id: string, status: P.ImportSourceView['status']) => {
+    await server.imports.settled(id);
+    const v = (await json<P.ImportSourceView>(`/api/imports/${id}`)).data;
+    expect(v.status).toBe(status);
+    return v;
   };
 
   test('an upload arrives in pieces, resumes at its offset, and asks for the passphrase', async () => {
@@ -148,27 +146,40 @@ describe('import sources over HTTP', () => {
     expect(again.data.received).toBe(half);
     expect((await put(half, backup.subarray(half))).data.received).toBe(backup.length);
 
-    const v = await until(id, (v) => v.status !== 'checking' && v.status !== 'uploading');
-    expect(v.status).toBe('needs-passphrase');
+    const v = await checked(id, 'needs-passphrase');
     expect(v.sha256).toBe(new Bun.CryptoHasher('sha256').update(backup).digest('hex'));
     // The client's path never becomes ours.
     expect(statSync(join(hubDir, 'imports/sources', id, 'raw/signal-2026.backup')).size).toBe(backup.length);
     expect(statSync(join(hubDir, 'imports')).mode & 0o077).toBe(0);
   });
 
-  test('a wrong passphrase is forgotten; the right one counts the backup', async () => {
-    const id = (await json<{ sources: P.ImportSourceView[] }>('/api/imports')).data.sources[0].id;
-    expect((await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '123' } })).status).toBe(400);
-    await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '111111111111111111111111111111' } });
-    let v = await until(id, (v) => v.status === 'needs-passphrase' && !!v.error);
-    expect(v.hasPassphrase).toBe(false);
+  describe('correcting a backup passphrase', () => {
+    let id: string;
+    let rejected: P.ImportSourceView;
 
-    await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '00000 00000 00000 00000 00000 00000' } });
-    v = await until(id, (v) => v.status === 'ready');
-    expect(v.hasPassphrase).toBe(true);
-    expect(v.error).toBeNull();
-    expect((v.census as any).messages.total).toBe(5);
-    expect(statSync(join(hubDir, 'imports/sources', id, 'passphrase')).mode & 0o077).toBe(0);
+    beforeAll(async () => {
+      const source = await json<P.ImportSourceView>('/api/imports', { method: 'POST', body: { accountId: 'acc_sig', name: 'retry.backup', size: backup.length } });
+      id = source.data.id;
+      await json(`/api/imports/${id}/data?offset=0`, { method: 'PUT', body: backup });
+      await checked(id, 'needs-passphrase');
+      expect((await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '123' } })).status).toBe(400);
+      await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '1'.repeat(30) } });
+      rejected = await checked(id, 'needs-passphrase');
+    });
+
+    test('the wrong passphrase is forgotten', () => {
+      expect(rejected.error).toBeTruthy();
+      expect(rejected.hasPassphrase).toBe(false);
+    });
+
+    test('the right one counts the same backup after rejection', async () => {
+      await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: '00000 00000 00000 00000 00000 00000' } });
+      const v = await checked(id, 'ready');
+      expect(v.hasPassphrase).toBe(true);
+      expect(v.error).toBeNull();
+      expect((v.census as any).messages.total).toBe(5);
+      expect(statSync(join(hubDir, 'imports/sources', id, 'passphrase')).mode & 0o077).toBe(0);
+    });
   });
 
   test('a folder copied in by hand shows up and gets a stable identity', async () => {
@@ -178,12 +189,12 @@ describe('import sources over HTTP', () => {
     writeFileSync(join(d, 'raw/Documents/export/b.html'), '<html><body></body></html>');
     writeFileSync(join(d, 'source.json'), JSON.stringify({ v: 1, network: 'discord', kind: 'dce-html', label: 'Discord main', account: null, addedAt: 1, addedBy: 'rsync' }));
     await json('/api/imports');
-    const v = await until('discord-main-dce-html', (v) => v.status === 'ready');
+    const v = await checked('discord-main-dce-html', 'ready');
     expect(v).toMatchObject({ files: 2, kind: 'dce-html', accountId: null, size: 13 + 26 });
     const first = v.sha256;
     rmSync(join(d, 'state.json'));
     await json('/api/imports');
-    expect((await until('discord-main-dce-html', (v) => v.status === 'ready')).sha256).toBe(first);
+    expect((await checked('discord-main-dce-html', 'ready')).sha256).toBe(first);
   });
 
   test('a Molly backup folder goes up file by file and its .backup is counted', async () => {
@@ -204,13 +215,12 @@ describe('import sources over HTTP', () => {
     const state = (await json<{ files: { path: string; received: number }[] }>(`/api/imports/${id}/files`)).data.files;
     expect(state.map((f) => f.path)).toContain('escape.txt');
     for (let i = 0; i < files.length; i++) await json(`/api/imports/${id}/data?file=${i}&offset=0`, { method: 'PUT', body: files[i].bytes });
-    let v = await until(id, (v) => v.status !== 'uploading' && v.status !== 'checking');
-    expect(v.status).toBe('needs-passphrase');
+    let v = await checked(id, 'needs-passphrase');
     expect(v.census).toMatchObject({ format: 'signal-folder', snapshots: 1, newestSnapshot: 'signal-backup-2026-11-06-10-00-00', attachments: 1, backups: [{ name: 'signal-2026-11-06-10-00-00.backup', legacy: true }] });
     expect((v.census as any).needs).toBe('recovery-key');
     await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: SYNTHETIC_PASSPHRASE } });
     // The .backup is counted; the snapshot beside it (made-up bytes here) still waits for a recovery key.
-    v = await until(id, (v) => v.status === 'needs-passphrase' && !!(v.census as any)?.legacy);
+    v = await checked(id, 'needs-passphrase');
     expect((v.census as any).legacy.messages.total).toBe(5);
     expect((v.census as any).needs).toBe('recovery-key');
     expect(statSync(join(hubDir, 'imports/sources', id, 'raw/escape.txt')).size).toBe(att.length);
@@ -230,14 +240,13 @@ describe('import sources over HTTP', () => {
     const id = created.data.id;
     expect(created.data.kind).toBe('signal-folder');
     await json(`/api/imports/${id}/data?offset=0`, { method: 'PUT', body: zip });
-    let v = await until(id, (v) => v.status !== 'uploading' && v.status !== 'checking');
-    expect(v.status).toBe('needs-passphrase');
+    let v = await checked(id, 'needs-passphrase');
     expect(v.sha256).toBe(new Bun.CryptoHasher('sha256').update(zip).digest('hex'));
     expect(v.census).toMatchObject({ format: 'signal-folder', zip: true, snapshots: 1, attachments: 1, backups: [{ name: 'signal-2026-11-06-10-00-00.backup', legacy: true }] });
     expect((v.census as any).needs).toBe('recovery-key');
     await json(`/api/imports/${id}/passphrase`, { method: 'POST', body: { passphrase: SYNTHETIC_PASSPHRASE } });
     // The .backup is counted; the snapshot beside it (made-up bytes here) still waits for a recovery key.
-    v = await until(id, (v) => v.status === 'needs-passphrase' && !!(v.census as any)?.legacy);
+    v = await checked(id, 'needs-passphrase');
     expect((v.census as any).legacy.messages.total).toBe(5);
     expect((v.census as any).needs).toBe('recovery-key');
     // raw/ keeps the zip as it came; checking again doesn't unpack again.
@@ -245,7 +254,7 @@ describe('import sources over HTTP', () => {
     expect(statSync(join(src, 'raw/Backups.zip')).size).toBe(zip.length);
     const before = statSync(join(src, 'unpacked')).mtimeMs;
     await json(`/api/imports/${id}/check`, { method: 'POST', body: {} });
-    await until(id, (v) => v.status === 'needs-passphrase' && !!(v.census as any)?.legacy);
+    expect((await checked(id, 'needs-passphrase')).census).toHaveProperty('legacy.messages.total', 5);
     expect(statSync(join(src, 'unpacked')).mtimeMs).toBe(before);
   });
 
