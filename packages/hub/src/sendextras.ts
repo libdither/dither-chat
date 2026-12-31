@@ -145,6 +145,7 @@ export class SendExtras {
       replyTo: typeof b.replyTo === 'string' && b.replyTo ? b.replyTo : null,
       attachments: Array.isArray(b.attachments) ? b.attachments : [],
       silent: b.silent === true,
+      noPreview: b.noPreview === true,
       ...(typeof b.mentionReplied === 'boolean' && b.replyTo ? { mentionReplied: b.mentionReplied } : {}),
       ...(b.dueAt !== undefined ? { dueAt: b.dueAt } : {}),
       ...(b.trigger !== undefined ? { trigger: b.trigger } : {}),

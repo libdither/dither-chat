@@ -9,8 +9,10 @@ import { db as store } from '../src/store.ts';
 import { ATTACHMENT_LIMITS } from '@dither-chat/protocol';
 import type * as P from '@dither-chat/protocol';
 import { createDom, type DomEnv } from './fixtures/dom.ts';
+import { holdTimers } from './fixtures/pollTimers.ts';
 import { phoneMock } from './fixtures/phone.ts';
 import {
+  answers,
   db,
   editDrafts,
   editing,
@@ -198,6 +200,106 @@ describe('Composer sender', () => {
     expect(dom.container.querySelector<HTMLButtonElement>('.composer .send-btn')!.disabled).toBe(false);
     expect(dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!.value).toBe('hello');
     expect(send).not.toHaveBeenCalled();
+  });
+});
+
+describe('Signal draft link preview', () => {
+  const path = '/api/conversations/cnv_1/link-preview';
+  const url = 'https://example.com/mesa/hours';
+  const field = () => dom.container.querySelector<HTMLTextAreaElement>('.composer textarea')!;
+  const close = () => dom.container.querySelector<HTMLButtonElement>('.composer-preview button');
+  const box = () => <Composer targets={{ convId: 'cnv_1' }} placeholder="Message" reply={null} clearReply={() => {}} />;
+  const type = async (text: string) => {
+    field().value = text;
+    field().dispatchEvent(new Event('input', { bubbles: true }));
+    await dom.flush();
+  };
+
+  beforeEach(() => {
+    const account = db.accounts.get('acc_1')!;
+    account.network = db.conversations.get('cnv_1')!.network = 'signal';
+    account.capabilities.push('linkPreviews');
+  });
+
+  test('only the first URL goes to the hub, and closing its card keeps the text through a remount and one send', async () => {
+    using timers = holdTimers(350);
+    const requests: unknown[] = [];
+    answers.set(path, (o) => {
+      requests.push(o?.body);
+      return { url, title: 'Climbing hours', description: 'Open on Fridays', thumbnail: 'data:image/png;base64,AA==' };
+    });
+    await dom.mount(box());
+    await type('hours');
+    await type(`hours ${url} and https://example.org`);
+    expect(close()).not.toBeNull();
+    timers.fire(350);
+    await dom.flush();
+    expect(requests).toEqual([{ accountId: 'acc_1', url }]);
+    expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('Climbing hours');
+    expect(dom.container.querySelector('.composer-preview img')?.getAttribute('src')).toBe('data:image/png;base64,AA==');
+    close()!.click();
+    await dom.flush();
+    expect(dom.document.activeElement).toBe(field());
+    expect(field().value).toBe(`hours ${url} and https://example.org`);
+    const text = field().value + ' tonight';
+    await type(text);
+    await dom.rerender(null);
+    await dom.mount(box());
+    expect(field().value).toBe(text);
+    expect(close()).toBeNull();
+    expect(timers.pending()).toEqual([]);
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', text, expect.objectContaining({ noPreview: true }));
+
+    await type(url);
+    timers.fire(350);
+    await dom.flush();
+    expect(close()).not.toBeNull();
+    fireKey(field(), 'Enter');
+    await dom.flush();
+    expect(send).toHaveBeenCalledWith('cnv_1', url, expect.not.objectContaining({ noPreview: true }));
+  });
+
+  test('closing a loading preview ignores its late result, and replacing the URL offers a new preview', async () => {
+    using timers = holdTimers(350);
+    const slow = Promise.withResolvers<{ title: string }>();
+    answers.set(path, () => slow.promise);
+    await dom.mount(box());
+    await type(url);
+    timers.fire(350);
+    close()!.click();
+    await dom.flush();
+    slow.resolve({ title: 'Old' });
+    await dom.flush();
+    expect(close()).toBeNull();
+    answers.set(path, () => ({ title: 'New' }));
+    await type(url + '/new');
+    timers.fire(350);
+    await dom.flush();
+    expect(dom.container.querySelector('.composer-preview')?.textContent).toContain('New');
+    await type('no link');
+    expect(close()).toBeNull();
+  });
+
+  test('files, code, edits and accounts without previews never request a card', async () => {
+    using timers = holdTimers(350);
+    await dom.mount(box());
+    await type('`' + url + '`');
+    expect(close()).toBeNull();
+    setDraftFiles('cnv_1', [{ key: 1, file: new File(['abc'], 'notes.txt'), url: null, job: readyUpload() }]);
+    await type(url);
+    expect(close()).toBeNull();
+    editing.value = makeMsg('edit', 'idn_self', url);
+    await dom.flush();
+    setDraftFiles('cnv_1', []);
+    await dom.flush();
+    expect(close()).toBeNull();
+    db.accounts.get('acc_1')!.capabilities = [];
+    editing.value = null;
+    await dom.flush();
+    expect(close()).toBeNull();
+    expect(timers.pending()).toEqual([]);
   });
 });
 
