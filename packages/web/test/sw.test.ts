@@ -1,5 +1,5 @@
 /** src/worker/sw.ts against a stand-in for its worker scope: what it shows, sends and closes. Chromium itself: scripts/manual/verify-reply.ts. */
-import { expect, test } from 'bun:test';
+import { expect, setSystemTime, test } from 'bun:test';
 import type { FromWorker, ToWorker } from '../src/worker/messages.ts';
 import { answerDesktopRing } from '../../../scripts/android-testpush.ts';
 import { src, worker } from '../../../scripts/push-worker-fixture.ts';
@@ -1766,4 +1766,62 @@ test('an already read push closes a visible row with the same revision', async (
   const w = worker({ showing: [{ tag: 'room', data }], fetch: async () => Response.json({ unread: false }) });
   await w.push({ ...data, conversationId: 'room', tier: 'push' });
   expect(w.closed).toContain('other:room');
+});
+
+test('clear revisions protect a newly unread item at the same timestamp in either delivery order', async () => {
+  const visible: { tag: string; data: { ts: number; revision: number } }[] = [];
+  const w = worker({ showing: visible });
+  const clear = { clear: 'mail', revision: 2, upTo: 10, more: [{ clear: 'notice', revision: 2, upTo: 10 }] };
+  await w.push(clear);
+  for (const tag of ['mail', 'notice']) {
+    await w.push({ conversationId: tag, ts: 10, revision: 3, tier: 'push' });
+    visible.push({ tag, data: { ts: 10, revision: 3 } });
+  }
+  expect(w.shown.map(n => n.o.tag)).toEqual(['mail', 'notice']);
+  await w.push(clear);
+  expect(w.closed).toBeEmpty();
+  await w.push({ clear: 'mail', upTo: 10, revision: 4 });
+  await w.push({ clear: 'notice', upTo: 10 });
+  expect(w.closed).toEqual(['other:mail', 'other:notice']);
+});
+
+test('the sound deadline can pass while the worker reads visible notifications', async () => {
+  const w = worker({ showing: [] });
+  const deadline = Date.UTC(2026, 2, 1);
+  try {
+    setSystemTime(new Date(deadline - 1));
+    w.registration.getNotifications = async () => { setSystemTime(new Date(deadline)); return []; };
+    await w.push({ conversationId: 'room', ts: 10, revision: 1, alert: true, soundUntil: deadline });
+    expect(w.shown[0].o.silent).toBe(true);
+    expect(w.shown[0].o.data.soundRevision).toBeUndefined();
+  } finally { setSystemTime(); }
+});
+
+for (const duringShow of [false, true]) test('a delayed read response spares a newer matching-time Sound, replaced during show=' + duringShow, async () => {
+  const ts = Date.now() - 60_000;
+  const visible = [{ tag: 'room', data: { ts, revision: duringShow ? 1 : 2, alert: true } }];
+  const w = worker({ showing: visible, fetch: async () => Response.json({ unread: false }) });
+  const show = w.registration.showNotification;
+  w.registration.showNotification = async (title, options) => {
+    await show(title, options);
+    visible[0].data.revision = 2;
+  };
+  await w.push({ conversationId: 'room', ts, revision: 1, tier: 'push' });
+  expect(w.closed).not.toContain('other:room');
+  if (!duringShow) expect(w.shown[0].o.tag).toBe('dither:suppressed:room');
+});
+
+test('sign-out forgets both persisted and in-memory sounded revisions', async () => {
+  let data: Response | undefined;
+  const w = worker({ showing: [], caches: {
+    open: async () => ({ match: async () => data?.clone(), put: async (_key: string, value: Response) => { data = value; } }),
+    delete: async (key: string) => { if (key === 'dither-sounds') data = undefined; },
+  } });
+  const payload = { conversationId: 'room', ts: 10, revision: 4, alert: true };
+  await w.push(payload);
+  expect(data).toBeDefined();
+  await w.run('message', { data: { t: 'mediaCleared' } });
+  expect(data).toBeUndefined();
+  await w.push(payload);
+  expect(w.shown[1].o.silent).toBe(false);
 });

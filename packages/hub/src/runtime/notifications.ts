@@ -67,7 +67,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
   }
   function stop() {
     running = false;
-    jobs?.stop();
+    return jobs?.stop();
   }
   function triageLater(ids: string[]) {
     if (!running || !ids.length) return;

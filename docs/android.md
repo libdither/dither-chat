@@ -345,12 +345,14 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   heads-up. When it is the conversation's first notification it is muted with `GROUP_ALERT_SUMMARY`: a notification
   in a group that leaves alerting to the group's summary never alerts, and its group has none. That is what
   `setSilent(true)` does on Android 12+, and it also works on 10 and 11.
-- **Read elsewhere.** A `{ clear: <conversationId>, upTo }` push (and any `more` entries) takes what was read off that
+- **Read elsewhere.** A `{ clear: <conversationId>, upTo, revision }` push (and any `more` entries) takes what was read off that
   conversation's notification, whichever kind it has, without any outcome event ([notifications.md](notifications.md#read-elsewhere-gone-here)).
   `upTo` is where it was read, in the hub's time: the messages at or before it go (a list row's lines, kept with
   their times in its extras, likewise), and the notification is re-posted quietly with the rest, or cancelled when
   nothing newer from anyone but you is left. A notice's notification goes when its `ts` (kept in its extras) is not
-  newer. A clear without `upTo` cancels it whole, and a reminder or held send (`keep`) stays whatever
+  newer. When both payloads include a revision, a newer revision survives an older clear even if the
+  timestamps match. The app stores the optional revision with the read watermark across restarts.
+  A clear without `upTo` cancels it whole, and a reminder or held send (`keep`) stays whatever
   was read. Every clear records its watermark in SharedPreferences (`cleared-chats`, bounded to 256 chats) or bumps an
   in-memory clear generation when `upTo` is absent, serialized against posting with `clearLock`, so a clear arriving
   before a message push or while a render thread fetches avatars suppresses or trims the notification instead of letting

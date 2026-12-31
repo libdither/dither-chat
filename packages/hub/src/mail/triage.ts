@@ -170,7 +170,7 @@ const lc = (s: string | null | undefined) => (s ?? '').trim().toLowerCase();
 const round = (x: number) => Math.round(x * 1000) / 1000;
 const rounded = (p: P.TriageProbs): P.TriageProbs => ({ alert: round(p.alert), important: round(p.important) });
 /** The subject without Re:, Fwd: and the like, for showing. */
-const bareSubject = (s: string | null | undefined) => (s ?? '').replace(/^(?:\s*(?:re|fwd?|aw|wg|sv|tr)\s*(?:\[\d+\])?\s*:\s*)+/i, '').trim() || '(no subject)';
+export const bareSubject = (s: string | null | undefined) => (s ?? '').replace(/^(?:\s*(?:re|fwd?|aw|wg|sv|tr)\s*(?:\[\d+\])?\s*:\s*)+/i, '').trim() || '(no subject)';
 /** An inline picture goes only when small (delivery.ts). */
 const small = (icon: string | null | undefined) => !!icon && (!icon.startsWith('data:') || icon.length < 1500);
 

@@ -89,12 +89,12 @@ object Notifications {
         // Read on some device: its notification goes, quietly, and that is no outcome of the notification's own.
         // Only what was read: a newer message that came after the read stays (`upTo`, docs/notifications.md).
         d.optString("clear").ifEmpty { null }?.let { first ->
-            clear(c, first, if (d.opt("upTo") is Number) d.getLong("upTo") else null)
+            NotificationRender.clear(c, first, if (d.opt("upTo") is Number) d.getLong("upTo") else null, d.optLong("revision"))
             d.optJSONArray("more")?.let { more ->
                 for (i in 0 until more.length()) {
                     val item = more.optJSONObject(i) ?: continue
                     val tag = item.optString("clear").ifEmpty { null } ?: continue
-                    clear(c, tag, if (item.opt("upTo") is Number) item.getLong("upTo") else null)
+                    NotificationRender.clear(c, tag, if (item.opt("upTo") is Number) item.getLong("upTo") else null, item.optLong("revision"))
                 }
             }
             return

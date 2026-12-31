@@ -563,7 +563,13 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
       await Promise.race([notifications.pending(), new Promise((r) => { deadline = setTimeout(r, 5_000); })]);
     } finally {
       clearTimeout(deadline);
-      notifications.stop();
+      // Stop taking jobs, then allow the current batch to settle before closing SQLite. Uncertain
+      // deliveries beyond this deadline are already recorded for reconciliation on the next boot.
+      try {
+        await Promise.race([notifications.stop(), new Promise((r) => { deadline = setTimeout(r, 2_000); })]);
+      } finally {
+        clearTimeout(deadline);
+      }
     }
     const copying = backup.stop();
     const closingCheckpointer = checkpoints.stop();

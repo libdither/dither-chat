@@ -3,6 +3,7 @@ import { worker } from '../../../scripts/push-worker-fixture.ts';
 import { createNotifications } from '../src/runtime/notifications.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { ALERT_PIN, Attention, type ConvState } from '../src/attention.ts';
+import { BrowserClears } from '../src/clears.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { Notifier } from '../src/notify.ts';
@@ -187,7 +188,7 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     store.db.exec(`INSERT INTO push_subscription (id,endpoint,p256dh,auth,label,created_at,clears)
       VALUES ('phone','mock','stub','stub','Android',0,1)`);
     const relay = {
-      browsers: {},
+      browsers: new BrowserClears(store.db),
       async sendOne(_registration: unknown, title: string, body: string, conversationId: string, extra: Record<string, unknown>) {
         await client.push(pushPayload(title, body, conversationId, extra));
         return { ok: true, device: 'phone' };

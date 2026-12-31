@@ -52,6 +52,7 @@ export function capped(tier: Level, f: Partial<Pick<Facts, 'shape' | 'mention' |
 export interface Read {
   id: string;
   upTo: number;
+  revision?: number;
 }
 
 export interface Line {
@@ -103,6 +104,19 @@ export class Delivery {
     private triage: Triage,
   ) {}
 
+  /** A request currently at the relay can coalesce a burst. A refusal must leave no durable clock. */
+  private phones = new Set<{ tag: string; at: number; sender: string | null }>();
+
+  reservePhone(tag: string, at: number, sender: string | null) {
+    const entry = { tag, at, sender };
+    this.phones.add(entry);
+    return () => this.phones.delete(entry);
+  }
+
+  chatLevel(tag: string): string {
+    return this.triage.effectiveLevel(tag).level;
+  }
+
   state(tag: string) {
     return this.store.one<NotifyState>('SELECT * FROM notify_state WHERE tag = ?', tag);
   }
@@ -131,8 +145,8 @@ export class Delivery {
         ON CONFLICT(tag) DO UPDATE SET revision = revision + 1, newest_ts = excluded.newest_ts, trigger_ts = excluded.trigger_ts,
           band = excluded.band, updated_at = excluded.updated_at, phone_sound_at = excluded.phone_sound_at,
           desk_sound_at = excluded.desk_sound_at, message_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL, desk_muted_id = NULL,
-          desk_muted_addressed = NULL, desk_muted_forced = NULL,
-          flush_at = NULL, refresh_at = NULL
+          desk_muted_addressed = NULL, desk_muted_forced = NULL, desk_muted_nid = NULL, handoff_retry_at = NULL,
+          flush_at = NULL, refresh_at = NULL, flush_id = NULL, flush_ts = NULL
         WHERE excluded.updated_at > notify_state.updated_at`);
       return this.store.one<{ n: number }>("SELECT COUNT(*) AS n FROM active_notification WHERE target_id = ''")!.n;
     })();
@@ -182,7 +196,12 @@ export class Delivery {
     const eligible = (last?: number | null, sender?: string | null, at?: number | null) =>
       Delivery.alert(last ?? undefined, level, forced || (addressed && (sender !== g.sender.key || now - (at ?? 0) >= 45_000)), now);
     const muted = level === 'push' && (this.computerFirst?.() ?? true) && this.elsewhere(now);
-    const phone = eligible(prev?.phone_sound_at, prev?.phone_sender, prev?.phone_ping_at);
+    let reserved: number | undefined, ping: number | undefined, who: string | undefined;
+    if (prev) for (const p of this.phones) if (p.tag === conversationId) {
+      reserved = p.at;
+      if (p.sender) { who = p.sender; ping = p.at; }
+    }
+    const phone = eligible(reserved ?? prev?.phone_sound_at, who ?? prev?.phone_sender, ping ?? prev?.phone_ping_at);
     const alert = !muted && phone;
     const desktopAlert = eligible(prev?.desk_sound_at, prev?.desk_sender, prev?.desk_ping_at);
     const ts = g.lines.at(-1)?.ts ?? now;
@@ -199,16 +218,18 @@ export class Delivery {
     // Mail and notice watermarks follow the earliest unread item and can move backwards. In particular
     // a new notice gets its shown_ts only after planning, so the old group may look fully read right now.
     const read = Math.max(0, Math.min(this.readTs(conversationId), trigger - 1));
-    const pending = muted && phone ? [trigger, revision, messageId, +addressed, +forced]
-      : !alert && prev?.desk_muted_ts && prev.desk_muted_ts > read
-        ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced]
-        : [null, null, null, null, null];
+    const priorFresh = prev?.desk_muted_ts && prev.desk_muted_ts > read && now - prev.desk_muted_ts < STALE_SOUND_MS;
+    const stronger = priorFresh && ((prev.desk_muted_addressed && !addressed) || (prev.desk_muted_forced && !forced));
+    const pending = muted && phone && !stronger ? [trigger, revision, messageId, +addressed, +forced, null]
+      : !alert && priorFresh
+        ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced, prev.desk_muted_nid]
+        : [null, null, null, null, null, null];
     const db = this.store.db;
     db.query(`INSERT OR REPLACE INTO notify_state
       (tag, revision, newest_ts, trigger_ts, band, message_id, read_ts, forced, addressed, updated_at,
-       phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, desk_muted_id, desk_muted_addressed, desk_muted_forced,
+       phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, desk_muted_id, desk_muted_addressed, desk_muted_forced, desk_muted_nid,
        phone_sender, phone_ping_at, desk_sender, desk_ping_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
       read, +forced, +addressed, now, phoneAt, deskAt, ...pending,
       !queued && addressed && alert ? g.sender.key : prev?.phone_sender ?? null, !queued && addressed && alert ? now : prev?.phone_ping_at ?? null,
       addressed && desktopAlert ? g.sender.key : prev?.desk_sender ?? null, addressed && desktopAlert ? now : prev?.desk_ping_at ?? null);
@@ -265,21 +286,26 @@ export class Delivery {
    * message any of its notifications showed: a device closes a notification only up to it, so a clear that arrives
    * late never closes an alert that came after the read.
    */
-  read(now = Date.now(), tag?: string): Read[] {
+  read(now = Date.now(), tag?: string, cancelled?: (device: string, tag: string) => void): Read[] {
     const out: Read[] = [];
     const db = this.store.db;
     const rows = this.store.raw<{ tag: string; ts: number; at: number }>(
       "SELECT tag, ts, at FROM active_notification WHERE target_id = ''" + (tag ? ' AND tag = ?' : ''), ...(tag ? [tag] : []));
     for (const row of rows) {
       const id = row.tag;
-      const read = this.readTs(id);
+      const position = this.readTs(id);
       const s = this.state(id);
+      // Preserve the visible timestamp through a deletion, then clear through it when the last remaining line is read.
+      const read = this.readThrough(id, row.ts, position);
       if (s && Math.min(read, s.flush_ts ?? s.newest_ts) > s.read_ts) {
         db.query(`UPDATE notify_state SET revision = revision + 1, read_ts = MIN(?, COALESCE(flush_ts,newest_ts)),
-          flush_at = CASE WHEN flush_ts > ? THEN flush_at END, refresh_at = CASE WHEN flush_ts > ? THEN refresh_at END
-          WHERE tag = ?`).run(read, read, read, id);
+          flush_at = CASE WHEN flush_ts > ? THEN flush_at END, refresh_at = CASE WHEN flush_ts > ? THEN refresh_at END,
+          flush_id = CASE WHEN flush_ts > ? THEN flush_id END, flush_ts = CASE WHEN flush_ts > ? THEN flush_ts END
+          WHERE tag = ?`).run(read, read, read, read, read, id);
         if (s.desk_muted_ts !== null && read >= s.desk_muted_ts) this.forgetHandoff(id);
-        db.query(`DELETE FROM notify_job WHERE tag = ? AND action = 'send' AND ? >= MAX(?, COALESCE(sound_ts, 0))`).run(id, read, s.trigger_ts);
+        const removed = this.store.raw<{ device: string }>(`DELETE FROM notify_job WHERE tag = ? AND action = 'send'
+          AND ? >= MAX(?, COALESCE(sound_ts, 0)) RETURNING device`, id, read, s.trigger_ts);
+        for (const row of removed) cancelled?.(row.device, id);
       }
       if (read >= row.ts) out.push({ id, upTo: row.ts });
       else if (now - row.at <= FORGET_MS) continue;
@@ -288,9 +314,17 @@ export class Delivery {
     return out;
   }
 
+  readThrough(tag: string, ts: number, read = this.readTs(tag)) {
+    if (read >= ts || !read || tag.startsWith('mth_') || tag.startsWith('ntg_')) return read;
+    // Only extend across a known deleted preview, never across an unobserved gap in the history.
+    return this.store.one(`SELECT 1 FROM message WHERE conversation_id = ? AND ts = ? AND deleted = 1
+      AND NOT EXISTS (SELECT 1 FROM message WHERE conversation_id = ? AND ts > ? AND ts <= ? AND deleted = 0)`,
+      tag, ts, tag, read, ts) ? ts : read;
+  }
+
   forgetHandoff(tag: string) {
     this.store.db.query(`UPDATE notify_state SET desk_muted_ts = NULL, desk_muted_revision = NULL,
-      desk_muted_id = NULL, desk_muted_addressed = NULL, desk_muted_forced = NULL WHERE tag = ?`).run(tag);
+      desk_muted_id = NULL, desk_muted_addressed = NULL, desk_muted_forced = NULL, desk_muted_nid = NULL, handoff_retry_at = NULL WHERE tag = ?`).run(tag);
   }
 
   /** Read up to this time anywhere: a chat's read marker, or a mail thread's own. */

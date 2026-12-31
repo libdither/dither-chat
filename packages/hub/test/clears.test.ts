@@ -1003,6 +1003,7 @@ test('durable reads batch eligible browser clears while Android retries only its
       expect(clears(browser)).toHaveLength(1);
       expect(clears(browser)[0].headers.TTL).toBe(String(CLEAR_TTL));
       const { clear, more, upTo } = clears(browser)[0].body;
+      expect([clears(browser)[0].body.revision, more[0].revision]).toEqual([2, 2]);
       expect([clear, more[0].clear].sort()).toEqual([...tags].sort());
       expect(upTo).toBe(now);
     }
@@ -1011,6 +1012,7 @@ test('durable reads batch eligible browser clears while Android retries only its
     now += 1000;
     await jobs.wake();
     expect(clears('app')).toHaveLength(2);
+    expect(clears('app').map(c => c.body.revision)).toEqual([2, 2]);
     expect(store.raw('SELECT * FROM notify_job')).toBeEmpty();
     // Exhaust Chrome's costly clears and remove the Firefox refill. Neither browser gets another clear.
     store.db.query("INSERT INTO push_clear VALUES (?, ?, 0, '[]')").run(ids.chrome, now);
@@ -1023,4 +1025,26 @@ test('durable reads batch eligible browser clears while Android retries only its
   } finally {
     jobs.stop();
   }
+});
+
+test('a carried browser clear cannot replace a newer read at an earlier timestamp', async () => {
+  const now = Date.now();
+  const r = store.one('SELECT * FROM push_subscription WHERE id = ?', ids.chrome)!;
+  push.browsers.shown(r, 'thread', 12, now, 1);
+  await push.clearBatch(r, [{ id: 'thread', upTo: 12, revision: 2 }], now, CLEAR_TTL);
+  push.browsers.shown(r, 'thread', 11, now, 3);
+  await push.clearBatch(r, [{ id: 'thread', upTo: 11, revision: 4 }], now, CLEAR_TTL);
+  expect(clears('chrome')[1].body).toMatchObject({ clear: 'thread', upTo: 11, revision: 4 });
+});
+
+test('an uncertain browser send cannot make another clear free or undo a newer delivery', () => {
+  const now = Date.now();
+  const r = store.one('SELECT * FROM push_subscription WHERE id = ?', ids.chrome)!;
+  push.browsers.shown(r, 'first', 10, now, 1);
+  const undo = push.browsers.dispatch(r, 'next', 10, now, 1)!;
+  expect(push.browsers.plan(r, [{ id: 'first', upTo: 10 }], now)?.free).toBe(false);
+  push.browsers.shown(r, 'next', 10, now, 3);
+  undo(ids.chrome);
+  push.browsers.forget(ids.chrome, [{ id: 'next', upTo: 10, revision: 2 }]);
+  expect(store.one('SELECT revision FROM active_notification WHERE tag = ?', 'next')).toEqual({ revision: 3 });
 });

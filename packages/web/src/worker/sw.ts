@@ -42,7 +42,7 @@ interface Push extends NotificationPayload {
   replyTo?: string;
   clear?: string;
   upTo?: number;
-  more?: { clear: string; upTo?: number }[];
+  more?: { clear: string; upTo?: number; revision?: number }[];
   arrived?: PushArrived;
 }
 
@@ -282,7 +282,12 @@ self.addEventListener('message', (e) => {
   if (data.t === 'mediaCleared') {
     mediaEpoch++;
     cancelMediaFlush();
-    e.waitUntil(withMediaLock(() => resetMediaState()));
+    e.waitUntil(Promise.all([withMediaLock(() => resetMediaState()), postInOrder(async () => {
+      sounds = heard = undefined;
+      clearedUpTo.clear();
+      clearedGen.clear();
+      await caches.delete('dither-sounds');
+    })]));
   }
   // Per-device cache budget (storage.ts): adjust the media byte ceiling, persist independently, and trim immediately if over.
   if (data.t === 'setMediaBudget' && typeof data.bytes === 'number' && Number.isFinite(data.bytes) && data.bytes > 0) {
@@ -1026,10 +1031,15 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
         } catch { heard = new Map(); }
       }
       const last = Math.max(heard?.get(tag) ?? 0, ...active.map(n => n.data?.soundRevision ?? 0));
+      // Picture loading, the posting queue and reading the registration can all outlast the Sound.
+      if (d.soundUntil !== undefined && Date.now() >= d.soundUntil) {
+        alert = false;
+        soundRevision = undefined;
+      }
       if (soundRevision && soundRevision <= last) alert = false;
       if (last && d.revision && !alert) soundRevision = last;
-      if (active.some(({ data }) => data?.ts > ts || (!allowEqualDowngrade && data?.ts === ts &&
-          ((d.revision && data.revision >= d.revision) || (data.alert && !alert))))) {
+      if (active.some(({ data }) => later(data, d) || data?.ts > ts || (!allowEqualDowngrade && data?.ts === ts &&
+          ((d.revision && data.revision === d.revision) || (data.alert && !alert))))) {
         return suppressSilently(true);
       }
     }
@@ -1061,7 +1071,8 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
 const stoppedRings = new Set<string>();
 let sounds: Cache | undefined;
 let heard: Map<string, number> | undefined;
-const clearedUpTo = new Map<string, number>();
+type ReadMark = { upTo: number; revision?: number };
+const clearedUpTo = new Map<string, ReadMark>();
 const clearedGen = new Map<string, number>();
 
 function remember(map: Map<string, number>, tag: string, value: number) {
@@ -1071,17 +1082,26 @@ function remember(map: Map<string, number>, tag: string, value: number) {
   if (map.size > 128) map.delete(map.keys().next().value!);
 }
 
-function noteCleared(tag: string, upTo?: number) {
-  if (typeof upTo === 'number') remember(clearedUpTo, tag, upTo);
-  else remember(clearedGen, tag, (clearedGen.get(tag) ?? 0) + 1);
+function later(row: { revision?: number } | undefined, clear: { revision?: number }) {
+  return !!row?.revision && !!clear.revision && row.revision > clear.revision;
+}
+
+function noteCleared(tag: string, upTo?: number, revision?: number) {
+  if (typeof upTo !== 'number') return remember(clearedGen, tag, (clearedGen.get(tag) ?? 0) + 1);
+  const old = clearedUpTo.get(tag);
+  if (old && (later(old, { revision }) || (old.upTo > upTo && !later({ revision }, old)) ||
+      (old.upTo === upTo && (old.revision ?? 0) >= (revision ?? 0)))) return;
+  clearedUpTo.delete(tag);
+  clearedUpTo.set(tag, { upTo, revision });
+  if (clearedUpTo.size > 128) clearedUpTo.delete(clearedUpTo.keys().next().value!);
 }
 
 function wasCleared(d: Push, startGen: number): boolean {
   if (d.keep === true || d.test || !d.conversationId) return false;
   if ((clearedGen.get(d.conversationId) ?? 0) !== startGen) return true;
   const ts = newest(d);
-  const upTo = clearedUpTo.get(d.conversationId);
-  return typeof ts === 'number' && upTo !== undefined && ts <= upTo;
+  const mark = clearedUpTo.get(d.conversationId);
+  return typeof ts === 'number' && !!mark && ts <= mark.upTo && !later(d, mark);
 }
 
 /** A call ringing you: Answer opens the chat and joins that call; Decline stops it ringing everywhere. */
@@ -1120,17 +1140,17 @@ function newest(d: Push) {
  * One with `keep` (a reminder, a held summary, "Reply not sent" with what you typed) stays whatever was read.
  */
 async function clear(d: Push) {
-  const all = [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])];
+  const all = [d, ...(Array.isArray(d.more) ? d.more : [])];
   for (const c of all) {
     if (typeof c?.clear !== 'string') continue;
     if (c.clear.startsWith('call:')) {
       stoppedRings.add(c.clear);
       if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value!);
     } else {
-      noteCleared(c.clear, c.upTo);
+      noteCleared(c.clear, c.upTo, c.revision);
     }
     for (const n of await notificationsFor(c.clear)) {
-      if (n.data?.keep === true) continue;
+      if (n.data?.keep === true || later(n.data, c)) continue;
       const ts = n.data?.ts;
       if (typeof c.upTo !== 'number' || typeof ts !== 'number' || ts <= c.upTo) n.close();
     }
@@ -1259,6 +1279,7 @@ self.addEventListener('push', (e) => {
         if (!clearedInShow) {
           for (const n of await notificationsFor(tag)) {
             const ts = newest(d);
+            if (later(n.data, d)) continue;
             if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts > ts) continue;
             // Do not close a replacement (e.g. an equal-timestamp Sound) posted while this focused-page push waited.
             if (looking && !staleRead && !clearedEarly && !stoppedRings.has(tag)) {
@@ -1267,7 +1288,7 @@ self.addEventListener('push', (e) => {
             }
             if (!looking && !staleRead && !stoppedRings.has(tag)) {
               if (n.data?.keep === true) continue;
-              const upTo = clearedUpTo.get(tag);
+              const upTo = clearedUpTo.get(tag)?.upTo;
               if ((clearedGen.get(tag) ?? 0) === startGen && typeof n.data?.ts === 'number' && upTo !== undefined && n.data.ts > upTo) continue;
             }
             n.close();

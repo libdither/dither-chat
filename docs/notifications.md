@@ -763,8 +763,9 @@ conversation's unread lines, so the notification grows instead of being replaced
   that class. Each eligible Sound restarts its clock, including one folded into the burst. A mention or reply can
   break through, with repeats by the same sender silent for 45 seconds. Always alert bypasses both limits.
   With *the computer comes first*, a computer in use silences phones without starting or extending their burst.
-  A Show update never extends either clock. The hub reserves the interruption cost while sending and saves the
-  time of the last accepted sound across restarts.
+  A Show update never extends either clock. The hub reserves the phone burst in memory while the relay
+  answers. Only acceptance advances its saved clock and sender history. A failed attempt leaves the next
+  fresh Sound eligible.
 - **Updates in flight.** A browser or Android device checks the row's timestamp immediately before posting.
   An older update cannot replace a newer visible row. At equal timestamps a Sound can upgrade a silent row,
   and a silent update leaves an existing Sound and its actions intact. A browser satisfies the push requirement with the same
@@ -838,9 +839,12 @@ delivery tables hold no copy of the text. These records work with activity loggi
 
 `notify_job` has one row per push registration and tag. A newer send replaces a queued send. If the older
 send still owes a Sound, a silent replacement carries the original message ID, revision, deadline, mention
-status and forced-rule exemption. The worker can fall back to that trigger if the preview is deleted or read.
-A handoff includes lines through the newest Android refresh. Renewing a
-subscription moves the pending jobs with its settings. Removing it drops its jobs. Live page events, the
+status and forced-rule exemption. If a preview is deleted or read, the worker can fall back to the trigger
+and its original activity record. A weaker Sound at the desk preserves a pending mention or forced alert.
+Handoffs check the Sound revision each phone accepted, even for messages with matching timestamps.
+They include lines through the newest Android refresh, including one accepted while pictures loaded.
+If that line is deleted, the replacement keeps the displayed timestamp until the remaining lines are read.
+Renewing a subscription moves the pending jobs with its settings. Removing it drops its jobs. Live page events, the
 optional plain-text topic, held reminders, calls and request notifications keep their direct delivery paths.
 
 One worker (`notify-queue.ts`) handles up to six registrations or browser clear batches at once. It wakes at
@@ -848,13 +852,16 @@ startup, on enqueue, read and presence changes, and at the next retry, trailing 
 After warming pictures it rechecks the job, read position, device rules, watches and computer use. The relay
 gets only the remaining lifetime, ten minutes at most for computers and a day for phones. A chat message
 expires after a day, mail and notices after an hour, and sign-in codes after 15 minutes, measured from the
-source timestamp. A retry checks that specific mail for read flags and that notice for mute or decision changes.
-New unread mail or a re-raised notice can move a group's read watermark back.
+source timestamp. A retry checks the current chat rules, the mail thread's mute and individual message's
+read flags, or the notice's current decision and rules. New unread mail or a re-raised notice can move a
+group's read watermark back. A failed trailing update or handoff waits five seconds before another attempt.
+Other tags and due jobs keep moving.
 
 A Sound becomes silent after 30 minutes even if a retry or newer preview would otherwise extend it. The
 browser worker keeps the last sounded revision for up to 128 tags in Cache Storage. Android keeps up to
 256 in private preferences. These bounded histories survive dismissal and restart, so retries of a Sound
-update the preview silently. A new Sound can still ring at the same message timestamp.
+update the preview silently. A new Sound can still ring at the same message timestamp. Signing out clears
+the browser's saved and in-memory Sound history.
 
 Network failures, timeouts, HTTP 408, 425, 429 and server errors leave the job in SQLite with an attempt
 count, last error and `not_before`. The first retry waits one second. The delay doubles up to five minutes
@@ -862,8 +869,8 @@ and stops at expiry. HTTP 404 and 410 remove only the matching registration and 
 client errors retire that job. A registration with no success for a week is retired after at least 20
 consecutive failures spanning at least a day. A delayed acknowledgement cannot remove a newer job.
 
-`active_notification` records what each clear-capable registration received and when each phone, including
-mobile browsers, last accepted a Sound. Mobile browsers remain ineligible for clear pushes. The hub mirrors
+`active_notification` records what each clear-capable registration may be showing and when each phone,
+including mobile browsers, last accepted a Sound. Mobile browsers remain ineligible for clear pushes. The hub mirrors
 the active tag and its burst clocks there under the empty target so a previous release can resume after
 rollback. `Delivery.restore` adopts recent legacy rows and falls back to unread `notification` records from
 before that table existed. Active rows are followed for three days.
@@ -895,7 +902,10 @@ carries `upTo`, the newest message the notification showed. The following paths 
   (Discord's "Remind me") and held sends (`Notifier.message` kind `held`, which also says
   `keep` on the page's `notify`), and "Reply not sent" and "Reply waiting" (`sw.js` `sendReply`, Android `ReplyReceiver`),
   the only copy of what you typed in the notification. They share their chat's tag and show no message's time.
-- **From the Android app.** A push `{ clear: tag, upTo }` (and any `more` entries) for each read, only to clear-capable
+- **Clear ordering.** A durable clear includes the tag's `revision` alongside `upTo`, including in a browser
+  batch. A later revision can show new unread mail or a re-raised notice even at the same timestamp.
+  If either side lacks a revision, the timestamp still decides.
+- **From the Android app.** A push `{ clear: tag, upTo, revision }` (and any `more` entries) for each read, only to clear-capable
   registrations (`clears: true` on `POST /api/push/subscribe`, the Android app from 0.7) that actually have that tag
   showing up to `upTo` in `active_notification`: devices skipped by device rules, or that already tapped/swiped/replied
   or replaced the tag with a `keep` notification, are not woken unnecessarily. Unconditional clears without `upTo` (such
@@ -913,16 +923,18 @@ carries `upTo`, the newest message the notification showed. The following paths 
   the hub (`clearLateShown` in `packages/hub/src/clears.ts`) sends a targeted catch-up clear (`PushService.clearDevice`)
   back to that device.
 - **From desktop browsers with no page in use.** One push to each for everything it shows that was read:
-  `{ clear, upTo, more: [{ clear, upTo }, …] }`. In `sw.js` each closes the notification with its tag only when that
+  `{ clear, upTo, revision, more: [{ clear, upTo, revision }, …] }`. In `sw.js` each closes the notification with its tag only when that
   shows nothing newer than `upTo` (its `ts`), so a clear that comes late never closes an alert that came after the
   read; one without `upTo` (from an older hub) closes whatever shows. `sw.js` also remembers recent cleared watermarks
   and unconditional clear generations in memory so a clear arriving ahead of a message push or during avatar fetches
   forces the push silent, closes it immediately, and reports `suppressed`.
 - **In-flight send races on the hub.** The worker checks reads after warming pictures and again when the relay
-  answers. A read during warm-up cancels the send. A read during delivery queues a clear as soon as the
-  relay accepts the push. Startup also checks per-device rows left behind by a late acknowledgement during
-  shutdown. If a newer send displaced a failed clear and is then discarded, the hub restores the clear for the
-  older row. Browser retries must pass the same budget and open-page checks as the first attempt.
+  answers. A read during warm-up cancels the send. Before dispatch the hub records the possible delivery
+  so a read can queue a clear even if the hub crashes before the reply. A definite refusal restores the prior
+  device row. Shutdown gives the current batch up to two seconds to finish. Startup checks uncertain rows
+  against the current read position. If a newer send displaced a failed clear and is then discarded, even
+  by a partial read, the hub restores the clear for the older row. Unconfirmed deliveries never make another
+  browser clear free. Retries must pass the same budget and open-page checks as the first attempt.
 
 Chromium's `getNotifications()` lists only what it sees on screen, or what was written after the call began: one
 written just before it and still on its way to the screen is deleted from the list for good, though it still shows,

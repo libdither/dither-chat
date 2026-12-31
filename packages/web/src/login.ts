@@ -24,7 +24,7 @@ const DB_NAME = 'dither-chat';
 const OUTBOX_DB = 'dither-chat-outbox';
 
 export function needLogin(setup = false) {
-  if (login.value && login.value.setup === setup) return;
+  if (login.value?.setup === setup) return;
   login.value = { setup };
   void forgetLocal();
 }
@@ -44,13 +44,12 @@ async function forgetLocal(): Promise<void> {
     indexedDB.deleteDatabase(DB_NAME);
   } catch {}
   try {
-    if (typeof caches !== 'undefined') for (const k of await caches.keys()) if (k.startsWith('dither-media-')) await caches.delete(k);
+    for (const k of await caches.keys()) if (k.startsWith('dither-media-') || k === 'dither-sounds') await caches.delete(k);
   } catch {}
   try {
-    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
-      const sw = navigator.serviceWorker.controller ?? (await navigator.serviceWorker.getRegistration?.())?.active;
-      sw?.postMessage({ t: 'mediaCleared' } satisfies ToWorker);
-    }
+    const sw = navigator.serviceWorker;
+    const worker = sw.controller ?? (await sw.getRegistration?.())?.active;
+    worker?.postMessage({ t: 'mediaCleared' } satisfies ToWorker);
   } catch {}
 }
 

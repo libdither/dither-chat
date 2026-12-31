@@ -128,9 +128,28 @@ export class BrowserClears {
   constructor(private db: Database) {}
 
   /** A push went to this registration (desktop browser or Android app): what it shows now, under this tag, up to `ts`. */
-  shown(r: Row, tag: string, ts: number, now = Date.now()) {
+  shown(r: Row, tag: string, ts: number, now = Date.now(), revision?: number, pending = false) {
     if (r.clears !== 1 && !clearRelay(r.endpoint, r.label)) return;
-    this.db.query('INSERT INTO active_notification (target_id, tag, ts, at) VALUES (?, ?, ?, ?) ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at WHERE excluded.ts >= active_notification.ts').run(r.id, tag, ts, now);
+    this.db.query(`INSERT INTO active_notification (target_id, tag, ts, at, revision, dispatching) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT (target_id, tag) DO UPDATE SET ts = excluded.ts, at = excluded.at,
+      revision = excluded.revision, dispatching = excluded.dispatching
+      WHERE excluded.ts >= active_notification.ts AND COALESCE(excluded.revision >= active_notification.revision, 1)`)
+      .run(r.id, tag, ts, now, revision ?? null, pending ? 1 : null);
+  }
+
+  /** Record a possible delivery before handing it to the relay. A crash may leave the answer unknown.
+   * A definite refusal restores the preceding preview only if this request still owns the row. */
+  dispatch(r: Row, tag: string, ts: number, now: number, revision: number) {
+    if (r.clears !== 1 && !clearRelay(r.endpoint, r.label)) return;
+    const old = this.db.query('SELECT ts, at, revision, dispatching FROM active_notification WHERE target_id = ? AND tag = ?')
+      .get(r.id, tag) as Row | null;
+    this.shown(r, tag, ts, now, revision, true);
+    return (device: string) => {
+      const match = 'WHERE target_id = ? AND tag = ? AND revision = ? AND dispatching = 1';
+      if (old) this.db.query('UPDATE active_notification SET ts = ?, at = ?, revision = ?, dispatching = ? ' + match)
+        .run(old.ts, old.at, old.revision, old.dispatching, device, tag, revision);
+      else this.db.query('DELETE FROM active_notification ' + match).run(device, tag, revision);
+    };
   }
 
   /** A kept notification (a reminder) took the place of what showed under this tag there: no read closes it. */
@@ -173,18 +192,26 @@ export class BrowserClears {
     if (r.clears === 1) return null;
     const relay = clearRelay(r.endpoint, r.label);
     if (!relay) return null;
-    const shown = this.db.query('SELECT tag, ts, at FROM active_notification WHERE target_id = ? AND at > ?').all(r.id, now - FORGET_MS) as { tag: string; ts: number; at: number }[];
-    const own = reads.filter((x) => shown.some((s) => s.tag === x.id && s.ts <= x.upTo));
+    const shown = this.db.query('SELECT tag, ts, at, revision, dispatching FROM active_notification WHERE target_id = ? AND at > ?').all(r.id, now - FORGET_MS) as { tag: string; ts: number; at: number; revision: number | null; dispatching: number | null }[];
+    const own = reads.filter((x) => shown.some((s) => s.tag === x.id && s.ts <= x.upTo && (!x.revision || !s.revision || s.revision <= x.revision)));
     if (!own.length) return null;
     if (this.inUse(r, now)) {
       this.forget(r.id, own);
       return null;
     }
-    const upTo = new Map<string, number>();
-    for (const x of [...own, ...this.carried(r.id, now)]) if (upTo.size < MAX_TAGS || upTo.has(x.id)) upTo.set(x.id, Math.max(upTo.get(x.id) ?? 0, x.upTo));
-    const tags = [...upTo].map(([id, u]) => ({ id, upTo: u }));
-    // Free while one sent lately is left showing; one sent hours ago may be gone without a word.
-    const free = shown.some((s) => s.at > now - SHOWING_MS && !(s.ts <= (upTo.get(s.tag) ?? -Infinity)));
+    const latest = new Map<string, Read>();
+    for (const read of [...own, ...this.carried(r.id, now)]) {
+      const prior = latest.get(read.id);
+      if (!prior) {
+        if (latest.size < MAX_TAGS) latest.set(read.id, read);
+      } else if (read.revision && prior.revision && read.revision !== prior.revision) {
+        // A newly unread mail or notice may move the timestamp backwards.
+        if (read.revision > prior.revision) latest.set(read.id, read);
+      } else if (read.upTo > prior.upTo || (read.upTo === prior.upTo && read.revision)) latest.set(read.id, read);
+    }
+    const tags = [...latest.values()];
+    // A pending send might never arrive. It cannot make another browser clear free.
+    const free = shown.some((s) => !s.dispatching && s.at > now - SHOWING_MS && s.ts > (latest.get(s.tag)?.upTo ?? -Infinity));
     return this.allowed(r, relay, free, now) ? { tags, free } : null;
   }
 
@@ -217,7 +244,8 @@ export class BrowserClears {
   }
 
   forget(sub: string, reads: Read[]) {
-    for (const t of reads) this.db.query('DELETE FROM active_notification WHERE target_id = ? AND tag = ? AND ts <= ?').run(sub, t.id, t.upTo);
+    for (const t of reads) this.db.query(`DELETE FROM active_notification WHERE target_id = ? AND tag = ? AND ts <= ?
+      AND COALESCE(revision <= ?, 1)`).run(sub, t.id, t.upTo, t.revision ?? null);
   }
 
   forgetSub(sub: string) {

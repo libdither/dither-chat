@@ -82,6 +82,7 @@ export interface RelayResult {
   code?: string;
   permanent?: boolean;
   replaced?: boolean;
+  uncertain?: boolean;
 }
 
 /** Where a tap on an ntfy topic message opens, as a hash: a request under Requests, a notice under Notices, a reminder in the calendar. */
@@ -380,7 +381,7 @@ export class PushService {
       return status === 507 && NO_SUBSCRIBER.test(detail ?? '') ? { ...failure, code: 'no-subscriber' } : failure;
     } catch (e: any) {
       const host = originOf(r.endpoint) ?? 'the push server';
-      return this.failed(r, e?.name === 'TimeoutError' ? `${host} did not answer in time` : `Could not reach ${host}: ${String(e?.message ?? e)}`);
+      return { ...this.failed(r, e?.name === 'TimeoutError' ? `${host} did not answer in time` : `Could not reach ${host}: ${String(e?.message ?? e)}`), uncertain: true };
     }
   }
 
@@ -464,7 +465,7 @@ export class PushService {
     return this.trackedDelivery(r, payload, { ttl, topic }, (live, ok) => {
       if (!ok || !tag) return;
       if (extra.keep) this.browsers.replaced(live, tag);
-      else this.browsers.shown(live, tag, ts);
+      else this.browsers.shown(live, tag, ts, Date.now(), typeof extra.revision === 'number' ? extra.revision : undefined);
     });
   }
 
@@ -476,7 +477,8 @@ export class PushService {
     const tags = plan?.tags ?? reads.slice(0, 1);
     const [first, ...more] = tags;
     const sending = plan && this.browsers.sending(r.id, plan, now);
-    const payload = { clear: first.id, upTo: first.upTo, ...(more.length ? { more: more.map(t => ({ clear: t.id, upTo: t.upTo })) } : {}), device: r.id };
+    const clear = ({ id, upTo, revision }: Read) => ({ clear: id, upTo, ...(revision ? { revision } : {}) });
+    const payload = { ...clear(first), ...(more.length ? { more: more.map(clear) } : {}), device: r.id };
     const result = await this.trackedDelivery(r, payload, android ? { ttl } : { ttl, topic: CLEAR_TOPIC }, (live, ok) => {
       if (ok && android) this.browsers.forget(live.id, tags);
     });

@@ -16,6 +16,23 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun aClearDoesNotSuppressLaterRevisionsAtTheSameTimeEvenAfterRestart() {
+        val history = NotificationRender.ReadHistory(Notifications.encodeCleared(mapOf("legacy" to 10L)))
+        assertTrue(history.record("mail", 10L, 2L))
+        assertTrue(history.record("notice", 10L, 4L))
+        val restored = NotificationRender.ReadHistory(history.encode())
+        assertEquals(10L, restored.through("legacy", 5L))
+        assertEquals(10L, restored.through("mail", 0L))
+        assertEquals(10L, restored.through("mail", 2L))
+        assertNull(restored.through("mail", 3L))
+        assertNull(restored.through("notice", 5L))
+        assertFalse(restored.record("notice", 10L, 3L))
+        assertTrue(NotificationRender.newerThanClear(5L, 4L))
+        assertFalse(NotificationRender.newerThanClear(5L, 0L))
+        assertFalse(NotificationRender.newerThanClear(4L, 4L))
+    }
+
+    @Test
     fun aRetriedSoundKeepsItsIdentityAcrossPreviewChangesAndRestarts() {
         val posted = Notifications.PostedTimes(5000L)
         posted.record("room", 10L, 0L, true, 7L)

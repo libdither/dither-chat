@@ -528,6 +528,9 @@ CREATE TABLE IF NOT EXISTS active_notification (
   tag       TEXT NOT NULL,                   -- the chat, mail thread or group of notices
   ts        INTEGER NOT NULL,                -- the newest message it showed
   at        INTEGER NOT NULL,                -- when it was sent
+  revision  INTEGER,                         -- last device preview, for ordering clears at equal timestamps
+  dispatching INTEGER,                       -- delivery awaiting a relay response
+  phone_sound_revision INTEGER,              -- distinct alerts can share a timestamp
   top       TEXT,                            -- highest display tier, for target_id = ''
   phone_sound_at INTEGER,                    -- most recent Sound in the phone burst (excludes desk-silenced pushes)
   desk_sound_at  INTEGER,                    -- most recent Sound in the desktop burst
@@ -565,6 +568,8 @@ CREATE TABLE IF NOT EXISTS notify_state (
   desk_muted_id TEXT,
   desk_muted_addressed INTEGER,
   desk_muted_forced INTEGER,
+  desk_muted_nid TEXT,
+  handoff_retry_at INTEGER,
   forced INTEGER NOT NULL DEFAULT 0,
   addressed INTEGER NOT NULL DEFAULT 0,
   importance REAL,
@@ -592,6 +597,8 @@ CREATE TABLE IF NOT EXISTS notify_job (
   sound_message_id TEXT,
   sound_addressed INTEGER,
   sound_forced INTEGER,
+  sound_nid TEXT,
+  quiet_only INTEGER NOT NULL DEFAULT 0,
   up_to INTEGER NOT NULL,
   not_before INTEGER NOT NULL,
   attempts INTEGER NOT NULL DEFAULT 0,
