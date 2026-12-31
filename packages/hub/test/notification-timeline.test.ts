@@ -6,6 +6,8 @@ import { ALERT_PIN, Attention, type ConvState } from '../src/attention.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { Notifier } from '../src/notify.ts';
+import { SendQueue } from '../src/sendqueue.ts';
+import { pushPayload } from '../src/webpush.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 
@@ -180,12 +182,12 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     };
     const server = {
       presence: () => ({ desktops: 0 }), usingChat: () => false, watched: () => false,
-      replyFields: () => ({}), warm: async () => {}, notify() {},
+      replyFields: (_cid: string, id: string) => ({ canReply: true, replyTo: id }), warm: async () => {}, notify() {},
     };
     const relay = {
       browsers: {}, desktops: () => [],
       async notify(title: string, body: string, conversationId: string, extra: Record<string, unknown>) {
-        await client.push({ title, body, conversationId, ...extra });
+        await client.push(pushPayload(title, body, conversationId, extra));
         return { devices: 1, accepted: 1 };
       },
     };
@@ -214,6 +216,22 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     await accepted.get(a + '/sound')!.promise;
     expect(client.shown[2].o).toMatchObject({ tag: f.left, silent: false, renotify: true, data: { ts: start + 10_000, messageId: a } });
     expect(client.shown[2].o.body).toContain('later');
+    const data = client.shown[2].o.data;
+    expect(data).toMatchObject({ messageId: a, replyTo: a, seenMessageId: b });
+    await client.click(data, 'reply', 'Ready');
+    const reply = client.fetched.find((r) => r.url === '/api/conversations/' + f.left + '/send')!.body;
+    expect(reply).toEqual({ body: 'Ready', replyTo: a, seenUpTo: { id: b } });
+    const queue = new SendQueue(store, {
+      send: async () => Response.json({}), watched: () => false, broadcast() {}, files: () => [], dropFiles() {},
+    });
+    try {
+      const row = queue.accept(f.left, reply, { answered: true });
+      expect((await queue.settled(row.clientId)).state).toBe('sent');
+      // The old watermark would have held it for B.
+      expect(queue.accept(f.left, { ...reply, seenUpTo: { id: a } }, { answered: true }).state).toBe('held');
+    } finally {
+      queue.stop();
+    }
     expect(store.metaValue('last_sound_at')).toBe(start + 20_000);
     runtime.stop();
     const restarted = createNotifications(deps as unknown as Parameters<typeof createNotifications>[0]);

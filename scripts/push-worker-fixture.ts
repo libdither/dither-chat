@@ -36,5 +36,5 @@ export function worker(opts: { canReply?: boolean; fetch?: (url: string, init: a
   const click = (data: unknown, action = '', reply: string | null | undefined = null) => run('notificationclick', { action, reply, notification: { tag: 'cnv_1', data, close: () => closed.push('it') } });
   const dismiss = (data: unknown) => run('notificationclose', { notification: { data } });
   const notify = (d: NotificationPayload) => run('message', { data: { t: 'notify', d } satisfies ToWorker });
-  return { shown, closed, fetched, opened, posted, push, click, dismiss, notify, run };
+  return { registration, shown, closed, fetched, opened, posted, push, click, dismiss, notify, run };
 }

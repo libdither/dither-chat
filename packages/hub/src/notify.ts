@@ -187,7 +187,6 @@ export class Notifier {
       ...(ts !== undefined ? { ts } : {}),
       ...(pageAlert === false ? { alert: false } : {}),
     });
-    const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
     const vote = kind === 'message' ? { messageId, level, tier, ...(importance !== null ? { importance } : {}) } : {};
     // The row keeps the highest tier of what it shows (delivery.ts `Grouped.tier`); only this message's own tier sounds.
     if (grouped?.tier && kind === 'message') Object.assign(vote, { tier: grouped.tier, level: grouped.tier === 'push' ? 'push' : 'quiet' });
@@ -214,6 +213,9 @@ export class Notifier {
           activity.skipped({ messageId, conversationId, why: 'read' });
           return null;
         }
+        // A subscription or its rules may have changed while pictures loaded.
+        const muted = devices.quietOn(conversationId, addressed);
+        const skip = tier === 'push' ? muted : [...muted, ...push.desktops()];
         return pushOpts ? push.notify(title, body, conversationId, extra, skip, level, pushOpts) : push.notify(title, body, conversationId, extra, skip, level);
       });
     this.track(send, nid, now, didSound, conversationId, notifyTs);
@@ -271,7 +273,6 @@ export class Notifier {
       ...(ts !== undefined ? { ts } : {}),
       ...(pageAlert === false ? { alert: false } : {}),
     });
-    const skip = tier === 'push' ? quiet : [...quiet, ...push.desktops()];
     const rowTier = grouped?.tier ?? tier;
     const rowLevel = rowTier === 'push' ? 'push' : 'quiet';
     const extra = { ...n.look, ...mail, ...grouped, messageId: n.messageId, level: rowLevel, tier: rowTier, ...(n.importance !== null ? { importance: n.importance } : {}), ...(nid ? { nid } : {}) };
@@ -289,6 +290,8 @@ export class Notifier {
           activity.skipped({ messageId: n.messageId, conversationId: n.threadId, why: 'read' });
           return null;
         }
+        const muted = devices.quietOn(n.threadId, n.addressed);
+        const skip = tier === 'push' ? muted : [...muted, ...push.desktops()];
         return mailPushOpts ? push.notify(n.title, n.body, n.threadId, extra, skip, level, mailPushOpts) : push.notify(n.title, n.body, n.threadId, extra, skip, level);
       });
     this.track(send, nid, now, didSound, n.threadId, mailTs);

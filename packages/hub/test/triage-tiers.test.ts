@@ -295,7 +295,10 @@ describe('your rules', () => {
     const room = 'group:mentions';
     store.ingest(sig, { t: 'conversation', conversation: { nativeId: room, shape: 'group', participants: ['sigme', 'x', 'y'], mute: { level: 'mentions' } } });
     post(sig, room, 'sigme', 'Is the group ready?');
-    const ambient = await say(sig, room, 'x', 'we leave now');
+    const id = post(sig, room, 'x', 'we leave now');
+    const ambient = await decide(id);
+    expect(ambient.loud?.rule).toBe('Mentions only');
+    expect(loud.loudNow(id)).toBeLessThan(30);
     expect(ambient.facts).toMatchObject({ native: 'mentions', notify: false, cap: true });
     expect(ambient.decision).toBe('digest');
     expect(asked).toEqual([]);

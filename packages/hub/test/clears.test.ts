@@ -13,6 +13,7 @@ import { worker } from '../../../scripts/push-worker-fixture.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clearRead, clearRelay, DESKTOP_ALERT_TTL, firefoxAllowance, SHOWING_MS } from '../src/clears.ts';
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
+import { Devices } from '../src/devices.ts';
 import { LoudLearner } from '../src/loudlearn.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
@@ -660,6 +661,87 @@ test('a round: open pages hear `cleared` once, the app and the browsers get thei
 });
 
 describe('clear-vs-show races on the hub', () => {
+  test('a muted unlinked registration stays excluded when it rotates during avatar warming', async () => {
+    const triage = new Triage(store);
+    const devices = new Devices(store, triage);
+    const account = store.createAccount({ network: 'matrix', label: 'Test', color: '#000', adapter: 'matrix' });
+    store.ingest(account, { t: 'conversation', conversation: { nativeId: 'muted', shape: 'group' } });
+    const cid = store.one<{ id: string }>("SELECT id FROM conversation WHERE native_id = 'muted'")!.id;
+    const old = row('app');
+    store.db.query("INSERT INTO device_rule VALUES (?, 'conversation', ?, 'none')").run(old.id, cid);
+    const warm = Promise.withResolvers<void>();
+    const notifier = new Notifier({
+      store, push, devices, activity: new ActivityStore(store), delivery: new Delivery(store, triage),
+      server: { notify() {}, warm: () => warm.promise, watched: () => false },
+    });
+    const targets: string[] = [];
+    push.transport = (async (url: string) => {
+      targets.push(url);
+      return new Response('', { status: 201 });
+    }) as unknown as typeof fetch;
+    expect(notifier.message('Room', 'Update', cid, 'trigger', [], {}, 'message', 'push')).toBe(true);
+    const endpoint = old.endpoint + '-renewed';
+    const id = push.subscribe({ endpoint, p256dh: old.p256dh, auth: old.auth }, 'Mobile', true, old.endpoint)!;
+    expect(devices.quietOn(cid, false)).toEqual([id]);
+    warm.resolve();
+    await notifier.last;
+    expect(targets).toContain(ENDPOINTS.chrome[0]);
+    expect(targets).not.toContain(endpoint);
+  });
+
+  test('a relay acknowledgement follows rotations to the live clear target and cannot revive a removed registration', async () => {
+    const old = row('app');
+    const renew = (endpoint: string, previous: string, clears = false) =>
+      push.subscribe({ endpoint, p256dh: old.p256dh, auth: old.auth }, 'Mobile', clears, previous)!;
+    store.db.query('UPDATE push_subscription SET clears = 0 WHERE id = ?').run(old.id);
+    const first = old.endpoint + '-first';
+    const next = old.endpoint + '-next';
+    const upgraded = renew(first, old.endpoint, true);
+    expect(store.one('SELECT clears FROM push_subscription WHERE id = ?', upgraded)).toEqual({ clears: 1 });
+    const transport = push.transport;
+    const sentTo: string[] = [];
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    push.transport = (async (url: string, init: RequestInit) => {
+      sentTo.push(url);
+      if (url === first) {
+        started.resolve();
+        await release.promise;
+      }
+      return transport(ENDPOINTS.app[0], init);
+    }) as unknown as typeof fetch;
+    const skip = Object.values(ids).filter((id) => id !== old.id);
+    const pending = push.notify('Room', 'Update', 'room', { ts: 10 }, skip);
+    await started.promise;
+    const middle = renew(next, first);
+    const live = renew(next + '-live', next);
+    release.resolve();
+    expect((await pending).accepted).toBe(1);
+    const tracked = () => store.raw("SELECT target_id FROM active_notification WHERE tag = 'room'");
+    expect(tracked()).toEqual([{ target_id: live }]);
+    expect(store.one('SELECT id FROM push_subscription WHERE id = ?', middle)).toBeNull();
+    await push.clear('room', 10);
+    expect(sentTo).toEqual([first, next + '-live']);
+    expect(clears('app').map((s) => s.body)).toEqual([{ clear: 'room', upTo: 10, device: live }]);
+    expect(tracked()).toEqual([]);
+
+    push.transport = (async () => {
+      push.remove({ id: live });
+      return new Response('', { status: 201 });
+    }) as unknown as typeof fetch;
+    expect((await push.notify('Room', 'Update', 'room', { ts: 20 }, skip)).accepted).toBe(1);
+    expect(tracked()).toEqual([]);
+  });
+
+  test('a delayed dismissal of an earlier notification leaves the newer one tracked', () => {
+    const activity = new ActivityStore(store);
+    const older = activity.notification({ kind: 'message', conversationId: 'room', messageId: 'old' })!;
+    activity.composed(older, { title: 'Room', body: 'First', computerInUse: false, look: { tier: 'quiet', lines: [{ author: 'Peer', body: 'First', ts: 10 }] } });
+    alerted('room', 20, ['chrome']);
+    push.browsers.noted({ event: 'dismissed', conversationId: 'room', device: ids.chrome, notificationId: older });
+    expect(shownRow('chrome', 'room')).toEqual({ ts: 20 });
+  });
+
   test('a rejected older push and its activity leave the visible row eligible for a read clear', async () => {
     const activity = new ActivityStore(store);
     activity.noted = (w) => push.browsers.noted(w);

@@ -64,6 +64,8 @@ export interface Grouped {
   alert: boolean;
   /** Desktop override when its burst differs from the phone's. Stripped before serialization. */
   desktopAlert?: boolean;
+  /** Inline reply watermark when the newest displayed line differs from the message being answered. */
+  seenMessageId?: string;
   /**
    * The highest tier among the lines it shows: the row's tier. A list message in a chat whose unread alert or
    * Conversation message is still showing updates that row, it does not turn it into a list row.
@@ -284,6 +286,7 @@ export class Delivery {
       Math.max(m.ts, displayedThrough ?? m.ts),
     );
     const lines: Line[] = [];
+    let newestId: string | undefined;
     const icons: Record<string, string> = {};
     let sender: Grouped['sender'] | null = null;
     let others = 0;
@@ -306,6 +309,7 @@ export class Delivery {
       const key = r.person_id ?? r.author_id ?? 'someone';
       const author = r.person_name ?? r.display_name ?? r.handle ?? 'Someone';
       const body = (previewText(namedTokens(s, c.network, r.body), r.kind) || (r.extra?.includes('"shared"') ? sharedLine(JSON.parse(r.extra)) : null) || (r.kind === 'media' ? 'Sent an attachment' : '')).slice(0, BODY);
+      newestId ??= r.id;
       if (lines.length < LINES) lines.push({ author, key, body, ts: r.ts });
       const icon = r.avatar_url ? s.media(r.avatar_url, r.seen_via ?? via) : r.person_avatar ? s.personPicture(r.person_id, r.person_avatar) : null;
       if (icon && small(icon)) icons[key] ??= icon;
@@ -324,6 +328,7 @@ export class Delivery {
     const convIcon = shape === 'direct' ? sender.icon : this.groupIcon(c, via);
     const g: Omit<Grouped, 'alert'> = {
       count: Math.max(position.unread, others),
+      ...(newestId && newestId !== messageId ? { seenMessageId: newestId } : {}),
       conv: { title: this.triage.placeName(c), shape, ...(convIcon ? { icon: convIcon } : {}) },
       sender,
       lines,

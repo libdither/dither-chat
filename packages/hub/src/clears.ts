@@ -144,11 +144,8 @@ export class BrowserClears {
    */
   noted(w: Report) {
     if (!GONE.has(w.event) || !w.conversationId || !w.device) return;
-    // Older clients report a discarded replacement as suppressed. Never forget a newer row on that evidence.
-    const through = w.event === 'suppressed'
-      ? displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null)
-      : Number.MAX_SAFE_INTEGER;
-    if (through == null) return;
+    // Delayed activity for an old row cannot retire its replacement. Legacy devices may send no timestamp.
+    const through = displayedTs(w, (sql, id) => this.db.query(sql).get(id) as Row | null) ?? Number.MAX_SAFE_INTEGER;
     this.db
       .query(`DELETE FROM active_notification WHERE tag = ? AND ts <= ? AND target_id != '' AND (target_id = ? OR target_id IN (SELECT id FROM push_subscription WHERE device = ?))`)
       .run(w.conversationId, through, w.device, w.device);
@@ -233,7 +230,11 @@ export class BrowserClears {
   sending(sub: string, plan: ClearPlan, now = Date.now()): { done(): void; undo(): void } {
     const id = this.db.query('INSERT INTO push_clear (sub_id, at, free, tags) VALUES (?, ?, ?, ?)').run(sub, now, plan.free ? 1 : 0, JSON.stringify(plan.tags)).lastInsertRowid;
     return {
-      done: () => this.forget(sub, plan.tags),
+      done: () => {
+        // The reservation moves with the subscription even while this clear is in flight.
+        const current = this.db.query('SELECT sub_id FROM push_clear WHERE rowid = ?').get(id) as Row | null;
+        if (current) this.forget(current.sub_id, plan.tags);
+      },
       undo: () => void this.db.query('DELETE FROM push_clear WHERE rowid = ?').run(id),
     };
   }

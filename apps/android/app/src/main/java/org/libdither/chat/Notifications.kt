@@ -159,13 +159,13 @@ object Notifications {
                 // Not a conversation: no shortcut, no Conversations section. One plain notification per group (tagged
                 // with it, so the hub's clear takes it away), sounding only when the hub says so.
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
+                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
             } else if (conv != null) {
                 NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
             } else {
                 val tag = request?.let { "request:$it" } ?: if (inbox) NotificationRender.DIGEST else "dither"
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                NotificationRender.post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet", ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
+                NotificationRender.post(app, tag, title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
             }
             when (result) {
                 NotificationRender.PostResult.SHOWN -> outcome(app, nid, device, "shown", seen(app, d, tier, conv ?: notice?.let { "notice:$it" }))
@@ -226,19 +226,27 @@ object Notifications {
 
     internal fun marksOf(d: JSONObject, tier: String): Marks? = NotificationRender.marksOf(d, tier)
 
+    /** Equal timestamps allow upgrades and refreshes, but a silent update cannot displace a Sound. */
+    internal data class Display(val ts: Long, val alert: Boolean) {
+        fun outranks(incoming: Long, sounds: Boolean) = ts > incoming || (ts == incoming && alert && !sounds)
+    }
+
+    internal fun seenMessageId(d: JSONObject): String? =
+        d.optString("seenMessageId").ifEmpty { d.optString("messageId") }.ifEmpty { null }
+
     /** Android can lag behind notify(). Bridge that gap when two avatar downloads finish together.
      * Called under the same lock as the active-notifications check and notify(). */
     internal class PostedTimes(private val settleMs: Long) {
-        private val posted = HashMap<String, Pair<Long, Long>>()
+        private val posted = HashMap<String, Pair<Display, Long>>()
 
-        fun newer(tag: String, incoming: Long?, active: Long?, now: Long): Boolean {
+        fun newer(tag: String, incoming: Long?, active: List<Display>, now: Long, alert: Boolean = false): Boolean {
             if (incoming == null) return false
             posted.values.removeIf { now - it.second >= settleMs }
-            return (active != null && active > incoming) || (posted[tag]?.first ?: incoming) > incoming
+            return active.any { it.outranks(incoming, alert) } || posted[tag]?.first?.outranks(incoming, alert) == true
         }
 
-        fun record(tag: String, ts: Long?, now: Long) {
-            if (ts == null) posted.remove(tag) else posted[tag] = ts to now
+        fun record(tag: String, ts: Long?, now: Long, alert: Boolean = false) {
+            if (ts == null) posted.remove(tag) else posted[tag] = Display(ts, alert) to now
         }
     }
 

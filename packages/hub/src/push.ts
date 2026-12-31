@@ -96,6 +96,8 @@ function explain(status: number, detail: string): string {
 export class PushService {
   private relays: string[];
   private pending = new Map<string, Pending>();
+  // Track only outstanding requests. Each successful renewal moves their clear bookkeeping to the new id.
+  private readonly inFlight = new Set<{ id: string }>();
   /** Tests swap these for a local endpoint; real use never does. */
   allow: (endpoint: string) => boolean = (e) => this.source(e) !== null;
   transport: typeof fetch = fetch;
@@ -262,8 +264,8 @@ export class PushService {
       const db = this.store.db;
       const old = db.query('SELECT id, device, label, clears FROM push_subscription WHERE endpoint = ?').get(oldEndpoint) as Row | null;
       if (old) {
-        return db.transaction(() => {
-          this.register(t, id, old.label, old.clears === 1);
+        db.transaction(() => {
+          this.register(t, id, old.label, clears || old.clears === 1);
           if (old.id !== id) {
             db.query('UPDATE push_subscription SET device = COALESCE(?, device) WHERE id = ?').run(old.device, id);
             db.query('UPDATE OR IGNORE device_rule SET device = ? WHERE device = ?').run(id, old.id);
@@ -272,12 +274,13 @@ export class PushService {
             db.query('UPDATE push_clear SET sub_id = ? WHERE sub_id = ?').run(id, old.id);
             this.remove({ id: old.id });
           }
-          return id;
         })();
+        for (const target of this.inFlight) if (target.id === old.id) target.id = id;
+        return id;
       }
       // A duplicate change event can arrive after the old endpoint was retired.
       const existing = db.query('SELECT clears FROM push_subscription WHERE id = ?').get(id) as Row | null;
-      if (existing) clears = existing.clears === 1;
+      if (existing) clears ||= existing.clears === 1;
     }
     return this.register(t, id, name, clears);
   }
@@ -316,6 +319,20 @@ export class PushService {
   /** The device says a test push reached it. Only tests ask for this, so the hub learns nothing about reading. */
   arrived(id: string) {
     this.store.db.query('UPDATE push_subscription SET last_arrived_at = ? WHERE id = ?').run(Date.now(), id);
+  }
+
+  /** A relay can acknowledge a retired endpoint. Only update the live registration, if it still exists. */
+  private async trackedDelivery(r: Row, payload: unknown, opts: { ttl?: number; topic?: string }, finish: (target: Row, ok: boolean) => void) {
+    const target = { id: r.id };
+    this.inFlight.add(target);
+    try {
+      const res = await this.deliver(r, payload, opts);
+      const live = this.store.one<Row>('SELECT id, endpoint, label, clears FROM push_subscription WHERE id = ?', target.id);
+      if (live) finish(live, res.ok);
+      return res;
+    } finally {
+      this.inFlight.delete(target);
+    }
   }
 
   private async deliver(r: Row, payload: unknown, opts: { ttl?: number; topic?: string } = {}): Promise<{ ok: boolean; error?: string; code?: string }> {
@@ -403,12 +420,14 @@ export class PushService {
       const topic = tag && !extra.keep && !extra.test ? convTopic(tag, sounds) : undefined;
       // A ring can stop while the push service is still acknowledging it. Track its own tag immediately.
       if (ring) this.browsers.shown(r, ring, ts);
-      const res = await this.deliver(r, pushPayload(title, body, conversationId, { ...rowExtra, device: r.id }), { ...(ttl !== undefined ? { ttl } : {}), ...(topic ? { topic } : {}) });
-      if (ring && !res.ok) this.browsers.replaced(r, ring);
-      if (res.ok && tag) {
-        if (extra.keep) this.browsers.replaced(r, tag);
-        else this.browsers.shown(r, tag, ts);
-      }
+      const payload = pushPayload(title, body, conversationId, { ...rowExtra, device: r.id });
+      const res = await this.trackedDelivery(r, payload, { ttl, topic }, (live, ok) => {
+        if (ring && !ok) this.browsers.replaced(live, ring);
+        if (ok && tag) {
+          if (extra.keep) this.browsers.replaced(live, tag);
+          else this.browsers.shown(live, tag, ts);
+        }
+      });
       return { ...res, sounds };
     };
     const [results] = await Promise.all([Promise.all(rows.map(one)), this.toTopic(title, body, conversationId, level, clickHash(extra))]);
@@ -437,11 +456,11 @@ export class PushService {
     ) as Row[];
     await Promise.all(
       rows.map(async (r) => {
-        const res = await this.deliver(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id });
-        if (res.ok) {
-          if (upTo !== undefined) this.browsers.forget(r.id, [{ id: tag, upTo }]);
-          else this.browsers.replaced(r, tag);
-        }
+        await this.trackedDelivery(r, { clear: tag, ...(upTo !== undefined ? { upTo } : {}), device: r.id }, {}, (live, ok) => {
+          if (!ok) return;
+          if (upTo !== undefined) this.browsers.forget(live.id, [{ id: tag, upTo }]);
+          else this.browsers.replaced(live, tag);
+        });
       }),
     );
   }
@@ -456,8 +475,9 @@ export class PushService {
     if (!rows.length) return false;
     const results = await Promise.all(
       rows.map(async (r) => {
-        const res = await this.deliver(r, { clear: tag, upTo, device: r.id });
-        if (res.ok) this.browsers.forget(r.id, [{ id: tag, upTo }]);
+        const res = await this.trackedDelivery(r, { clear: tag, upTo, device: r.id }, {}, (live, ok) => {
+          if (ok) this.browsers.forget(live.id, [{ id: tag, upTo }]);
+        });
         return res.ok;
       }),
     );

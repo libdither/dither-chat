@@ -1626,6 +1626,59 @@ test('a late push uses a silent throwaway without closing or replacing the newer
   expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false });
 });
 
+test('at the same display time a Sound upgrades a Show and a late silent update cannot take its actions', async () => {
+  const visible: { tag: string; data: any }[] = [];
+  const w = worker({ showing: visible });
+  const show = { conversationId: 'room', ts: 200, messageId: 'later', tier: 'quiet', alert: false };
+  const sound = { ...show, tier: 'push', alert: true, messageId: 'trigger', seenMessageId: 'later', replyTo: 'trigger' };
+  await w.push(show);
+  visible.push({ tag: 'room', data: w.shown[0].o.data });
+  await w.push(sound);
+  expect(w.shown[1].o).toMatchObject({ tag: 'room', silent: false, data: { alert: true, messageId: 'trigger' } });
+  visible[0].data = w.shown[1].o.data;
+  await w.push(show);
+  await w.push({ ...show, tier: 'push' });
+  expect(w.shown.slice(2).map((s) => s.o.tag)).toEqual(['dither:suppressed:room', 'dither:suppressed:room']);
+  await w.push(sound);
+  expect(w.shown[4].o).toMatchObject({ tag: 'room', silent: false });
+  await w.push({ ...show, ts: 201 });
+  expect(w.shown[5].o).toMatchObject({ tag: 'room', silent: true });
+});
+
+test('pictures load together but each tag finishes posting before another reads the registration', async () => {
+  const g: any = globalThis;
+  const saved = { OffscreenCanvas: g.OffscreenCanvas, Path2D: g.Path2D, createImageBitmap: g.createImageBitmap };
+  // Use the fallback icon after both picture requests reach the worker's fetch.
+  g.OffscreenCanvas = g.Path2D = class {};
+  g.createImageBitmap = async () => null;
+  try {
+    const release = Promise.withResolvers<void>();
+    const events: string[] = [];
+    const w = worker({ fetch: async (url) => {
+      events.push(url);
+      await release.promise;
+      return new Response(null, { status: 404 });
+    } });
+    w.registration.getNotifications = async ({ tag }) => {
+      events.push('read ' + tag);
+      return [];
+    };
+    w.registration.showNotification = async (_, options) => {
+      events.push('show ' + options.tag);
+      await Promise.resolve();
+      events.push('done ' + options.tag);
+    };
+    const notify = (tag: string) => w.notify({ conversationId: tag, ts: 10, icon: '/media/' + tag, network: 'matrix' });
+    const both = Promise.all([notify('first'), notify('second')]);
+    expect(events).toEqual(['/media/first', '/media/second']);
+    release.resolve();
+    await both;
+    expect(events.slice(2)).toEqual(['read first', 'show first', 'done first', 'read second', 'show second', 'done second']);
+  } finally {
+    Object.assign(g, saved);
+  }
+});
+
 test('subscription rotation tells the hub which device to renew', async () => {
   const w = worker();
   await w.run('pushsubscriptionchange', { oldSubscription: { endpoint: 'old' }, newSubscription: { toJSON: () => ({ endpoint: 'new' }) } });

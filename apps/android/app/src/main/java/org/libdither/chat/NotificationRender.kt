@@ -128,12 +128,14 @@ internal object NotificationRender {
         else if (n.extras.containsKey(TS)) n.extras.getLong(TS) else null
 
     /** Under clearLock, before changing either representation of the chat. Equal times allow a late escalation. */
-    private fun newerShowing(c: Context, tag: String, incoming: Long?): Boolean {
+    private fun newerShowing(c: Context, tag: String, incoming: Long?, alert: Boolean): Boolean {
         if (incoming == null) return false
         val active = nm(c).activeNotifications
             .filter { it.id == ID && (it.tag == tag || it.tag == "list:$tag") }
-            .mapNotNull { shownTime(it.notification, it.tag != tag) }.maxOrNull()
-        return posted.newer(tag, incoming, active, SystemClock.elapsedRealtime())
+            .mapNotNull { row ->
+                shownTime(row.notification, row.tag != tag)?.let { Notifications.Display(it, row.notification.extras.getBoolean(ALERT)) }
+            }
+        return posted.newer(tag, incoming, active, SystemClock.elapsedRealtime(), alert)
     }
 
     /** Active non-summary, non-call notifications for WebView catch-up tidying (`notifications.list`). */
@@ -170,6 +172,7 @@ internal object NotificationRender {
     private const val COUNT = "org.libdither.chat.count"
     /** The newest message a notification shows, in the hub's milliseconds (the push's `ts`, else its last line's). */
     private const val TS = "org.libdither.chat.ts"
+    private const val ALERT = "org.libdither.chat.alert"
     /** A list row's lines and their times, kept in its extras so a clear can drop those already read. */
     private const val LINES = "org.libdither.chat.lines"
     private const val LINE_TS = "org.libdither.chat.lineTs"
@@ -352,7 +355,8 @@ internal object NotificationRender {
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
-            if (newerShowing(c, conv, latestTs)) return@synchronized PostResult.DROPPED
+            val alert = tier == "push" && d.optBoolean("alert", true)
+            if (newerShowing(c, conv, latestTs, alert)) return@synchronized PostResult.DROPPED
 
             val people = LinkedHashMap<String, Person>()
             fun person(l: Notifications.Line): Person = people.getOrPut(l.key) {
@@ -370,7 +374,6 @@ internal object NotificationRender {
             // A chat shows once: its row on the list goes.
             unlist(c, conv)
 
-            val alert = d.optBoolean("alert", true)
             val (small, color) = Looks.badge(c, d.optString("network"))
             val sid = Notifications.shortcutId(conv)
             val b = Notification.Builder(c, if (tier == "quiet") NotificationChannels.QUIET else NotificationChannels.MESSAGES)
@@ -394,16 +397,17 @@ internal object NotificationRender {
                 .setGroup(if (tier == "quiet") SHADE_GROUP else sid)
             // Not even a new one may sound: a notification in a group that leaves alerting to the group's summary is
             // muted, and neither summary ever alerts. setSilent (Android 12+) does exactly this; this also works on 10 and 11.
-            if (!alert || tier == "quiet") b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            if (!alert) b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
             b.addExtras(
                 Bundle().apply {
                     latestTs?.let { putLong(TS, it) }
+                    putBoolean(ALERT, alert)
                     putBoolean(KEEP, keep)
                 },
             )
-            attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = d.optString("messageId").ifEmpty { null }, shade = tier == "quiet")
+            attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = Notifications.seenMessageId(d), shade = tier == "quiet")
             nm(c).notify(conv, ID, b.build())
-            posted.record(conv, latestTs, SystemClock.elapsedRealtime())
+            posted.record(conv, latestTs, SystemClock.elapsedRealtime(), alert)
             foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
             PostResult.SHOWN
         }
@@ -483,7 +487,7 @@ internal object NotificationRender {
             val lines = filterUnreadLines(chat.lines, hasExplicitTs, clearedUpTo, keep)
             if (lines.isEmpty()) return@synchronized PostResult.SUPPRESSED
             val latestTs = if (lines.size == chat.lines.size) explicitNewest else lines.maxOf { it.ts }
-            if (newerShowing(c, key, latestTs)) return@synchronized PostResult.DROPPED
+            if (newerShowing(c, key, latestTs, alert = false)) return@synchronized PostResult.DROPPED
 
             val last = lines.last()
             val text = chat.text(last)
@@ -501,7 +505,6 @@ internal object NotificationRender {
                 .setContentText(text)
                 .setWhen(last.ts)
                 .setShowWhen(true)
-                .setContentIntent(Notifications.open(c, hash, tag.hashCode()))
                 .setAutoCancel(true)
                 .setGroup(LIST_GROUP)
                 .setSortKey(row.sort)
@@ -517,7 +520,6 @@ internal object NotificationRender {
             if (lines.size > 1) b.setStyle(Notification.InboxStyle().also { s -> lines.forEach { s.addLine(chat.text(it)) } })
             else b.setStyle(Notification.BigTextStyle().bigText(text))
             large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
-            attachActions(c, b, tag, nid, device, marks, false, null, list = true)
             val shown = synchronized(changes) {
                 val rows = listing(c).rows
                 rows[tag] = row
@@ -535,6 +537,8 @@ internal object NotificationRender {
                         nm(c).activeNotifications.any { it.tag == key && it.id == ID && it.notification.group == SHADE_GROUP }
                     nm(c).cancel(key, ID)
                     if (inShade) foldShade(c, removed = key)
+                    b.setContentIntent(Notifications.open(c, hash, tag.hashCode()))
+                    attachActions(c, b, tag, nid, device, marks, false, null, list = true)
                     nm(c).notify(tag, ID, b.build())
                     posted.record(key, latestTs, SystemClock.elapsedRealtime())
                     note(tag, row)
@@ -636,25 +640,34 @@ internal object NotificationRender {
             .setContentText(body)
             .setStyle(Notification.BigTextStyle().bigText(body))
             .setCategory(Notification.CATEGORY_MESSAGE)
-            .setContentIntent(Notifications.open(c, hash, tag.hashCode()))
             .setAutoCancel(!sticky)
             .addExtras(
                 Bundle().apply {
                     ts?.let { putLong(TS, it) }
+                    putBoolean(ALERT, !quiet)
                     putBoolean(KEEP, keep)
                 },
             )
         look?.large?.let { b.setLargeIcon(Icon.createWithBitmap(it)) }
-        attachActions(c, b, tag, nid, device, marks, false, null, list = false)
-        return synchronized(clearLock) {
-            val clearedUpTo = if (keep) null else loadCleared(c)[tag]
-            if (isCleared(ts, clearedUpTo, keep, startGen, clearGen[tag] ?: 0L)) return@synchronized PostResult.SUPPRESSED
-            if (newerShowing(c, tag, ts)) return@synchronized PostResult.DROPPED
+        return postIfCurrent(
+            cleared = { isCleared(ts, if (keep) null else loadCleared(c)[tag], keep, startGen, clearGen[tag] ?: 0L) },
+            stale = { newerShowing(c, tag, ts, !quiet) },
+        ) {
+            b.setContentIntent(Notifications.open(c, hash, tag.hashCode()))
+            attachActions(c, b, tag, nid, device, marks, false, null, list = false)
             nm(c).notify(tag, ID, b.build())
-            posted.record(tag, ts, SystemClock.elapsedRealtime())
-            PostResult.SHOWN
+            posted.record(tag, ts, SystemClock.elapsedRealtime(), !quiet)
         }
     }
+
+    /** FLAG_UPDATE_CURRENT mutates the visible row's actions even when the new notification never posts. */
+    internal fun postIfCurrent(cleared: () -> Boolean, stale: () -> Boolean, post: () -> Unit): PostResult =
+        synchronized(clearLock) {
+            if (cleared()) return@synchronized PostResult.SUPPRESSED
+            if (stale()) return@synchronized PostResult.DROPPED
+            post()
+            PostResult.SHOWN
+        }
 
     /** The delete intent, Reply and the marks. */
     private fun attachActions(

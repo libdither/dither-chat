@@ -740,17 +740,19 @@ conversation's unread lines, so the notification grows instead of being replaced
 
 - **Who gets what** (`notify.ts` `Notifier.message`). Sound goes to eligible devices and open pages. Show goes
   silently to phones and updates open pages. A Sound softened to Show by desktop use can still toast there
-  (`deskToast`). Inbox and Unread chat messages stay in the app. When a browser renews a subscription, it supplies
-  the old endpoint so the hub can carry over the label, device association, rules and clear support.
+  (`deskToast`). Inbox and Unread chat messages stay in the app. When a browser or Android app renews a subscription,
+  it supplies the old endpoint so the hub can carry over the label, device association, rules and clear support.
+  The hub checks device exclusions again after loading pictures and tracks a pending delivery through renewal
+  so a later read clears the notification on the replacement registration.
 - **What a push carries**, besides `title`, `body`, `icon` and the rest: `tier` (`push`, `quiet` or `digest`),
-  `importance` (0 to 1, where known), `messageId` (so the row can be marked from where it shows), `lines` (the last
-  six messages from others since you last read the conversation or wrote there (Signal uses only the last read), on the list or above, oldest first
-  and ending with this one; each `{ author, key, body, ts }`, where a body's mentions and channels read as names,
-  `@Ann` and `#general`, never as their ids), `icons` (a picture per author `key`), `count` (unread
-  from others), `conv` (`{ title, shape: 'direct' | 'group' | 'channel', icon }`, a channel's icon being its
-  server's), `sender` (`{ name, key, icon }`), and `alert`. The oldest lines go first when the push would pass about
-  3.5 KB. `level` is still sent for an app from before the tiers and is only ever `push` (an alert) or `quiet`
-  (everything silent); an app reads `tier` and falls back to `level` when a hub does not send it.
+  `importance` (0 to 1, where known), `messageId` (for feedback), `lines` (up to six messages from others since
+  you last read the conversation or wrote there, with Signal using only the last read), `icons` (a picture per
+  author `key`), `count` (unread from others), `conv` (`{ title, shape: 'direct' | 'group' | 'channel', icon }`),
+  `sender` (`{ name, key, icon }`), and `alert`. A channel uses its server's icon. Lines at Inbox or above appear
+  oldest first through the newest displayed message. Each carries `{ author, key, body, ts }`, with mentions
+  and channels shown as names. The oldest lines go first when the push would pass about 3.5 KB. Older apps
+  read `level`, either `push` (an alert) or `quiet` (everything silent). Newer apps read `tier` and fall back
+  to `level` when the hub omits it.
 - **A row keeps its highest tier.** The push's `tier` is the highest among the lines it shows (`Grouped.tier`), not
   only this message's: a list message in a channel where a mention of you is still unread updates that Conversation
   row, it does not turn it into a list row, and a later message in a chat with an unread alert leaves it an alert's
@@ -762,12 +764,13 @@ conversation's unread lines, so the notification grows instead of being replaced
   A Show update never extends either clock. The hub reserves the interruption cost while sending and saves the
   time of the last accepted sound across restarts.
 - **Updates in flight.** A browser or Android device checks the row's timestamp immediately before posting.
-  An older update cannot replace a newer visible row. A browser satisfies the push requirement with the same
+  An older update cannot replace a newer visible row. At equal timestamps a Sound can upgrade a silent row,
+  and a silent update leaves an existing Sound and its actions intact. A browser satisfies the push requirement with the same
   short-lived silent notification it uses after a read. An older push dropped this way leaves the newer row
   tracked for read clears. When a late decision escalates a message, the notification keeps the most recent
-  displayed lines and timestamp while the earlier message still triggers the alert.
-  A read during delivery triggers another clear after
-  acceptance, including for notices.
+  displayed lines and timestamp while the earlier message still triggers the alert. In that case `messageId`
+  identifies the trigger for feedback, and `seenMessageId` identifies the newest line for an inline reply's
+  `seenUpTo`. A read during delivery triggers another clear after acceptance, including for notices.
 - **One in-app banner per chat or email thread.** A new alert or a silent follow-up to an alert updates the banner
   in place and restarts its timer. Entering a chat or returning to its tab clears the banners for the conversations
   it shows. Opening a person's chat through one email also clears banners for the other threads and direct messages
@@ -877,9 +880,10 @@ Their notifications go:
 
 Chromium's `getNotifications()` lists only what it sees on screen, or what was written after the call began: one
 written just before it and still on its way to the screen is deleted from the list for good, though it still shows,
-and then no read closes it. A page's tidy that runs while a push is being shown can do that, rarely; nothing here
-works around it. `sw.js` marks `dither:shown` (with the tag) once a notification is on screen, and
-`scripts/verify-clear.ts` reads the worker's notifications only after the marks of what it pushed.
+and then no read closes it. The worker serializes notification reads and posts across all tags while loading
+pictures concurrently. A page's own tidy can still race a worker post. Once the notification is on screen,
+`sw.js` marks `dither:shown` with its tag. `scripts/verify-clear.ts` reads the worker's notifications only after
+the marks of what it pushed.
 
 A browser must show something for every push (`userVisibleOnly`), and a clear shows nothing, so each browser's rules
 decide what one costs, and the hub sends them only where they are cheap or capped:
@@ -923,8 +927,8 @@ decide what one costs, and the hub sends them only where they are cheap or cappe
   longer tidies up when the app opens. Desktop browser alerts use the same 600 s `TTL` (`DESKTOP_ALERT_TTL`) so a laptop
   asleep for hours does not wake up to a flood of stale alerts whose clears have already expired (phones and `keep`/test
   pushes keep the default 24-hour TTL). Each conversation has separate Web Push topics for sounding
-  (`c_<16-char hash>`) and silent (`q_<16-char hash>`) updates. The relay keeps the latest of each kind, even when
-  requests arrive out of order. Clears use the separate header `Topic: clear` (RFC
+  (`c_<16-char hash>`) and silent (`q_<16-char hash>`) updates. A silent update cannot displace a pending Sound
+  at the relay. Within one topic the relay follows arrival order. Clears use the separate header `Topic: clear` (RFC
   8030: at most 32 URL-safe base64 characters, per subscription), so a clear waiting at the push service is replaced by
   the next one without displacing any chat's alert, and carries everything cleared in the last ten minutes (`more`, 40
   tags at most). A push service that ignores the topic delivers each clear, and the hub has counted each one against the
