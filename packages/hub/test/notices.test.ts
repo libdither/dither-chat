@@ -9,8 +9,7 @@
  */
 import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { Delivery } from '../src/delivery.ts';
@@ -26,6 +25,7 @@ import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
 import { stub } from './fixtures/accounts-client-stub.ts';
 import { FakeClock } from './fixtures/clock.ts';
+import { memTempDir } from './fixtures/memdir.ts';
 
 const MIN = 60_000;
 const T0 = Date.UTC(2026, 10, 12, 15, 0);
@@ -128,7 +128,7 @@ afterEach(() => {
 const note = (o: Partial<FakeNotification> & Pick<FakeNotification, 'id'>): FakeNotification => ({ source: 'github', title: `Notice ${o.id}`, body: null, url: null, reason: 'subscribed', context: 'o/r', subject: null, actors: [], at: T0, unread: true, ...o });
 
 function world(o: { judge?: (t: string) => Promise<number | null>; level?: 'read' | 'write'; sends?: () => boolean; before?: (path: string) => void } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'dither-notices-'));
+  const dir = memTempDir('dither-notices-');
   o.before?.(join(dir, 'hub.sqlite'));
   const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
   store.db.exec('PRAGMA synchronous = OFF');
@@ -645,7 +645,7 @@ describe('asking dither-accounts for notices', () => {
   });
 
   async function hub(saved: boolean, self: typeof stub.self) {
-    const dir = mkdtempSync(join(tmpdir(), 'dither-notices-remote-'));
+    const dir = memTempDir('dither-notices-remote-');
     const store = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
     if (saved) writeFileSync(join(dir, 'accounts-app.json'), JSON.stringify({ app: 'app_stub', token: 'token_stub', url: 'http://manager.test' }));
     // It manages every chat kind already: only notices are in question here.
@@ -678,12 +678,14 @@ describe('asking dither-accounts for notices', () => {
     expect(h.notices.access()).toBe('pending');
   });
 
-  test('waiting or declined: not asked again; declined says so, and Ask again asks', async () => {
-    let h = await hub(true, { requests: [{ interface: 'notifications', state: 'pending' }] });
+  test('a pending request is not repeated', async () => {
+    const h = await hub(true, { requests: [{ interface: 'notifications', state: 'pending' }] });
     expect(stub.asked).toEqual([]);
     expect(h.notices.access()).toBe('pending');
-    cleanup?.();
-    h = await hub(true, { requests: [{ interface: 'notifications', state: 'denied' }] });
+  });
+
+  test('a decline is shown until Ask again requests access', async () => {
+    const h = await hub(true, { requests: [{ interface: 'notifications', state: 'denied' }] });
     expect(stub.asked).toEqual([]);
     expect(h.notices.access()).toBe('denied');
     await h.notices.askAgain();

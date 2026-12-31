@@ -310,6 +310,11 @@ export class ImportSources {
     return job;
   }
 
+  /** Wait for this source's active check, including its workers, without starting another one. */
+  async settled(id: string): Promise<void> {
+    await this.jobs.get(id);
+  }
+
   private async runCheck(id: string) {
     const src = this.readSource(id);
     if (!src) return;
