@@ -297,6 +297,8 @@ export interface ScheduleBody {
   attachments?: string[];
   silent?: boolean;
   mentionReplied?: boolean;
+  /** Send the link as text, even if the account allows previews. */
+  noPreview?: boolean;
   /** ms epoch. Required for one-shot timed sends; optional for event triggers (defaults to now) or calendar repeats (computed from repeat). */
   dueAt?: number;
   trigger?: ScheduledTrigger;

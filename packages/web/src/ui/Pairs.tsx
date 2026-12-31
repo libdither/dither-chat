@@ -28,7 +28,7 @@ import { LazyPicker } from './kit/lazy.tsx';
 import { cameFrom, live, picked } from '../pairpick.ts';
 import { isEmailRoute } from '../mail/chats.ts';
 import { packDraft, readBox, setTarget } from '../mail/threadReply.ts';
-import { migrateDraftFiles } from '../composerDrafts.ts';
+import { dismissedPreviewKey, migrateDraftFiles } from '../composerDrafts.ts';
 
 // ------------------------------------------------------------------ pairs
 
@@ -212,6 +212,11 @@ export function focusPair(personId: string, from: string | null, to: string, at?
         const portable = isEmailRoute(to) && target && 'subject' in target && target.subject != null;
         localStorage.setItem(k(to), portable ? packDraft(to, text, target) : text);
         localStorage.removeItem(k(from));
+        const dismissed = localStorage.getItem(dismissedPreviewKey(from));
+        if (dismissed) {
+          localStorage.setItem(dismissedPreviewKey(to), dismissed);
+          localStorage.removeItem(dismissedPreviewKey(from));
+        }
         if (isEmailRoute(from)) setTarget(from);
       }
     } catch {}

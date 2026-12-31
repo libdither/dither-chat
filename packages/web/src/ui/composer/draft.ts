@@ -1,8 +1,9 @@
 import type * as P from '@dither-chat/protocol';
+import { firstLink } from '@dither-chat/protocol';
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { coarsePointer } from '../../phone.ts';
 import { android } from '../../android.ts';
-import { routeShowsConversation, type Attached } from '../../composerDrafts.ts';
+import { dismissedPreviewKey, routeShowsConversation, type Attached } from '../../composerDrafts.ts';
 import { convById, isEmailRoute, isMailPlace, isMailThread, refill } from '../../mail/chats.ts';
 import { chooseThread, mailBoxes, packDraft, readBox, replyOf, setTarget, subjectOf, targetOf, threadMessage } from '../../mail/threadReply.ts';
 import { chatPersonOf, directsOf } from '../../model.ts';
@@ -15,7 +16,7 @@ import { takeQuietOpen } from '../NextUnreadLazy.tsx';
 
 /** Keep the live textarea, saved draft and temporary edit in sync across route changes. */
 export function useComposerDraft({
-  convId, draft, draftFlush, also, disabledReason, reply, onEdit, queuedSend, canAttach, addFiles,
+  convId, draft, draftFlush, also, disabledReason, reply, onEdit, queuedSend, canAttach, addFiles, trackLinks,
 }: {
   convId: string;
   draft?: string;
@@ -26,6 +27,7 @@ export function useComposerDraft({
   onEdit: () => void;
   queuedSend: boolean;
   canAttach: boolean;
+  trackLinks?: boolean;
   addFiles: (list: File[]) => Promise<unknown>;
 }) {
   const place = draft ?? convId;
@@ -48,6 +50,15 @@ export function useComposerDraft({
   }, [place]);
 
   const draftKey = `dither-chat:draft:${place}`;
+  const dismissedKey = dismissedPreviewKey(place);
+  const [dismissed, setDismissed] = useState<string | null>(null);
+  const rememberDismissal = (url: string | null) => {
+    setDismissed(url);
+    try {
+      if (url) localStorage.setItem(dismissedKey, url);
+      else localStorage.removeItem(dismissedKey);
+    } catch {}
+  };
   const draftKeyNow = useRef(draftKey);
   draftKeyNow.current = draftKey;
   const [text, setText] = useState(() => readBox(place).text);
@@ -103,6 +114,9 @@ export function useComposerDraft({
   useLayoutEffect(() => {
     flushDraft();
     const { text: draft, target } = readBox(place, !!reply);
+    const hidden = localStorage.getItem(dismissedKey);
+    if (hidden && hidden !== firstLink(draft)) rememberDismissal(null);
+    else setDismissed(hidden);
     // An empty box can already have a private recipient picked before a trip to another chat.
     if (isMailThread(place) && (draft || !replyOf(place)?.only)) setTarget(place, target);
     if (isEmailRoute(place) && draft) setTarget(place, target);
@@ -158,7 +172,8 @@ export function useComposerDraft({
     prev.includes('@') ||
     next.includes('@') ||
     prev.includes('<') ||
-    next.includes('<');
+    next.includes('<') ||
+    (trackLinks && firstLink(prev) !== firstLink(next));
   const type = (v: string, opts?: { fromInput?: boolean; immediate?: boolean; sent?: boolean }) => {
     dismissClear();
     const prev = textNow.current;
@@ -167,6 +182,7 @@ export function useComposerDraft({
     else if (needsRenderForText(prev, v)) setText(v);
     else syncGrow(ta.current, v, growState.current, prev);
     if (edit) return;
+    if (dismissed && dismissed !== firstLink(v)) rememberDismissal(null);
     if (isMailThread(place)) {
       if (!v && (!opts?.fromInput || !replyOf(place)?.only)) setTarget(place);
       else if (v && !replyOf(place)) setTarget(place, { messageId: threadMessage(place, reply)?.id ?? null, only: null });
@@ -259,6 +275,12 @@ export function useComposerDraft({
     }
   };
   const curText = textNow.current;
+  const link = trackLinks && !edit ? firstLink(curText) : null;
+  const dismissPreview = () => {
+    flushDraft();
+    rememberDismissal(link);
+    ta.current?.focus({ preventScroll: true });
+  };
   useGrow(ta, curText, growState);
   useEffect(() => {
     if (reply) ta.current?.focus();
@@ -281,6 +303,7 @@ export function useComposerDraft({
         if (clearToast.current !== id || textNow.current) return;
         if (savedTarget) setTarget(place, savedTarget);
         type(saved);
+        if (dismissed) rememberDismissal(dismissed);
         ta.current?.focus({ preventScroll: true });
       },
     });
@@ -330,6 +353,6 @@ export function useComposerDraft({
 
   return {
     posting, postDraft, flushDraft, text, textNow, curText, type, clearText,
-    ta, taEl, taRef, edit, cancelEdit,
+    ta, taEl, taRef, edit, cancelEdit, link, dismissed, dismissPreview,
   };
 }

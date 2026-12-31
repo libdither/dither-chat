@@ -32,7 +32,7 @@ import { ImportSources } from './imports/sources.ts';
 import { Calls, type CallSocketData, type VoiceSocketData } from './calls.ts';
 import type { CallRoomSocketData } from './democalls.ts';
 import { compress, PackedFiles, pickEncoding } from './compress.ts';
-import { firstLink, unfurl } from './unfurl.ts';
+import { LinkPreviews } from './unfurl.ts';
 import { UsageStore } from './usage.ts';
 import { ClickCounts } from './clicks.ts';
 import type { Attention } from './attention.ts';
@@ -436,6 +436,7 @@ export class HubServer {
   readonly build = codeBuild(resolve(import.meta.dir, '../../..'));
   /** Each chat's sends, kept until the network has them, in order, held when the chat moved on (sendqueue.ts). */
   readonly queue: SendQueue;
+  private readonly previews: LinkPreviews;
   /** Messages a viewed receipt was asked for (once each; viewed). */
   private viewedSent = new Set<string>();
   private callRoom: DemoCallRoomHandle | null = null;
@@ -450,6 +451,7 @@ export class HubServer {
     if (!existsSync(opts.dataDir)) mkdirSync(opts.dataDir, { recursive: true, mode: 0o700 });
     if (opts.demoCallRoom) this.callRoom = opts.demoCallRoom;
     this.auth = new Auth(opts.dataDir);
+    this.previews = new LinkPreviews(join(opts.dataDir, 'previews'));
     this.loginRouter = this.buildLoginRouter();
     this.uploads = new Uploads(join(opts.dataDir, 'uploads'));
     this.transforms = new TransformManager(this.uploads, opts.dataDir, { onUpdate: (job) => this.broadcast([{ t: 'uploadTransform', job }]) });
@@ -735,6 +737,7 @@ export class HubServer {
       chatRoute: (chatId, b) => this.chatRoute(chatId, b),
       readConversation: (cid, ts) => this.readConversation(cid, ts),
       queueSend: (cid, b) => this.queueSend(cid, b),
+      previews: this.previews,
       sendRefusal: (cid, a) => this.sendRefusal(cid, a),
       mediaBytes: (raw, a) => this.mediaBytes(raw, a),
       archiveOne: (u, a, from) => this.archiveOne(u, a, from),
@@ -905,6 +908,7 @@ export class HubServer {
     clearInterval(this.pruneTimer);
     this.sendExtras.later.stop();
     this.queue.stop();
+    this.previews.clear();
     this.transforms.stop();
     this.timelines.stop();
     this.follows.stop();
@@ -1527,7 +1531,7 @@ export class HubServer {
     if (media.voice) files = files.map((f, i) => (i === 0 ? { ...f, voice: media.voice } : f));
     if (b.gif === true && files.length === 1 && !media.voice && can.includes('sendGifs')) files = [{ ...files[0]!, gif: true }];
     const text = lowerForSend(s, conversationId, accCaps, b.body ?? '');
-    const preview = files.length || sticker ? null : await this.linkPreview(accountId, text);
+    const preview = files.length || sticker || b.noPreview ? null : await this.previews.forSend(acc, text).catch(() => null);
     let result: unknown;
     const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
     const sendTimeout = files.length ? Math.min(600_000, Math.max(180_000, 60_000 + Math.ceil(totalBytes / (128 * 1024)) * 1000)) : undefined;
@@ -1579,16 +1583,6 @@ export class HubServer {
     if (!this.typingGate.allow(accountId, conversationId, stop)) return { sent: false, why: 'throttled' };
     this.sup.command(accountId, { t: 'typing', conversation: conv.nativeId, ...(stop ? { stop: true } : {}) }, 15_000).catch(() => {});
     return { sent: true, accountId };
-  }
-
-  private async linkPreview(accountId: string, body: string): Promise<P.LinkPreviewOut | null> {
-    const acc = this.store.account(accountId);
-    if (!acc || !(JSON.parse(acc.capabilities) as P.Capability[]).includes('linkPreviews')) return null;
-    const url = firstLink(body);
-    if (!url) return null;
-    const dir = join(this.opts.dataDir, 'previews');
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    return unfurl(url, dir, crypto.randomUUID()).catch(() => null);
   }
 
   viewed(messageId: string): { sent: boolean; why?: string } {

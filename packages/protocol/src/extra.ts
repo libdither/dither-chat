@@ -104,6 +104,26 @@ export interface MessageExtra {
   sms?: 'sms' | 'mms';
 }
 
+/** The first http(s) link in a message body, outside code. */
+export function firstLink(body: string): string | null {
+  if (!body.includes('://')) return null;
+  const text = body.replace(/```[\s\S]*?```/g, ' ').replace(/`[^`\n]*`/g, ' ');
+  const m = /https?:\/\/[^\s<>"'`)\]]+/i.exec(text);
+  if (!m) return null;
+  const url = m[0].replace(/[.,;:!?*_~|]+$/, '');
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The draft shows a data URL. Only the adapter receives a local file path. */
+export interface DraftLinkPreview extends Omit<LinkPreviewOut, 'image'> {
+  thumbnail?: string;
+}
+
 /**
  * A link preview to send with a message (the `send` command's `preview`, capability 'linkPreviews'): the hub fetched
  * it from the first link in the body, through the media proxy's rules (public addresses only, size caps).

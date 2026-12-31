@@ -7,6 +7,8 @@
  */
 import type * as P from '@dither-chat/protocol';
 
+export const DEMO_LINK_PREVIEW = { url: 'https://example.com/mesa/hours', title: 'Mesa Climbing: hours', description: 'Open 6am to 11pm on weekdays.' };
+
 export const DEMO_SEND_CAPS: P.Capability[] = ['silentSend', 'replyMention', 'suppressEmbeds', 'savedMessages', 'nativeScheduled'];
 
 interface DemoSendHost {

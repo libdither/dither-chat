@@ -46,17 +46,27 @@ request (the quiet rule: dither-accounts docs/signal.md), or unless your phone's
 
 ## Link previews you send
 
-An account with the `linkPreviews` capability gets a preview with what you send: the hub fetches the first link in
-the text (`packages/hub/src/unfurl.ts`) and passes `send`'s `preview` (`url, title, description?, image?`), the way
-Signal's apps make one on the sender's device. The fetch keeps the media proxy's rules (`fetchsafe.ts`): public
-addresses only, every redirect checked again, no credentials in the URL, at most 512 KB of the page (HTML only) and 1 MB
-of its picture (JPEG, PNG, WebP or GIF), five seconds each. A page without a title, or anything that goes wrong, is no
-preview, never a failed send. The picture is a file in `<data>/previews` for the length of the send. Messages with
-files carry none, as on Signal.
+When Signal's **Generate link previews** setting is on, the composer shows a card above the text for the first
+HTTP or HTTPS link outside code. Press **×** on the card, even while it loads, to send the words and link alone.
+The choice stays with that draft until you change or remove the first link. It also applies to offline retries
+and Send later. To remove a preview after sending, see [Remove Link Preview](sending.md#remove-embeds-report).
 
-Signal's adapter offers `linkPreviews` only while your phone's link-preview setting is on, so the hub fetches nothing
-for an account whose owner turned previews off; the adapter checks again when it sends, and leaves out a preview whose
-link is not in the text (signal-cli's rule). The site sees the hub fetch the page, as it would see your phone.
+After a short pause the composer sends just the URL and sending account to
+`POST /api/conversations/:id/link-preview`. **The site can see a request from the hub before you send**, even
+if you then dismiss the card or discard the draft. The hub checks the conversation and the account's
+`linkPreviews` capability. It shares the lookup with the send, keeping up to eight results in memory for five
+minutes each, keyed by account and URL. A later send can fetch the page again. With `noPreview: true` the hub
+skips the lookup entirely at send time.
+
+The hub passes the optional `preview` (`url, title, description?, image?`) to the adapter. The fetch
+(`packages/hub/src/unfurl.ts`) follows the media proxy's rules (`fetchsafe.ts`). Only public addresses are
+allowed, each redirect is checked again and URLs with credentials are refused. The limits are 512 KB of HTML,
+1 MB for the picture (JPEG, PNG, WebP or GIF) and five seconds each. If the page has no title or the lookup
+fails, the message still goes out. The adapter reads the picture from a temporary file in `<data>/previews`
+during the send. Messages with files or stickers skip the preview.
+
+Signal's adapter offers `linkPreviews` only while the phone's setting is on. It checks again when sending
+and leaves out a preview whose URL is missing from the message (signal-cli's rule).
 
 ## Your phone's settings (Signal)
 
