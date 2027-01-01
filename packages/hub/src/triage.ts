@@ -27,8 +27,11 @@ import { namedTokens } from './mentionrefs.ts';
 import { describeActivity, type ActivityStore, type Features } from './activity.ts';
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
-import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, residualWantDelta, wantPrior, type Participation } from './loudness.ts';
-import { computeMessageValue, decideInterrupt, storedValue, groupInboxOnly, isValueLive, valueLoudness, valueReasons, type MessageValue } from './value.ts';
+import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, type Participation } from './loudness.ts';
+import { subjects } from './evidence.ts';
+import { preferences } from './preferences.ts';
+import { scorePreference, snapshot } from './preference-score.ts';
+import { storedValue, groupInboxOnly, isValueLive, type MessageValue } from './value.ts';
 import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
 import type { Hindsight } from './hindsight.ts';
@@ -128,7 +131,7 @@ export class Triage {
   priorsOf: (() => GraphPriors | null) | null = null;
   /** Expected visit duration estimator (attention.ts `estimateTime`), for value.ts. */
   estimateTimeOf: ((conversationId: string, shape: string, personKey: string | null, pReply: number, now: number) => { readMin: number; replyMin: number } | null) | null = null;
-  /** Bayesian hindsight learner (hindsight.ts) supplying learned multipliers and pricing adjustments. */
+  /** Conversation worth and rating API. Message scoring reads preferences.ts directly. */
   hindsight: Hindsight | null = null;
   /** Whether the physical value engine decides live (default true unless DITHER_VALUE_LIVE=0). */
   valueLive = isValueLive();
@@ -158,7 +161,7 @@ export class Triage {
   }
 
   private interactions: InteractionLog | null = null;
-  private markedCache: { at: number; convs: Set<string>; authors: Set<string> } | null = null;
+  private markedCache: { revision: number; at: number; convs: Set<string>; authors: Set<string> } | null = null;
 
   constructor(
     private store: Store,
@@ -188,29 +191,21 @@ export class Triage {
 
   /** Places and people you marked "should have alerted" in the last `MARKED_FOR`. */
   marked(now = Date.now()): { convs: Set<string>; authors: Set<string> } {
+    const model = preferences(this.store.db);
+    model.sync(now);
     const c = this.markedCache;
-    if (c && now - c.at < 60_000 && now >= c.at) return c;
+    if (c && c.revision === model.revision && now - c.at < 60_000 && now >= c.at) return c;
     const convs = new Set<string>();
     const authors = new Set<string>();
     for (const r of this.store.raw<Row>(
-      `SELECT m.conversation_id AS conv, COALESCE(i.person_id, m.author_id) AS author, a.scope, a.reason, a.parts, a.until
-       FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
-       LEFT JOIN attn_answer a ON a.id = (SELECT id FROM attn_answer WHERE message_id = t.message_id ORDER BY at DESC LIMIT 1)
-       WHERE t.alert_mark = 1 AND t.marked_at > ?`,
-      now - MARKED_FOR,
+      `SELECT subject_kind, subject_id FROM evidence WHERE at > ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+       AND value > 0 AND aspect IN ('worth','urgency') AND source NOT IN ('reply','session')
+       AND subject_kind IN ('chat','person')`, now - MARKED_FOR, now,
     )) {
-      if (r.until != null && r.until <= now) continue;
-      const targets = r.parts ? JSON.parse(r.parts) : [];
-      if (r.reason && !['person_matters', 'chat_matters'].includes(r.reason)) continue;
-      const scope = r.reason === 'person_matters' ? 'person' : r.reason === 'chat_matters' ? 'chat' : r.scope;
-      if (scope !== 'person' && (!targets.length || targets.includes('chat'))) convs.add(r.conv);
-      if (r.author && scope !== 'chat' && (!targets.length || targets.includes('person'))) authors.add(r.author);
+      if (r.subject_kind === 'chat') convs.add(r.subject_id);
+      else authors.add(r.subject_id);
     }
-    // A missed message opens the local urgency check here, without enrolling its sender's other chats.
-    for (const r of this.store.raw<Row>(`SELECT conversation_id FROM attn_answer WHERE at > ? AND vote = 'down' AND band IN ('inbox', 'unread')`, now - MARKED_FOR)) {
-      if (r.conversation_id) convs.add(r.conversation_id);
-    }
-    this.markedCache = { at: now, convs, authors };
+    this.markedCache = { at: now, revision: model.revision, convs, authors };
     return this.markedCache;
   }
 
@@ -537,7 +532,7 @@ export class Triage {
     if (content && Object.keys(content).length && d.features) d.features.x = { ...d.features.x, ...content };
 
     const prefs = this.loud?.prefs() ?? DEFAULT_ATTENTION_PREFS;
-    const model = this.loud?.model ?? emptyAttnModel();
+    const model = this.valueLive ? emptyAttnModel() : this.loud?.model ?? emptyAttnModel();
     const mo = this.momentOf?.(now) ?? { desk: false, sinceSound: null };
     const moment = { desk: prefs.computerFirst && mo.desk, hour: new Date(now).getHours(), sinceSound: mo.sinceSound };
     const ws = words(m.body ?? '');
@@ -586,22 +581,6 @@ export class Triage {
       );
       if (sp.length) recentSpeakers = sp.map((r) => r.k as string);
     }
-    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
-    const hp = this.hindsight?.priceParams;
-    const post = this.hindsight?.posteriorFor(m.conversation_id, f.author ?? null, now);
-    let combinedExplicitLog: number;
-    if (this.hindsight) {
-      // Hindsight already folds `attn_answer` and passive behavior for this chat/author; only layer residual
-      // topic (`w:*`) and ambient group quieting (`conv:*&!you`) deltas from `attn_model.want` to avoid double-counting.
-      const residual = Math.max(-1.0, Math.min(0.6, residualWantDelta(f, ws, part, model) * 0.45));
-      combinedExplicitLog = (post && post.n > 0 ? post.mean : 0) + residual;
-    } else {
-      const baseWant = Math.max(0.001, Math.min(0.999, wantPrior(f, part)));
-      const wantZ0 = Math.log(baseWant / (1 - baseWant)) + 1.2 * part.recent + 1.0 * part.habit;
-      const outWant = Math.max(0.001, Math.min(0.999, out.parts.want));
-      const wantZ = Math.log(outWant / (1 - outWant));
-      combinedExplicitLog = Math.max(-1.0, Math.min(0.8, (wantZ - wantZ0) * 0.45));
-    }
     const gapWindow = 7 * 86_400_000;
     const vantageAccs = this.store.vantageAccounts('conversation', m.conversation_id);
     const recentGaps = readEffectiveGaps(this.store.db, vantageAccs, now - gapWindow, now, { includeOngoingAt: now });
@@ -622,31 +601,29 @@ export class Triage {
         sinceSoundMs: moment.sinceSound,
         quietHours: !!out.parts.quiet,
       },
-      priceParams: {
-        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
-        deskSwitchLog: hp?.deskSwitchLog ?? 0,
-      },
       priors,
       authorKey: f.author ?? null,
       recentSpeakers,
-      ...(this.hindsight ? { neighborLogMult: this.hindsight.neighborLogMult } : {}),
-      ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
       ...(observationGapFrac >= 0.05 ? { observationGapFrac } : {}),
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
       silently,
     };
-    const value = d.value = computeMessageValue(valInput);
-    const interrupt = (desk: boolean) => decideInterrupt(value, valInput.priceCtx.silentDelaysMin, { ...valInput.priceCtx, desk }, valInput);
-    const shadowVal = interrupt(moment.desk);
+    const replay = snapshot(valInput, out.parts.want);
+    const ruleLabel = d.forced ? 'Always alert' : mentionsOnly ? 'Mentions only' : f.cap ? 'List only' : undefined;
+    const targets = subjects(f, ws);
+    const interrupt = (desk: boolean) => scorePreference({ ...replay, price: { ...replay.price, desk } }, f, part,
+      preferences(this.store.db).forMessage(targets, desk, now), prefs.readily, ruleLabel);
+    const live = interrupt(moment.desk);
+    const shadowVal = live.decision;
+    d.value = live.value;
 
     const useVal = this.valueLive;
     if (useVal && silently && (d.forced || (shadowVal.band === 'show' && shadowVal.spoilageSoundMin > shadowVal.interruptCostMin && !valInput.priceCtx.quietHours))) {
       wasSilenced = true;
     }
     const finalBand = useVal ? shadowVal.band : out.band;
-    const finalLoudness = useVal ? (d.forced ? (silently ? 79 : 100) : valueLoudness(shadowVal)) : out.loudness;
-    const ruleLabel = d.forced ? 'Always alert' : mentionsOnly ? 'Mentions only' : f.cap ? 'List only' : undefined;
-    const finalReasons = useVal ? valueReasons(shadowVal, { rule: ruleLabel, silently: wasSilenced, part }) : out.reasons.slice(0, 10);
+    const finalLoudness = useVal ? live.loudness : out.loudness;
+    const finalReasons = useVal ? live.reasons : out.reasons.slice(0, 10);
 
     if (useVal) {
       delete d.deskToast;
@@ -655,7 +632,7 @@ export class Triage {
         !silently &&
         moment.desk &&
         shadowVal.band === 'show' &&
-        interrupt(false).band === 'sound'
+        interrupt(false).decision.band === 'sound'
       ) {
         d.deskToast = true;
       }
@@ -665,7 +642,8 @@ export class Triage {
       loudness: finalLoudness,
       band: finalBand,
       live: true,
-      parts: out.parts,
+      parts: useVal ? live.parts : out.parts,
+      ...(useVal ? { replay } : {}),
       reasons: finalReasons,
       part,
       moment: momentKeys(moment),
@@ -675,7 +653,7 @@ export class Triage {
     };
     d.decision = BAND_DECISION[finalBand];
     d.score = Math.round(finalLoudness) / 100;
-    d.probs = { alert: round(alert ?? UNJUDGED), important: round(out.parts.want) };
+    d.probs = { alert: round(alert ?? UNJUDGED), important: round(d.loud.parts!.want) };
     d.decidedBy = d.forced ? 'rules' : 'model';
     if (!d.forced) {
       if (d.unjudged) d.reasons.push('The local model did not answer: checking again');

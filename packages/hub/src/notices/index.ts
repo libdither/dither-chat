@@ -21,6 +21,7 @@
  * Kept 30 days; a marked one while it is learned from. Marks (`ntc_` ids on POST /api/messages/:id/feedback) join
  * chat's examples (inbox sources).
  */
+import { preferences } from '../preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { Router } from '../router.ts';
@@ -439,13 +440,10 @@ export class Notices implements NoticeSink {
     const mo = tr.momentOf?.(now) ?? { desk: false, sinceSound: null };
     const dNow = new Date(now);
     const inChat = !!this.st.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * 60_000);
-    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
-    const hp = tr.hindsight?.priceParams;
     const actor = n.actors[0];
     const authorKey = actor ? (actor.url ?? actor.name) : null;
     const pReplyHint = n.urgency === 'high' ? 0.7 : n.urgency === 'low' ? 0.02 : Math.max(0.25, o.judge ?? 0);
     const tEst = tr.estimateTimeOf?.(r.grp, 'notice', authorKey, pReplyHint, now) ?? { readMin: 0.25, replyMin: 0.8 };
-    const post = tr.hindsight?.posteriorFor(r.grp, authorKey, now);
     const usageRow = this.st.one<Row>('SELECT score, visit_score, score_at FROM place_usage WHERE kind = ? AND id = ?', 'conversation', r.grp);
     const readAffinity = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
     const rule = this.ruleFor(r.grp, r.account);
@@ -467,15 +465,10 @@ export class Notices implements NoticeSink {
         weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
         sinceSoundMs: mo.sinceSound,
       },
-      priceParams: {
-        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
-        deskSwitchLog: hp?.deskSwitchLog ?? 0,
-      },
+      preference: (s) => preferences(this.st.db).forMessage(s, prefs.computerFirst && mo.desk, now),
+      readily: prefs.readily,
       readMin: tEst.readMin,
       replyMin: tEst.replyMin,
-      priors: tr.priorsOf?.() ?? null,
-      ...(tr.hindsight ? { useHindsight: true, neighborLogMult: tr.hindsight.neighborLogMult } : {}),
-      ...(post && post.n > 0 ? { explicitLogMult: post.mean } : {}),
       readAffinity,
     });
     const ok = d.hold === null && (tr.valueLive ? d.decision === 'push' || d.decision === 'quiet' : d.decision === 'push' || d.decision === 'digest');
@@ -647,7 +640,7 @@ export class Notices implements NoticeSink {
     if (marks.less !== undefined) less = marks.less ? 1 : null;
     const any = alert !== null || less !== null;
     this.st.db.query('UPDATE notice SET alert_mark = ?, less_mark = ?, marked_at = ? WHERE id = ?').run(alert, less, any ? now : null, id);
-    this.o.triage.hindsight?.refit(now);
+    preferences(this.st.db).sync(now);
     return { ...(alert !== null ? { alert: !!alert } : {}), ...(less ? { less: true } : {}) };
   }
 

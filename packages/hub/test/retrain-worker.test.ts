@@ -38,7 +38,7 @@ async function setupWorld(file: string) {
   const activity = new ActivityStore(store);
   const triage = new Triage(store, activity);
   const votes = new TriageVotes(store, triage);
-  const loud = new LoudLearner(store);
+  const loud = new LoudLearner(store, undefined, true);
   triage.loud = loud;
   cleanups.push(() => {
     votes.stop();
@@ -192,7 +192,7 @@ describe('off-main-thread ML retraining', () => {
     votes.stop();
     loud.stop();
     const votesClean = new TriageVotes(store, triage);
-    const loudClean = new LoudLearner(store);
+    const loudClean = new LoudLearner(store, undefined, true);
     cleanups.push(() => {
       votesClean.stop();
       loudClean.stop();
@@ -216,7 +216,7 @@ describe('off-main-thread ML retraining', () => {
     // 4. Simulate hub restart on the same SQLite store: both learners immediately see dirty state and refit on tick 1.
     const triageAfter = new Triage(store);
     const votesAfter = new TriageVotes(store, triageAfter);
-    const loudAfter = new LoudLearner(store);
+    const loudAfter = new LoudLearner(store, undefined, true);
     triageAfter.loud = loudAfter;
     cleanups.push(() => {
       votesAfter.stop();

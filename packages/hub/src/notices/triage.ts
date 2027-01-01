@@ -1,29 +1,16 @@
 /**
- * Triage of notices (docs/notices.md): the tier a notice lands in, from chat's model (learn.ts) and chat's marks.
- * Notices have no Conversation tier: an alert, a row on the list, below the list, or silent.
- *
- * In order:
- *   1. Its group (`ntg_`, a repository, an app) or its account muted by a rule of yours: silent.
- *   2. Always alert on the group or the account: an alert.
- *   3. Else its two chances, which start from the source's urgency and move with your marks:
- *        high    alert 0.7, importance 0.9
- *        normal  alert from the local model's answer (the stop-now question, held to ALERT_BAR.other), importance 0.72
- *                (over the list's default level of 0.6 by a margin, so a little of what chat learned cannot sink it)
- *        low     alert 0.01, importance 0.15 (the local model is not asked)
- *      One that says one of your keywords starts at least as important as what the network notifies (NOTIFIED, 0.8):
- *      on the list, never an alert by itself.
- *      An alert at even odds or more; else on the list at your level of importance or more; else below it. List only
- *      on the group or the account keeps it from alerting.
- *   4. What came by a catch-up, was read already or came in late is rated but notifies nobody.
- *
- * The start is kept in the facts (`Facts.start`), so learning from a mark starts where the decision did.
+ * Notice urgency, the local judge and rules supply the prior. The shared preference estimate
+ * covers the group and sender. Catch-up, read and stale notices receive a rating only.
+ * The two legacy probabilities remain available to earlier clients and the fallback scorer.
  */
 import type * as P from '@dither-chat/protocol';
-import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, wordDelta, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
-import type { GraphPriors, NeighborObservation } from '../graph-priors.ts';
+import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFIED, predict, TIER_NAME, UNJUDGED, words as wordsOf, type Facts, type Level, type Model, type Namer } from '../learn.ts';
 import { BAND_DECISION, type Participation } from '../loudness.ts';
 import type { StoredLoud } from '../store.ts';
-import { noticeWaitVector, computeMessageValue, decideInterrupt, scoreValue, valueLoudness, valueReasons, type PriceContext, type PriceParams } from '../value.ts';
+import { subjects, type Subjects } from '../evidence.ts';
+import type { Preference } from '../preferences.ts';
+import { scorePreference, shift, snapshot } from '../preference-score.ts';
+import { noticeWaitVector, type PriceContext } from '../value.ts';
 
 const MIN = 60_000;
 
@@ -89,17 +76,11 @@ export interface NoticeContext {
   valueLive?: boolean;
   /** Observed moment context for attention pricing (value.ts). */
   priceCtx?: PriceContext;
-  /** Learned pricing adjustments (value.ts). */
-  priceParams?: PriceParams;
+  preference?: (s: Subjects) => Preference;
+  readily?: P.AttentionPrefs['readily'];
   /** Expected read and reply durations in minutes (timecost.ts). */
   readMin?: number;
   replyMin?: number;
-  /** Soft person-graph priors and hindsight posteriors (value.ts). */
-  priors?: GraphPriors | null;
-  neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
-  explicitLogMult?: number;
-  /** True when Hindsight is active for notices (even if this group has n = 0 evidence yet). */
-  useHindsight?: boolean;
   /** Reading affinity for this notice group (0..1). */
   readAffinity?: number;
 }
@@ -152,11 +133,6 @@ export function factsOf(n: NoticeInput, judge?: number, keyword = false): Facts 
 
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const round = (x: number) => Math.round(x * 1000) / 1000;
-const logit = (p: number) => {
-  const c = Math.max(0.001, Math.min(0.999, p));
-  return Math.log(c / (1 - c));
-};
-
 export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
   const src = sourceName(n.source);
   const said = `${src} says: ${n.reason ? n.reason.replace(/_/g, ' ') : 'a notice'} (${n.urgency})`;
@@ -175,11 +151,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
   }
   const facts = factsOf(n, c.judge, !!c.keyword);
   const words = wordsOf(textOf(n));
-  const p = predict(c.model, facts, words);
-  const start = facts.start!;
-  const learnedImpDelta = logit(p.probs.important) - logit(start.important);
-  const learnedAlertDelta = logit(p.probs.alert) - logit(start.alert);
-
+  const pref = c.preference?.(subjects(facts, words)) ?? null;
   const dNow = new Date(c.now);
   const priceCtx: PriceContext = c.priceCtx ?? {
     desk: false,
@@ -188,20 +160,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
     sinceSoundMs: null,
   };
-  const baseWait = noticeWaitVector(n.urgency, c.judge);
-  let wait: [number, number, number, number] = [...baseWait];
-  if (learnedAlertDelta < -0.5) {
-    const scale = Math.exp(Math.max(-4, learnedAlertDelta * 1.5));
-    const lost = wait[0] * (1 - scale);
-    wait = [round(wait[0] * scale), wait[1], round(wait[2] + lost), wait[3]];
-  } else if (learnedAlertDelta > 0.5 && c.rule?.level !== 'digest') {
-    const boost = Math.min(0.75 - wait[0], (1 - Math.exp(-learnedAlertDelta * 0.8)) * 0.65);
-    if (boost > 0) {
-      const rest = Math.max(0.01, 1 - wait[0]);
-      const rem = 1 - (wait[0] + boost);
-      wait = [round(wait[0] + boost), round((wait[1] / rest) * rem), round((wait[2] / rest) * rem), round((wait[3] / rest) * rem)];
-    }
-  }
+  const wait = noticeWaitVector(n.urgency, c.judge);
   const pReply = n.urgency === 'high' ? 0.7 : n.urgency === 'low' ? (c.keyword ? 0.15 : 0.02) : Math.max(facts.mention ? 0.45 : 0.15, c.judge ?? 0);
   const part: Participation = {
     intimacy: facts.mention ? 0.8 : 0.35,
@@ -209,10 +168,6 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     habit: 0,
     ...(c.readAffinity ? { read: c.readAffinity } : {}),
   };
-  const hindsightOn = !!c.useHindsight || c.explicitLogMult !== undefined;
-  const combinedExplicitLog = hindsightOn
-    ? (c.explicitLogMult ?? 0) + Math.max(-1.0, Math.min(0.8, wordDelta(c.model, 'important', words) * 0.75))
-    : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
   const rule = c.rule?.level === 'all' ? ('always' as const) : c.rule?.level === 'digest' ? ('list' as const) : undefined;
   const valInput = {
     facts,
@@ -222,23 +177,18 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     replyMin: c.replyMin ?? 0.8,
     pReply,
     priceCtx,
-    ...(c.priceParams ? { priceParams: c.priceParams } : {}),
-    ...(c.priors ? { priors: c.priors } : {}),
-    authorKey: facts.author ?? null,
-    ...(c.neighborLogMult ? { neighborLogMult: c.neighborLogMult } : {}),
-    ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
     noticeUrgency: n.urgency,
     ...(rule ? { rule } : {}),
   };
-  const messageValue = computeMessageValue({ ...valInput, confidence: c.judge != null ? 0.9 : 0.5 });
-  const shadowVal = decideInterrupt(messageValue, priceCtx.silentDelaysMin, valInput.priceCtx, valInput);
-  const finalLoudness = rule === 'always' ? 100 : valueLoudness(shadowVal);
+  const replay = snapshot({ ...valInput, confidence: c.judge != null ? 0.9 : 0.5 });
   const ruleLabel = c.rule?.level === 'all' ? `Always alert: ${c.rule.source}` : c.rule?.level === 'digest' ? `List only: ${c.rule.source}` : undefined;
-  const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
+  const { value: messageValue, decision: shadowVal, loudness: finalLoudness, reasons: valReasons } =
+    scorePreference(replay, facts, part, pref, c.readily ?? 'learned', ruleLabel);
   const loud: StoredLoud = {
     loudness: finalLoudness,
     band: shadowVal.band,
     live: c.valueLive !== false,
+    replay,
     reasons: valReasons,
     part,
     messageValue,
@@ -250,18 +200,10 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     const decision = BAND_DECISION[shadowVal.band];
     const reasons: string[] = [];
     let decidedBy: NoticeDecision['decidedBy'] = rule ? 'rules' : 'model';
-    if (!rule && (Math.abs(hindsightOn ? combinedExplicitLog : learnedImpDelta) > 0.2 || Math.abs(learnedAlertDelta) > 0.2 || Math.abs(c.explicitLogMult ?? 0) > 0.1)) {
-      const baseVal = scoreValue({ ...valInput, wait: baseWait, explicitLogMult: undefined, neighborLogMult: undefined });
-      const before = BAND_DECISION[baseVal.band];
+    if (!rule && pref && (pref.worth.mean || pref.urgency.mean || pref.timing.mean)) {
+      const before = BAND_DECISION[scorePreference(replay, facts, part, null, c.readily ?? 'learned').decision.band];
       if (decision !== before) {
-        const head = decision === 'push' || before === 'push' ? 'alert' : 'important';
-        const why = c.namer
-          ? p.why
-              .filter((w) => w.head === head && (!hindsightOn || head !== 'important' || w.feature.startsWith('w:')))
-              .slice(0, 2)
-              .map((w) => describeWeight(w.feature, w.head, w.by, c.namer!))
-          : [];
-        reasons.push(`${TIER_NAME[decision]}, ${learnedFrom(decision, before)} (was ${TIER_NAME[before]})`, ...why);
+        reasons.push(`${TIER_NAME[decision]}, ${learnedFrom(decision, before)} (was ${TIER_NAME[before]})`);
         decidedBy = 'learned';
       }
     }
@@ -278,7 +220,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     return {
       decision,
       importance: Math.round(finalLoudness) / 100,
-      alert: round(p.probs.alert),
+      alert: round(shift(facts.start!.alert, pref?.urgency.mean ?? 0)),
       reasons,
       decidedBy,
       facts,
@@ -288,6 +230,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     };
   }
 
+  const p = predict(c.model, facts, words);
   const th = c.thresholds;
   const reasons = [said];
   let decision: Level;

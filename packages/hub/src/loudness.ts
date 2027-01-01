@@ -144,14 +144,12 @@ export function participationOf(shape: string, members: number | undefined, sinc
   };
 }
 
-/** Starting want probability from social topology, people-graph closeness, reading engagement, and trailing chatter volume. */
+/** Starting want probability from social topology, people-graph closeness, and trailing chatter volume. */
 export function wantPrior(f: Facts, part: Participation): number {
   if (f.bot) return 0.2;
   const chatter = part.chatter ?? f.chatter ?? 0;
   const share = part.share ?? 0;
-  const read = part.read ?? 0;
-  // High volume where you neither post nor regularly read damps want; chats you read or post in aren't penalized as noise.
-  const engaged = Math.min(1, Math.max(share * 3, read));
+  const engaged = Math.min(1, share * 3);
   const noise = chatter * (1 - engaged);
   if (f.shape === 'direct') {
     const base = f.known ? 0.85 : 0.78;
@@ -170,15 +168,14 @@ export function wantPrior(f: Facts, part: Participation): number {
     } else if (f.known) {
       base += 0.06 * part.intimacy;
     }
-    if (read > 0) base += 0.16 * read * (0.4 + 0.6 * part.intimacy);
     base -= 0.28 * noise * (1 - 0.5 * part.intimacy);
     if (f.novel) base = Math.max(base, 0.82);
     return clampP(Math.max(0.05, base));
   }
   if (f.cap || f.native === 'none') return 0.12;
   if (f.everyone && f.notify) return 0.4;
-  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 + 0.08 * read - 0.15 * noise));
-  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) + 0.1 * read - 0.08 * noise));
+  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 - 0.15 * noise));
+  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) - 0.08 * noise));
 }
 
 const WANT_RECENT = 1.2;

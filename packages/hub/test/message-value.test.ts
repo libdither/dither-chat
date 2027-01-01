@@ -253,7 +253,7 @@ for (const offset of [0, minute]) {
   });
 }
 
-test('refinement does not apply the learned author multiplier twice', async () => {
+test('fast and refined value ignore legacy author weights', async () => {
   using w = world();
   const { triage, store } = w;
   triage.loud = new LoudLearner(store);
@@ -263,7 +263,7 @@ test('refinement does not apply the learned author multiplier twice', async () =
     const f = triage.rulesFor(id)!.facts!;
     triage.loud.model.owed['author:' + f.author] = Math.log(3);
     const fast = (await triage.decide(id, afternoon, 'fast'))!;
-    expect(fast.value?.owed).toBe(0.375);
+    expect(fast.value?.owed).toBe(0.25);
     store.setTriage(id, fast, fast.facts);
     const refined = await triage.decide(id, afternoon + minute, { refine: new AbortController().signal });
     expect(refined?.value?.owed).toBe(fast.value!.owed);

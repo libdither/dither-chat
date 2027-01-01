@@ -221,6 +221,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   let told: (typeof c.incoming)[number] | null = null;
   let level: P.TriageDecision | null = null;
   let valueEndorsed: number | null = null;
+  let affinity = 0;
   for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
     const x = c.incoming[i];
     unread++;
@@ -229,6 +230,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     if (x.pushed && triaged && x.ts > dismissed) told ??= x;
     if (!level && x.level && triaged) {
       level = x.level;
+      affinity = x.value?.preference ?? 0;
       if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
     }
   }
@@ -268,6 +270,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
       mentions,
       pinged: told && told.level === 'push' ? 'a push' : null,
       alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
+      affinity,
       importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
       muted: null,
       usage: u,
@@ -347,6 +350,8 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         // A swipe removes the notification bonus and pin, leaving unread counts intact.
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
         alerted,
+        // Only use the estimate visible at this moment. No lookup in today's evidence.
+        affinity: told?.value?.preference ?? 0,
         importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
         ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,

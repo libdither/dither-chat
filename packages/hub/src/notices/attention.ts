@@ -7,6 +7,7 @@ import type * as P from '@dither-chat/protocol';
 import { inboxImportance, storedValue, type MessageValue } from '../value.ts';
 import { ALERT_PIN, PIN_FOR, sameView, type AttentionSource } from '../attention.ts';
 import type { Store } from '../store.ts';
+import { preview } from '../preference-score.ts';
 import { sourceName } from './triage.ts';
 
 type Row = Record<string, any>;
@@ -33,6 +34,7 @@ export class NoticeAttention implements AttentionSource {
   constructor(
     private store: Store,
     private now: () => number = Date.now,
+    private readily: () => P.AttentionPrefs['readily'] = () => 'learned',
   ) {}
 
   /** Mark notice attention dirty after an arrival, decision, or read. */
@@ -44,8 +46,12 @@ export class NoticeAttention implements AttentionSource {
     return this.dirty;
   }
 
-  private viewOf(r: Row, now: number): P.AttentionView {
-    const lv = r.loud_view ? json<{ messageValue?: MessageValue; band?: string; reasons?: { text: string; by: number }[]; shadowVal?: { estMin?: number; endorsedMin?: number; band?: string } } | null>(r.loud_view, null) : null;
+  private current(r: Row, now: number) {
+    return preview(this.store.db, r.id, now, this.readily(), r)?.loud ??
+      json<{ messageValue?: MessageValue; reasons?: { text: string }[]; shadowVal?: { estMin?: number; endorsedMin?: number; band?: string } } | null>(r.loud_view, null);
+  }
+
+  private viewOf(r: Row, now: number, lv = this.current(r, now)): P.AttentionView {
     const sv = lv?.shadowVal;
     const band = sv?.band ?? (r.decision === 'push' ? 'sound' : r.decision === 'quiet' ? 'show' : 'inbox');
     const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
@@ -82,7 +88,7 @@ export class NoticeAttention implements AttentionSource {
     this.dirty = false;
     const rows = this.store.db
       .query(
-        `SELECT id, source, context, title, urgency, at, decision, importance, reasons, loud_view, delivered, decided_at
+        `SELECT id, source, context, title, urgency, at, decision, importance, reasons, facts, words, loud_view, delivered, decided_at
          FROM notice
          WHERE account != 'approvals' AND unread = 1 AND at >= ? AND decision IN ('push', 'quiet', 'digest')
          ORDER BY at DESC
@@ -122,14 +128,15 @@ export class NoticeAttention implements AttentionSource {
     if (!id.startsWith('ntc_')) return null;
     const r = this.store.db.query('SELECT * FROM notice WHERE id = ?').get(id) as Row | null;
     if (!r || !r.unread || !['push', 'quiet', 'digest'].includes(r.decision)) return null;
-    const v = this.viewOf(r, now);
+    const loudView = this.current(r, now);
+    const v = this.viewOf(r, now, loudView);
     return {
       ...v,
       listed: true,
       source: r.source,
       context: r.context,
       decision: r.decision,
-      loudView: r.loud_view ? json(r.loud_view, null) : null,
+      loudView,
     };
   }
 }

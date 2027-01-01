@@ -449,6 +449,7 @@ class MailAttention implements AttentionSource {
     const other = turn?.author ?? this.lastOther(threadId);
     const last = this.latestTriage(threadId);
     const latest = last && unread.some((m) => m.id === last.messageId) ? last : null;
+    if (latest) latest.loudView = this.attention?.preferenceView(latest.messageId, now) ?? latest.loudView;
     const sv = latest?.loudView?.shadowVal;
     const valueEndorsed = typeof sv?.endorsedMin === 'number' && sv.endorsedMin > 0 ? sv.endorsedMin : null;
     // Triage notified you about a message you have not read (slice 9), and you have not swiped that away since.
@@ -456,6 +457,11 @@ class MailAttention implements AttentionSource {
     const dismissedAt = this.hub.store.one<{ at: number | null }>('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?', threadId)?.at ?? 0;
     const seen = !!told?.pushed && dismissedAt >= state.lastPush!.ts;
     let push = seen ? null : told;
+    if (push && state.lastPush) {
+      const fresh = state.lastPush.id === latest?.messageId ? latest.loudView?.messageValue :
+        this.attention?.preferenceView(state.lastPush.id, now)?.messageValue;
+      if (fresh) push = { ...push, value: fresh };
+    }
     let pushTs = state.lastPush?.ts ?? 0;
     // Bulk threads skip the fold. A rating alone does not mean the hub sent a notification.
     if (!push && t.class === 'bulk' && latest?.delivered && dismissedAt < latest.receivedAt) {
@@ -484,6 +490,7 @@ class MailAttention implements AttentionSource {
       mentions: unread.filter((m) => m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX)).length,
       pinged: push?.pushed && push.alert ? (push.reason ?? 'a message you have not read') : null,
       alerted: !!push?.pushed && !!push.alert && now - pushTs <= PIN_FOR,
+      affinity: latest?.loudView?.messageValue?.preference ?? 0,
       importance: push?.pushed ? (push.value ? inboxImportance(push.value, now - pushTs) : push.importance ?? null) : null,
       muted: null,
       // You were here: opened_at (MailStore.opened), and the time spent there once something counts it.
@@ -558,7 +565,7 @@ class MailAttention implements AttentionSource {
         (0.35 + 0.65 * decay);
       baseScore = Math.max(baseScore, Math.round(phys * 10) / 10);
       needs = true;
-      const why = x.latest?.reasons[0] ?? x.latest?.loudView?.reasons?.[0]?.text;
+      const why = x.latest?.loudView?.reasons?.[0]?.text ?? x.latest?.reasons[0];
       if (why && !reasons.includes(why)) reasons.unshift(why);
     }
     let estMin: number | null = null;

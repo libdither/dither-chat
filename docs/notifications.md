@@ -15,10 +15,9 @@ Chat, mail and notices share two decisions in [value.ts](../packages/hub/src/val
    band and loudness explain why a message sounded or stayed quiet. They stay available to the phone, the Why
    sheet and older clients.
 
-The hub learns from Louder and Quieter on a message, Sound, Show or Inbox on the
-[calibration feed](#the-calibration-feed), notification buttons and engagement per burst. The existing
-`loudness.ts` and `learn.ts` still supply estimates, marks and the alternative delivery decision used with
-`DITHER_VALUE_LIVE=0`.
+Chat, mail and notices each extract their own facts. They use the same [preference estimates](#what-it-learns-from)
+and the same decision function (`preference-score.ts`) for delivery and feedback. The old logistic models remain
+available for comparison, earlier clients and the `DITHER_VALUE_LIVE=0` fallback.
 
 ## One scale: loudness
 
@@ -36,9 +35,7 @@ The older scale, also kept alongside the live decision, has four parts (`package
   tier model): DMs, direct mentions/replies, followed posts, continuous effective group intimacy
   `1 / log2(effectiveSize)` (smoothly blending listed `members` with `sqrt(members * (activeSpeakers + 1))` over 14d
   active speakers as history builds), sender and top-3 group member closeness (`bondScale(bondAt)`), trailing
-  chatter-velocity damping (`msgsPerDay` damped inversely with your own message share or reading engagement),
-  reading engagement from `place_usage` (`readAffinityOf`: decayed visits and active reading minutes keep read-mostly
-  groups and channels warm even when you rarely post, and a group at 0.6 or higher qualifies for the local urgency check), first-contact novelty for brand-new groups with high intimacy
+  chatter damping based on your share of messages, first-contact novelty for brand-new groups with high intimacy
   or closeness before your first visit or reply, and participation: in a DM the recency of your last message (a
   half-life that scales with intimacy), in a group, channel or thread how much it carries on your conversation there
   ([Still talking with you](#still-talking-with-you)), plus intimacy-scaled long-term `habit`. Bots stay low even in
@@ -81,7 +78,7 @@ whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 **Physical value-of-attention engine (`value.ts`, `hindsight.ts`).** By default (`DITHER_VALUE_LIVE !== '0'`),
 `decideInterrupt()` decides the four bands (`sound`, `show`, `inbox`, `unread`) directly using physical units: spoilage over
 delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
-desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
+desktop activity, in-chat state, cyclic time of day, and sound bursts), preference-adjusted worth, and effective
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
 Active chat use comes from a fresh foreground device heartbeat. A recent visit alone cannot set it. For silent
 notifications the model estimates minutes until a tap, message exposure, reply or dismissal separately during app use
@@ -94,13 +91,12 @@ estimate even when most are seen quickly. Sound alerts for chat messages older t
 e.g. delivered after an adapter reconnect) downgrade to silent Show while remaining within the 24-hour live window
 (`STALE_LIVE_MS`); mail and notices stop notifying altogether past 60 minutes (`MAIL_TRIAGE.freshMs` /
 `NOTICE_TRIAGE.freshMs`) and also downgrade Sound alerts past 30 minutes. Even an Always alert rule respects the sound deadline.
-Chat worth is estimated passively from proactive opens, two-way reply share, social closeness bonds, peer-graph
+The chat worth menu uses a conversation prior from two-way reply share, social closeness bonds, peer-graph
 neighbors, and explicit rules/marks (`GET /api/attention/worth/:id`), with zero inbox nagging: the chat top bar shows
 the estimated multiplier (`1.2×`, with a subtle `?` only when passive evidence is genuinely ambiguous) and opens a
 breakdown where you can optionally rate once to cut uncertainty. When recorded `observation_gap` downtime (`downtime.ts`)
 obscures a substantial share of the recent window, `hindsight.ts` discounts passive non-engagement signals, preserves
-wider posterior variance, and adds a *Monitoring gap* factor, while `value.ts` dampens chatter-noise penalties and
-negative suppression so unmonitored periods do not silently suppress notifications. Holding `Shift` in a timeline reveals per-message
+wider posterior variance, and adds a *Monitoring gap* factor, while `value.ts` dampens chatter-noise penalties so unmonitored periods do not silently suppress notifications. Holding `Shift` in a timeline reveals per-message
 interest/triage indicators, groups and channels have a header toggle to fold contiguous runs of quieter messages
 (re-using the soft-veil accordion), and raw unread numbers default to quiet dots + `~Nm` time (configurable in Settings
 → Appearance → *Unread badges*). Compare live vs legacy loudness with
@@ -179,9 +175,11 @@ the hub has no notifications, so it is free of the old model's bias, but the wee
 
 ### Why, on every message
 
-On a chat message, **More → Notification** shows why it landed in its tier, its band on the scale and how many
-points each factor contributed. Below that are **Louder** and **Quieter** for this person or chat,
-and *What it learned*, which opens its part of Settings.
+**More → Notification** replays the arrival with current preferences. Each new decision saves its original
+content and topology scores, interruption context, applicable rule and delay costs in `loud_view`. Why and
+calibration apply the same calculation to those inputs without rerunning the local judge or sending anything.
+The reasons include the learned adjustment and its strongest source. The delivery record still describes what
+actually happened. For older rows without replay inputs the hub can only show the recorded explanation.
 
 ### Answers
 
@@ -241,14 +239,8 @@ The app asks no follow-up questions. Older answers with reasons still train the 
 A reason routes the answer: *not this chat* moves only that chat's want, *not this person* the person's, *not this
 topic* the words, *it could have waited* and the wait chips only the can-wait part, *a bad moment* only the moment's
 cost. On an unaddressed group or channel message (not a direct mention or reply), **Quieter** scopes to that chat's
-background chatter (`conv:<id>&!you`) and, when silent, lowers the 6-hour wait cut instead of the 1-hour cut — so
-mentions, replies, the sender's DMs, and genuinely urgent messages still come through. Negative answers halve every
-30 days with no permanent floor (`negativeAnswerWeight`, fading to zero once negligible), and each later session where
-you write in that chat (at least an hour after the answer and an hour apart) halves them again so a quieted group is
-never ignored forever. Louder and Quieter also stand as the marks they replace (below), so the tiers keep learning from them: Louder as
-Should have alerted; Quieter as Alert was wrong on an alert and Less like this elsewhere; Could have waited on an
-alert as the old Not urgent; Shouldn't have reached me as Less like this (and Alert was wrong on an alert). A mark
-taken back on the old route takes back the answer it stood as.
+background chatter (`conv:<id>&!you`), sparing mentions, replies and the sender's direct messages. These answers
+also update the old marks so earlier clients can still show and undo them.
 
 ### The calibration feed
 
@@ -263,9 +255,12 @@ notices and mail: [What it learns from](#what-it-learns-from)). The feed asks no
 enough to tell "mostly wanted" from "mostly not"; with fewer it would only ask what it cannot yet use. Until then the
 page says how far along it is, with a bar.
 
-**What it asks about.** Only notifications that reached one of your devices (a push server took it, or a device said
-it was delivered, shown or tapped), and sounds the model would have made but did not (a loudness of 80 or more that
-was not sent as a sound). A message that only ever sat in the inbox is never asked about.
+**What it asks about.** Most cards come from notifications that reached a device or sounds that were held
+back. Once a week at most, the feed can spend one of the same daily slots on a quiet chat. It considers recent
+Inbox or Unread messages between three hours and two days old in chats with no notification in the last two
+weeks. It excludes rules, previous questions, messages you wrote and messages you already rated. Among chats
+with less than half an effective answer for both worth and urgency it picks the largest uncertainty, breaking
+ties by recency. This writes only a question. It never sends a trial notification.
 
 **What you did** is read only from signals that are about that one message:
 
@@ -309,10 +304,10 @@ and a bar as long as the regret. Under each answer a bar, on a fixed scale of 0 
 - **▲** marks what you did, where it is known;
 - the underlined answer is what was done (it sounded, showed silently, or sent nothing).
 
-Tapping an answer sends it and draws the chances again as the model gives them after learning it, with a dashed line
-at the old one. **What was it wrong about?** then opens six parts: the person, the chat, the topic, can wait, the
+The bars reflect the current estimate. Tapping an answer saves that prediction and shows the updated
+chances with a dashed line at the old prediction. The scorecard keeps the original delivery and regret. **What was it wrong about?** then opens six parts: the person, the chat, the topic, can wait, the
 moment and the delivery, each with a small bar of which way it pushed this one (from taking that part away). Picking
-parts routes the answer to them only and draws the after-bars again: the person moves only want and owed for that
+parts routes the answer to them only and draws the after-bars again: the person moves only worth for that
 author, the chat only that chat's, the topic only the words, can wait only the wait, the moment only the moment's
 cost, and the delivery (it went to the wrong device, or late) teaches the scale nothing. With no part picked the answer
 moves all of them a little. The parts picked are kept with the answer (`attn_answer.parts`). The context line (where
@@ -327,9 +322,7 @@ the mark it stood as.
 One column of cards, on a phone and on a computer. **×** at a card's top right skips it, and so does a swipe of about
 100 px sideways, with **Undo** on the toast. On a computer the chosen card has an accent border; × shows on hover,
 **1**–**3** answer it, **x** skips it, **j** and **k** move, **w** opens what it was wrong about. Escape goes back, as
-everywhere ([desktop.md](desktop.md)). A skip is kept and never counts as an answer. A late answer counts a little less
-in what is learned: in full within a day of the message, then in a straight line down to half at two weeks
-(`lateWeight`).
+everywhere ([desktop.md](desktop.md)). A skip is kept and never counts as an answer. An answer begins decaying when you give it.
 
 Until 2026-11-27 the feed listed every notification of the last three days (cards drawn at random by surprise and
 uncertainty, the rest as rows, the ones it was sure of folded), read what you did from opening the chat, and asked
@@ -359,30 +352,30 @@ and a message only ever in the inbox.
 
 ### What it learns from
 
-Answers count most (weight 1; a feed answer late a little less: above), and so do the marks, wherever you gave them.
-Each mark on a chat message is kept as an answer of its own (`attn_answer`, source `mark`, `loudlearn.ts`
-`syncMarks`), read again at every start so the marks from before the scale count too, and kept in step when a mark
-changes or is taken back; a mark that an answer already stands for (Louder, Quieter, Could have waited, Shouldn't have
-reached me, or a feed answer against what was done) is not kept twice. Notices' and mail's marks are read where they
-are kept (`InboxSourceRegistry.voteExamples`).
+The hub keeps a local `evidence` table. `evidence.ts` translates answers, ratings, marks and notification
+outcomes to observations of **worth** (log multiplier), **urgency** (log odds of needing it sooner) or
+**timing** (log interruption cost). A chat and a person can both contribute. A topic correction applies to
+the words it names. Mail can draw on the thread, linked person, sender and account, and notices on the group
+and actor. An unscoped observation splits its weight across related subjects. A scoped correction puts the
+whole weight on its target. Choosing a different explanation replaces the earlier interpretation.
 
-| Mark | Teaches |
-| --- | --- |
-| Should have alerted | Sound: wanted, needed within minutes |
-| Alert was wrong | not a sound: not needed within minutes (want unchanged) |
-| Less like this | toward the inbox and unread: want down, can wait hours |
-| A vote from before the tiers (push, quiet, digest, drop) | the band it asked for, at half weight |
-| A notification's Worth it, Could have waited, Louder, Quieter | as in [Answers](#answers) |
+`preferences.ts` starts each correction at zero with variance 0.49. A row contributes precision
+`weight × 2^(−age / 60 days)`. The posterior mean is the sum of precision times value divided by total
+precision, including the prior. Its variance is the reciprocal of total precision. Four units of evidence
+precision count as one effective answer. The conversation worth menu uses a conversation-specific prior
+with the same estimator. A reply can modestly raise worth (0.25 precision) and a dismissal can lower it
+(0.1). Even together, passive signals are capped at one unit per estimate. A deliberate answer normally
+contributes four. Reading, dwelling and opening alone never raise worth. A tap or confirmed foreground
+exposure can inform timing. Inbox opens and replies still train the separate [inbox ranker](inbox.md).
 
-Then what you did (`loudlearn.ts` `behaviourLabel`): direct engagement is positive — a reply or reaction (0.3), a
-notification tap (0.15, never one right after a sound), or a long unprompted open of 15 seconds or more (0.05) — while
-swiping away unopened (0.1), ignoring a notified burst for a day (0.08), or ignoring an unaddressed burst (0.03) is
-negative. Brief passive opens do not inflate want. Interaction features (`&you` / `&!you`) carry tighter L2 penalties
-than main effects so a single mark moves a place smoothly without exploding it. *What it learned* in Settings lists
-what moved most, each with **Forget**. Forgetting a chat or author immediately refits live worth estimates without
-that chat's or author's observations and clears cached estimates. The two scopes are independent. Choosing Show
-or Inbox on a card that sounded also marks the alert as wrong. Choosing Sound on a silent one marks it as an
-alert you wanted.
+**Forget** sets `revoked_at` for the selected subject, aspect or answer and invalidates cached observations
+immediately. The other subjects stay independent. The exclusion survives restart and applies to later imports.
+Allowing a factor again respects other exclusions, expired answers, replacements and undo.
+
+The original `attn_answer`, `triage`, `session_feedback`, `mail_triage`, `notice` and `notification` records
+remain readable and writable by earlier hubs. The first import runs in short background slices. Database
+triggers queue subsequent changes, including edits during a code rollback. A unique source key per subject,
+aspect and scope lets an interrupted import resume safely. A mark mirroring an answer never votes twice.
 
 ### Settings
 
@@ -416,7 +409,7 @@ Louder / Quieter answers and the Why sheet (`GET /api/messages/:id/loudness`, `P
 identically across chat (`msg_`), mail (`mml_`), and notices (`ntc_`).
 
 Code: `packages/hub/src/triage.ts` (chat decision, rules), `loudness.ts` (the loudness scale, pure),
-`loudlearn.ts` (answers, implicit outcomes, training), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
+`loudlearn.ts` (feedback and settings), `calfeed.ts` (the calibration feed), `learn.ts` and `votes.ts`
 (shared feature extraction and mail/notices marks), `labels.ts` (outcomes), `interact.ts` (who wrote when),
 `delivery.ts` (one notification per conversation), `notify.ts` (sending),
 `runtime/notifications.ts` (`judgeLate`), `runtime/create-hub.ts` (`alertJudge`),
@@ -618,6 +611,8 @@ Learned this way from the days before, the list at 0.6 was a median of 17 chats 
 54 opened; at 0.9 it was about 9 chats a day and still held 30, where the start alone has nothing that high.
 
 ## How the chances are learned
+
+This section describes the earlier tier model, retained for the policy page and fallback. For live decisions see [What it learns from](#what-it-learns-from).
 
 Both chances are learned the same way (`learn.ts`). Each is a logistic regression on top of its start:
 

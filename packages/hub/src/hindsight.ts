@@ -1,24 +1,10 @@
-/**
- * Passive behavioral chat-worth estimator, top-bar worth breakdown, and on-demand blind hindsight ratings.
- *
- * Never sends notifications or nags the inbox. Instead:
- *  - Estimates every conversation's endorsed-value multiplier m = exp(theta) and posterior uncertainty
- *    passively from signals the hub already collects:
- *      1. Proactive opens vs notification-driven opens/bounces (`visit.source` / `visit.push_id` + `notification`),
- *      2. Two-way engagement & reply share (`message` over 60d),
- *      3. Social closeness bond (`bondsOf` via `closeness.ts`) & peer-graph neighborhood (`priorsOf`),
- *      4. Explicit rules (`Always alert`, `List only`, `Mute`) & past notification marks/answers (`attn_answer`).
- *  - Strong behavioral evidence tightens posterior variance so obvious chats (close friends, muted chatter)
- *    are confident without ever needing a question; genuine ambiguity (e.g. long passive dwell with zero replies)
- *    flags `highUncertainty = true` so the chat's top-bar worth menu lets you inspect the factors and optionally
- *    rate once to cut uncertainty immediately.
- *  - Reserves 20% of explicit ratings for unbiased Return on Attention (RoA) tracking alongside IPS weighting.
- */
+/** Conversation priors, optional session questions and reports. All corrections come from preferences.ts. */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
-import { routed } from './loudlearn.ts';
+import { preferences, PRIOR_VARIANCE as PRIOR_VAR } from './preferences.ts';
+import { ratings as SESSION_RATING_MULT, RATING_PRECISION, type Subjects } from './evidence.ts';
 import { overlapMs, readEffectiveGaps, readHubGaps } from './downtime.ts';
 import { smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 
@@ -26,14 +12,6 @@ type Row = Record<string, any>;
 
 const MIN = 60_000;
 const DAY = 86_400_000;
-const HALF_LIFE_MS = 60 * DAY;
-
-/** Prior variance on log-multiplier theta = ln(m) before behavioral or explicit evidence (std ~0.7). */
-const PRIOR_VAR = 0.49;
-/** Observation variance for an explicit hindsight session rating. */
-const RATING_OBS_VAR = 0.22;
-/** Observation variance for an indirect notification answer (worth / could_wait / louder / quieter). */
-const ATTN_OBS_VAR = 0.55;
 /** Maximum background pending questions kept at once (quiet fallback; no inbox nag). */
 const MAX_PENDING = 1;
 /** Minimum dwell time (seconds) for a visit to be eligible for a session hindsight check. */
@@ -47,14 +25,6 @@ const DEFAULT_ASK_BAR = 6.0;
 const ASK_BAR_META = 'hindsight_ask_bar';
 /** Cache behavioral passive priors per conversation and author for 5 minutes. */
 const BEH_CACHE_MS = 5 * MIN;
-
-/** Rating -> target multiplier m (endorsed min / actual min). */
-const SESSION_RATING_MULT: Record<'more' | 'worth' | 'less' | 'waste', number> = {
-  more: 2.0,
-  worth: 1.0,
-  less: 0.4,
-  waste: 0.1,
-};
 
 interface Posterior {
   mean: number;
@@ -84,15 +54,11 @@ interface BehavioralEstimate {
 }
 
 export class Hindsight {
-  private byConv = new Map<string, Posterior>();
-  private byPerson = new Map<string, Posterior>();
-  private explicitCountByConv = new Map<string, number>();
-  private neighborObs = new Map<string, NeighborObservation>();
   private behCache = new Map<string, BehavioralEstimate>();
-  private pricing: HindsightPricing = { switchLog: 0, deskSwitchLog: 0 };
-  private fittedAt = 0;
+  private asOf = Date.now();
+  private revision = -1;
   private askBar = DEFAULT_ASK_BAR;
-  private answeredCount = 0;
+
 
   /** Optional non-blocking soft person-graph priors (closeness.ts `peekPriors`). */
   priorsOf?: () => GraphPriors | null;
@@ -103,7 +69,9 @@ export class Hindsight {
 
   constructor(private db: Database, private rejected: readonly string[] = []) {
     this.loadAskBar();
-    this.refit(Date.now());
+    const model = preferences(db);
+    for (const key of rejected) model.rejectLegacy(key);
+    this.revision = model.revision;
   }
 
   private loadAskBar() {
@@ -123,17 +91,26 @@ export class Hindsight {
 
   /** Total hindsight questions answered. */
   get answered(): number {
-    return this.answeredCount;
+    return (this.db.query('SELECT COUNT(*) AS n FROM session_feedback WHERE rated_at IS NOT NULL').get() as { n: number }).n;
   }
 
   /** Learned positive-preserving log adjustments on inferred attention pricing. */
   get priceParams(): HindsightPricing {
-    return this.pricing;
+    const cost = (place: string) => preferences(this.db).estimate({ place }, this.asOf, 'timing').mean;
+    const switchLog = cost('moment:all');
+    return { switchLog, deskSwitchLog: cost('moment:desk') - switchLog };
   }
 
   /** Map of personKey -> neighbor log-multiplier observation for GraphPriors smoothing. */
   get neighborLogMult(): ReadonlyMap<string, NeighborObservation> {
-    return this.neighborObs;
+    const model = preferences(this.db);
+    const out = new Map<string, NeighborObservation>();
+    for (const row of model.active(this.asOf)) {
+      if (row.subject_kind !== 'person' || row.aspect !== 'worth' || out.has(row.subject_id)) continue;
+      const post = model.estimate({ person: row.subject_id }, this.asOf);
+      out.set(row.subject_id, { mean: post.mean, weight: post.effectiveN });
+    }
+    return out;
   }
 
   /** Whether mail tables (mail_triage, mail_message, mail_thread) exist in this database. */
@@ -142,183 +119,14 @@ export class Hindsight {
     return Number(r?.n ?? 0) === 3;
   }
 
-  /** Recompute conjugate Normal-Normal posteriors from `session_feedback`, `attn_answer`, and mail/notice marks. */
+  /** Flush corrections before the caller reads results, independently of the rollback worker. */
   refit(now = Date.now(), rejected = this.rejected) {
+    this.asOf = now;
     this.rejected = rejected;
+    const model = preferences(this.db);
+    model.sync(now);
+    this.revision = model.revision;
     this.behCache.clear();
-    // Only the want head affects worth. Timing, owed and ambient-only keys have their own scope.
-    const skip = new Set(rejected.filter((key) => key.startsWith('want|')).map((key) => key.slice(5)));
-    const convAcc = new Map<string, { prec: number; sum: number; n: number }>();
-    const personAcc = new Map<string, { prec: number; sum: number; n: number }>();
-    const expCounts = new Map<string, number>();
-
-    const add = (map: Map<string, { prec: number; sum: number; n: number }>, key: string, y: number, w: number, obsVar: number) => {
-      if (skip.has(`${map === convAcc ? 'conv' : 'author'}:${key}`)) return;
-      let s = map.get(key);
-      if (!s) map.set(key, (s = { prec: 1 / PRIOR_VAR, sum: 0, n: 0 }));
-      const p = w / obsVar;
-      s.prec += p;
-      s.sum += p * y;
-      s.n += w;
-    };
-
-    // 1. Explicit hindsight ratings (primary signal — covers chat, mail threads, and notice groups)
-    let swSum = 0, swPrec = 6; // L2 prior precision = 6 around 0
-    let deskSum = 0, deskPrec = 6;
-    let answered = 0;
-
-    const fbRows = this.db
-      .query(
-        `SELECT kind, conversation_id AS cid, person_key AS pk, rating, rated_at
-         FROM session_feedback
-         WHERE rated_at IS NOT NULL AND rating IS NOT NULL`,
-      )
-      .all() as Row[];
-
-    for (const r of fbRows) {
-      answered++;
-      const cid = r.cid as string;
-      if (!skip.has(`conv:${cid}`)) expCounts.set(cid, (expCounts.get(cid) ?? 0) + 1);
-      const age = Math.max(0, now - Number(r.rated_at));
-      const w = Math.pow(0.5, age / HALF_LIFE_MS);
-      const rating = r.rating as P.HindsightRating;
-      if (r.kind === 'session' && rating in SESSION_RATING_MULT) {
-        const y = Math.log(SESSION_RATING_MULT[rating as keyof typeof SESSION_RATING_MULT]);
-        add(convAcc, cid, y, w, RATING_OBS_VAR);
-        if (r.pk) add(personAcc, r.pk as string, y, w * 0.75, RATING_OBS_VAR);
-      } else if (r.kind === 'delay') {
-        const y = rating === 'interrupt' ? 0.55 : -0.35;
-        add(convAcc, cid, y, w * 0.7, RATING_OBS_VAR);
-        if (r.pk) add(personAcc, r.pk as string, y, w * 0.5, RATING_OBS_VAR);
-        swPrec += w;
-        swSum += w * (rating === 'interrupt' ? -0.3 : 0.25);
-      }
-    }
-
-    // 2. Notification answers (`attn_answer`): Louder/Quieter/Worth-it/Could-wait across chat, mail, and notices
-    const hasMail = this.hasMailTables();
-    const seenAnswerMsgs = new Set<string>();
-    const ansRows = this.db
-      .query(
-        `SELECT a.message_id AS mid, a.answer, a.scope, a.at, a.band, a.reason, a.source, a.parts, a.wait, a.until, a.sounded, t.facts,
-                COALESCE(a.conversation_id, m.conversation_id) AS cid,
-                COALESCE(i.person_id, m.author_id, a.author) AS pk,
-                t.loud_view AS lv
-         FROM attn_answer a
-         LEFT JOIN message m ON m.id = a.message_id
-         LEFT JOIN identity i ON i.id = m.author_id
-         LEFT JOIN triage t ON t.message_id = a.message_id
-         WHERE a.at >= ?`,
-      )
-      .all(now - 180 * DAY) as Row[];
-
-    for (const r of ansRows) {
-      const mid = r.mid as string | null;
-      if (mid) seenAnswerMsgs.add(mid);
-      const cid = r.cid as string | null;
-      const pk = r.pk as string | null;
-      const age = Math.max(0, now - Number(r.at));
-      const w = Math.pow(0.5, age / HALF_LIFE_MS);
-      const a = r.answer as string;
-      if (r.until != null && r.until <= now) continue;
-      // Use the very same targets as loudness. Topic, wait and ambient-only examples have no general tie update.
-      const examples = routed(r, { facts: r.facts ? JSON.parse(r.facts) : { shape: 'direct' }, words: [], weight: 1, at: r.at }, 1);
-      for (const ex of examples) {
-        if (ex.want == null || ex.only === 'conv_ambient' || ex.only === 'words') continue;
-        const y = ex.want ? 0.45 : -0.55;
-        if (cid && ex.only !== 'author') add(convAcc, cid, y, w, ATTN_OBS_VAR);
-        if (pk && ex.only !== 'conv') add(personAcc, pk, y, w * (ex.only === 'author' ? 1 : 0.6), ATTN_OBS_VAR);
-      }
-      // A notice has no chat context. Its unscoped dismissal applies to this stream alone.
-      if (!r.reason && cid && mid?.startsWith('ntc_') && a === 'could_wait') add(convAcc, cid, -0.55, w, ATTN_OBS_VAR);
-      const moment = r.reason ?? a;
-      if (moment === 'worth' || moment === 'sooner' || moment === 'could_wait' || moment === 'shouldnt' || moment === 'bad_moment' || moment === 'was_free') {
-        const delta = moment === 'worth' || moment === 'sooner' || moment === 'was_free' ? -0.25 : 0.35;
-        let lvRaw = r.lv as string | null;
-        if (!lvRaw && mid?.startsWith('mml_') && hasMail) {
-          lvRaw = (this.db.query('SELECT loud_view FROM mail_triage WHERE message_id = ?').get(mid) as { loud_view: string | null } | null)?.loud_view ?? null;
-        } else if (!lvRaw && mid?.startsWith('ntc_')) {
-          lvRaw = (this.db.query('SELECT loud_view FROM notice WHERE id = ?').get(mid) as { loud_view: string | null } | null)?.loud_view ?? null;
-        }
-        let isDesk = false;
-        if (lvRaw) {
-          try {
-            const lv = JSON.parse(lvRaw);
-            isDesk = (Array.isArray(lv.moment) && lv.moment.includes('desk')) || lv.shadowVal?.momentState === 'desk_flow';
-          } catch {}
-        }
-        if (isDesk) {
-          deskPrec += w;
-          deskSum += w * delta;
-        } else {
-          swPrec += w;
-          swSum += w * delta;
-        }
-      }
-    }
-
-    // 3. Direct mail marks (`mail_triage.feedback` / `alert_mark`) not already mirrored in `attn_answer`
-    if (hasMail) {
-      try {
-        const mailMarks = this.db
-          .query(
-            `SELECT mt.message_id AS mid, mt.thread_id AS tid, lower(mt.address) AS addr, mt.feedback, mt.alert_mark, mt.feedback_at AS at,
-                    COALESCE(i.person_id, i.id) AS pk
-             FROM mail_triage mt
-             LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(mt.address)
-             WHERE (mt.feedback = 'drop' OR mt.alert_mark IS NOT NULL) AND mt.feedback_at >= ?`,
-          )
-          .all(now - 180 * DAY) as Row[];
-        for (const r of mailMarks) {
-          if (seenAnswerMsgs.has(r.mid as string)) continue;
-          const age = Math.max(0, now - Number(r.at ?? now));
-          const w = Math.pow(0.5, age / HALF_LIFE_MS);
-          const pk = (r.pk as string | null) ?? (r.addr ? hubId('idn', 'email', r.addr as string) : null);
-          const y = r.alert_mark === 1 ? 0.55 : r.feedback === 'drop' ? -0.65 : r.alert_mark === 0 ? -0.55 : null;
-          if (y !== null) {
-            if (r.tid) add(convAcc, r.tid as string, y, w, ATTN_OBS_VAR);
-            if (pk) add(personAcc, pk, y, w * 0.75, ATTN_OBS_VAR);
-          }
-        }
-      } catch {}
-    }
-
-    // 4. Direct notice marks (`notice.alert_mark` / `less_mark`) not already mirrored in `attn_answer`
-    try {
-      const noticeMarks = this.db
-        .query(
-          `SELECT id, grp, alert_mark, less_mark, marked_at AS at
-           FROM notice
-           WHERE (alert_mark IS NOT NULL OR less_mark = 1) AND marked_at >= ?`,
-        )
-        .all(now - 180 * DAY) as Row[];
-      for (const r of noticeMarks) {
-        if (seenAnswerMsgs.has(r.id as string)) continue;
-        const age = Math.max(0, now - Number(r.at ?? now));
-        const w = Math.pow(0.5, age / HALF_LIFE_MS);
-        const y = r.alert_mark === 1 ? 0.55 : r.less_mark ? -0.65 : r.alert_mark === 0 ? -0.55 : null;
-        if (y !== null && r.grp) add(convAcc, r.grp as string, y, w, ATTN_OBS_VAR);
-      }
-    } catch {}
-
-    this.byConv.clear();
-    for (const [k, s] of convAcc) this.byConv.set(k, { mean: clamp(s.sum / s.prec, -1.6, 0.9), variance: 1 / s.prec, n: s.n });
-
-    this.byPerson.clear();
-    this.neighborObs.clear();
-    for (const [k, s] of personAcc) {
-      const mean = clamp(s.sum / s.prec, -1.6, 0.9);
-      this.byPerson.set(k, { mean, variance: 1 / s.prec, n: s.n });
-      this.neighborObs.set(k, { mean, weight: s.n });
-    }
-
-    this.explicitCountByConv = expCounts;
-    this.pricing = {
-      switchLog: round3(clamp(swSum / swPrec, -0.8, 0.8)),
-      deskSwitchLog: round3(clamp(deskSum / deskPrec, -0.8, 0.8)),
-    };
-    this.answeredCount = answered;
-    this.fittedAt = now;
   }
 
   /**
@@ -326,6 +134,9 @@ export class Hindsight {
    * rules, and graph neighbors — reducing uncertainty automatically for obvious chats without asking.
    */
   behavioralEstimate(conversationId: string, personKey: string | null, now = Date.now()): BehavioralEstimate {
+    const model = preferences(this.db);
+    model.sync(now);
+    if (this.revision !== model.revision) this.refit(now);
     const key = `${conversationId}\0${personKey ?? ''}`;
     const cached = this.behCache.get(key);
     if (cached && now >= cached.at && now - cached.at < BEH_CACHE_MS) return cached;
@@ -419,12 +230,10 @@ export class Hindsight {
     if (totalVisits >= 3) {
       const proRate = proactiveVisits / totalVisits;
       if (proRate >= 0.55 && proactiveVisits >= 3) {
-        const w = Math.min(2.2, 0.45 * Math.log1p(proactiveVisits));
-        addPassive(Math.log(1.15 + 0.35 * proRate), w, 0.45);
         factors.push({
           label: 'Proactive opens',
           detail: `${proactiveVisits} of ${totalVisits} visits opened on your own`,
-          effect: 'up',
+          effect: 'neutral',
         });
       } else if (proRate <= 0.25 && avgSec < 25) {
         const w = Math.min(1.6, 0.35 * Math.log1p(totalVisits));
@@ -440,28 +249,6 @@ export class Hindsight {
           detail: `${proactiveVisits}/${totalVisits} proactive · ~${round1(activeMin60)}m in 60d`,
           effect: 'neutral',
         });
-      }
-    }
-
-    // 3. Notification dismissals vs taps/replies (last 60d)
-    const nStat = this.db
-      .query(
-        `SELECT
-           SUM(CASE WHEN dismissed_at IS NOT NULL AND tapped_at IS NULL AND replied_at IS NULL THEN 1 ELSE 0 END) AS dism,
-           SUM(CASE WHEN tapped_at IS NOT NULL OR replied_at IS NOT NULL THEN 1 ELSE 0 END) AS acted
-         FROM notification
-         WHERE conversation_id = ? AND sent_at >= ?`,
-      )
-      .get(conversationId, since60) as Row | null;
-    const dism = Number(nStat?.dism ?? 0);
-    const acted = Number(nStat?.acted ?? 0);
-    if (dism + acted >= 3) {
-      if (dism >= acted * 2 && dism >= 3) {
-        addPassive(Math.log(0.35), Math.min(1.5, dism * 0.25), 0.5);
-        factors.push({ label: 'Dismissed alerts', detail: `${dism} dismissed vs ${acted} tapped`, effect: 'down' });
-      } else if (acted >= dism * 2 && acted >= 3) {
-        addPassive(Math.log(1.25), Math.min(1.2, acted * 0.2), 0.5);
-        factors.push({ label: 'Acted on alerts', detail: `${acted} tapped/replied vs ${dism} dismissed`, effect: 'up' });
       }
     }
 
@@ -505,12 +292,13 @@ export class Hindsight {
           detail: `${Math.round(activeMin60)}m read, 0 replies — unclear if enriching or time sink`,
           effect: 'neutral',
         });
-      } else if (selfMsgs === 0 && otherMsgs >= 25 && activeMin60 < 2 && obsCov >= 0.35) {
+      }
+      if (selfMsgs === 0 && otherMsgs >= 25 && obsCov >= 0.35) {
         const w = Math.min(2.0, 0.4 * Math.log1p(otherMsgs / 10)) * obsCov;
         addPassive(Math.log(0.25), w, 0.45);
         factors.push({
           label: 'Unengaged chatter',
-          detail: `${otherMsgs} messages in 60d, 0 replies, barely opened`,
+          detail: `${otherMsgs} messages in 60d, 0 replies`,
           effect: 'down',
         });
       }
@@ -562,8 +350,9 @@ export class Hindsight {
     }
 
     const priors = this.priorsOf?.() ?? null;
-    if (priors && resolvedPerson && this.neighborObs.size) {
-      const smoothed = smoothOverNeighbors(priors, resolvedPerson, this.neighborObs, 0, 2.0);
+    const neighbors = priors ? this.neighborLogMult : null;
+    if (priors && resolvedPerson && neighbors?.size) {
+      const smoothed = smoothOverNeighbors(priors, resolvedPerson, neighbors, 0, 2.0);
       if (smoothed.effectiveN >= 0.3 && Math.abs(smoothed.value) >= 0.05) {
         addPassive(smoothed.value, Math.min(1.2, smoothed.effectiveN * 0.4), 0.55);
         const nm = Math.exp(smoothed.value);
@@ -676,9 +465,7 @@ export class Hindsight {
     if (totalVisits >= 2) {
       const proRate = proactiveVisits / totalVisits;
       if (proRate >= 0.55 && proactiveVisits >= 2) {
-        // Anti-Goodhart: passive opens never push above neutral 1.0x without replies or explicit ratings.
-        addPassive(Math.log(Math.min(1.0, 0.8 + 0.2 * proRate)), Math.min(1.8, 0.45 * Math.log1p(proactiveVisits)), 0.48);
-        factors.push({ label: 'Proactive opens', detail: `${proactiveVisits} of ${totalVisits} visits opened on your own`, effect: 'up' });
+        factors.push({ label: 'Proactive opens', detail: `${proactiveVisits} of ${totalVisits} visits opened on your own`, effect: 'neutral' });
       } else if (proRate <= 0.25 && avgSec < 25) {
         addPassive(Math.log(0.45), Math.min(1.4, 0.35 * Math.log1p(totalVisits)), 0.5);
         factors.push({ label: 'Quick notification bounces', detail: `Mostly opened from alerts (~${Math.round(avgSec)}s avg)`, effect: 'down' });
@@ -727,34 +514,12 @@ export class Hindsight {
           addPassive(Math.log(0.28), Math.min(1.8, 0.45 * Math.log1p(sArchUnread)), 0.48);
           factors.push({ label: 'Archived unread', detail: `${sArchUnread} of ${sTotal} from this sender archived without reading`, effect: 'down' });
         } else if (openRate >= 0.5 && sOpened >= 3) {
-          // Anti-Goodhart cap: passive reading alone can lift toward neutral 1.0x, never above 1.0x.
-          addPassive(Math.log(Math.min(1.0, 0.55 + 0.45 * openRate)), Math.min(1.8, 0.45 * Math.log1p(sOpened)), 0.5);
-          factors.push({ label: 'Regularly read sender', detail: `Opened ${sOpened} of ${sTotal} in 60d`, effect: 'up' });
+          factors.push({ label: 'Regularly read sender', detail: `Opened ${sOpened} of ${sTotal} in 60d`, effect: 'neutral' });
           if (!replied && activeMin60 >= 5) ambiguousDwell = true;
         } else if (openRate <= 0.1 && sTotal >= 5 && obsCov >= 0.35) {
           addPassive(Math.log(0.22), Math.min(1.8, 0.4 * Math.log1p(sTotal)) * obsCov, 0.48);
           factors.push({ label: 'Rarely opened sender', detail: `Opened ${sOpened} of ${sTotal} in 60d`, effect: 'down' });
         }
-      }
-    }
-
-    // Notification dismissals vs taps
-    const nStat = this.db
-      .query(
-        `SELECT SUM(CASE WHEN dismissed_at IS NOT NULL AND tapped_at IS NULL AND replied_at IS NULL THEN 1 ELSE 0 END) AS dism,
-                SUM(CASE WHEN tapped_at IS NOT NULL OR replied_at IS NOT NULL THEN 1 ELSE 0 END) AS acted
-         FROM notification WHERE conversation_id = ? AND sent_at >= ?`,
-      )
-      .get(threadId, since60) as Row | null;
-    const dism = Number(nStat?.dism ?? 0);
-    const acted = Number(nStat?.acted ?? 0);
-    if (dism + acted >= 3) {
-      if (dism >= acted * 2 && dism >= 3) {
-        addPassive(Math.log(0.35), Math.min(1.5, dism * 0.25), 0.5);
-        factors.push({ label: 'Dismissed alerts', detail: `${dism} dismissed vs ${acted} tapped`, effect: 'down' });
-      } else if (acted >= dism * 2 && acted >= 3) {
-        addPassive(Math.log(1.2), Math.min(1.2, acted * 0.2), 0.5);
-        factors.push({ label: 'Acted on alerts', detail: `${acted} tapped/replied vs ${dism} dismissed`, effect: 'up' });
       }
     }
 
@@ -768,8 +533,9 @@ export class Hindsight {
       }
     }
     const priors = this.priorsOf?.() ?? null;
-    if (priors && resolvedPerson && this.neighborObs.size) {
-      const smoothed = smoothOverNeighbors(priors, resolvedPerson, this.neighborObs, 0, 2.0);
+    const neighbors = priors ? this.neighborLogMult : null;
+    if (priors && resolvedPerson && neighbors?.size) {
+      const smoothed = smoothOverNeighbors(priors, resolvedPerson, neighbors, 0, 2.0);
       if (smoothed.effectiveN >= 0.3 && Math.abs(smoothed.value) >= 0.05) {
         addPassive(smoothed.value, Math.min(1.2, smoothed.effectiveN * 0.4), 0.55);
         const nm = Math.exp(smoothed.value);
@@ -779,7 +545,7 @@ export class Hindsight {
 
     // Anti-Goodhart safeguard: without two-way replies, explicit bond/alert action, cap passive mean at log(1.0).
     const rawMean = sum / prec;
-    const mean = clamp(!replied && acted === 0 && !factors.some((f) => f.label === 'Close personal tie') ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
+    const mean = clamp(!replied && !factors.some((f) => f.label === 'Close personal tie') ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
     const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
     if (obsCov <= 0.85 && gapMs > 0) {
       factors.push({
@@ -817,25 +583,6 @@ export class Hindsight {
     }
 
     const since60 = now - 60 * DAY;
-    const nStat = this.db
-      .query(
-        `SELECT SUM(CASE WHEN dismissed_at IS NOT NULL AND tapped_at IS NULL AND replied_at IS NULL THEN 1 ELSE 0 END) AS dism,
-                SUM(CASE WHEN tapped_at IS NOT NULL OR replied_at IS NOT NULL THEN 1 ELSE 0 END) AS acted
-         FROM notification WHERE conversation_id = ? AND sent_at >= ?`,
-      )
-      .get(groupId, since60) as Row | null;
-    const dism = Number(nStat?.dism ?? 0);
-    const acted = Number(nStat?.acted ?? 0);
-    if (dism + acted >= 3) {
-      if (dism >= acted * 2 && dism >= 3) {
-        addPassive(Math.log(0.32), Math.min(1.6, dism * 0.25), 0.5);
-        factors.push({ label: 'Dismissed notices', detail: `${dism} dismissed vs ${acted} tapped`, effect: 'down' });
-      } else if (acted >= dism * 2 && acted >= 3) {
-        addPassive(Math.log(1.2), Math.min(1.2, acted * 0.2), 0.5);
-        factors.push({ label: 'Acted on notices', detail: `${acted} tapped vs ${dism} dismissed`, effect: 'up' });
-      }
-    }
-
     const gStat = this.db
       .query(`SELECT COUNT(*) AS total, SUM(CASE WHEN unread = 0 THEN 1 ELSE 0 END) AS read_n, MIN(at) AS first_ts FROM notice WHERE grp = ? AND at >= ?`)
       .get(groupId, since60) as Row | null;
@@ -849,14 +596,12 @@ export class Hindsight {
         addPassive(Math.log(0.32), Math.min(1.6, 0.4 * Math.log1p(total)) * obsCov, 0.5);
         factors.push({ label: 'Ignored notices', detail: `Only ${readN} of ${total} read in 60d`, effect: 'down' });
       } else if (readRate >= 0.7) {
-        // Passive reads cap at neutral 1.0x (anti-Goodhart).
-        addPassive(Math.log(Math.min(1.0, 0.6 + 0.4 * readRate)), Math.min(1.4, 0.35 * Math.log1p(readN)), 0.5);
-        factors.push({ label: 'Regularly checked notices', detail: `${readN} of ${total} read in 60d`, effect: 'up' });
+        factors.push({ label: 'Regularly checked notices', detail: `${readN} of ${total} read in 60d`, effect: 'neutral' });
       }
     }
 
     const rawMean = sum / prec;
-    const mean = clamp(rule?.level !== 'all' && acted < 3 ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
+    const mean = clamp(rule?.level !== 'all' ? Math.min(0, rawMean) : rawMean, -1.6, 0.9);
     const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
     if (obsCov <= 0.85 && gapMs > 0) {
       factors.push({
@@ -869,87 +614,43 @@ export class Hindsight {
     return { mean, variance, evidence: evidence * obsCov, ambiguousDwell: false, factors, at: now };
   }
 
-  /**
-   * Posterior log-multiplier offset (relative to neutral 1.0×) and variance for a conversation/person,
-   * pooling passive behavioral signals with explicit hindsight ratings and notification answers.
-   */
-  posteriorFor(conversationId: string, personKey: string | null, now = Date.now()): Posterior {
-    if (now - this.fittedAt > 10 * MIN) this.refit(now);
-    const beh = this.behavioralEstimate(conversationId, personKey, now);
-    const c = this.byConv.get(conversationId);
-    const p = personKey ? this.byPerson.get(personKey) : undefined;
-
-    const pBeh = 1 / beh.variance;
-    const pConv = c ? Math.max(0, 1 / c.variance - 1 / PRIOR_VAR) : 0;
-    const pPers = p ? Math.max(0, 1 / p.variance - 1 / PRIOR_VAR) * 0.5 : 0;
-
-    // When no explicit ratings exist yet, keep mean as gentle behavioral offset (0.35x pull on top of value.ts's
-    // own topology multiplier so we don't double-count shape while still lifting proactive chats and damping lurks).
-    if (pConv === 0 && pPers === 0) {
-      return {
-        mean: clamp(beh.mean * 0.35, -0.8, 0.5),
-        variance: beh.variance,
-        n: beh.evidence > 0 ? round2(beh.evidence * 0.4) : 0,
-      };
+  private targets(cid: string, person: string | null): Subjects {
+    if (cid.startsWith('ntg_')) return { place: cid, sender: person ?? undefined };
+    if (cid.startsWith('mth_') && this.hasMailTables()) {
+      const r = this.db.query(`SELECT address, account_id FROM mail_triage WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`).get(cid) as Row | null;
+      return { chat: cid, person: person ?? undefined, sender: r?.address ? hubId('idn', 'email', r.address.toLowerCase()) : undefined, place: r?.account_id };
     }
-
-    // The stored means already include the zero-mean prior. Recover the observed sums with full precision.
-    // Multiplying by the prior-subtracted precision twice could make a negative correction raise the estimate.
-    const totalPrec = pBeh + pConv + pPers;
-    const mean = clamp(
-      (beh.mean * pBeh * 0.35 + (c ? c.mean / c.variance : 0) + (p ? 0.5 * p.mean / p.variance : 0)) / totalPrec,
-      -1.6,
-      0.9,
-    );
-    return {
-      mean,
-      variance: 1 / totalPrec,
-      n: (c?.n ?? 0) + (p?.n ?? 0) * 0.5 + beh.evidence * 0.3,
-    };
+    return { chat: cid, person: person ?? undefined, ambient: !person };
   }
 
-  /** Full passive + explicit worth breakdown for a conversation (GET /api/conversations/:id/worth). */
-  worthDetail(conversationId: string, personKey: string | null, now = Date.now()): P.ConversationWorthView {
-    if (now - this.fittedAt > 10 * MIN) this.refit(now);
-    const beh = this.behavioralEstimate(conversationId, personKey, now);
-    const c = this.byConv.get(conversationId);
-    const p = personKey ? this.byPerson.get(personKey) : undefined;
+  posteriorFor(conversationId: string, personKey: string | null, now = Date.now()): Posterior {
+    const post = preferences(this.db).estimate(this.targets(conversationId, personKey), now);
+    return { mean: post.mean, variance: post.variance, n: post.effectiveN };
+  }
 
-    const pBeh = 1 / beh.variance;
-    const pConv = c ? Math.max(0, 1 / c.variance - 1 / PRIOR_VAR) : 0;
-    const pPers = p ? Math.max(0, 1 / p.variance - 1 / PRIOR_VAR) * 0.5 : 0;
-    const totalPrec = pBeh + pConv + pPers;
-    // Full absolute log-multiplier (combining behavioral prior + explicit ratings on the same log scale)
-    const absMean = clamp(
-      (beh.mean * pBeh + (c ? c.mean * pConv : 0) + (p ? p.mean * pPers : 0)) / totalPrec,
-      -1.8,
-      0.95,
-    );
-    const variance = 1 / totalPrec;
+  /** The conversation prior replaces the per-message topology prior for this aggregate view. */
+  worthDetail(conversationId: string, personKey: string | null, now = Date.now()): P.ConversationWorthView {
+    const beh = this.behavioralEstimate(conversationId, personKey, now);
+    const targets = this.targets(conversationId, personKey);
+    const post = preferences(this.db).estimate(targets, now, 'worth', beh);
+    const { mean: absMean, variance } = post;
+    const totalPrec = 1 / variance;
     const std = Math.sqrt(variance);
     const mult = round2(clamp(Math.exp(absMean), 0.1, 2.5));
     const lo = round2(clamp(Math.exp(absMean - 1.28 * std), 0.1, mult));
     const hi = round2(clamp(Math.exp(absMean + 1.28 * std), mult, 3.0));
 
     const uncertaintyPct = Math.round(clamp((variance / PRIOR_VAR) * 100, 5, 100));
-    const varAfter = 1 / (totalPrec + 1 / RATING_OBS_VAR);
+    const varAfter = 1 / (totalPrec + RATING_PRECISION);
     const dropPct = Math.round(100 * Math.max(0, 1 - varAfter / variance));
-    const ratings = this.explicitCountByConv.get(conversationId) ?? 0;
-
+    const ratings = (this.db.query(`SELECT COUNT(*) AS n FROM evidence WHERE subject_kind = ? AND subject_id = ?
+      AND revoked_at IS NULL AND aspect = 'worth' AND source = 'session'`).get(targets.chat ? 'chat' : 'place', conversationId) as Row).n;
     const factors: P.WorthFactor[] = [...beh.factors];
-    if (ratings > 0 && c) {
-      const rm = Math.exp(c.mean);
+    for (const r of post.top) {
       factors.push({
-        label: 'Your ratings here',
-        detail: `${ratings} ${ratings === 1 ? 'rating' : 'ratings'} (~${rm.toFixed(1)}×)`,
-        effect: rm >= 1.05 ? 'up' : rm <= 0.8 ? 'down' : 'neutral',
-      });
-    } else if (pConv > 0 && c) {
-      const am = Math.exp(c.mean);
-      factors.push({
-        label: 'Notification feedback',
-        detail: `Past Louder/Quieter answers (~${am.toFixed(1)}×)`,
-        effect: am >= 1.05 ? 'up' : am <= 0.8 ? 'down' : 'neutral',
+        label: r.source === 'session' ? 'Your ratings here' : 'Notification feedback',
+        detail: `${r.kind} · ${r.source} · ${Math.exp(r.value).toFixed(1)}× target`,
+        effect: r.value > 0 ? 'up' : r.value < 0 ? 'down' : 'neutral',
       });
     }
 
@@ -1022,7 +723,7 @@ export class Hindsight {
   evoiOf(conversationId: string, personKey: string | null, actualMin: number, visits30d: number, now = Date.now()): { evoiMin: number; dropPct: number } {
     const post = this.posteriorFor(conversationId, personKey, now);
     const varBefore = post.variance;
-    const varAfter = 1 / (1 / varBefore + 1 / RATING_OBS_VAR);
+    const varAfter = 1 / (1 / varBefore + RATING_PRECISION);
     const dropPct = Math.round(100 * Math.max(0, 1 - varAfter / varBefore));
     const stdGain = Math.sqrt(varBefore) - Math.sqrt(varAfter);
     const priors = this.priorsOf?.() ?? null;

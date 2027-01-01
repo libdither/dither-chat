@@ -2055,3 +2055,85 @@ CREATE TABLE IF NOT EXISTS session_feedback (
 );
 CREATE INDEX IF NOT EXISTS session_feedback_pending ON session_feedback(conversation_id, created_at) WHERE rated_at IS NULL AND dismissed_at IS NULL;
 CREATE INDEX IF NOT EXISTS session_feedback_rated ON session_feedback(rated_at) WHERE rated_at IS NOT NULL;
+
+-- A measurement is a log adjustment relative to the message prior. One source can teach several
+-- subjects/aspects. A correction withdraws the old projections, independently of Forget/Allow.
+CREATE TABLE IF NOT EXISTS evidence (
+  id INTEGER PRIMARY KEY,
+  at INTEGER NOT NULL,
+  subject_kind TEXT NOT NULL CHECK (subject_kind IN ('chat', 'person', 'topic', 'sender', 'place')),
+  subject_id TEXT NOT NULL,
+  aspect TEXT NOT NULL CHECK (aspect IN ('worth', 'urgency', 'timing')),
+  value REAL NOT NULL,
+  weight REAL NOT NULL CHECK (weight > 0),
+  source TEXT NOT NULL,
+  message_id TEXT,
+  revoked_at INTEGER,
+  source_key TEXT,
+  expires_at INTEGER,
+  ambient INTEGER NOT NULL DEFAULT 0,
+  withdrawn INTEGER NOT NULL DEFAULT 0,
+  UNIQUE (source_key, subject_kind, subject_id, aspect, ambient)
+);
+CREATE INDEX IF NOT EXISTS evidence_subject ON evidence(subject_kind, subject_id, aspect) WHERE revoked_at IS NULL;
+CREATE INDEX IF NOT EXISTS evidence_allow ON evidence(subject_id);
+CREATE INDEX IF NOT EXISTS evidence_message ON evidence(message_id) WHERE message_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS evidence_at ON evidence(at);
+CREATE TABLE IF NOT EXISTS evidence_rejection (
+  key TEXT PRIMARY KEY,
+  at INTEGER NOT NULL
+);
+
+-- Dirty source ids survive a crash and writes by a rolled-back hub. Coalesce a mark and its
+-- mirrored answer before projecting either. No application-defined SQL functions on old writes.
+CREATE TABLE IF NOT EXISTS evidence_pending (
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  PRIMARY KEY(kind, id)
+);
+CREATE TRIGGER IF NOT EXISTS evidence_answer_insert AFTER INSERT ON attn_answer BEGIN
+  INSERT INTO evidence_pending VALUES ('answer', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_answer_update AFTER UPDATE OF answer, reason, scope, parts, wait, until, at, author, conversation_id ON attn_answer BEGIN
+  INSERT INTO evidence_pending VALUES ('answer', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_answer_delete AFTER DELETE ON attn_answer BEGIN
+  INSERT INTO evidence_pending VALUES ('answer', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+  INSERT INTO evidence_pending SELECT 'mark', old.message_id WHERE old.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_rating_insert AFTER INSERT ON session_feedback WHEN new.rated_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('session', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_rating_update AFTER UPDATE OF rating, rated_at ON session_feedback BEGIN
+  INSERT INTO evidence_pending VALUES ('session', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_rating_delete AFTER DELETE ON session_feedback WHEN old.rated_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('session', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_triage_insert AFTER INSERT ON triage WHEN new.marked_at IS NOT NULL OR new.feedback IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_triage_update AFTER UPDATE OF feedback, feedback_at, alert_mark, less_mark, marked_at ON triage BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_triage_delete AFTER DELETE ON triage WHEN old.marked_at IS NOT NULL OR old.feedback IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', old.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notice_insert AFTER INSERT ON notice WHEN new.marked_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notice_update AFTER UPDATE OF alert_mark, less_mark, marked_at ON notice BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notice_delete AFTER DELETE ON notice WHEN old.marked_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notification_insert AFTER INSERT ON notification WHEN new.tapped_at IS NOT NULL OR new.dismissed_at IS NOT NULL OR new.replied_at IS NOT NULL OR new.visible_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('outcome', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notification_update AFTER UPDATE OF tapped_at, dismissed_at, replied_at, visible_at ON notification BEGIN
+  INSERT INTO evidence_pending VALUES ('outcome', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_notification_delete AFTER DELETE ON notification WHEN old.tapped_at IS NOT NULL OR old.dismissed_at IS NOT NULL OR old.replied_at IS NOT NULL OR old.visible_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('outcome', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;

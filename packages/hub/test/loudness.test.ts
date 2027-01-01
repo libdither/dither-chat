@@ -199,12 +199,12 @@ describe('each answer moves only the part it names', () => {
     const soundedOne = routed(ans({ answer: 'quieter', source: 'notification', band: 'sound', sounded: 1 }), groupBase, 1);
     expect(soundedOne[0]).toMatchObject({ only: 'conv_ambient', want: 0, wait: [undefined, 0, undefined] });
 
-    // After repeated Quieter taps: calm group chatter drops to Inbox, while mentions, sender DMs, and urgent messages still come through.
+    // After repeated Quieter taps: calm group chatter drops below Inbox, while mentions, sender DMs, and urgent messages still come through.
     const dmIn: LoudInput = { facts: facts({ shape: 'direct', conversation: 'dm_ann', author: 'ann' }), words: ['hi'], alert: 0.01, part: participationOf('direct', 2, null, 0), moment: free };
     const dmBefore = loudness(dmIn, emptyAttnModel()).loudness;
     const mentionBefore = loudness({ facts: { ...groupF, mention: true }, words: ['ping'], part: groupPart, moment: free }, emptyAttnModel()).loudness;
     const m4 = fit(Array.from({ length: 4 }, (_, i) => routed(ans({ answer: 'quieter', source: 'notification', band: 'show', sounded: 0, at: i }), groupBase, 1)).flat());
-    expect(loudness({ facts: groupF, words: ['memes'], part: groupPart, moment: free }, m4).band).toBe('inbox');
+    expect(loudness({ facts: groupF, words: ['memes'], part: groupPart, moment: free }, m4).band).toBe('unread');
     expect(loudness({ facts: { ...groupF, mention: true }, words: ['ping'], part: groupPart, moment: free }, m4).loudness).toBe(mentionBefore);
     expect(loudness(dmIn, m4).loudness).toBe(dmBefore);
     expect(loudness({ facts: groupF, words: ['fire'], part: groupPart, alert: 0.85, moment: free }, m4).band).toMatch(/^(show|sound)$/);
@@ -259,9 +259,9 @@ describe('each answer moves only the part it names', () => {
     // Quick reflex tap right after a sound is not a positive label.
     expect(behaviourLabel({ ...o, decision: 'push', tapped: 30_000, tapDwell: 20 })).toBeNull();
     expect(behaviourLabel({ ...o, decision: 'push', tapped: 30 * MIN, tapDwell: 20 })).toEqual({ want: 1, weight: 0.15 });
-    // Brief passive open (< 15s) does NOT teach want=1; a longer unprompted read (>= 15s) is a weak positive.
+    // Neither a short nor a long read establishes worth.
     expect(behaviourLabel({ ...o, notified: false, shown: false, unprompted: true, opened: 30 * MIN, openDwell: 8 })).toBeNull();
-    expect(behaviourLabel({ ...o, notified: false, shown: false, unprompted: true, opened: 30 * MIN, openDwell: 20 })).toEqual({ want: 1, weight: 0.05 });
+    expect(behaviourLabel({ ...o, notified: false, shown: false, unprompted: true, opened: 30 * MIN, openDwell: 20 })).toBeNull();
     // Negative implicit labels: dismissed, ignored notified burst after 24h, unengaged unaddressed burst.
     expect(behaviourLabel({ ...o, dismissed: true })).toEqual({ want: 0, weight: 0.1 });
     expect(behaviourLabel({ ...o, notified: true, shown: true, opened: null, observed: 2 * DAY })).toEqual({ want: 0, weight: 0.08 });
@@ -418,10 +418,10 @@ describe('through the hub', () => {
     const row = store.one<Record<string, unknown>>('SELECT * FROM attn_answer WHERE id = ?', r.answerId)!;
     expect(row).toMatchObject({ reason: 'not_chat', texted: 1, until: T + 30 * DAY });
     expect(JSON.stringify(row)).not.toContain('noise');
-    expect(loud.model.want[`conv:${conv('g-why')}`]).toBeLessThan(0);
+    expect(loud.affinity({ conv: conv('g-why') })).toBeLessThan(0);
     // Forget it: gone from what was learned, and never learned again.
     loud.forget(`want|conv:${conv('g-why')}`, true);
-    expect(loud.model.want[`conv:${conv('g-why')}`]).toBeUndefined();
+    expect(loud.affinity({ conv: conv('g-why') })).toBe(0);
     loud.ask = null;
   });
 
@@ -680,7 +680,7 @@ describe('what you said in place teaches the scale', () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test('marks from before the scale are read at start, once, and learned at the first round', async () => {
+  test('legacy fallback marks from before the scale are read at start, once, and learned at the first round', async () => {
     const T = Date.now();
     // Marks kept before the scale learned from them: a hub that has them and a model that never saw them.
     const loudish = [] as string[];
@@ -688,20 +688,20 @@ describe('what you said in place teaches the scale', () => {
     for (let i = 0; i < 6; i++) {
       const a = post('g', 'bo', T - (60 - i) * MIN, 'the server is down again');
       await decide(a, T - (60 - i) * MIN);
-      store.triageMark(a, { alert: true }, T - 50 * MIN);
       loudish.push(a);
       const b = post('h', 'cy', T - (40 - i) * MIN, 'weekly photo dump');
       await decide(b, T - (40 - i) * MIN);
-      store.triageMark(b, { less: true }, T - 30 * MIN);
       quiet.push(b);
     }
-    // An old vote from before the tiers, at half weight.
-    store.db.query(`UPDATE triage SET feedback = 'digest', feedback_at = ? WHERE message_id = ?`).run(T - 20 * DAY, quiet[0]);
     const probe = fresh(new LoudLearner(store));
     const was = { up: probe.loudNow(loudish[0])!, down: probe.loudNow(quiet[0])! };
+    for (const a of loudish) store.triageMark(a, { alert: true }, T - 50 * MIN);
+    for (const b of quiet) store.triageMark(b, { less: true }, T - 30 * MIN);
+    // An old vote from before the tiers, at half weight.
+    store.db.query(`UPDATE triage SET feedback = 'digest', feedback_at = ? WHERE message_id = ?`).run(T - 20 * DAY, quiet[0]);
     store.db.exec(`DELETE FROM attn_answer`);
     store.db.exec(`DELETE FROM meta WHERE key = 'attn_model'`);
-    const l = fresh(new LoudLearner(store));
+    const l = fresh(new LoudLearner(store, undefined, true));
     const kept = store.raw<{ answer: string; n: number }>(`SELECT answer, COUNT(*) AS n FROM attn_answer WHERE source = 'mark' GROUP BY answer ORDER BY answer`);
     expect(kept).toEqual([
       { answer: 'less', n: 6 },
@@ -709,7 +709,7 @@ describe('what you said in place teaches the scale', () => {
     ]);
     // Again: nothing changes (each mark has its own answer id).
     expect(l.syncMarks()).toBe(0);
-    expect(fresh(new LoudLearner(store)).syncMarks()).toBe(0);
+    expect(fresh(new LoudLearner(store, undefined, true)).syncMarks()).toBe(0);
     // The first round learns them: the marked server issues louder, the photo dumps quieter.
     l.daily(T);
     expect(l.loudNow(loudish[0])!).toBeGreaterThan(was.up);
@@ -718,7 +718,7 @@ describe('what you said in place teaches the scale', () => {
     // A model that has learned the marks does not need a round of its own after the next start.
     l.daily(T + MIN);
     const learnedAt = l.model.learnedAt;
-    const again = fresh(new LoudLearner(store));
+    const again = fresh(new LoudLearner(store, undefined, true));
     again.daily(T + 2 * MIN);
     expect(again.model.learnedAt).toBe(learnedAt);
   });
@@ -759,7 +759,7 @@ describe('what you said in place teaches the scale', () => {
   test("notices' and mail's marks teach it too, from where they are kept, and the old route takes them", async () => {
     const T = Date.now();
     const inbox = new InboxSourceRegistry();
-    const l = fresh(new LoudLearner(store, inbox));
+    const l = fresh(new LoudLearner(store, inbox, true));
     const facts = { network: 'email', shape: 'direct', conversation: 'mail-thread', spaces: [], author: 'sender', bot: false, urgent: false, media: false, base: 'drop' } as never;
     const others: Example[] = [
       { facts, words: ['newsletter'], y: { important: 0 }, weight: 1, vote: true, at: T - HOUR },
@@ -781,7 +781,7 @@ describe('what you said in place teaches the scale', () => {
     expect(l.model.want['conv:mail-thread'] ?? 0).toBeLessThan(0);
   });
 
-  test('reading engagement (place_usage) keeps read-mostly chats warm and damps chatter penalty', () => {
+  test('reading engagement decays but never increases worth', () => {
     const T = Date.UTC(2026, 10, 10, 12, 0);
     expect(readAffinityOf(null, T)).toBe(0);
     const active = readAffinityOf({ score: 3600, visitScore: 8, at: T }, T);
@@ -792,11 +792,11 @@ describe('what you said in place teaches the scale', () => {
     const noisy = { msgsPerDay: 40, share: 0, activeSpeakers: 12, total: 0 };
     const lurking = participationOf('group', 18, null, 0, noisy, active);
     const ignored = participationOf('group', 18, null, 0, noisy, 0);
-    expect(wantPrior(f, lurking)).toBeGreaterThan(wantPrior(f, ignored) + 0.15);
+    expect(wantPrior(f, lurking)).toBe(wantPrior(f, ignored));
   });
 
   test('LoudLearner.affinity reflects learned want and fires onLearn; desk-softened urgent DMs set deskToast', async () => {
-    const T = Date.UTC(2026, 10, 10, 14, 0);
+    const T = new Date(2026, 10, 10, 14, 0).getTime();
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'aff', shape: 'group', name: 'AffinityChat', participants: ['ann', 'bo', 'cy', 'me'] } });
     const l = fresh(new LoudLearner(store));
     let learned = 0;
@@ -811,16 +811,16 @@ describe('what you said in place teaches the scale', () => {
     expect(l.affinity({ conv: convId })).toBeLessThan(-0.1);
 
     // Desk-softened urgent DM: Show band with deskToast=true when desk=true alone kept it from Sound.
-    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm-desk', shape: 'direct', participants: ['ann', 'me'] } });
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'dm-desk', shape: 'direct', participants: ['desk-peer', 'me'] } });
     const prevMoment = triage.momentOf;
     const prevJudge = triage.judge;
-    triage.judge = async () => 0.55;
-    const dm1 = post('dm-desk', 'ann', T, 'can you check this soon?');
+    triage.judge = async () => 0.06;
+    const dm1 = post('dm-desk', 'desk-peer', T, 'can you check this soon?');
     triage.momentOf = () => ({ desk: false, sinceSound: null });
     const away = await decide(dm1, T);
     expect(away.loud?.band).toBe('sound');
     expect(away.deskToast).toBeUndefined();
-    const dm2 = post('dm-desk', 'ann', T + 1000, 'can you check this soon?');
+    const dm2 = post('dm-desk', 'desk-peer', T + 1000, 'can you check this soon?');
     triage.momentOf = () => ({ desk: true, sinceSound: null });
     const atDesk = await decide(dm2, T + 1000);
     expect(atDesk.loud?.band).toBe('show');
@@ -829,11 +829,11 @@ describe('what you said in place teaches the scale', () => {
     triage.judge = prevJudge;
   });
 
-  test('group Quieter fades over time and yields when you start writing in the group again', async () => {
+  test('legacy fallback group Quieter fades over time and yields when you start writing in the group again', async () => {
     const T = Date.UTC(2026, 10, 15, 12, 0);
     store.ingest(acc, { t: 'conversation', conversation: { nativeId: 'reeng', shape: 'group', name: 'ReengageGroup', participants: ['ann', 'bo', 'cy', 'me'] } });
     const convId = store.one<{ id: string }>(`SELECT id FROM conversation WHERE name = 'ReengageGroup'`)!.id;
-    const l = fresh(new LoudLearner(store));
+    const l = fresh(new LoudLearner(store, undefined, true));
     const msgId = post('reeng', 'ann', T - 5 * MIN, 'random chat');
     await decide(msgId, T - 5 * MIN);
     l.answer({ messageId: msgId, answer: 'quieter', source: 'notification' }, T);

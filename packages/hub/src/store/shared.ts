@@ -174,6 +174,7 @@ export function triageView(t: Row): P.TriageView {
 
 /** What triage keeps of a message's loudness (loudness.ts). */
 export interface StoredLoud extends P.LoudView {
+  replay?: import("../preference-score.ts").Replay;
   part?: { intimacy: number; recent: number; habit: number };
   why?: string[];
   moment?: string[];
@@ -184,8 +185,8 @@ export interface StoredLoud extends P.LoudView {
 }
 
 /** A stored loudness as the Why sheet shows it. */
-export function loudViewOf(raw: string): P.LoudView | null {
-  const v = json<StoredLoud | null>(raw, null);
+export function loudViewOf(raw: string | StoredLoud): P.LoudView | null {
+  const v = typeof raw === 'string' ? json<StoredLoud | null>(raw, null) : raw;
   if (!v || typeof v.loudness !== 'number') return null;
   return {
     loudness: v.loudness,

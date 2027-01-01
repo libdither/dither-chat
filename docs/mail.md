@@ -746,13 +746,9 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
 
 ## Triage and notifications (slice 9)
 
-- **New mail from a person is triaged** with chat's own importance model and chat's marks
-  (`hub/src/mail/triage.ts`, [notifications.md](notifications.md)). Mail has two of chat's three tiers. It is a row
-  on the **List** when its importance is at or above your level, and **below the list** when it is not. It is an
-  **Alert** only when its sender is set to Always alert, or when it is a sign-in code (below). There is no
-  Conversation tier for mail, and no local model reads it for urgency. Mail that arrives (`ingested` with `live`) is triaged and may notify; what a sync, a backfill
-  or a search lists never notifies (but see "quietly" below). Bulk is never triaged: no notification, no list. Yours
-  and drafts are not either.
+- **New mail** uses mail-specific content, sender and thread facts with the same
+  [preference model](notifications.md#what-it-learns-from) and interruption decision as chat and notices.
+  Live arrivals may notify. Sync, backfill and search results stay quiet. Your own mail and drafts stay out.
 - **Sign-in codes are the exception** (`hub/src/mail/codes.ts`). Mail whose subject says it carries a one-time code
   or a sign-in link ("Your verification code", "Login code for …", "123456 is your code", "Sign-in link", "Verify
   your email") is triaged whatever its class and is an **Alert**: you asked
@@ -764,24 +760,18 @@ scored thread in the window, Inbox paged by date while a score changes), `web/te
   still be rated for sound and show “No notification sent”. Before this, a code from a
   no-reply address or under Gmail's Updates was bulk and never notified. On a year of a real hub's mail the
   subject rule matched about one message every three days, nearly all of them codes or sign-in links.
-- **Where importance starts.** At 0.8 for someone you correspond with (you wrote to them, they wrote in a thread of
-  yours, or you merged them with a chat contact) who wrote to you or copied you in: what a mail client would have
-  notified you about. For a list or Bcc from them, and anything from a sender nobody knows, lower, by how much it is
-  about you (`0.05 + 0.75 ×` a score that starts at 0.15 and adds 0.2 for you in To, 0.2 for someone you know, 0.4
-  for a reply to you, 0.15 for a question, 0.15 for urgency, and takes off 0.3 when it looks spoofed; at most 0.6).
-  At the default level of 0.6, and before anything is learned, a stranger's mail is on the list only when it
-  answers something you wrote and is to you (or asks or presses besides). What you did and what you marked move it
-  from there, as in chat.
+- **Where importance starts.** The prior depends on the type of mail, relationship, local content scores
+  and spoofing checks. The thread, linked person, sender and account contribute to the current estimate.
+  A frequently opened newsletter can earn an inbox row. Reading alone never raises its worth.
 - **The facts** are chat's, from mail: network `email`, shape `mail`, the thread as the conversation, the mail
   account as the space, the author as their person (else identity), you in To as a mention, Cc or a list as
   `everyone`, a reply to one of yours, a question or urgency in the subject or text, a link, an attachment, long
   (over 1,500 characters above the quote), and `notify`: whether a mail client would have notified you (the first
   case above). The model reads the subject and the first 2 KB of text above any quote. `native` is left out, so
   mail leaves what chat learned about the networks' settings alone.
-- **Shared with chat.** Marks on mail join chat's examples (`InboxSourceRegistry.voteExamples`), so "Less like this" on Sam's
-  mail lowers Sam's importance on Signal once the two are one person, and the reverse. The author is read as it is
-  now, so a merge after the mark counts. A mail notification you left alone teaches nothing: as in chat, only what
-  you did counts.
+- **Shared with chat.** A sender correction can transfer to another thread by address and to chat through
+  the linked person. A sender-only or thread-only correction stays scoped. Marks mirrored by an explicit
+  answer count once. Forget removes the corresponding contribution immediately, including in Why.
 - **What keeps it quiet**: from a sender set to Always alert, a body that warns of spoofing (a name that is another
   address, Reply-To elsewhere, a link that says one site and goes to another) is no alert ("No alert: …"), only a
   row on the list or below it. Mail that reached the

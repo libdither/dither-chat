@@ -14,7 +14,8 @@ import { join, resolve } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
-import { emptyModel, features, train, THRESHOLDS, type Example, type Model } from '../src/learn.ts';
+import { preferences } from '../src/preferences.ts';
+import { emptyModel, features, THRESHOLDS, type Model } from '../src/learn.ts';
 import { Notifier } from '../src/notify.ts';
 import { FakeNoticeSource, type FakeNotification } from '../src/notices/fake.ts';
 import { groupId, noticeId, Notices, type NoticeDelivery } from '../src/notices/index.ts';
@@ -103,17 +104,22 @@ describe('triage of a notice', () => {
   });
 
   test('marks move it: "Alert was wrong" on a repository’s high ones, "Less like this" on another’s normal ones', () => {
-    const ex = (n: NoticeInput, y: Example['y']): Example => ({ facts: factsOf(n), words: [], y, weight: 1, vote: true, at: T0 });
-    const wrong = [1, 2, 3].map(() => ex(input({ urgency: 'high' }), { alert: 0 }));
-    const less = [1, 2, 3].map(() => ex(input({ group: 'ntg_noisy' }), { important: 0 }));
-    const model = train([...wrong, ...less]);
-    const high = decideNotice(input({ urgency: 'high' }), ctx({ model }));
-    expect(['quiet', 'digest']).toContain(high.decision);
-    expect(high.decidedBy).toBe('learned');
-    expect(high.reasons[0]).toContain('learned from your marks (was Alert)');
-    expect(decideNotice(input({ group: 'ntg_noisy' }), ctx({ model, judge: 0.05 })).decision).toBe('drop');
-    // Another repository, from someone else, is not moved that far by one repository's marks.
-    expect(decideNotice(input({ urgency: 'high', group: 'ntg_other', actors: [] }), ctx({ model })).decision).toBe('push');
+    const store = new Store(':memory:', () => null);
+    try {
+      const put = store.db.query("INSERT INTO evidence (at,subject_kind,subject_id,aspect,value,weight,source) VALUES (?, 'place',?,?,?,12,'mark')");
+      put.run(T0, 'ntg_repo', 'urgency', -5.5);
+      put.run(T0, 'ntg_noisy', 'worth', -3.2);
+      const preference: NoticeContext['preference'] = (s) => preferences(store.db).forMessage(s, false, T0);
+      const high = decideNotice(input({ urgency: 'high' }), ctx({ preference }));
+      expect(['quiet', 'digest']).toContain(high.decision);
+      expect(high.decidedBy).toBe('learned');
+      expect(high.reasons[0]).toContain('learned from your marks (was Alert)');
+      expect(decideNotice(input({ group: 'ntg_noisy' }), ctx({ preference, judge: 0.05 })).decision).toBe('drop');
+      // Another repository, from someone else, is not moved that far by one repository's marks.
+      expect(decideNotice(input({ urgency: 'high', group: 'ntg_other', actors: [] }), ctx({ preference })).decision).toBe('push');
+    } finally {
+      store.db.close();
+    }
   });
 });
 

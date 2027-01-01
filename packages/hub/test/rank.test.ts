@@ -130,7 +130,7 @@ describe('the floor and ceiling: sign constraints on open weights', () => {
   const at = (w: ReturnType<typeof fitLogistic>, k: (typeof FEATURES)[number]) => w[k] ?? 0;
 
   test('what is floored and ceiled: positive need/addressing/signal floored, group/chatter/background unread/cc/unknown ceiled', () => {
-    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'relationship', 'unread', 'valueEndorsed']);
+    expect([...FLOORED].sort()).toEqual(['bond', 'direct', 'formula', 'live', 'mailBond', 'mailFlagged', 'mailKnown', 'mailTo', 'mentions', 'noise', 'owed', 'pinged', 'preference', 'relationship', 'unread', 'valueEndorsed']);
     expect([...CEILED].sort()).toEqual(['chatter', 'group', 'groupSize', 'mailCc', 'mailUnknown', 'muted', 'unreadOther']);
     for (const k of [...FLOORED, ...CEILED]) expect(FEATURES).toContain(k);
     // The hub fits with both.
@@ -360,6 +360,9 @@ describe('what triage knows, as features', () => {
     };
     const world: World = { convs: new Map([['c1', conv]]), stays: [], logStart: 0, tallies: new Map(), self: new Set(), selfPerson: null, votes: new Map([['c1', [{ at: T0 + HOUR, dir: -1 }]]]) };
     const value = conv.incoming[0].value = { worth: 1, urgency: [0.2, 0.5, 0.2, 0.1], owed: 0.4, addressed: true, version: 1, confidence: 0.9 };
+    // An old snapshot contributes zero. Later feedback cannot leak into the replay.
+    expect(seenAt(world, T0)[0].input.affinity).toBe(0);
+    conv.incoming[0].value = { ...value, preference: 0.6 };
     conv.incoming[0].alertAt = null;
     expect(seenAt(world, T0)[0].input.alerted).toBe(false);
     conv.incoming[0].alertAt = T0;
@@ -386,6 +389,8 @@ describe('what triage knows, as features', () => {
     expect(later.votes!.down).toBeCloseTo(1, 2);
     const f = rankFeatures(later, scoreConversation(later));
     expect([f.important, f.active, f.digest, f.notInteresting, f.votedUp]).toEqual([0, 0, 1, 0, 0]);
+    expect(f.preference).toBe(0.6);
+    expect(feats({ affinity: -0.4 }).preference).toBe(-0.4);
     expect(f.valueEndorsed).toBeCloseTo(Math.log1p(6.4) / 3, 4);
     expect(f.votedDown).toBeCloseTo(Math.log(2), 2);
   });

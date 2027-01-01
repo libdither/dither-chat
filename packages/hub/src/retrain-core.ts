@@ -19,9 +19,6 @@ export const RETRAIN_IMPLICIT_WINDOW = 14 * DAY;
 const LOUD_IMPLICIT_PER_PLACE = 10;
 /** An open this soon after a sound was the sound's doing. */
 const AFTER_SOUND = 2 * MIN;
-/** A passive unprompted open only counts as positive want when you actually stayed to read, not a quick badge-clear. */
-const LONG_OPEN_DWELL = 15;
-
 /** A stored decision as the start of a loudness example: its facts, words, participation, and local-model alert chance. */
 export function attnBaseOf(r: Row): AttnExample | null {
   let facts: Facts;
@@ -45,9 +42,8 @@ export function attnBaseOf(r: Row): AttnExample | null {
 }
 
 /**
- * What you did, as a label of want: direct engagement is positive (answered/reacted 0.3, tapped 0.15, long unprompted
- * open >=15 s 0.05); swiping away unopened (0.1), ignoring a notified burst for a day (0.08), or ignoring an
- * unaddressed burst (0.03) is negative. Quick passive opens of notified chats no longer inflate want.
+ * What you did, as a label of want: direct engagement is positive (answered/reacted 0.3, tapped 0.15); swiping away unopened (0.1), ignoring a notified burst for a day (0.08), or ignoring an
+ * unaddressed burst (0.03) is negative. Reading time alone teaches no preference.
  */
 export function behaviourLabel(o: Outcome): { want: 0 | 1; weight: number } | null {
   if (o.engaged || o.seenLive || o.suppressed) return null;
@@ -59,9 +55,6 @@ export function behaviourLabel(o: Outcome): { want: 0 | 1; weight: number } | nu
     return { want: 1, weight: ATTN_WEIGHTS.tapped };
   }
   if (o.dismissed && o.opened === null) return { want: 0, weight: ATTN_WEIGHTS.swiped };
-  if (!o.notified && o.opened !== null && o.opened <= DAY && (o.openDwell ?? 0) >= LONG_OPEN_DWELL) {
-    return { want: 1, weight: ATTN_WEIGHTS.opened };
-  }
   if (o.observed >= DAY && o.burstFirst) {
     if (o.notified && o.opened === null && o.nextOwn === null) return { want: 0, weight: ATTN_WEIGHTS.ignoredNotified };
     if (!o.addressed && o.nextOwn === null && o.opened === null) return { want: 0, weight: ATTN_WEIGHTS.ignoredBurst };

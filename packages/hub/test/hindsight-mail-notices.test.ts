@@ -19,6 +19,7 @@ import { mailPeople } from '../src/mail/people.ts';
 import { mailTriage } from '../src/mail/triage.ts';
 import { FakeNoticeSource } from '../src/notices/fake.ts';
 import { groupId, noticeId, Notices } from '../src/notices/index.ts';
+import { preferences } from '../src/preferences.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
@@ -164,6 +165,31 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     w.hindsight.refit(w.clock.now());
     expect(w.hindsight.posteriorFor(ntgId, null, w.clock.now()).mean).toBeLessThan(0);
     expect(w.hindsight.priceParams.switchLog).toBeGreaterThan(swBefore);
+
+    // Backfill both the raw marks and their answer mirrors. Each observation counts only once.
+    const db = w.chat.db;
+    const model = preferences(db);
+    const at = w.clock.now();
+    db.exec("DELETE FROM meta WHERE key LIKE 'evidence:%'; DELETE FROM evidence");
+    await model.start(at);
+    const mail = () => w.loud.preview(mailMsgId, at)!;
+    const notice = () => w.loud.preview(ntcId, at)!;
+    expect(mail().pref.worth.effectiveN).toBeCloseTo(1);
+    expect(notice().pref.urgency.effectiveN).toBeCloseTo(1);
+    const sender = hubId('idn', 'email', SAM.email);
+    const mailWorth = mail().loud.messageValue!.worth;
+    const noticeUrgency = notice().loud.messageValue!.urgency[0];
+    w.loud.forget('sender:' + sender, true, at);
+    expect(mail().loud.messageValue!.worth).toBeLessThan(mailWorth);
+    w.loud.forget('place:' + ntgId, true, at);
+    expect(notice().loud.messageValue!.urgency[0]).toBeGreaterThan(noticeUrgency);
+    expect(w.hindsight.posteriorFor(ntgId, null, at).mean).toBe(0);
+    w.loud.forget('answer:' + ansNotice.answerId, true, at);
+    w.loud.forget('answer:' + ansMail.answerId, true, at);
+    expect(mail().pref.worth.effectiveN).toBe(0);
+    expect(notice().pref.urgency.effectiveN).toBe(0);
+    expect(notice().loud.reasons.some((r) => r.text.startsWith('Learned'))).toBe(false);
+    expect(w.hindsight.priceParams.switchLog).toBe(swBefore);
   });
 
   test('changing email feedback replaces both marks and the previous answer, keeping person preferences separate', async () => {

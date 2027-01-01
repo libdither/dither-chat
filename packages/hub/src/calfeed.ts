@@ -3,8 +3,8 @@
  * asking about, each as it looked, with the three answers you'd tap in one (Sound / Show / Inbox) and what the model
  * gave each. Nothing here pushes: the cards wait on the Notification calibration page until you get to it.
  *
- * Only notifications that reached a device, and sounds the model would have made but did not, are considered: a
- * message that only ever sat in the inbox is not asked about. Each is put on it once what you did with it is known
+ * The regular pool is notifications that reached a device and held sounds. A separate weekly slot
+ * samples an uncertain, quiet chat without notifying. Each regular item is scored after the outcome settles
  * (SETTLE), and scored:
  *
  *   p        = the model's chance of each answer: its loudness, blurred by how few answers it has about the person or
@@ -24,6 +24,8 @@
  * item is kept as a row that is never shown, so it is scored once and may still be picked later while it is fresh. A
  * past answer comes back once, a day later, when the model had given it under 20%.
  */
+import type { preview } from './preference-score.ts';
+import { preferences } from './preferences.ts';
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bandOf, calAnswerOf } from '@dither-chat/protocol';
@@ -236,8 +238,7 @@ const SAID_WORDS: Record<string, string> = {
 
 /** What the model says of a message now (loudlearn.ts): its loudness with what is learned, and each part's points. */
 interface FeedModel {
-  loudNow(messageId: string): number | null;
-  points(messageId: string): Record<'person' | 'chat' | 'topic' | 'wait' | 'moment', number> | null;
+  preview(messageId: string, now: number): ReturnType<typeof preview>;
   /** In-place signals the model has learned from (FITTED_AT). */
   signals(now: number): number;
 }
@@ -310,8 +311,7 @@ export class CalibrationFeed {
       : replied !== null && replied - ts <= REPLY_WITHIN ? `Replied in ${ago(replied - ts)}`
       : dismissed !== null ? `Swiped away in ${ago(dismissed - ts)}`
       : 'Nothing you did says';
-    const count = (col: string, v: string | null) => (v ? ((db.query(`SELECT COUNT(*) AS n FROM attn_answer WHERE ${col} = ?`).get(v) as Row).n as number) : 0);
-    const answers = Math.max(count('author', author), count('conversation_id', conv));
+    const answers = preferences(db).estimate({ chat: conv, person: author ?? undefined, ambient: true }, now).effectiveN;
     return { did, reached, held: loud >= 80 && did !== 'sound', you, youWhat, answers };
   }
 
@@ -344,22 +344,28 @@ export class CalibrationFeed {
          ORDER BY t.created_at DESC LIMIT ?`,
       )
       .all(now - WINDOW, now - WINDOW, POOL) as Row[];
+    let added = 0;
     const batch = rows.map((r) => this.scored(r, now)).filter((b): b is Scored => !!b);
     db.transaction(() => {
       for (const b of batch) this.insert(b, 'row', now);
-      this.pick(prefs, now);
+      if (this.pick(prefs, now)) added++;
       // Unanswered ones long past the feed go; answered ones stay for the scorecard.
       db.query('DELETE FROM cal_item WHERE answer IS NULL AND message_ts < ?').run(now - 2 * EXPIRE_AFTER);
     })();
-    return batch.length;
+    return batch.length + added;
   }
 
   /** The cards: among the rows still fresh, the most worth asking now over CARD_OVER, up to the day's few. */
   private pick(prefs: P.AttentionPrefs, now: number) {
     if (this.fitted(now).signals < FITTED_AT) return;
     const db = this.db;
-    const room = (CARDS_A_DAY[prefs.ask] ?? 0) - ((db.query(`SELECT COUNT(*) AS n FROM cal_item WHERE kind = 'card' AND drawn_at > ?`).get(now - DAY) as Row).n as number);
+    let room = (CARDS_A_DAY[prefs.ask] ?? 0) - ((db.query(`SELECT COUNT(*) AS n FROM cal_item WHERE kind = 'card' AND drawn_at > ?`).get(now - DAY) as Row).n as number);
     if (room <= 0) return;
+    const quiet = this.quiet(now);
+    if (quiet) {
+      this.insert(quiet, 'card', now);
+      room--;
+    }
     const fresh = db.query(`SELECT id, score, message_ts FROM cal_item WHERE kind = 'row' AND answer IS NULL AND skipped = 0 AND message_ts > ?`).all(now - CARD_FOR) as Row[];
     const best = fresh
       .map((r) => ({ id: r.id as string, w: worthAsking(r.score, now - r.message_ts) }))
@@ -368,6 +374,41 @@ export class CalibrationFeed {
       .slice(0, room);
     const up = db.query(`UPDATE cal_item SET kind = 'card', chance = 1, drawn_at = ? WHERE id = ?`);
     for (const r of best) up.run(now, r.id);
+    return !!quiet;
+  }
+
+  /** At most one card per week, inside the same rolling daily limit. No delivery or experimental
+   * action. Bound the scan, consider one recent message per chat and break variance ties by recency. */
+  private quiet(now: number): Scored | null {
+    if (this.db.query(`SELECT 1 FROM cal_item WHERE kind = 'card' AND did = 'inbox' AND held = 0 AND drawn_at > ? LIMIT 1`).get(now - 7 * DAY)) return null;
+    const pool = this.db.query(`WITH recent AS (
+        SELECT message_id, loud FROM triage INDEXED BY triage_created
+        WHERE created_at > ? AND decision IN ('digest','drop') AND loud < 30 AND facts IS NOT NULL
+        ORDER BY created_at DESC LIMIT ?
+      )
+      SELECT t.*, m.ts, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author
+      FROM recent t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
+      WHERE m.ts BETWEEN ? AND ? AND m.deleted = 0 AND m.kind != 'system' AND m.author_id NOT IN ${SELF}
+        AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.conversation_id = m.conversation_id AND n.sent_at > ?)
+        AND NOT EXISTS (SELECT 1 FROM cal_item c WHERE c.message_id = t.message_id)
+        AND NOT EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = t.message_id)
+      ORDER BY m.ts DESC, t.message_id`).all(now - CARD_FOR, POOL, now - CARD_FOR, now - SETTLE, now - 14 * DAY) as Row[];
+    const seen = new Set<string>();
+    let best: Row | undefined;
+    let variance = 0;
+    for (const r of pool) {
+      if (seen.has(r.conversation_id)) continue;
+      seen.add(r.conversation_id);
+      const v = this.model.preview(r.message_id, now);
+      if (!v || v.loud.rule || v.loud.loudness >= 30) continue;
+      const { worth, urgency } = v.pref;
+      const uncertainty = Math.min(worth.variance, urgency.variance);
+      if (uncertainty > variance && Math.max(worth.effectiveN, urgency.effectiveN) < 0.5) {
+        best = { ...r, loud: v.loud.loudness };
+        variance = uncertainty;
+      }
+    }
+    return best ? this.scored(best, now, true) : null;
   }
 
   /** A message's place on the feed worked out: what happened, the chances, the regret. Null: not one to ask about. */
@@ -445,12 +486,10 @@ export class CalibrationFeed {
     return { items, fitted: this.fitted(now) };
   }
 
-  /** The model's chances now for an answered item: its loudness moved by what was learned since (loud_base). */
-  afterOf(r: Row): Trio | null {
-    if (typeof r.loud_base !== 'number') return null;
-    const nowLoud = this.model.loudNow(r.message_id);
-    if (nowLoud === null) return null;
-    return chances(Math.max(0, Math.min(100, r.loud + nowLoud - r.loud_base)), r.answers + 1);
+  /** A fresh prediction for the original arrival, including any correction or Forget since then. */
+  afterOf(r: Row, now = Date.now()): Trio | null {
+    const current = this.model.preview(r.message_id, now);
+    return current ? chances(current.loud.loudness, current.pref.worth.effectiveN + current.pref.urgency.effectiveN) : null;
   }
 
   itemView(r: Row, now: number): P.CalItem | null {
@@ -460,8 +499,9 @@ export class CalibrationFeed {
     const s = ctx.sent;
     const dev = s?.devices.find((x) => x.tapped || x.shown || x.dismissed) ?? s?.devices[0] ?? null;
     const look: P.CalItem['look'] = !s ? 'row' : dev && (dev.kind === 'page' || dev.surface === 'toast' || dev.surface === 'browser' || !dev.phone) ? 'toast' : 'shade';
-    const lv = this.loudView(r.message_id);
-    const pts = this.model.points(r.message_id);
+    const current = this.model.preview(r.message_id, now);
+    const lv = current?.loud ?? this.loudView(r.message_id);
+    const pts = current?.points();
     const push = (x: number | undefined) => Math.round(Math.max(-1, Math.min(1, (x ?? 0) / 30)) * 100) / 100;
     const wait = lv?.parts?.wait;
     const waitWord = wait ? ['minutes', 'an hour', 'the day', 'days'][wait.indexOf(Math.max(...wait))] : '—';
@@ -480,7 +520,10 @@ export class CalibrationFeed {
     ];
     const answered = r.answer && r.settled === null;
     const after = answered ? (r.after ? (JSON.parse(r.after) as Trio) : null) : null;
-    const afterNow = answered && r.returns_at !== null && r.returns_at <= now ? (this.afterOf(r) ?? after) : after;
+    const n = current ? current.pref.worth.effectiveN + current.pref.urgency.effectiveN : r.answers;
+    const live = current ? chances(current.loud.loudness, n) : null;
+    const afterNow = answered ? live ?? after : null;
+    const p = !answered && live ? live : JSON.parse(r.before ?? r.p) as Trio;
     const said = calAnswerOf(bandOf(r.loud));
     return {
       id: r.id,
@@ -493,14 +536,14 @@ export class CalibrationFeed {
       text: d.preview,
       at: r.message_ts,
       look,
-      p: JSON.parse(r.p),
-      u: JSON.parse(r.u),
+      p,
+      u: !answered && live ? spreadsOf(p, n) : JSON.parse(r.u),
       did: r.did,
       said,
       you: r.you,
       youWhat: r.you_what,
       surprise: r.surprise,
-      unsure: r.unsure,
+      unsure: !answered && live ? unsureOf(p, n) : r.unsure,
       regret: r.score,
       cost: costKind(said, r.you),
       score: worthAsking(r.score, now - r.message_ts),
@@ -525,17 +568,17 @@ export class CalibrationFeed {
 
   // ------------------------------------------------------------ answers (loudlearn.ts learns from them)
 
-  answered(id: string, answer: P.CalAnswer, answerId: string, loudBase: number | null, now: number) {
-    this.db.query('UPDATE cal_item SET answer = ?, answer_id = ?, answered_at = ?, loud_base = COALESCE(loud_base, ?), skipped = 0, settled = NULL WHERE id = ?').run(answer, answerId, now, loudBase, id);
+  answered(id: string, answer: P.CalAnswer, answerId: string, loudBase: number | null, now: number, before: string) {
+    this.db.query('UPDATE cal_item SET answer = ?, answer_id = ?, answered_at = ?, before = ?, loud_base = COALESCE(loud_base, ?), skipped = 0, settled = NULL WHERE id = ?').run(answer, answerId, now, before, loudBase, id);
   }
 
   /** The chances after learning; a past answer comes back once when the model had given it under RETURN_UNDER. */
   settleAfter(id: string, after: Trio | null, now: number) {
     const r = this.get(id);
     if (!r || !r.answer) return;
-    const before = JSON.parse(r.p) as Trio;
+    const before = JSON.parse(r.before ?? r.p) as Trio;
     const back = before[ANSWER_I[r.answer as P.CalAnswer]] < RETURN_UNDER ? now + RETURN_AFTER : null;
-    this.db.query('UPDATE cal_item SET after = ?, before = ?, returns_at = ? WHERE id = ?').run(after ? JSON.stringify(after) : null, r.p, back, id);
+    this.db.query('UPDATE cal_item SET after = ?, returns_at = ? WHERE id = ?').run(after ? JSON.stringify(after) : null, back, id);
   }
 
   setParts(id: string, parts: P.CalPart[]) {

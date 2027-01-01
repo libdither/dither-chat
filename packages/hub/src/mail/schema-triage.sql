@@ -28,3 +28,20 @@ CREATE TABLE IF NOT EXISTS mail_triage (
 CREATE INDEX IF NOT EXISTS mail_triage_thread ON mail_triage(thread_id);
 CREATE INDEX IF NOT EXISTS mail_triage_created ON mail_triage(created_at);
 CREATE INDEX IF NOT EXISTS mail_triage_voted ON mail_triage(feedback_at) WHERE feedback IS NOT NULL;
+
+-- Mail can also open on its own before chat installs its schema.
+CREATE TABLE IF NOT EXISTS evidence_pending (
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  PRIMARY KEY(kind, id)
+);
+CREATE INDEX IF NOT EXISTS mail_triage_marked ON mail_triage(feedback_at) WHERE feedback_at IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_insert AFTER INSERT ON mail_triage WHEN new.feedback_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_update AFTER UPDATE OF feedback, feedback_at, alert_mark ON mail_triage BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;
+CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_delete AFTER DELETE ON mail_triage WHEN old.feedback_at IS NOT NULL BEGIN
+  INSERT INTO evidence_pending VALUES ('mark', old.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+END;

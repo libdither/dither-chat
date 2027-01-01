@@ -173,7 +173,7 @@ test('forgetting chat and author worth is independent, immediate, and survives r
 
 test('Forget survives a failed training worker before graceful shutdown', async () => {
   const store = new Store(':memory:', () => null);
-  const loud = new LoudLearner(store);
+  const loud = new LoudLearner(store, undefined, true);
   try {
     const now = Date.UTC(2026, 3, 1);
     loud.learn(now);
@@ -188,7 +188,7 @@ test('Forget survives a failed training worker before graceful shutdown', async 
     expect(store.metaValue('attn_model')).toMatchObject({ model, rejected: ['want|conv:room'], stale: true });
     await pending;
     expect(failed).toBe(true);
-    const restored = new LoudLearner(store);
+    const restored = new LoudLearner(store, undefined, true);
     try {
       expect(restored.rejectedKeys).toEqual(['want|conv:room']);
       expect(restored.model).toEqual(model);

@@ -15,6 +15,7 @@ import { decayed, EXPLORE_REASON, USAGE_HALF_LIFE } from '@dither-chat/protocol'
 import { readPosition } from './readposition.ts';
 import type { ReplyMarkChange, Store } from './store.ts';
 import type { OpenReply, Triage } from './triage.ts';
+import { preferences } from './preferences.ts';
 import { inboxImportance, storedValue } from './value.ts';
 import type { ActivityStore } from './activity.ts';
 import type { MailSide } from './rank.ts';
@@ -654,7 +655,7 @@ export function scoreConversation(x: ScoreInput): Scored {
   if (x.affinity) {
     const a = Math.max(-1, Math.min(1, x.affinity));
     parts.affinity = W.affinity * a;
-    if (Math.abs(a) >= 0.25) reasons.push({ w: parts.affinity, text: a > 0 ? 'You marked this chat louder' : 'You marked this chat quieter' });
+    if (Math.abs(a) >= 0.25) reasons.push({ w: parts.affinity, text: a > 0 ? 'Your feedback favors this chat' : 'Your feedback favors less from this chat' });
   }
 
   if (x.judged) {
@@ -780,8 +781,10 @@ export class Attention {
   judge?: AttentionJudge;
   /** The activity log's per-place features (docs/activity.md): shown by `explain`, not scored yet. */
   activity?: Pick<ActivityStore, 'features'>;
-  /** Learned notification preference -1..1 for a conversation (and peer in a DM), from loudlearn.ts. */
-  affinityOf?: (cid: string, peer: string | null) => number;
+  /** Refresh only model inputs. What actually sounded and when remains historical. */
+  preferenceView(id: string, now: number) {
+    return this.triage.loud?.preview(id, now)?.loud;
+  }
   /** Cached soft person-graph priors (closeness.ts `peekPriors`), for graph-aware reply scoring and fitting. */
   priorsOf?: () => GraphPriors | null;
   private timeModel: TimeCostModel | null = null;
@@ -1308,14 +1311,14 @@ export class Attention {
     const alertId = delivery?.alert_id ?? (delivery?.band === 'push' ? delivery.message_id : null);
     if (alertId) {
       const current = db.query(
-        `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m JOIN triage t ON t.message_id = m.id
+        `SELECT t.message_id, t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m JOIN triage t ON t.message_id = m.id
          WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = 0 AND m.kind != 'system'`,
       ).get(alertId, cid) as Row | null;
       if (current) return current.ts >= since ? current : null;
       // The trigger was deleted. An earlier unread Sound can still be outstanding.
     } else if (delivery?.message_id && delivery.desk_sound_at == null) return null;
     return db.query(
-      `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m CROSS JOIN triage t ON t.message_id = m.id
+      `SELECT t.message_id, t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m CROSS JOIN triage t ON t.message_id = m.id
        WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
          AND (t.alert_at IS NOT NULL OR t.value_json IS NULL)
        ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
@@ -1346,17 +1349,20 @@ export class Attention {
     let alerted = false;
     let importance: number | null = null;
     let valueEndorsed: number | null = null;
+    let currentAffinity: number | undefined;
     const dismissed = pushedUnread ? (db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row).at ?? 0 : 0;
     if (pushedUnread && state.lastPush!.ts > dismissed) {
       const alert = this.unreadAlert(cid, read, dismissed, now);
       alerted = !!alert;
       const t = alert ?? db.query('SELECT decision, score, reasons, loud, loud_view, value_json FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
-      const value = storedValue(t?.value_json);
+      const live = this.preferenceView(alert?.message_id ?? state.lastPush!.id, now);
+      const value = live?.messageValue ?? storedValue(t?.value_json);
+      currentAffinity = live?.messageValue?.preference;
       importance = value ? inboxImportance(value, now - (alert?.ts ?? state.lastPush!.ts)) : t?.loud != null ? t.loud / 100 : (t?.score ?? null);
-      if (alerted || !t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
+      if (alerted || !t || t.decision === 'push' || t.decision === 'quiet') pinged = live?.reasons[0]?.text ?? (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
       if (t?.loud_view) {
         try {
-          const sv = JSON.parse(t.loud_view)?.shadowVal;
+          const sv = live?.shadowVal ?? JSON.parse(t.loud_view)?.shadowVal;
           if (typeof sv?.endorsedMin === 'number' && sv.endorsedMin > 0) valueEndorsed = sv.endorsedMin;
         } catch {}
       }
@@ -1378,7 +1384,7 @@ export class Attention {
     const usageKey = c.shape === 'direct' && peer?.person_id ? ['person', peer.person_id] : ['conversation', cid];
     const u = db.query('SELECT score, visit_score, score_at, last_visit FROM place_usage WHERE kind = ? AND id = ?').get(usageKey[0], usageKey[1]) as Row | null;
     const peerKey = c.shape === 'direct' ? (peer?.person_id ?? peer?.id ?? null) : null;
-    const affinity = this.affinityOf?.(cid, peerKey) ?? 0;
+    const affinity = currentAffinity ?? Math.tanh(preferences(db).estimate({ chat: cid, person: peerKey ?? undefined, ambient: true }, now).mean);
     const downtimeMs = turn ? this.downtimeFor(cid, turn.addressed!, now) : 0;
     const effTurnAge = turn ? Math.max(0, Math.max(0, now - turn.addressed!) - downtimeMs) : Infinity;
     const turnMessages = turn && this.needsModel && effTurnAge < REPLY_WINDOW ? this.turnMessages(cid, c.shape, turn, c.last_message_at, now) : null;

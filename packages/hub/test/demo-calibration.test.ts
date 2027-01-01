@@ -34,7 +34,7 @@ test('the demo keeps its past answer without triggering a refit on the first min
     expect(seedDemoCalibration(store.db, loud, loud.prefs(), now)).toBe(true);
     expect(store.raw("SELECT at FROM attn_answer WHERE source = 'feed'")).toEqual([{ at: now - 36 * hour }]);
     expect(loud.dailyDue(now + 60_000)).toBe(false);
-    expect(loud.dailyDue(now + 25 * hour)).toBe(true);
+    expect(loud.dailyDue(now + 25 * hour)).toBe(false); // Live decay needs no daily fit.
   } finally {
     loud.stop();
     store.db.close();
