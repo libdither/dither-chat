@@ -1,7 +1,7 @@
 /**
  * Inbox, attention, For You, triage feedback/policy/factors, loudness scale, model scorecard, and activity log routes.
  */
-import { http, INBOX_DAYS } from '@dither-chat/protocol';
+import { http, INBOX_DAYS, NOTIFICATION_LEVELS } from '@dither-chat/protocol';
 import { route } from './contract.ts';
 import type * as P from '@dither-chat/protocol';
 import { attentionReport } from '../attnreport.ts';
@@ -362,14 +362,20 @@ export function registerTriageRoutes<C extends TriageRouteContext>(router: Route
     if (!L) return bad('No loudness here', 404);
     try {
       const b = await json();
-      const answers: P.AttnAnswer[] = ['worth', 'could_wait', 'shouldnt', 'sooner', 'fine', 'louder', 'quieter'];
+      const level = b.original !== undefined || b.previous !== undefined;
+      const answers: readonly P.AttnAnswer[] = level ? NOTIFICATION_LEVELS : ['worth', 'could_wait', 'shouldnt', 'sooner', 'fine', 'louder', 'quieter'];
       const sources: P.AttnSource[] = ['sheet', 'notification', 'followup'];
       if (typeof b.messageId !== 'string' || !answers.includes(b.answer)) return bad(`Say messageId and answer: one of ${answers.join(', ')}`);
+      if (level && (b.source !== 'notification' || !b.messageId.startsWith('msg_') || b.scope !== undefined ||
+          !b.original || !['sound', 'regular', 'silent'].includes(b.original) ||
+          (b.previous !== undefined && (typeof b.previous !== 'string' || !b.previous)))) return bad('Invalid chat notification level');
       const r = L.answer(
         {
           messageId: b.messageId,
           answer: b.answer,
           source: sources.includes(b.source) ? b.source : 'sheet',
+          original: b.original,
+          previous: b.previous,
           ...(b.scope === 'person' || b.scope === 'chat' ? { scope: b.scope } : {}),
         },
         undefined,

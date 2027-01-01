@@ -22,7 +22,7 @@
  * burst 0.03 (want=0); open right after a sound 0.
  */
 import type * as P from '@dither-chat/protocol';
-import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY } from '@dither-chat/protocol';
+import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY, NOTIFICATION_LEVELS } from '@dither-chat/protocol';
 import type { InboxSourceRegistry } from './sources/registry.ts';
 import { OLD_VOTE, type Namer } from './learn.ts';
 import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, WAIT_POLICY_VERSION, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
@@ -152,7 +152,9 @@ export class LoudLearner {
         `SELECT t.message_id, t.alert_mark, t.less_mark, t.marked_at, t.feedback, t.feedback_at, t.loud, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
            EXISTS (SELECT 1 FROM notification n WHERE n.message_id = t.message_id AND n.alert = 1) AS sounded,
            EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = t.message_id AND a.source != 'mark'
-             AND (a.answer IN ('louder', 'quieter', 'sooner', 'could_wait', 'shouldnt') OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound'))))) AS mirrored
+             AND (a.answer IN ('louder', 'quieter', 'sooner', 'could_wait', 'shouldnt')
+               OR (a.source = 'notification' AND a.answer IN ('sound', 'regular', 'silent', 'inbox'))
+               OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound'))))) AS mirrored
          FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
          WHERE (t.marked_at IS NOT NULL OR t.feedback IS NOT NULL) AND t.facts IS NOT NULL${one}`,
       )
@@ -265,7 +267,7 @@ export class LoudLearner {
     return this.store.db.query(
       `DELETE FROM attn_answer WHERE message_id = ? AND scope IS NULL AND reason IS NULL
        AND ((source = 'sheet' AND answer IN ('louder', 'quieter', 'sooner', 'could_wait'))
-         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner')))`,
+         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner', 'sound', 'regular', 'silent', 'inbox')))`,
     ).run(messageId, Number(messageId.startsWith('msg_') || messageId.startsWith('mml_'))).changes;
   }
 
@@ -330,8 +332,27 @@ export class LoudLearner {
       );
     }
     if (!t) throw new Error('No such message');
+    if (b.original && isLevel(b.answer)) {
+      const prior = b.previous ? s.one<{ answer: P.NotificationLevel }>(
+        `SELECT answer FROM attn_answer WHERE id = ? AND message_id = ? AND source = 'notification'
+         AND band = ? AND answer IN ('sound', 'regular', 'silent')`, b.previous, b.messageId, b.original,
+      ) : null;
+      if (b.previous && !prior) throw new Error('Notification feedback has changed');
+      const current = prior?.answer ?? b.original;
+      if (Math.abs(NOTIFICATION_LEVELS.indexOf(current) - NOTIFICATION_LEVELS.indexOf(b.answer)) !== 1) {
+        throw new Error('Move one notification level at a time');
+      }
+      if (b.original === b.answer) {
+        s.db.query('DELETE FROM attn_answer WHERE id = ?').run(b.previous!);
+        this.syncMarks(b.messageId);
+        s.dirty.messages.set(b.messageId, true);
+        if (o?.defer) void this.scheduleLearn(now);
+        else this.learn(now);
+        return { ok: true, answerId: b.previous! };
+      }
+    }
     const direction = b.answer === 'louder' || b.answer === 'quieter' || b.answer === 'sooner' || b.answer === 'could_wait';
-    const quick = b.source === 'sheet' ? direction : b.source === 'notification' && (b.answer === 'louder' || b.answer === 'quieter');
+    const quick = b.source === 'sheet' ? direction : b.source === 'notification' && (!!b.original || b.answer === 'louder' || b.answer === 'quieter');
     const correction = quick && !b.scope && (mail || b.messageId.startsWith('msg_'));
     if (correction) this.clearDirection(b.messageId);
     const id = newId('ans');
@@ -339,9 +360,9 @@ export class LoudLearner {
       .query(
         `INSERT INTO attn_answer (id, message_id, conversation_id, author, answer, source, scope, band, sounded, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, b.messageId, t.conversation_id, t.author, b.answer, b.source, b.scope ?? null, t.loud != null ? bandOf(t.loud) : null, t.sounded ? 1 : 0, now);
+      .run(id, b.messageId, t.conversation_id, t.author, b.answer, b.source, b.scope ?? null, b.original ?? (t.loud != null ? bandOf(t.loud) : null), t.sounded ? 1 : 0, now);
     // A precise adjustment supersedes the inferred thumb direction.
-    if (direction) s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
+    if (direction || b.original) s.db.query('DELETE FROM attn_answer WHERE id = ?').run(`vote_${b.messageId}`);
     const push = t.decision === 'push';
     const asMark: P.TriageMarks | null =
       b.answer === 'louder' || b.answer === 'sooner' ? { alert: true }
@@ -360,6 +381,7 @@ export class LoudLearner {
       }
     }
     if (correction && !mail) s.dirty.messages.set(b.messageId, true);
+    if (b.original) this.syncMarks(b.messageId);
     if (o?.defer) void this.scheduleLearn(now);
     else this.learn(now);
     return { ok: true, answerId: id };
@@ -856,6 +878,12 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
   const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, moment: undefined, ...x, weight, at: a.at });
   const scope = a.scope === 'chat' ? 'conv' : a.scope === 'person' ? 'author' : undefined;
   if (a.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(a.answer)) return feedRouted(a, base, e, keys);
+  if (a.source === 'notification' && isLevel(a.answer)) {
+    // Moving a row down teaches timing only. Inbox still means it was worth listing.
+    const down = levelDown(a);
+    const ambient = base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply;
+    return [e({ wait: LEVEL_WAIT[a.answer], ...(!down ? { want: 1 } : ambient ? { only: 'conv_ambient' } : {}) })];
+  }
   if (a.source === 'vote') {
     // A wrong sound is a timing correction. A quiet group post shouldn't suppress direct replies by its author.
     if (a.band === 'sound' && a.answer === 'show') return [e({ wait: FEED_WAIT.show })];
@@ -916,6 +944,11 @@ export function routed(a: Row, base: AttnExample, weight: number): AttnExample[]
 
 /** The answers' order, quietest first: which way a feed answer said it should have gone. */
 const RANK: Record<P.CalAnswer, number> = { inbox: 0, show: 1, sound: 2 };
+const LEVEL_WAIT: Record<P.NotificationLevel, AttnExample['wait']> = {
+  sound: [1, 1, 1], regular: [0, 1, 1], silent: [0, 0, 1], inbox: [0, 0, undefined],
+};
+const isLevel = (v: string): v is P.NotificationLevel => Object.hasOwn(LEVEL_WAIT, v);
+const levelDown = (a: Row) => NOTIFICATION_LEVELS.indexOf(a.answer) > NOTIFICATION_LEVELS.indexOf(a.band);
 const asAnswer = (band: unknown): P.CalAnswer => (band === 'sound' ? 'sound' : band === 'show' || band === 'next' ? 'show' : 'inbox');
 
 const NEGATIVE_ANSWERS = new Set(['quieter', 'shouldnt', 'could_wait', 'less', 'alert_wrong']);
@@ -924,6 +957,7 @@ const POSITIVE_REASONS = new Set(['time_sensitive', 'person_matters', 'chat_matt
 
 /** Whether an answer pushes notifications quieter (decays smoothly to 0 with no permanent floor). */
 export function isNegativeAnswer(r: Row): boolean {
+  if (r.source === 'notification' && isLevel(r.answer)) return levelDown(r);
   if (r.reason === 'seen') return false;
   if (r.reason && POSITIVE_REASONS.has(r.reason)) return false;
   if (r.reason && NEGATIVE_REASONS.has(r.reason)) return true;

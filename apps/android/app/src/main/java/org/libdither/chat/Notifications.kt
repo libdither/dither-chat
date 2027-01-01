@@ -136,7 +136,6 @@ object Notifications {
         val app = c.applicationContext
         val canReply = conv != null && d.optBoolean("canReply")
         val replyTo = if (canReply) d.optString("replyTo").ifEmpty { null } else null
-        val marks = marksOf(d, tier)
         // Snapshot the clear generation before leaving the receiver thread so an unconditional local clear arriving
         // while avatars are downloading suppresses this in-flight push without affecting later pushes.
         val clearKey = conv ?: notice?.let { "notice:$it" } ?: request?.let { "request:$it" }
@@ -155,14 +154,14 @@ object Notifications {
             }
             if (d.optLong("soundUntil", Long.MAX_VALUE) <= System.currentTimeMillis()) d.put("alert", false)
             val result = if (tier == "digest") {
-                NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marks, startGen)
+                NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marksOf(d, tier), startGen)
             } else if (notice != null) {
                 // Not a conversation: no shortcut, no Conversations section. One plain notification per group (tagged
                 // with it, so the hub's clear takes it away), sounding only when the hub says so.
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen, payload = d)
+                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), marks = marksOf(d, tier), ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen, payload = d)
             } else if (conv != null) {
-                NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
+                NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, startGen)
             } else {
                 val tag = request?.let { "request:$it" } ?: if (inbox) NotificationRender.DIGEST else "dither"
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
@@ -184,12 +183,7 @@ object Notifications {
     fun outcome(c: Context, nid: String?, device: String?, event: String, seen: JSONObject? = null) =
         NotificationActions.outcome(c, nid, device, event, seen)
 
-    /**
-     * What you can say of a message from its notification (docs/notifications.md, "Answers"): of one that sounded, worth
-     * it or could have waited; of a silent one (Show) or a list row, quieter or louder. Those are answers to the
-     * loudness scale. A notice keeps the marks from before (should have alerted, not urgent, less like this), and mail
-     * "Less like this". `closes`: the row goes at once.
-     */
+    /** `closes` applies only to the old actions. A chat closes only on reaching Inbox. */
     enum class Mark(val id: String, val label: String, val closes: Boolean) {
         ALERT("alert", "Should have alerted", false),
         CALM("calm", "Not urgent", true),
@@ -222,8 +216,45 @@ object Notifications {
         }
     }
 
+    enum class Level(val id: String, val channel: String?) {
+        SOUND("sound", MESSAGES), REGULAR("regular", NotificationChannels.REGULAR), SILENT("silent", QUIET), INBOX("inbox", null);
+
+        val label get() = id.replaceFirstChar(Char::uppercaseChar)
+
+        fun step(mark: Mark): Level? = when (mark) {
+            Mark.QUIETER -> entries.getOrNull(ordinal + 1)
+            Mark.LOUDER -> entries.getOrNull(ordinal - 1)
+            else -> null
+        }
+
+        fun marks(message: String, original: Level = this, previous: String? = null) =
+            Marks(message, false, listOf(Mark.QUIETER, Mark.LOUDER).filter { step(it) != null }, this, original, previous)
+
+        companion object {
+            // Chat importance is the hub's loudness divided by 100. Split Show at its midpoint.
+            fun of(d: JSONObject, tier: String) = when {
+                tier == "push" && d.optBoolean("alert", true) -> SOUND
+                tier == "push" || d.optDouble("importance", 0.0) >= 0.55 -> REGULAR
+                else -> SILENT
+            }
+        }
+    }
+
     /** The message a notification is about and the marks it offers. Mail's marks go to mail's own route. */
-    class Marks(val messageId: String, val mail: Boolean, val offered: List<Mark>)
+    class Marks(
+        val messageId: String,
+        val mail: Boolean,
+        val offered: List<Mark>,
+        val level: Level? = null,
+        val original: Level? = null,
+        val previous: String? = null,
+    ) {
+        // Android can hide a conversation's subtext and show a single Silent row just like Regular.
+        fun label(mark: Mark): String {
+            val next = level?.step(mark)
+            return if (mark == Mark.QUIETER && next != null) "Quieter → ${next.label}" else mark.label
+        }
+    }
 
     internal fun marksOf(d: JSONObject, tier: String): Marks? = NotificationRender.marksOf(d, tier)
 

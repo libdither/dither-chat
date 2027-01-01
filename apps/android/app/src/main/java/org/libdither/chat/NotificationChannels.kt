@@ -20,11 +20,10 @@ internal object NotificationChannels {
      */
     const val MESSAGES = "messages"
 
-    /**
-     * Show (a Conversation under the tiers, docs/notifications.md "One scale"): minimized, in the shade only, with no
-     * sound, vibration, status-bar icon or lock-screen card. A new id: Android never lowers a channel's importance once
-     * it is made, so the old "messages-quiet" (low) is deleted instead ([OLD_CHANNELS]).
-     */
+    /** Standalone conversations without a sound. */
+    const val REGULAR = "messages-regular"
+
+    /** Silent conversations keep the existing minimized channel and its user settings. */
     const val QUIET = "messages-shade"
 
     /** The ranked list's rows: silent too, with a channel of their own so they can be turned off alone. */
@@ -44,7 +43,8 @@ internal object NotificationChannels {
         nm.createNotificationChannels(
             listOf(
                 NotificationChannel(MESSAGES, "Sound", NotificationManager.IMPORTANCE_HIGH),
-                NotificationChannel(QUIET, "Show (silent, in the shade)", NotificationManager.IMPORTANCE_MIN),
+                NotificationChannel(REGULAR, "Regular", NotificationManager.IMPORTANCE_LOW),
+                NotificationChannel(QUIET, "Silent", NotificationManager.IMPORTANCE_MIN),
                 NotificationChannel(LIST, "Ranked list (silent)", NotificationManager.IMPORTANCE_LOW),
                 NotificationChannel(CALLS, "Ongoing call", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },
                 NotificationChannel(PLAYING, "Playing", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false) },

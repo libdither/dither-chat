@@ -12,7 +12,7 @@ import { convById, isMailPlace } from '../../mail/chats.ts';
 import { authorName, convLabel, convTitle, resolvedTopic, threadWords } from '../../model.ts';
 import { createOriginTracker, nextOriginCue, resetOriginTracker } from '../../originCue.ts';
 import { counting, markPainted, rendered } from '../../perf.ts';
-import { appKeyboard, imeHeight, phone } from '../../phone.ts';
+import { appKeyboard, imeHeight, phone, roomOverKeyboard } from '../../phone.ts';
 import { onlyPictures, pictureRuns } from '../../pictures.ts';
 import { jumpPillLabel } from '../../scrollStream.ts';
 import {
@@ -51,6 +51,19 @@ import { MessageItem } from './message.tsx';
 import { type ChatOpts, type StreamOpts, useTimelineScroll } from './scroll.ts';
 
 const TIMELINE_VIRTUAL_THRESHOLD = 400;
+
+// WebView can focus the timeline before its native contextmenu, while the message
+// sheet is still loading. Defer dismissing the keyboard until a real tap. A hold's
+// click is swallowed by guardLift in longpress.ts, and scrolling produces no click.
+function messageTouch(e: MouseEvent & { pointerType?: string }) {
+  if (!phone.peek() || (e.pointerType ? e.pointerType !== 'touch' : !e.detail)) return;
+  const draft = document.activeElement;
+  if (!(draft instanceof HTMLTextAreaElement) || !draft.closest('.composer') || !roomOverKeyboard()) return;
+  const target = e.target as Element;
+  if (!target.closest('.msg') || target.closest('input, textarea, select, [contenteditable]')) return;
+  if (e.type === 'pointerdown') e.preventDefault();
+  else draft.blur();
+}
 
 /**
  * Windowed virtualizer for very long timelines (`items.length > TIMELINE_VIRTUAL_THRESHOLD`).
@@ -445,7 +458,7 @@ export function Timeline({ tkey, convIds, onReply, focus, chat, stream }: { tkey
 
   return (
     <div class="timeline-wrap">
-      <div class="timeline-scroll" ref={scroller} onScroll={onScroll}>
+      <div class="timeline-scroll" ref={scroller} onScroll={onScroll} onPointerDown={messageTouch} onClickCapture={messageTouch}>
         <div class="timeline-inner" ref={inner} onClick={stream ? (e) => pickFrom(e, msgById, stream) : undefined}>
           {layout === 'more' && <div class="tap-above" aria-hidden="true" />}
           {!preview && t && !t.hasMore && msgs.length > 0 && start === 0 && <div class="timeline-start">This is the start of what dither-chat has stored here.</div>}

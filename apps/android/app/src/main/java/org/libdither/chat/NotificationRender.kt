@@ -23,7 +23,9 @@ import android.text.Spanned
 import android.text.style.StyleSpan
 import org.json.JSONArray
 import org.json.JSONObject
+import org.libdither.chat.Notifications.Level
 import java.util.Locale
+import java.util.UUID
 import kotlin.math.roundToInt
 
 /**
@@ -209,7 +211,7 @@ internal object NotificationRender {
         }
         out
     }
-    /** Every Show conversation is in this group, under one summary whose tag this is too: several fold into one row. */
+    /** Every Silent conversation is in this group, under one summary whose tag this is too: several fold into one row. */
     private const val SHADE_GROUP = "dither-shade"
     /** Every list row is in this group, under one summary whose tag this is too. */
     private const val LIST_GROUP = "dither-list"
@@ -224,6 +226,7 @@ internal object NotificationRender {
     private const val TS = "org.libdither.chat.ts"
     /** The original notification and its reply parameters survive silent line updates. */
     private const val BASE_TS = "org.libdither.chat.baseTs"
+    private const val FEEDBACK = "org.libdither.chat.feedback"
     private const val REPLY_ARGS = "org.libdither.chat.replyArgs"
     private const val REVISION = "org.libdither.chat.revision"
     private const val SOUND_REVISION = "org.libdither.chat.soundRevision"
@@ -303,10 +306,7 @@ internal object NotificationRender {
         else -> if (d.optString("level") == "quiet") "quiet" else "push"
     }
 
-    /**
-     * What each tier offers: one that sounded "Worth it" and "Could have waited", a silent Show or list row "Quieter"
-     * and "Louder". A notice keeps the old marks; mail only "Less like this".
-     */
+    /** Chat actions step through delivery levels. Mail, notices and legacy list pushes keep their marks. */
     fun marksOf(d: JSONObject, tier: String): Notifications.Marks? {
         val id = d.optString("messageId").ifEmpty { return null }
         val mail = d.optString("mailThreadId").isNotEmpty()
@@ -316,8 +316,7 @@ internal object NotificationRender {
             notice && tier == "push" -> listOf(Notifications.Mark.CALM)
             notice && tier == "quiet" -> listOf(Notifications.Mark.ALERT)
             notice -> listOf(Notifications.Mark.LESS, Notifications.Mark.ALERT)
-            tier == "push" -> listOf(Notifications.Mark.WORTH, Notifications.Mark.COULD_WAIT)
-            tier == "quiet" -> listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER)
+            tier != "digest" -> return Level.of(d, tier).marks(id)
             else -> listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER)
         }
         return Notifications.Marks(id, mail, offered)
@@ -385,7 +384,6 @@ internal object NotificationRender {
         canReply: Boolean,
         nid: String?,
         device: String?,
-        marks: Notifications.Marks?,
         startGen: Long? = null,
     ): PostResult {
         val chat = Notifications.Chat(d)
@@ -436,7 +434,10 @@ internal object NotificationRender {
 
             val (small, color) = Looks.badge(c, d.optString("network"))
             val sid = Notifications.shortcutId(conv)
-            val b = Notification.Builder(c, if (tier == "quiet") NotificationChannels.QUIET else NotificationChannels.MESSAGES)
+            val marks = marksOf(d, tier)
+            val level = marks?.level
+            val shade = if (level != null) level == Level.SILENT else tier == "quiet"
+            val b = Notification.Builder(c, level?.channel ?: if (shade) NotificationChannels.QUIET else NotificationChannels.MESSAGES)
                 .setSmallIcon(small)
                 .setColor(color)
                 .setContentTitle(chat.name)
@@ -451,10 +452,8 @@ internal object NotificationRender {
                 .setAutoCancel(true)
                 // A burst updates the text without sounding again.
                 .setOnlyAlertOnce(!alert)
-                // One that sounds: a group of its own, which never gets a summary, so Android shows it as a row by itself and
-                // does not gather it into a bundle of its own making as it does those without any group. Show ones fold
-                // together under one summary (foldShade): the bundle is how they look, not when they come.
-                .setGroup(if (tier == "quiet") SHADE_GROUP else sid)
+                // Only Silent folds into the shared bundle. A group per chat avoids Android's automatic grouping.
+                .setGroup(if (shade) SHADE_GROUP else sid)
             // Not even a new one may sound: a notification in a group that leaves alerting to the group's summary is
             // muted, and neither summary ever alerts. setSilent (Android 12+) does exactly this; this also works on 10 and 11.
             if (!alert) b.setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
@@ -470,10 +469,10 @@ internal object NotificationRender {
                     putBoolean(KEEP, keep)
                 },
             )
-            attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = Notifications.seenMessageId(d), shade = tier == "quiet")
+            attachActions(c, b, conv, nid, device, marks, canReply, replyTo, list = false, seen = Notifications.seenMessageId(d), shade = shade)
             nm(c).notify(conv, ID, b.build())
             remember(c, conv, latestTs, sound)
-            foldShade(c, added = conv.takeIf { tier == "quiet" }, removed = conv.takeIf { tier != "quiet" }, title = chat.name)
+            foldShade(c, added = conv.takeIf { shade }, removed = conv.takeUnless { shade }, title = chat.name)
             PostResult.SHOWN
         }
     }
@@ -514,7 +513,7 @@ internal object NotificationRender {
     }
 
     /**
-     * The Show conversations' summary, which folds them into one row of the shade: how many chats, and their names.
+     * The Silent conversations' summary, which folds them into one row of the shade: how many chats, and their names.
      * It never sounds. Cancelling a summary cancels its children, so it goes only once none is left.
      */
     private fun foldShade(c: Context, added: String? = null, removed: String? = null, title: CharSequence? = null) {
@@ -814,7 +813,7 @@ internal object NotificationRender {
                 .putExtra("tag", if (list || shade) tag else null)
                 .putExtra("shade", shade)
             b.setDeleteIntent(PendingIntent.getBroadcast(c, tag.hashCode(), gone, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-        }
+        } else b.setDeleteIntent(null)
         if (canReply) {
             val args = Bundle().apply {
                 putString("replyTo", replyTo)
@@ -829,15 +828,47 @@ internal object NotificationRender {
                     .build(),
             )
         }
+        // Each version of the row has its own immutable actions. A delayed tap cannot target a replacement.
+        val token = marks?.level?.let {
+            val key = UUID.randomUUID().toString()
+            b.setSubText(it.label)
+                .addExtras(Bundle().apply { putString(FEEDBACK, key) })
+            key
+        }
         marks?.offered?.forEach { mark ->
             val intent = Intent(c, VoteReceiver::class.java)
                 .putExtra("message", marks.messageId)
                 .putExtra("mark", mark.id)
                 .putExtra("mail", marks.mail)
                 .putExtra("tag", tag)
+            if (token != null) {
+                intent.action = token
+                intent.putExtra("original", marks.original?.id).putExtra("level", marks.level?.id)
+                    .putExtra("previous", marks.previous).putExtra("nid", nid).putExtra("device", device)
+            }
             val pi = PendingIntent.getBroadcast(c, tag.hashCode() * 31 + mark.ordinal + 1, intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            b.addAction(Notification.Action.Builder(null, mark.label, pi).build())
+            b.addAction(Notification.Action.Builder(null, marks.label(mark), pi).build())
         }
+    }
+
+    fun feedbackRow(c: Context, tag: String, token: String) =
+        nm(c).activeNotifications.firstOrNull { it.tag == tag && it.id == ID && it.notification.extras.getString(FEEDBACK) == token }?.notification
+
+    /** Apply a saved correction to the same active row, preserving its Reply, tap target and any refreshed lines. */
+    fun move(c: Context, tag: String, token: String, marks: Notifications.Marks, nid: String?, device: String?) = synchronized(clearLock) {
+        val n = feedbackRow(c, tag, token) ?: return@synchronized
+        val target = marks.level ?: return@synchronized
+        val channel = target.channel ?: return@synchronized cancel(c, tag)
+        val shade = target == Level.SILENT
+        val b = Notification.Builder.recoverBuilder(c, n)
+            .setChannelId(channel)
+            .setGroup(if (shade) SHADE_GROUP else Notifications.shortcutId(tag))
+            .setOnlyAlertOnce(true)
+            .setGroupAlertBehavior(Notification.GROUP_ALERT_SUMMARY)
+            .setActions(*n.actions.orEmpty().filter { !it.remoteInputs.isNullOrEmpty() }.toTypedArray())
+        attachActions(c, b, tag, nid, device, marks, false, null, list = false, shade = shade)
+        nm(c).notify(tag, ID, b.build())
+        foldShade(c, added = tag.takeIf { shade }, removed = tag.takeUnless { shade }, title = n.extras.getCharSequence(Notification.EXTRA_TITLE))
     }
 
     /**

@@ -70,8 +70,9 @@ Your rules stay absolute: Always alert is 100, Mute 0, List only (and natively m
 sounds: no message is made louder to learn from it. A notification's row keeps its loudest band for an hour for display. Silent
 updates leave the phone and desktop sound clocks alone.
 
-Several Show notifications fold into one row of the shade on Android, *N chats* ([android.md](android.md)); the fold is
-only how they look, each still comes when its message does. Browsers group an app's notifications themselves.
+[Android](android.md#how-a-message-notification-looks) splits Show for chat at 55. **Regular** (55 and above) gets
+a row of its own without sound. **Silent** (below 55) folds into a minimized *N chats* bundle. Both arrive immediately.
+Browsers group an app's notifications themselves.
 
 The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the scale on, sound is `push`, show
 `quiet`, the inbox `digest`, unread `drop`. A message's `triage` carries `loudness`, the number. Its notification details fetch the
@@ -190,12 +191,20 @@ What you say about a message. Each answer changes only the part of the model it 
 | --- | --- |
 | **More → Notification** on a chat message or its phone sheet | **Thumbs up** or **Thumbs down** on the notification decision |
 | A message's bell, menu or the phone's sheet | **Louder**, **Quieter** (for its kind, or for the person or chat) |
-| A notification that sounded | **Worth it**, **Could have waited** |
-| A silent one (Show) | **Quieter**, **Louder** |
+| An Android chat notification | **Quieter**, plus **Louder** below Sound |
+| A browser notification that sounded | **Worth it**, **Could have waited** |
+| A silent browser notification (Show) | **Quieter**, **Louder** |
 | A list row | **Quieter**, **Louder** |
 | The calibration feed | **Sound**, **Show**, **Inbox**, and what it was wrong about |
 
-An answer from a notification's button takes the notification's place with a silent one: **Noted: Worth it** and what
+On Android, **Quieter** moves a chat down one step from Sound to Regular to Silent to Inbox only.
+**Louder** moves it up one step. The phone quietly moves the row after the hub saves the answer. Inbox only
+removes it without marking anything read or recording a swipe. Returning to the initial level undoes the correction.
+The final choice counts once. The model learns how long similar messages can wait, from minutes for Sound to hours
+for Inbox. Moving down leaves the chat's worth alone and scopes background group chatter to that chat. Moving up
+also reinforces interest. The calibration feed combines Regular and Silent as Show.
+
+An answer from a browser notification's button takes the notification's place with a silent one: **Noted: Worth it** and what
 it changes ("More like this will sound."), which closes itself after four seconds once the hub has the answer, or
 **Answer not saved** and why (the hub refused it, or could not be reached), which stays.
 
