@@ -1,11 +1,12 @@
 /**
  * A link out of a mail (docs/mail.md "Links"), for the framed mail (HtmlBody.tsx) and a mail's words in a chat
- * (MailChat.tsx): opened as chat's links are, and one whose text names another site than it goes to asks first.
+ * (MailChat.tsx). Keep the same click policy for the letter, quoted text and the sender's own layout.
  */
 import { hostsDiffer, shownHost } from '@dither-chat/protocol';
 import { openLink } from '../../desk.ts';
 import { mailFileSource } from '../../files.ts';
 import { bodies } from '../../mail/held.ts';
+import { touchOnly } from '../../phone.ts';
 import { attachmentMenuLazy, linkMenuLazy } from '../menusLazy.ts';
 import { copy, openMenu, withMessageActions, type MenuSpec } from '../menuState.tsx';
 import { viewMailPicture } from './pictures.ts';
@@ -45,11 +46,53 @@ function mismatchMenu(url: URL, shown: string): MenuSpec {
   };
 }
 
-export function askLink(url: URL, shown: string, at: { x: number; y: number }) {
-  openMenu(at, mismatchMenu(url, shown));
+/** Handle Shift here too. The browser would open a separate window and bypass the desktop helper. */
+export function clickMailLink(e: MouseEvent, link: HTMLAnchorElement, frame?: HTMLIFrameElement) {
+  e.preventDefault();
+  e.stopPropagation();
+  if (!/^(https?|mailto):$/.test(link.protocol)) return;
+  const url = new URL(link.href);
+  const shown = linkMismatch(url, link.textContent ?? '');
+  const pointer = (e as PointerEvent).pointerType;
+  const tap = pointer === 'touch' || pointer === 'pen' || (!pointer && touchOnly.value);
+  if (!shown && (tap || e.shiftKey)) return openOut(url.href);
+
+  // Leave the link visible and ready for a Shift-click in the same spot.
+  const offset = frame?.getBoundingClientRect();
+  const rect = link.getBoundingClientRect();
+  const top = offset?.top ?? 0;
+  const at = { x: (offset?.left ?? 0) + rect.left, y: top + rect.bottom + 4 };
+  openMenu(at, {
+    ...(shown ? mismatchMenu(url, shown) : linkPrompt(url)),
+    flipY: top + rect.top - 4,
+  });
 }
 
-/** A linked picture still follows its link on click. Its menu can open the picture itself in either mail view. */
+function linkPrompt(url: URL): MenuSpec {
+  return {
+    label: 'Link actions',
+    items: [
+      { kind: 'row', render: () => <div class="cm-target" dir="auto">{url.href}</div> },
+      { label: 'Open Link', icon: 'external', hint: 'O', detail: 'Shift-click the link to open directly', run: () => openOut(url.href) },
+      { label: 'Copy Link', icon: 'copy', hint: 'C', run: () => void copy(url.href, 'Link copied') },
+    ],
+  };
+}
+
+export function mailLinkProps(href: string) {
+  return {
+    href,
+    title: href,
+    target: '_blank',
+    rel: 'noreferrer noopener',
+    onClick: (e: MouseEvent & { currentTarget: HTMLAnchorElement }) => clickMailLink(e, e.currentTarget),
+    onAuxClick: (e: MouseEvent) => {
+      if (e.button === 1) e.preventDefault();
+    },
+  };
+}
+
+/** A linked picture's menu can open the picture itself in either mail view. */
 export async function mailLinkActions(link: HTMLAnchorElement, picture: HTMLImageElement | null): Promise<MenuSpec | null> {
   const url = new URL(link.href);
   const shown = linkMismatch(url, link.textContent ?? '');

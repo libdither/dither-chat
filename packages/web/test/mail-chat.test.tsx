@@ -26,6 +26,8 @@ const { bodies, details } = await import('../src/mail/held.ts');
 const { fileViewer } = await import('../src/files.ts');
 const { viewer } = await import('../src/viewer.ts');
 const { mailLinkMenu } = await import('../src/ui/mail/linkOut.tsx');
+const { setDesk } = await import('../src/desk.ts');
+const { TextBody } = await import('../src/ui/mail/TextBody.tsx');
 const { mergePage } = await import('../src/mail/model.ts');
 const { tierHeading, TriageWhy } = await import('../src/ui/Marks.tsx');
 const { ThreadList } = await import('../src/ui/mail/ThreadList.tsx');
@@ -378,6 +380,37 @@ test('MailWords renders formatted blocks, empty state, signature fold, long Show
   expect(dom.container.querySelector('button[data-track="mail show all"]')?.textContent).toBe('Show all');
 });
 
+test('plain and quoted mail links wait for a choice and Shift-click reaches the desktop helper exactly once', async () => {
+  const url = 'https://events.example/plan';
+  const m = makeMailMsg('letter', `See ${url}.`);
+  const body = { messageId: m.id, text: m.body, quoteAt: null } as P.MailBodyView;
+  await dom.mount(<><MailWords m={m} /><TextBody body={body} message={{} as P.MailMessageView} account={undefined} /></>);
+  const links = dom.container.querySelectorAll<HTMLAnchorElement>('a');
+  expect(links).toHaveLength(2);
+  const opens: string[] = [];
+  globalThis.fetch = (async (input, init) => {
+    if (String(input).endsWith('/open')) opens.push(JSON.parse(String(init?.body)).url);
+    return Response.json({});
+  }) as typeof fetch;
+  window.open = mock(() => null);
+  setDesk({ port: 0, token: 'demo', links: true, files: false });
+  try {
+    for (const link of links) {
+      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))).toBe(false);
+      expect(contextMenu.value?.items).toContainEqual(expect.objectContaining({ label: 'Copy Link' }));
+      closeMenu();
+      expect(opens).toEqual([]);
+      expect(link.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, shiftKey: true }))).toBe(false);
+      expect(contextMenu.value).toBeNull();
+      expect(opens.splice(0)).toEqual([url]);
+    }
+    await dom.flush();
+    expect(window.open).not.toHaveBeenCalled();
+  } finally {
+    setDesk(null);
+  }
+});
+
 test('inline pictures open at the selected image, with only loaded pictures from that email', async () => {
   const first = '/api/mail/messages/letter/cid/plan';
   const second = '/api/mail/img/letter.photo.signature';
@@ -401,6 +434,9 @@ test('inline pictures open at the selected image, with only loaded pictures from
   viewer.value = null;
   const link = front.closest('a')!;
   expect(link.getAttribute('href')).toBe('https://house.example/front');
+  front.click();
+  expect(contextMenu.value?.items).toContainEqual(expect.objectContaining({ label: 'Open Link' }));
+  closeMenu();
   const menu = await mailLinkMenu(link, m.id, mailMessageMenu(m, () => {}));
   expect(menu.items).toContainEqual(expect.objectContaining({ label: 'Open Link' }));
   const open = menu.items.find((item) => 'label' in item && item.label === 'Open Image');

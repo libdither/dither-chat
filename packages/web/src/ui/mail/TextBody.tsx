@@ -4,6 +4,7 @@
  */
 import { useState } from 'preact/hooks';
 import { linkify, splitQuote } from '../../mail/text.ts';
+import { mailLinkProps } from './linkOut.tsx';
 import type { BodyProps } from './slots.tsx';
 
 function Linked({ text }: { text: string }) {
@@ -11,7 +12,7 @@ function Linked({ text }: { text: string }) {
     <>
       {linkify(text).map((p) =>
         'url' in p ? (
-          <a href={p.url} target="_blank" rel="noreferrer noopener">
+          <a {...mailLinkProps(p.url)}>
             {p.text}
           </a>
         ) : (
