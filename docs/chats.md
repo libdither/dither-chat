@@ -169,8 +169,10 @@ the account's own beneath it, muted ("their name: kitty"). The menu of an author
 that account. Your nickname for the person is typed in the field the pencil by the name at the top of their profile
 opens (docs/profile.md, "Choosing from the hero"), with Set Nickname… and Remove Nickname for it under More; a chat of
 one route has the pencil by its name, for the person at the other end. A chat of several routes has none in its header
-(it links to the profile). Leaving an editor empty takes the nickname away. Your own profile uses the same hero picker
-for your default name; individual accounts of yours do not take separate local nicknames.
+(it links to the profile). In the chat header and on the account tile, the field opens with the displayed name and
+the cursor at the end. To save, press Enter, tap the checkmark or leave the editor. To cancel, press Escape or tap ×.
+Clearing the field removes the nickname. Opening and closing it without changes creates no nickname. Your own profile
+uses the same hero picker for your default name. Individual accounts of yours do not take separate local nicknames.
 
 `person.name_source` says where a person's name came from:
 

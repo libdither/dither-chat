@@ -335,10 +335,8 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
   // All chats together: the header is the person's, not one conversation's.
   const all = !!chat?.all;
   const whoTitle = person && isDirect ? `${person.name}'s profile` : `About ${convTitle(c)}`;
-  // One route: the pencil by the name is for the nickname of their account in it. Several: the name is made of
-  // their accounts' names, each with its own nickname on their profile, so it has none.
+  // A one-route chat edits the person's nickname here. Multi-route chats link to the profile instead.
   const peer = isDirect && !chat ? db.identities.get(peerIdentity(c) ?? '') : null;
-  // The pencil by its name gives the person a nickname, no account's (docs/chats.md, Names).
   const peerPerson = peer && c.peerPersonId ? db.persons.get(c.peerPersonId) : undefined;
   const openWho = () => nav.go(person && isDirect ? { view: 'profile', person: person.id } : { view: 'profile', conv: c.id });
   return (
@@ -373,7 +371,7 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
               {chat.person.name}
             </button>
           ) : nicknamable(peer) && !peer.isBot ? (
-            <NicknamedName i={peer} person={peerPerson} label={convTitle(c)} title={(peerPerson?.nickname ?? peer.nickname) ? `${whoTitle} (your nickname for ${ownName(peer)})` : whoTitle} onOpen={openWho} />
+            <NicknamedName key={peerPerson?.id ?? peer.id} i={peer} person={peerPerson} label={convTitle(c)} title={(peerPerson?.nickname ?? peer.nickname) ? `${whoTitle} (your nickname for ${ownName(peer)})` : whoTitle} onOpen={openWho} />
           ) : (
             <button class="conv-head-name" data-track="name" title={whoTitle} onClick={openWho}>
               {convTitle(c)}

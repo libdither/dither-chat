@@ -781,10 +781,11 @@
     white-space: nowrap;
     font-size: 14px;
   }
+  /* Give the field the whole row until Save or Cancel. */
+  .pf-acct-top .pair-nick-editor ~ * {
+    display: none;
+  }
   .pf-acct-nick-input {
-    flex: 1;
-    min-width: 0;
-    width: auto;
     font-size: 14px;
     font-weight: 600;
   }

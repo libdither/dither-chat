@@ -55,8 +55,9 @@ const editRow = async (handle: string) => {
 };
 const pickEdit = (label: string) => p.eval(`[...document.querySelectorAll('.pf-acct-edit button')].find((b) => b.textContent.trim() === ${JSON.stringify(label)}).click()`);
 const escape = () => p.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
-/** Types into the focused input and presses Enter. */
+/** Replace the current name and press Enter. */
 const typeEnter = async (v: string) => {
+  await p.eval('document.activeElement.select()');
   await p.send('Input.insertText', { text: v });
   for (const type of ['keyDown', 'keyUp']) await p.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
 };
@@ -92,6 +93,7 @@ let items = await editRow('kit.work');
 check(items.includes('Set Nickname…') && !items.includes('Remove Nickname'), 'a row’s Edit: Set Nickname…', items);
 await pickEdit('Set Nickname…');
 await p.until(`document.activeElement?.classList.contains('pf-acct-nick-input')`, 3000);
+check(await p.eval('document.activeElement.value') === work.displayName, 'the account name is editable before a nickname is set');
 await typeEnter('Kit at work');
 await p.until(`[...document.querySelectorAll('.pf-acct')].some((e) => e.innerText.startsWith('Kit at work'))`, 5000).catch(() => {});
 t = await tile('kit.work');
@@ -132,6 +134,7 @@ check((await row()).includes(solo.name), `${solo.name} has a row in the inbox`, 
 check(await p.eval<boolean>(`!!document.querySelector('.conv-head .pair-nick-edit')`), `${solo.name}’s one-route chat has the pencil`);
 await click('.conv-head .pair-nick-edit');
 await p.until(`document.activeElement?.classList.contains('pair-nick-input')`, 3000);
+check(await p.eval('document.activeElement.value') === solo.name, 'the chat opens with the displayed name as text');
 await typeEnter('Buddy');
 await p.until(`document.querySelector('.conv-head .conv-head-name')?.innerText === 'Buddy'`, 5000).catch(() => {});
 check((await p.eval<string>(`document.querySelector('.conv-head .conv-head-name')?.innerText ?? ''`)) === 'Buddy', 'the header says the nickname');
