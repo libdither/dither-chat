@@ -226,8 +226,11 @@ export function createNotifications({ store, activity, attention, devices, deliv
             const upgrade = tier[decided.decision] > tier[prior.decision] || (decided.decision === 'quiet' && !!decided.deskToast);
             // Preserve the tier already delivered. A second judgment can refine the inbox even after a Sound.
             if (tier[decided.decision] < tier[prior.decision] || (toasted && decided.decision === 'push')) {
-              store.db.query('UPDATE triage SET value_json = ?, facts = ?, probs = ? WHERE message_id = ?')
-                .run(JSON.stringify(decided.value), JSON.stringify(decided.facts), JSON.stringify(decided.probs), id);
+              store.db.query(`UPDATE triage SET value_json = ?, facts = ?, probs = ?,
+                loud_view = json_set(loud_view, '$.replay', json(?), '$.part', json(?),
+                  '$.shadowVal', json(COALESCE(?, json_extract(loud_view, '$.shadowVal')))) WHERE message_id = ?`)
+                .run(JSON.stringify(decided.value), JSON.stringify(decided.facts), JSON.stringify(decided.probs),
+                  JSON.stringify(decided.loud?.replay ?? null), JSON.stringify(decided.loud?.part ?? null), JSON.stringify(decided.loud?.shadowVal) ?? null, id);
             } else {
               store.setTriage(id, decided, decided.facts);
             }

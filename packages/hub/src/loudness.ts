@@ -144,14 +144,12 @@ export function participationOf(shape: string, members: number | undefined, sinc
   };
 }
 
-/** Starting want probability from social topology, people-graph closeness, reading engagement, and trailing chatter volume. */
+/** Starting want probability from social topology, people-graph closeness, and trailing chatter volume. */
 export function wantPrior(f: Facts, part: Participation): number {
   if (f.bot) return 0.2;
   const chatter = part.chatter ?? f.chatter ?? 0;
   const share = part.share ?? 0;
-  const read = part.read ?? 0;
-  // High volume where you neither post nor regularly read damps want; chats you read or post in aren't penalized as noise.
-  const engaged = Math.min(1, Math.max(share * 3, read));
+  const engaged = Math.min(1, share * 3);
   const noise = chatter * (1 - engaged);
   if (f.shape === 'direct') {
     const base = f.known ? 0.85 : 0.78;
@@ -170,15 +168,14 @@ export function wantPrior(f: Facts, part: Participation): number {
     } else if (f.known) {
       base += 0.06 * part.intimacy;
     }
-    if (read > 0) base += 0.16 * read * (0.4 + 0.6 * part.intimacy);
     base -= 0.28 * noise * (1 - 0.5 * part.intimacy);
     if (f.novel) base = Math.max(base, 0.82);
     return clampP(Math.max(0.05, base));
   }
   if (f.cap || f.native === 'none') return 0.12;
   if (f.everyone && f.notify) return 0.4;
-  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 + 0.08 * read - 0.15 * noise));
-  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) + 0.1 * read - 0.08 * noise));
+  if (f.notify && f.native === 'all') return clampP(Math.max(0.12, 0.44 - 0.15 * noise));
+  return clampP(Math.max(0.03, 0.05 + 0.3 * (f.score ?? 0.15) + 0.12 * (f.authorBond ?? 0) - 0.08 * noise));
 }
 
 const WANT_RECENT = 1.2;
@@ -323,20 +320,6 @@ function waitLambda(k: string): number {
   return kind === 'conv' || kind === 'author' ? base * 0.75 : base;
 }
 
-/**
- * Learned `want` logit delta solely from targets that `Hindsight` intentionally excludes (`w:*` topic words and
- * non-DM `conv:*&!you` ambient group/channel quieting), so `value.ts` never double-counts chat/person answers or
- * passive behavior (including ordinary DM feedback, where `learn.ts` also emits `conv:*&!you`).
- */
-export function residualWantDelta(f: Facts, ws: readonly string[], part: Participation, m: AttnModel): number {
-  const p = partOf(f, part);
-  let sum = 0;
-  for (const [k, x] of attnFeatures(f, ws, p)) {
-    if (k.startsWith('w:') || (f.shape !== 'direct' && k.startsWith('conv:') && k.endsWith('&!you'))) sum += (m.want[k] ?? 0) * x;
-  }
-  return sum;
-}
-
 /** A person, not a channel, a bot or a mail list: owed is about people only (group intimacy scales it smoothly). */
 const isPerson = (f: Pick<Facts, 'shape' | 'bot' | 'author' | 'known' | 'mention' | 'reply' | 'authorBond'>, intimacy: number) =>
   !f.bot && !!f.author && (f.shape === 'direct' || (f.shape === 'group' && (!!f.mention || !!f.reply || ((!!f.known || (f.authorBond ?? 0) >= 0.3) && intimacy >= 0.25))));
@@ -426,35 +409,7 @@ function startLogits(f: Facts, part: Participation, alert: number | undefined): 
   return { wantZ0, urgZ0 };
 }
 
-/**
- * How many points of loudness each part of the model gave a message (the calibration feed's "What was it wrong
- * about?"): the person, the chat, the topic, how long it can wait, and the moment's cost of a sound.
- */
-export function partPoints(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['readily'] = 'learned'): Record<'person' | 'chat' | 'topic' | 'wait' | 'moment', number> {
-  const { r, fs, part, nudge } = resolve(i, m, readily);
-  const s = score(r).loudness;
-  const learned = (pre: (k: string) => boolean) => ({
-    want: fs.reduce((t, [k, x]) => t + (pre(k) ? (m.want[k] ?? 0) * x : 0), 0),
-    wait: fs.reduce((t, [k, x]) => t + (pre(k) ? (m.wait[k] ?? 0) * x : 0), 0),
-  });
-  const without = (alt: Partial<Resolved>) => Math.round((s - score({ ...r, ...alt }).loudness) * 10) / 10;
-  const f = i.facts;
-  const person = learned((k) => k.startsWith('author:') || k === 'bond:author');
-  const chat = learned((k) => k.startsWith('conv:') || k.startsWith('space:') || k.startsWith('part:') || k === 'bond:chat' || k === 'group:size');
-  const topic = learned((k) => k.startsWith('w:'));
-  const chatWait = (!f.bot && f.shape === 'direct' ? WAIT_DIRECT : 0) + (!f.bot && f.novel ? WAIT_NOVEL : 0) + waitRecent(part.intimacy) * part.recent + WAIT_HABIT * part.habit;
-  const chatWant = WANT_RECENT * part.recent + WANT_HABIT * part.habit;
-  const topicWait = !f.bot && (f.mention || f.reply) ? WAIT_ABOUT : !f.bot && (f.group || f.keyword) ? WAIT_SOFT_ABOUT : 0;
-  return {
-    person: without({ wantZ: r.wantZ - person.want, urgZ: r.urgZ - person.wait, owed: 0 }),
-    chat: without({ wantZ: r.wantZ - chat.want - chatWant, urgZ: r.urgZ - chat.wait - chatWait }),
-    topic: without({ wantZ: r.wantZ - topic.want, urgZ: r.urgZ - topic.wait - topicWait }),
-    wait: without({ urgZ: logit(UNJUDGED) }),
-    moment: without({ soundLog: nudge, showLog: nudge / 2 }),
-  };
-}
-
-/** Where the parts stand for a message, with its features: what loudness() and partPoints() start from. */
+/** Where the parts stand for a message, with its features: what loudness() starts from. */
 function resolve(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['readily']) {
   const part = partOf(i.facts, i.part);
   const fs = attnFeatures(i.facts, i.words, part);
@@ -598,7 +553,7 @@ export const ATTN_WEIGHTS = {
 /** Fit every part to its examples. A few hundred answers and a few thousand behaviour labels: well under a second. */
 export function trainAttn(examples: readonly AttnExample[], rejected: ReadonlySet<string> = new Set(), now = Date.now()): AttnModel {
   const m = emptyAttnModel();
-  // `rejected` holds "head|feature" (learnedList's keys): what you told it to forget, for that part only.
+  // `rejected` holds "head|feature" (per-head keys): what you told it to forget, for that part only.
   const scoped = (e: AttnExample) => (k: string) =>
     !e.only ||
     (e.only === 'conv'
@@ -721,16 +676,4 @@ function featureLabel(k: string, n: Namer | null | undefined): string {
     default:
       return n ? describe(k, n) : k;
   }
-}
-
-/** The biggest things learned, in words, for "What it learned" (with Forget). */
-export function learnedList(m: AttnModel, n: Namer | null, max = 12): { key: string; text: string; by: number }[] {
-  const out: { key: string; text: string; by: number }[] = [];
-  const name = (k: string) => featureLabel(k, n);
-  for (const [k, w] of Object.entries(m.want)) if (Math.abs(w) >= 0.15) out.push({ key: `want|${k}`, text: `${name(k)}: ${w > 0 ? 'matters more' : 'matters less'}`, by: w });
-  for (const [k, w] of Object.entries(m.wait)) if (Math.abs(w) >= 0.15) out.push({ key: `wait|${k}`, text: `${name(k)}: ${w > 0 ? 'can wait less' : 'can wait longer'}`, by: w });
-  for (const [k, w] of Object.entries(m.owed)) if (Math.abs(w) >= 0.15) out.push({ key: `owed|${k}`, text: `${name(k)}: ${w > 0 ? 'waiting on you counts more' : 'waiting on you counts less'}`, by: w });
-  const MOMENT_WORDS: Record<string, string> = { all: 'Any sound', desk: 'A sound while a computer is in use', 'hour:night': 'A sound at night', 'hour:morning': 'A sound in the morning', 'hour:day': 'A sound in the afternoon', 'hour:evening': 'A sound in the evening', burst5: 'A sound minutes after another', burst30: 'A sound within half an hour of another' };
-  for (const [k, w] of Object.entries(m.moment)) if (Math.abs(w) >= 0.1) out.push({ key: `moment|${k}`, text: `${MOMENT_WORDS[k] ?? k}: ${w > 0 ? 'costs more' : 'costs less'}`, by: w });
-  return out.sort((a, b) => Math.abs(b.by) - Math.abs(a.by)).slice(0, max);
 }

@@ -11,6 +11,16 @@ CREATE TABLE IF NOT EXISTS mail_override (
   PRIMARY KEY (scope, key)
 );
 
+-- Replay can cross classification changes in either direction. The first change records
+-- the previous state at zero, including for threads that predate this table.
+CREATE TABLE IF NOT EXISTS mail_class_history (
+  thread_id TEXT NOT NULL REFERENCES mail_thread(id) ON DELETE CASCADE,
+  at        INTEGER NOT NULL,
+  class     TEXT NOT NULL,
+  unknown   INTEGER NOT NULL,
+  PRIMARY KEY (thread_id, at)
+);
+
 -- Per thread: attention.ts's fold of its messages (ConvState), and what the views and the listing read of it.
 CREATE TABLE IF NOT EXISTS mail_feature (
   thread_id   TEXT PRIMARY KEY REFERENCES mail_thread(id) ON DELETE CASCADE,

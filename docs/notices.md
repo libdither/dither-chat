@@ -79,45 +79,24 @@ marks. Kept 30 days; a marked one while it is learned from.
 
 ## Tiers
 
-Notices have no Conversation tier: an **Alert**, a row on the **List**, **Below the list**, or **silent**.
-
-1. Muted (a rule of yours on its account, `PUT /api/rules { scope: 'account' }`, or on its group, scope
-   `conversation` with the `ntg_` id): silent.
-2. Always alert on the group or the account: an alert.
-3. Else the two chances, starting from the source's urgency and moved by your marks (learn.ts `predict`; the start is
-   kept in the facts as `start`, so learning starts from the same place):
-
-| Urgency (absent: normal) | Alert chance starts at | Importance starts at | Local model |
-| --- | --- | --- | --- |
-| `high`: act soon (a security alert, an account that needs you) | 0.7 | 0.9 | not asked |
-| `normal`: addressed to you (a mention, a review asked of you) | its answer to the stop-now question on title and body, held to the bar of 0.2 (`ALERT_BAR.other`); 0.02 when it is off or did not answer within 3 s | 0.72 | asked |
-| `low`: ambient (CI, activity you only watch) | 0.01 | 0.15 | not asked |
-
-An alert at 0.5 or more; else on the list at your level of importance (0.6 until you set it) or more; else below
-it. A normal notice starts at 0.72, a margin over the default level, so what chat learned about features a notice
-shares (anything, a link) cannot sink every review request below the list before you mark one. List only on the
-group or the account keeps it from alerting. Already read, or raised over an hour
-before it came here, it is rated and notifies nobody. A slow local model is not asked again later.
-
-**Reasons**, the deciding one first: "GitHub says it is urgent", "Reads as urgent: the local model's answer is 0.6
-against a bar of 0.2", "On the list: importance 60%, at or over your level of 60%", "List, learned from your marks
-(was Alert)"; then what the source said: "GitHub says: review requested
-(normal)".
+Muted accounts or groups stay silent. Always alert and List only remain explicit overrides.
+For other notices, the source’s urgency sets the starting value and time sensitivity. Normal notices can
+also use the local judge’s answer on the title and body. The hub applies shared preferences before choosing
+Sound, Show, Inbox or Unread. Already read notices and ones more than an hour old never notify.
 
 **The facts** are learn.ts's: network `notice:<source>` (`notice:github`), shape `notice`, the group as the
 conversation, the account as the space, the first actor (their link, else their name) as the author, a mention when
 the reason is `mention`, `team_mention`, `review_requested` or `assign`, `urgent` for high, `link`. Chat's own flags
 (a reply to you, a question, @everyone, you active there, and a mention when the reason is not about you) are left
-out rather than false, so none of chat's "does not …" weights moves a notice. So "Alert was wrong" on a repository's
-notices moves that repository first, then that person, then the account.
+out. A correction usually moves that group most, and its actor less.
 
 ## Marks and physical Why
 
-Notices use the same physical attention/value engine (`value.ts`, `hindsight.ts`) as chat and mail: each notice is
-placed into Sound, Show, Inbox, or Unread (`drop`) with its `loud_view` breakdown (`GET /api/messages/:id/loudness`)
-and Louder / Quieter answers (`POST /api/loudness/answers`), alongside the **Should have alerted**, **Alert was wrong**,
-and **Less like this** marks (`POST /api/messages/:id/feedback` with the `ntc_` id). Marks join hindsight refits
-immediately and move that notice group, actor, and account.
+The [shared preference log](notifications.md#what-it-learns-from) records the notice group as a place
+and its actor as a sender. The notice source supplies the sender when the actor is missing. Louder and
+Quieter (`POST /api/loudness/answers`) and marks (`POST /api/messages/:id/feedback` with the `ntc_` id)
+feed the same estimates. Why (`GET /api/messages/:id/loudness`) reuses the original inputs with the
+current estimates, including any changes from Forget.
 
 ## Unified inbox
 

@@ -569,16 +569,15 @@ describe('places and people you marked "should have alerted"', () => {
     expect(triage.marked(clock).convs.has(conv('rules'))).toBe(false);
   });
 
-  test('the marks are read at most once a minute, until told one was made', async () => {
+  test('adding and clearing a mark invalidates eligibility immediately', async () => {
     const id = post(d, 'general', 'bob', 'pipe burst now');
     await decide(id);
     triage.forgetMarked();
     expect(triage.marked(clock).convs.has(conv('general'))).toBe(false);
     store.triageMark(id, { alert: true }, clock);
-    expect(triage.marked(clock + 30_000).convs.has(conv('general'))).toBe(false);
+    expect(triage.marked(clock).convs.has(conv('general'))).toBe(true);
     expect(triage.marked(clock + 61_000).convs.has(conv('general'))).toBe(true);
     store.triageMark(id, { alert: null }, clock);
-    triage.forgetMarked();
     expect(triage.marked(clock + 61_000).convs.has(conv('general'))).toBe(false);
   });
 });

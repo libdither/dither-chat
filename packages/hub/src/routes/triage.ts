@@ -1,6 +1,7 @@
 /**
  * Inbox, attention, For You, triage feedback/policy/factors, loudness scale, model scorecard, and activity log routes.
  */
+import { hubId } from '@dither-chat/protocol/ids';
 import { http, INBOX_DAYS, NOTIFICATION_LEVELS } from '@dither-chat/protocol';
 import { route } from './contract.ts';
 import type * as P from '@dither-chat/protocol';
@@ -124,7 +125,7 @@ export function registerTriageRoutes<C extends TriageRouteContext>(router: Route
          ORDER BY m.received_at DESC LIMIT 1`,
         id,
       );
-      return r?.k ?? (r?.addr ? `mail_sender:${r.addr}` : null);
+      return r?.k ?? (r?.addr ? hubId('idn', 'email', r.addr) : null);
     } catch {
       return null;
     }
@@ -238,7 +239,9 @@ export function registerTriageRoutes<C extends TriageRouteContext>(router: Route
   route(router, http.factor, async ({ params, ctx, json, ok, bad }) => {
     if (!ctx.opts.votes) return bad('not found', 404);
     const b = await json();
-    await ctx.opts.votes.forgetAsync(params.key, b.rejected);
+    const pending = ctx.opts.votes.forgetAsync(params.key, b.rejected);
+    if (ctx.opts.attention) ctx.broadcast(ctx.opts.attention.rescoreAll());
+    await pending;
     return ok(ctx.opts.votes.view());
   });
 
@@ -419,7 +422,9 @@ export function registerTriageRoutes<C extends TriageRouteContext>(router: Route
     try {
       const b = await json();
       if (typeof b.key !== 'string' || typeof b.rejected !== 'boolean') return bad('Say key and rejected: true or false');
-      await L.forgetAsync(b.key, b.rejected);
+      const pending = L.forgetAsync(b.key, b.rejected);
+      if (ctx.opts.attention) ctx.broadcast(ctx.opts.attention.rescoreAll());
+      await pending;
       return ok(L.view());
     } catch (e) {
       return loudError(e, bad);
@@ -429,6 +434,8 @@ export function registerTriageRoutes<C extends TriageRouteContext>(router: Route
   route(router, http.messageLoudness, ({ params, ctx, ok, bad }) => {
     if (!ctx.opts.loud) return bad('No loudness here', 404);
     const id = params.id;
+    const current = ctx.opts.loud.preview(id);
+    if (current) return ok(loudViewOf(current.loud));
     const raw =
       (id.startsWith('mml_')
         ? ctx.store.one<{ loud_view: string | null }>('SELECT loud_view FROM mail_triage WHERE message_id = ?', id)

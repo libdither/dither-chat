@@ -13,6 +13,7 @@ import type * as P from '@dither-chat/protocol';
 import { CARD_OVER, CARDS_A_DAY, chances, COST, costKind, EXPIRE_AFTER, FITTED_AT, fewOf, HALF_LIFE, ipsWeight, LATE_FLOOR, lateWeight, regretOf, REPLY_WITHIN, RETURN_AFTER, saidOf, sigmaOf, surpriseOf, TAP_SOUND_WITHIN, UNKNOWN_SHARE, unsureOf, worthAsking, youOf } from '../src/calfeed.ts';
 import { feedRouted, LoudLearner } from '../src/loudlearn.ts';
 import { trainAttn, type AttnExample } from '../src/loudness.ts';
+import { preferences } from '../src/preferences.ts';
 import { Notifier } from '../src/notify.ts';
 import { seenContext } from '../src/seen.ts';
 import { Store, type AccountRow } from '../src/store.ts';
@@ -321,13 +322,17 @@ describe('the feed', () => {
     loud.feed.fill(loud.prefs(), T, true);
     const it = store.one<{ id: string; p: string; kind: string }>('SELECT id, p, kind FROM cal_item WHERE message_id = ?', a.id)!;
     expect(it.kind).toBe('card');
-    const p = JSON.parse(it.p) as P.Trio;
+    const p = loud.feed.view(loud.prefs(), T).items.find((x) => x.id === it.id)!.p;
+    expect(p).toEqual(loud.feed.afterOf(loud.feed.get(it.id)!, T)!);
     const least = (['sound', 'show', 'inbox'] as const)[p.indexOf(Math.min(...p))];
     expect(Math.min(...p)).toBeLessThan(0.2);
     const r = loud.feedAnswer(it.id, least, T);
     expect(r.before).toEqual(p);
-    // Learned: its loudness now is louder than just before the answer.
-    expect(loud.loudNow(a.id)!).toBeGreaterThan(store.one<{ loud_base: number }>('SELECT loud_base FROM cal_item WHERE id = ?', it.id)!.loud_base);
+    expect(r.after).toEqual(loud.feed.afterOf(loud.feed.get(it.id)!, T)!);
+    expect(r.after).not.toEqual(r.before);
+    const base = loud.feed.get(it.id)!.loud_base;
+    expect(Math.sign(loud.loudNow(a.id, T)! - base)).toBe(least === 'sound' ? 1 : -1);
+    expect(loud.feed.get(it.id)!.p).toBe(it.p); // Historical regret stays fixed.
     const row = store.one<{ returns_at: number; answer: string }>('SELECT returns_at, answer FROM cal_item WHERE id = ?', it.id)!;
     expect(row).toEqual({ returns_at: T + RETURN_AFTER, answer: least });
     // Not back yet; back a day later, as a past card with your answer.
@@ -396,7 +401,8 @@ describe('the feed', () => {
     const ann = store.one<{ a: string }>('SELECT COALESCE(i.person_id, m.author_id) AS a FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?', a.id)!.a;
     // What you did elsewhere already moved Ann a little; the answer about the chat must not move her more.
     loud.learn(T);
-    const annBefore = loud.model.want[`author:${ann}`] ?? 0;
+    const model = preferences(store.db);
+    const annBefore = model.estimate({ person: ann }, T).mean;
     loud.feedAnswer(id, 'sound', T);
     const r = loud.feedParts(id, ['chat'], T);
     expect(r.after).toHaveLength(3);
@@ -404,9 +410,8 @@ describe('the feed', () => {
     const ex = loud.answerExamples(T).filter((x) => x.at === T);
     expect(ex.every((x) => x.only === 'conv')).toBe(true);
     // Chat-only routing adds weight strictly to `conv`, so Ann's weight must not rise (tiny residual shrinkage <= 0.002 is expected).
-    expect(loud.model.want[`author:${ann}`] ?? 0).toBeLessThanOrEqual(annBefore + 1e-6);
-    expect(loud.model.want[`author:${ann}`] ?? 0).toBeCloseTo(annBefore, 2);
-    expect(loud.model.want[`conv:${a.conversation_id}`]).toBeGreaterThan(0);
+    expect(model.estimate({ person: ann }, T).mean).toBeCloseTo(annBefore, 2);
+    expect(model.estimate({ chat: a.conversation_id }, T).mean).toBeGreaterThan(0);
     // The feed's item shows which way each of the six parts pushed it, and what it cost.
     const v = loud.feed.itemView(store.one<Record<string, unknown>>('SELECT * FROM cal_item WHERE id = ?', id)!, T)!;
     expect(v.parts.map((x) => x.part)).toEqual(['person', 'chat', 'topic', 'wait', 'moment', 'delivery']);

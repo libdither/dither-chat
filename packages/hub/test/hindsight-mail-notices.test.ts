@@ -19,6 +19,7 @@ import { mailPeople } from '../src/mail/people.ts';
 import { mailTriage } from '../src/mail/triage.ts';
 import { FakeNoticeSource } from '../src/notices/fake.ts';
 import { groupId, noticeId, Notices } from '../src/notices/index.ts';
+import { preferences } from '../src/preferences.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
@@ -59,7 +60,7 @@ async function setup(seed: (put: (i: FakeInput) => void) => void = () => {}) {
 
   const hub = new MailHub({ db: chat.db, backend: fakeMail, clock, log: () => {} });
   const triage = new Triage(chat);
-  const hindsight = new Hindsight(chat.db);
+  const hindsight = new Hindsight(chat.db, [], () => clock.now());
   triage.hindsight = hindsight;
   const votes = new TriageVotes(chat, triage);
   const loud = new LoudLearner(chat, triage.inbox);
@@ -164,6 +165,31 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     w.hindsight.refit(w.clock.now());
     expect(w.hindsight.posteriorFor(ntgId, null, w.clock.now()).mean).toBeLessThan(0);
     expect(w.hindsight.priceParams.switchLog).toBeGreaterThan(swBefore);
+
+    // Backfill both the raw marks and their answer mirrors. Each observation counts only once.
+    const db = w.chat.db;
+    const model = preferences(db);
+    const at = w.clock.now();
+    db.exec("DELETE FROM meta WHERE key LIKE 'evidence:%'; DELETE FROM evidence");
+    await model.start(at);
+    const mail = () => w.loud.preview(mailMsgId, at)!;
+    const notice = () => w.loud.preview(ntcId, at)!;
+    expect(mail().pref.worth.effectiveN).toBeCloseTo(1);
+    expect(notice().pref.urgency.effectiveN).toBeCloseTo(1);
+    const sender = hubId('idn', 'email', SAM.email);
+    const mailWorth = mail().loud.messageValue!.worth;
+    const noticeUrgency = notice().loud.messageValue!.urgency[0];
+    w.loud.forget('sender:' + sender, true, at);
+    expect(mail().loud.messageValue!.worth).toBeLessThan(mailWorth);
+    w.loud.forget('place:' + ntgId, true, at);
+    expect(notice().loud.messageValue!.urgency[0]).toBeGreaterThan(noticeUrgency);
+    expect(w.hindsight.posteriorFor(ntgId, null, at).mean).toBe(0);
+    w.loud.forget('answer:' + ansNotice.answerId, true, at);
+    w.loud.forget('answer:' + ansMail.answerId, true, at);
+    expect(mail().pref.worth.effectiveN).toBe(0);
+    expect(notice().pref.urgency.effectiveN).toBe(0);
+    expect(notice().loud.reasons.some((r) => r.text.startsWith('Learned'))).toBe(false);
+    expect(w.hindsight.priceParams.switchLog).toBe(swBefore);
   });
 
   test('changing email feedback replaces both marks and the previous answer, keeping person preferences separate', async () => {
@@ -304,4 +330,97 @@ describe('Phase 4: unified hindsight & two-way learning across chat, mail, and n
     expect(noticeWorth.multiplier).toBeLessThan(0.55);
     expect(noticeWorth.factors.some((f) => f.label === 'Ignored notices')).toBe(true);
   });
+});
+
+test('mail session evidence stays with the original sender, including a legacy rating without a message id', async () => {
+  const w = await setup();
+  const first = await w.arrive({ messageId: '<first@x>', subject: 'Outing' });
+  const cid = first.thread_id;
+  const ratedAt = w.clock.now();
+  w.hindsight.rateConversation(cid, null, 'more', ratedAt);
+  expect(w.chat.one('SELECT message_id FROM session_feedback WHERE conversation_id = ?', cid)).toEqual({ message_id: first.message_id });
+  const next = await w.arrive({ messageId: '<next@x>', subject: 'Changed plans', from: [NEWS] });
+  const { db } = w.chat;
+  db.query('UPDATE mail_message SET thread_id = ?, received_at = ? WHERE id = ?').run(cid, ratedAt + 1, next.message_id);
+  db.query('UPDATE mail_triage SET thread_id = ?, created_at = ? WHERE message_id = ?').run(cid, ratedAt + 1, next.message_id);
+  db.exec("UPDATE session_feedback SET message_id = NULL; DELETE FROM meta WHERE key LIKE 'evidence:session_feedback:%'; DELETE FROM evidence");
+  const model = preferences(db);
+  await model.start(w.clock.now());
+  const sender = (address: string) => model.estimate({ sender: hubId('idn', 'email', address) }, w.clock.now());
+  expect(sender(SAM.email).mean).toBeGreaterThan(0);
+  expect(sender(NEWS.email).effectiveN).toBe(0);
+  expect(model.active(w.clock.now()).every((r) => r.message_id === first.message_id)).toBe(true);
+});
+
+test('an answer before mail triage uses the mail sender, account and full Less penalty', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<unrated@x>' });
+  w.chat.db.query('DELETE FROM mail_triage WHERE message_id = ?').run(r.message_id);
+  w.chat.db.query(`INSERT INTO attn_answer(id, message_id, answer, source, at)
+    VALUES ('answer', ?, 'less', 'mark', ?)`).run(r.message_id, w.clock.now());
+  const rows = preferences(w.chat.db).active(w.clock.now()).filter((x) => x.aspect === 'worth');
+  expect(rows).toContainEqual(expect.objectContaining({ subject_kind: 'sender', subject_id: hubId('idn', 'email', SAM.email), value: -3.2 }));
+  expect(rows).toContainEqual(expect.objectContaining({ subject_kind: 'place', subject_id: r.account_id, value: -3.2 }));
+});
+
+test('Not a person after Louder withdraws the plain answer and teaches the new mail mark', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<override@x>' });
+  const id = r.message_id;
+  w.loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, w.clock.now());
+  const post = () => w.loud.preview(id, w.clock.now())!.pref.worth;
+  expect(post().mean).toBeGreaterThan(0);
+  mailClassifier(w.hub)!.person(r.thread_id, false);
+  expect(post().mean).toBeLessThan(0);
+  expect(post().top[0].source).toBe('mark');
+  expect(w.chat.one('SELECT alert_mark, feedback FROM mail_triage WHERE message_id = ?', id)).toEqual({ alert_mark: null, feedback: 'drop' });
+  expect(w.loud.preview(id, w.clock.now())!.pref.urgency.mean).toBeLessThanOrEqual(0);
+  expect(w.mt.mark(id, { less: false }, w.clock.now())).toEqual({});
+  expect(post().effectiveN).toBe(0);
+  expect(w.chat.one("SELECT id FROM attn_answer WHERE source = 'sheet' AND message_id = ?", id)).toBeNull();
+});
+
+test('identity-less mail ratings use both generations of sender keys, with readable sender labels', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<bulletin@x>', from: [NEWS] });
+  const { db } = w.chat;
+  const now = w.clock.now();
+  const sender = hubId('idn', 'email', NEWS.email);
+  expect(w.chat.one('SELECT id FROM identity WHERE id = ?', sender)).toBeNull();
+  for (const key of [sender, 'mail_sender:' + NEWS.email]) {
+    w.hindsight.rateConversation(r.thread_id, key, 'more', now);
+    expect(w.chat.one('SELECT message_id FROM session_feedback WHERE person_key = ?', key)).toEqual({ message_id: r.message_id });
+  }
+  db.exec("UPDATE session_feedback SET message_id = NULL; DELETE FROM meta WHERE key LIKE 'evidence:session_feedback:%'; DELETE FROM evidence");
+  const model = preferences(db);
+  await model.start(now);
+  expect(model.active(now).filter((x) => x.subject_kind === 'sender' && x.subject_id === sender)).toHaveLength(2);
+  expect(model.learned(null, now).some((v) => v.text.startsWith(NEWS.email))).toBe(true);
+});
+
+test('legacy mail marks without a feedback timestamp backfill once at decision time', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<legacy@x>' });
+  const { db } = w.chat;
+  db.query("UPDATE mail_triage SET feedback = 'drop', feedback_at = NULL WHERE message_id = ?").run(r.message_id);
+  db.exec("DELETE FROM evidence_pending; DELETE FROM meta WHERE key LIKE 'evidence:mail_triage:%'");
+  const model = preferences(db);
+  await model.start(w.clock.now());
+  await model.start(w.clock.now());
+  const rows = model.active(w.clock.now()).filter((x) => x.source === 'mark' && x.aspect === 'worth');
+  expect(rows.reduce((sum, row) => sum + row.weight, 0)).toBeCloseTo(4);
+  expect(rows.every((x) => x.at === r.created_at && x.value < 0)).toBe(true);
+});
+
+test('removing a mail account erases topic evidence even for a retained mark', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<topic@x>', subject: 'Hiking plans' });
+  const now = w.clock.now();
+  const { answerId } = w.loud.answer({ messageId: r.message_id, answer: 'louder', source: 'sheet' }, now);
+  await w.loud.why({ answerId, reason: 'topic_matters' }, now);
+  const model = preferences(w.chat.db);
+  expect(model.active(now).some((x) => x.subject_kind === 'topic')).toBe(true);
+  w.hub.emit('account', { accountId: ACC, state: 'deleted' });
+  expect(w.chat.one("SELECT 1 FROM evidence WHERE subject_kind = 'topic' AND message_id = ?", r.message_id)).toBeNull();
+  expect(w.chat.one('SELECT words FROM mail_triage WHERE message_id = ?', r.message_id)).toEqual({ words: null });
 });

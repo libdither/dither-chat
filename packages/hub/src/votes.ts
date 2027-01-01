@@ -10,6 +10,7 @@
  *  - important: "less like this"; what you did after a message (labels.ts: answered, opened, swiped away); and the
  *    votes from before the tiers, at half weight.
  */
+import { preferences } from './preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { NETWORK_META } from '@dither-chat/protocol';
 import { ALERT_BAR, backtest, describe, emptyModel, isTier, OLD_VOTE, STOOD, STOOD_PER_PLACE, topWeights, train, validModel, voteWeight, words, features, type Example, type Facts, type Model, type Namer } from './learn.ts';
@@ -230,6 +231,7 @@ export class TriageVotes {
       if (f) s.setTriageFacts(messageId, f);
     }
     s.triageMark(messageId, marks, now);
+    preferences(s.db).sync(now);
     this.triage.forgetMarked();
     const r = s.one<Row>('SELECT alert_mark, less_mark FROM triage WHERE message_id = ?', messageId)!;
     const outMarks: P.TriageMarks = { ...(r.alert_mark != null ? { alert: !!r.alert_mark } : {}), ...(r.less_mark ? { less: true } : {}) };
@@ -405,6 +407,7 @@ export class TriageVotes {
   /** Forget a feature for good (it is never learned again), or let it be learned again. */
   forget(key: string, rejected: boolean, now = Date.now()) {
     const st = this.state;
+    preferences(this.store.db).forget(key, rejected, now);
     st.rejected = rejected ? [...new Set([...st.rejected, key])] : st.rejected.filter((k) => k !== key);
     this.learn(rejected ? 'you had it forget something' : 'you let something be learned again', now);
   }
@@ -412,6 +415,7 @@ export class TriageVotes {
   /** Async off-main-thread variant of `forget()` for HTTP handlers. */
   async forgetAsync(key: string, rejected: boolean, now = Date.now()): Promise<void> {
     const st = this.state;
+    preferences(this.store.db).forget(key, rejected, now);
     st.rejected = rejected ? [...new Set([...st.rejected, key])] : st.rejected.filter((k) => k !== key);
     await this.learnAsync(rejected ? 'you had it forget something' : 'you let something be learned again', now);
   }

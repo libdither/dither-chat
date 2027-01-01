@@ -9,6 +9,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ACTIVITY, NOTIFICATION_EVENTS, RETENTION_CHOICES, VISIT_EXITS, VISIT_SOURCES, VISIT_VIEWS } from '@dither-chat/protocol';
+import { preferences } from './preferences.ts';
 import { attemptSql, messageOutcome } from './notification-attempts.ts';
 import type { Store } from './store.ts';
 import type { NumericFeatures } from './interact.ts';
@@ -496,6 +497,7 @@ export class ActivityStore {
         });
       }
     })();
+    if (n) preferences(this.db).sync(now);
     return n;
   }
 
@@ -557,6 +559,7 @@ export class ActivityStore {
         n++;
       }
     })();
+    if (n) preferences(this.db).sync(now);
     this.maybePrune(now);
     return n;
   }
@@ -778,6 +781,7 @@ export class ActivityStore {
   /** Everything in the log. Usage totals (place_usage) are separate and stay. */
   clear() {
     this.db.exec('DELETE FROM visit; DELETE FROM notification; DELETE FROM notification_event; DELETE FROM notification_device; DELETE FROM triage_input; DELETE FROM inbox_action; DELETE FROM push_skip; DELETE FROM foryou_item; DELETE FROM foryou_event;');
+    preferences(this.db).clearOutcomes();
     this.clearCache();
   }
 

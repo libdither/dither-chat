@@ -261,8 +261,8 @@ describe('unread', () => {
     expect(quieter.parts.affinity).toBeCloseTo(-WEIGHTS.affinity * 0.8, 1);
     expect(louder.score).toBeGreaterThan(neutral.score + 10);
     expect(quieter.score).toBeLessThan(neutral.score - 10);
-    expect(louder.reasons).toContain('You marked this chat louder');
-    expect(quieter.reasons).toContain('You marked this chat quieter');
+    expect(louder.reasons).toContain('Your feedback favors this chat');
+    expect(quieter.reasons).toContain('Your feedback favors less from this chat');
   });
 });
 

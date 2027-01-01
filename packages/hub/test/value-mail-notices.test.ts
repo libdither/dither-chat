@@ -4,8 +4,10 @@
  */
 import { describe, expect, test } from 'bun:test';
 import type { Facts } from '../src/learn.ts';
-import { emptyModel, wordDelta } from '../src/learn.ts';
-import { decideNotice } from '../src/notices/triage.ts';
+import { preferences } from '../src/preferences.ts';
+import { Store } from '../src/store.ts';
+import { emptyModel } from '../src/learn.ts';
+import { decideNotice, type NoticeContext } from '../src/notices/triage.ts';
 import type { Participation } from '../src/loudness.ts';
 import { judgeMailContent, keywordSortJudge, sortBucket, sortText, SORT_INSTRUCT, SORT_QUESTIONS } from '../src/mail/sort.ts';
 import { mailWaitVector, noticeWaitVector, scoreValue } from '../src/value.ts';
@@ -213,15 +215,7 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
     expect(sortBucket({ code: false, answers: vec, pRead: 0.05 })).toBe('act');
   });
 
-  test('wordDelta preserves positive and negative learned word weights without double-counting entity weights under Hindsight', () => {
-    const m = emptyModel();
-    m.w.important['w:deploy'] = 1.6;
-    m.w.important['w:newsletter'] = -1.4;
-    m.w.important['conv:ntg_1'] = 2.0;
-    m.w.important['author:alice'] = 2.0;
-    expect(wordDelta(m, 'important', ['deploy'])).toBeCloseTo(1.6, 6);
-    expect(wordDelta(m, 'important', ['newsletter'])).toBeCloseTo(-1.4, 6);
-
+  test('only shared topic evidence lifts or damps notices and appears in Why', () => {
     const base = {
       id: 'ntc_1',
       account: 'acc_gh',
@@ -238,31 +232,25 @@ describe('Phase 2: unified physical value scoring for mail and notices', () => {
       at: 1_760_000_000_000,
       unread: true,
     };
-    const common = { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, explicitLogMult: 0.1 };
-    const neutral = decideNotice(base, { ...common, model: emptyModel() }).loud!.shadowVal!.multiplier;
-    const entityOnly = emptyModel();
-    entityOnly.w.important['conv:ntg_1'] = 2.0;
-    entityOnly.w.important['author:alice'] = 2.0;
-    // With explicitLogMult from Hindsight, entity-only weights in learn.ts must NOT double-count.
-    expect(decideNotice(base, { ...common, model: entityOnly }).loud!.shadowVal!.multiplier).toBe(neutral);
-    // Even when Hindsight has n = 0 evidence yet (useHindsight: true, explicitLogMult: undefined), entity weights stay ignored.
-    const noPost = { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, useHindsight: true };
-    const noPostNeutral = decideNotice(base, { ...noPost, model: emptyModel() }).loud!.shadowVal!.multiplier;
-    expect(decideNotice(base, { ...noPost, model: entityOnly }).loud!.shadowVal!.multiplier).toBe(noPostNeutral);
-    // Positive learned word weight ('deploy') MUST still lift multiplier even when explicitLogMult is present.
-    const lifted = decideNotice(base, { ...common, model: m, namer: { conversation: () => 'org/repo', space: () => 'acc', person: () => 'Alice', network: () => 'GitHub' } });
-    expect(lifted.loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
-    // And when a word weight flips the band, Why reasons cite the word ('deploy') and NEVER the ignored entity weights
-    // (even though conv/author weights have larger magnitude and would otherwise take the top-2 slots).
-    const damped = emptyModel();
-    damped.w.important['w:deploy'] = -2.0;
-    damped.w.important['conv:ntg_1'] = -4.0;
-    damped.w.important['author:alice'] = -4.0;
-    const flipped = decideNotice(base, { thresholds: { alert: 0.5, important: 0.6 }, now: 1_760_000_001_000, useHindsight: true, model: damped, namer: { conversation: () => 'org/repo', space: () => 'acc', person: () => 'Alice', network: () => 'GitHub' } });
-    expect(flipped.decidedBy).toBe('learned');
-    expect(flipped.reasons.some((r) => r.includes('Less likely to matter') && r.includes('deploy'))).toBe(true);
-    expect(flipped.reasons.some((r) => r.includes('org/repo') || r.includes('Alice'))).toBe(false);
-    // Negative learned word weight ('newsletter') MUST still damp multiplier.
-    expect(decideNotice({ ...base, title: 'newsletter digest' }, { ...common, model: m }).loud!.shadowVal!.multiplier).toBeLessThan(neutral);
+    const store = new Store(':memory:', () => null);
+    try {
+      const now = base.at;
+      const put = store.db.query("INSERT INTO evidence (at,subject_kind,subject_id,aspect,value,weight,source) VALUES (?, 'topic',?,'worth',?,4,'sheet')");
+      put.run(now, 'deploy', 1);
+      put.run(now, 'newsletter', -2);
+      const model = emptyModel();
+      model.w.important['w:deploy'] = -2;
+      model.w.important['conv:ntg_1'] = 2;
+      const common = { thresholds: { alert: 0.5, important: 0.6 }, now, model };
+      const neutral = decideNotice(base, { ...common, model: emptyModel() }).loud!.shadowVal!.multiplier;
+      expect(decideNotice(base, common).loud!.shadowVal!.multiplier).toBe(neutral);
+      const preference: NoticeContext['preference'] = (s) => preferences(store.db).forMessage(s, false, now);
+      const lifted = decideNotice(base, { ...common, preference });
+      expect(lifted.loud!.shadowVal!.multiplier).toBeGreaterThan(neutral);
+      expect(lifted.reasons.some((r) => r.includes('topic (sheet)'))).toBe(true);
+      expect(decideNotice({ ...base, title: 'newsletter digest' }, { ...common, preference }).loud!.shadowVal!.multiplier).toBeLessThan(neutral);
+    } finally {
+      store.db.close();
+    }
   });
 });

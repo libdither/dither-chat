@@ -142,16 +142,13 @@ export function endorsedMultiplier(
 ): number {
   let m0: number;
   const lift = Math.max(0, Math.min(1, opts.contentLift ?? 0));
-  const openRate = Math.max(0, Math.min(1, opts.senderOpenRate ?? 0));
   const gapFrac = Math.max(0, Math.min(1, opts.observationGapFrac ?? 0));
   const noiseDiscount = 1 - 0.6 * gapFrac;
 
   if (facts.shape === 'mail') {
-    const read = part.read ?? 0;
     const bond = facts.authorBond ?? (facts.known ? 0.3 : 0.15);
     const chatBond = facts.chatBond ?? 0;
     const topBond = Math.max(bond, chatBond);
-    const openAffinity = Math.max(read, openRate);
     const kind: MailKind = opts.mailKind ?? (facts.bot ? 'automated' : facts.mention || facts.reply ? 'direct' : 'group');
 
     if (kind === 'direct') {
@@ -162,29 +159,25 @@ export function endorsedMultiplier(
         m0 = Math.min(1.25, 0.24 + 0.35 * topBond + 0.75 * lift);
       }
     } else if (kind === 'group') {
-      const base = 0.22 + 0.5 * topBond + 0.25 * openAffinity + 0.45 * part.recent + 0.4 * lift;
+      const base = 0.22 + 0.5 * topBond + 0.45 * part.recent + 0.4 * lift;
       m0 = Math.min(part.recent > 0.2 ? 1.1 : 1.0, Math.max(0.15, base));
       if (facts.novel) m0 = Math.max(m0, 0.85);
     } else if (kind === 'automated') {
-      m0 = Math.min(1.1, Math.max(0.06, 0.06 + 0.4 * openAffinity + 0.88 * lift));
+      m0 = Math.min(1.1, Math.max(0.06, 0.06 + 0.88 * lift));
     } else {
-      // newsletter: reading affinity above a modest floor lifts toward neutral 1.0 (anti-Goodhart);
-      // rarely-opened blasts stay below ROW_COST_MIN.
-      const engagedOpen = Math.max(0, openAffinity - 0.12);
-      m0 = Math.min(1.0, Math.max(0.03, 0.03 + 0.78 * engagedOpen + 0.22 * lift));
+      m0 = Math.min(1.0, 0.03 + 0.22 * lift);
     }
     if (facts.keyword) m0 = Math.max(m0, 0.85);
     if (opts.spoofed) m0 *= 0.35;
   } else if (facts.shape === 'notice') {
-    const read = part.read ?? 0;
     const urg = opts.noticeUrgency ?? 'normal';
     if (urg === 'high') {
       m0 = 1.15;
     } else if (urg === 'low') {
-      m0 = Math.min(0.85, Math.max(0.08, 0.14 + 0.35 * read + 0.45 * lift));
+      m0 = Math.min(0.85, Math.max(0.08, 0.14 + 0.45 * lift));
     } else {
       const start = facts.mention || facts.keyword ? 0.92 : 0.72;
-      m0 = Math.min(1.2, start + 0.25 * read + 0.35 * lift);
+      m0 = Math.min(1.2, start + 0.35 * lift);
     }
     if (facts.keyword) m0 = Math.max(m0, 0.85);
   } else if (facts.bot) {
@@ -192,8 +185,7 @@ export function endorsedMultiplier(
   } else {
     const chatter = part.chatter ?? facts.chatter ?? 0;
     const share = part.share ?? 0;
-    const read = part.read ?? 0;
-    const engaged = Math.min(1, Math.max(share * 3, read));
+    const engaged = Math.min(1, share * 3);
     const noise = chatter * (1 - engaged) * noiseDiscount;
     const bond = facts.authorBond ?? (facts.known ? 0.3 : 0.15);
 
@@ -211,8 +203,7 @@ export function endorsedMultiplier(
         const topBond = 0.55 * bond + 0.45 * chatBond;
         // Active participation (recent turn / continuation or habit) lifts the group cleanly, decaying as talk moves on.
         const activeLift = 0.72 * part.recent + 0.35 * part.habit;
-        // Passive read can lift an unengaged group toward neutral (<= 0.98), never above 1.0 unless actively talking.
-        const base = 0.2 + 0.55 * part.intimacy + 0.25 * topBond * (0.4 + 0.6 * part.intimacy) + 0.15 * read + activeLift;
+        const base = 0.2 + 0.55 * part.intimacy + 0.25 * topBond * (0.4 + 0.6 * part.intimacy) + activeLift;
         m0 = Math.min(part.recent > 0.2 ? 1.05 : 0.98, Math.max(0.12, base - 0.32 * noise * (1 - 0.5 * part.intimacy) * (1 - 0.8 * part.recent)));
         if (facts.novel) m0 = Math.max(m0, 0.9);
       }
@@ -221,9 +212,9 @@ export function endorsedMultiplier(
     } else if (facts.everyone && facts.notify) {
       m0 = 0.9;
     } else if (facts.notify && facts.native === 'all') {
-      m0 = Math.min(1.0, Math.max(0.2, 0.95 + 0.1 * read - 0.35 * noise));
+      m0 = Math.min(1.0, Math.max(0.2, 0.95 - 0.35 * noise));
     } else {
-      const base = 0.08 + 0.3 * (facts.score ?? 0.15) + 0.12 * bond + 0.15 * read + 0.55 * part.recent + 0.25 * part.habit - 0.2 * noise;
+      const base = 0.08 + 0.3 * (facts.score ?? 0.15) + 0.12 * bond + 0.55 * part.recent + 0.25 * part.habit - 0.2 * noise;
       m0 = Math.min(0.85, Math.max(0.08, base));
     }
   }
@@ -244,6 +235,8 @@ export function endorsedMultiplier(
 export interface MessageValue {
   /** Endorsed minutes per actual minute. */
   worth: number;
+  /** At-decision rank feature. Older snapshots default to neutral. */
+  preference?: number;
   urgency: [number, number, number, number];
   owed: number;
   addressed: boolean;
@@ -366,7 +359,7 @@ export function groupInboxOnly(f: Facts): boolean {
   return f.shape === 'group' && f.notify === false && !f.mention && !f.reply && !f.keyword && !f.followed;
 }
 
-interface InterruptionInput extends Pick<MessageInput,
+export interface InterruptionInput extends Pick<MessageInput,
   'facts' | 'part' | 'authorKey' | 'priors' | 'explicitLogMult' | 'rule' | 'observationGapFrac' | 'spoofed'> {
   /** Expected read-only duration in minutes (from timecost.ts). */
   readMin: number;
@@ -375,6 +368,10 @@ interface InterruptionInput extends Pick<MessageInput,
   /** Other recent speakers in the same conversation burst (for n_eff discounting in groups/channels). */
   recentSpeakers?: readonly string[];
   priceParams?: PriceParams;
+  independence?: number;
+  silentLoss?: number[];
+  mailKind?: MailKind;
+  senderOpenRate?: number;
   silently?: boolean;
 }
 
@@ -417,6 +414,7 @@ export function storedValue(raw: unknown): MessageValue | null {
   if (v.version !== 1 || !Number.isFinite(v.worth) || v.worth < 0 ||
       typeof v.addressed !== 'boolean' || !probability(v.owed) || !probability(v.confidence) ||
       !Array.isArray(v.urgency) || v.urgency.length !== 4 || !v.urgency.every(probability)) return null;
+  if (v.preference != null && (!Number.isFinite(v.preference) || Math.abs(v.preference) > 1)) return null;
   // The four probabilities are each rounded to three decimal places.
   return Math.abs(v.urgency.reduce((a, b) => a + b, 0) - 1) <= 0.0021 ? v : null;
 }
@@ -427,9 +425,23 @@ function expectedLoss(delays: readonly number[], priorDelay: number, lossAt: (de
   return (prior * lossAt(priorDelay) + delays.reduce((sum, d) => sum + lossAt(d), 0)) / (prior + delays.length);
 }
 
+/** Expected spoilage is linear in the four wait buckets and the owed loss. Keep these five
+ * coefficients for replay instead of copying the entire delivery history into each decision. */
+export function silentLoss(ctx: PriceContext, direct: boolean) {
+  if (!ctx.silentDelaysMin?.length) return undefined;
+  return [...HALF_LIFE_MIN, direct ? 90 : 360].map((half) =>
+    expectedLoss(ctx.silentDelaysMin!, ctx.inChat ? 5 : DELAY_MIN.show, (d) => 1 - 2 ** (-d / half)));
+}
+
 /** Compatibility entry point for replays and counterfactuals. */
 export function scoreValue(input: MessageInput & InterruptionInput & { priceCtx: PriceContext }): ValueDecision {
   return decideInterrupt(computeMessageValue(input), input.priceCtx.silentDelaysMin, input.priceCtx, input);
+}
+
+export function independence(input: InterruptionInput) {
+  return input.facts.shape === 'direct' || input.facts.mention || input.facts.reply || !input.recentSpeakers?.length
+      ? 1
+      : marginalNeff(input.priors ?? null, input.authorKey ?? null, input.recentSpeakers);
 }
 
 /** Only delivery prices the moment. Changing the price never changes the stored message. */
@@ -441,10 +453,7 @@ export function decideInterrupt(value: MessageValue, delays: readonly number[] |
   const directToYou = value.addressed || !!input.facts.novel;
   // Effective independence: DMs and direct mentions/replies are always independent (1.0);
   // group/channel bursts discount correlated tight-circle pile-ons.
-  const neff =
-    input.facts.shape === 'direct' || input.facts.mention || input.facts.reply || !input.recentSpeakers?.length
-      ? 1
-      : marginalNeff(input.priors ?? null, input.authorKey ?? null, input.recentSpeakers);
+  const neff = input.independence ?? independence(input);
 
   const readMin = Math.max(0.08, input.readMin);
   const replyMin = Math.max(readMin, input.replyMin);
@@ -474,7 +483,10 @@ export function decideInterrupt(value: MessageValue, delays: readonly number[] |
     return (epistemicV + urgentStakesV) * wf + owedV * (0.65 * wf + 0.35 * of);
   };
 
-  const lossIfSilent = expectedLoss(delays ?? [], priceCtx.inChat ? 5 : DELAY_MIN.show, spoilageAt);
+  const loss = input.silentLoss;
+  const lossIfSilent = loss
+    ? (epistemicV + urgentStakesV + 0.65 * owedV) * urgency.reduce((sum, p, i) => sum + p * loss[i], 0) + 0.35 * owedV * loss[4]
+    : expectedLoss(delays ?? [], priceCtx.inChat ? 5 : DELAY_MIN.show, spoilageAt);
   const spoilageSoundMin = Math.max(0, lossIfSilent - spoilageAt(DELAY_MIN.sound));
   const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - lossIfSilent);
 
@@ -497,7 +509,9 @@ export function decideInterrupt(value: MessageValue, delays: readonly number[] |
     band = input.silently || input.spoofed || priceCtx.quietHours ? 'show' : 'sound';
   } else if (spoilageShowMin > shadeCost) {
     band = 'show';
-  } else if (endorsedMin > ROW_COST_MIN) {
+  } else if (endorsedMin > ROW_COST_MIN ||
+      // A frequently opened newsletter can be listed without raising worth or justifying a push.
+      (input.mailKind === 'newsletter' && (input.senderOpenRate ?? 0) >= 0.4 && (input.explicitLogMult ?? 0) >= 0)) {
     band = 'inbox';
   } else {
     band = 'unread';

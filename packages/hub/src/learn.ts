@@ -335,17 +335,6 @@ export function predict(m: Model, f: Facts, ws: readonly string[] = [], start?: 
   return { probs, why };
 }
 
-/** Learned logit contribution solely from word (`w:*`) features for one head, matching `features()` scaling. */
-export function wordDelta(m: Model, head: Head, ws: readonly string[]): number {
-  if (!ws.length) return 0;
-  const share = 1 / Math.sqrt(ws.length);
-  const w = m.w[head];
-  if (!w) return 0;
-  let sum = 0;
-  for (const token of ws) sum += (w[`w:${token}`] ?? 0) * share;
-  return sum;
-}
-
 /** How much a message matters, for sorting: its importance. */
 export const importance = (p: P.TriageProbs) => Math.round(p.important * 1000) / 1000;
 

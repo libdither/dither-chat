@@ -10,6 +10,7 @@
  * - `MailStore.deleteAccount` cleans every mail table via `deleteMailAccountRows`.
  */
 import type { Database } from 'bun:sqlite';
+import { preferences } from '../preferences.ts';
 import { deletePlaceMembers, reconcilePlaceMembers } from './members.ts';
 import type { TableRow } from './rows.generated.ts';
 import { query, type Row } from './shared.ts';
@@ -51,6 +52,17 @@ export function deleteMailAccountRows(db: Database, accountId: string): void {
           AND (conversation_id IN (SELECT id FROM mail_thread WHERE account_id = ?)
             OR message_id IN (SELECT id FROM mail_message WHERE account_id = ?))`,
     ).run(accountId, accountId);
+  }
+
+  // Erase message-linked topic words from preference evidence before deleting mail messages/triage.
+  if (tables.has('evidence')) {
+    if (tables.has('mail_message')) {
+      db.query(`DELETE FROM evidence WHERE subject_kind = 'topic' AND message_id IN (SELECT id FROM mail_message WHERE account_id = ?)`).run(accountId);
+    }
+    if (tables.has('mail_triage')) {
+      db.query(`DELETE FROM evidence WHERE subject_kind = 'topic' AND message_id IN (SELECT message_id FROM mail_triage WHERE account_id = ?)`).run(accountId);
+    }
+    preferences(db).invalidate();
   }
 
   // Delete message children & mail_message BEFORE mail_thread (mail_message.thread_id FK is NO ACTION).
@@ -133,6 +145,10 @@ function deleteNonFkAccountRows(db: Database, id: string): void {
 /** Clean non-FK tables pointing at an orphaned conversation before and after deleting it. */
 function deleteOrphanConversation(db: Database, cid: string): void {
   // Message-scoped non-FK tables must be removed before deleting conversation cascades `message`.
+  if (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'evidence'").get()) {
+    db.query(`DELETE FROM evidence WHERE subject_kind = 'topic' AND message_id IN (SELECT id FROM message WHERE conversation_id = ?)`).run(cid);
+    preferences(db).invalidate();
+  }
   db.query('DELETE FROM forward_sent WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query('DELETE FROM message_sent_here WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);
   db.query('DELETE FROM triage_input WHERE message_id IN (SELECT id FROM message WHERE conversation_id = ?)').run(cid);

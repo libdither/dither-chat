@@ -357,6 +357,30 @@ interface Tables {
     first_at: number;
     seen_at: number;
   };
+  evidence: {
+    id: number;
+    at: number;
+    subject_kind: string;
+    subject_id: string;
+    aspect: string;
+    value: number;
+    weight: number;
+    source: string;
+    message_id: string | null;
+    revoked_at: number | null;
+    source_key: string | null;
+    expires_at: number | null;
+    ambient: number;
+    withdrawn: number;
+  };
+  evidence_pending: {
+    kind: string;
+    id: string;
+  };
+  evidence_rejection: {
+    key: string;
+    at: number;
+  };
   feed_item: {
     account_id: string;
     feed: string;
@@ -591,6 +615,12 @@ interface Tables {
     fetched_at: number;
     used_at: number;
     keep: number;
+  };
+  mail_class_history: {
+    thread_id: string;
+    at: number;
+    class: string;
+    unknown: number;
   };
   mail_draft: {
     key: string;

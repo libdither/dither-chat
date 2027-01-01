@@ -1,15 +1,8 @@
 /**
- * Triage of mail (docs/mail.md "Triage and notifications", docs/mail-design.md §10): each new message from a person
- * gets a tier from chat's own decision model (learn.ts), and what reaches a tier notifies through the same push path,
- * one notification per thread (delivery.ts). Mail has two of chat's tiers: an alert, only from someone you set to
- * always alert or for a sign-in code, and the list, by importance; there is no Conversation tier, and the local model does not read mail.
- *
- * **What is triaged**: mail that arrives live (`ingested` with `live`; never backfill or search hits), classed
- * personal (classify.ts), not yours and not a draft. Bulk is never triaged: no notification, no list. Except a
- * sign-in code (codes.ts, read from the subject), from anyone and of either class: someone is waiting for it, so it
- * is an alert, never held by quiet hours, and notifies nobody past MAIL_TRIAGE.codeFreshMs. Its body is waited for
- * (it is fetched on arrival, bodies.ts) at most MAIL_TRIAGE.bodyWaitMs; then the model reads the subject and the
- * start of the text.
+ * Mail (docs/mail.md). Rate incoming personal and non-junk bulk mail using sender, thread and
+ * local content features. The same preferences and interruption decision as chat and notices
+ * determine the band. Delivery groups notifications by thread and respects freshness and rules.
+ * Sign-in codes have their own short deadline (MAIL_TRIAGE.codeFreshMs).
  *
  * **Quietly, what a sync found** (`sweep`): a thread from a sender nobody knows that the one-list inbox could list
  * (MailAttention.candidates: its window, never a year of mail) but whose newest message was never rated, because it
@@ -31,10 +24,8 @@
  * catch-up after the manager was away), mail already read, mail not in Inbox and muted threads notify nobody; quiet
  * hours hold an alert as they hold chat's (it stays a silent row on the list).
  *
- * **Marks** (`POST /api/messages/:id/feedback` with a mail message id, or `POST /api/mail/triage/:id/vote`, from the
- * board, a notification or the reader): "less like this" is the one mark mail has. It is kept here (as the feedback
- * 'drop') and joins chat's in training (inbox sources), with the votes from before the tiers. "Not a person"
- * (classify.ts's `override` event) is "less like this".
+ * Mail keeps marks in mail_triage for existing clients. The evidence projection also handles
+ * explicit answers and sender-level feedback across threads.
  *
  * The rating lets a sender nobody knows into the one-list inbox when it is on the list or above (§14 Q4,
  * mail/attention.ts `triage`), and tells the fold what was notified (`triageFacts`).
@@ -44,12 +35,16 @@ import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from '../bonds.ts';
 import { fit, type Grouped, type Line } from '../delivery.ts';
-import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, wordDelta, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
+import { describeWeight, importance, learnedFrom, isTier, OLD_VOTE, predict, prior, TIER_NAME, voteWeight, words as wordsOf, type Example, type Facts, type Level } from '../learn.ts';
 import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.ts';
 import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
-import { mailWaitVector, computeMessageValue, decideInterrupt, scoreValue, storedValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
+import { replaceDirection } from '../answer-targets.ts';
+import { preferences } from '../preferences.ts';
+import { subjects } from '../evidence.ts';
+import { scorePreference, shift, snapshot } from '../preference-score.ts';
+import { mailWaitVector, storedValue, type MailKind } from '../value.ts';
 import type { InboxSource } from '../sources/types.ts';
 import type { TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
@@ -61,6 +56,7 @@ import { mailPeople, type MailSender } from './people.ts';
 import { P1 } from './queue.ts';
 import type { MailRouter } from './routes.ts';
 import { judgeMailContent, mailSort, readChance, sortText, type MailContentScores } from './sort.ts';
+import { isClosedDbError } from '../retrain.ts';
 import { jobFailed } from '../errors.ts';
 
 type Row = Record<string, any>;
@@ -153,10 +149,6 @@ interface DecideOpts {
   content?: MailContentScores | null;
 }
 
-const logit = (p: number) => {
-  const c = Math.max(0.001, Math.min(0.999, p));
-  return Math.log(c / (1 - c));
-};
 
 const json = <T>(s: string | null | undefined, fallback: T): T => {
   if (!s) return fallback;
@@ -208,7 +200,11 @@ class MailTriage {
         `SELECT t.message_id AS id FROM mail_triage t JOIN mail_message m ON m.id = t.message_id WHERE m.thread_id = ? AND t.decision != 'silent' ORDER BY m.received_at DESC LIMIT 1`,
         e.threadId,
       );
-      if (r) this.deps.votes.mark(r.id, { less: true }, undefined, { defer: true });
+      if (r) {
+        const marks = { less: true };
+        this.deps.votes.mark(r.id, marks, this.now(), { defer: true });
+        this.deps.votes.onMark?.(r.id, marks);
+      }
     });
     this.seams();
     // The thread's newest decision goes with its view (the board's mail rows), and each message's with its own.
@@ -249,6 +245,9 @@ class MailTriage {
     this.deps = deps;
     this.now = now;
     this.toTiers(deps.store.tiersAt());
+    void preferences(deps.store.db).start(now()).catch((e) => {
+      if (!isClosedDbError(e)) jobFailed('mail: import feedback', e);
+    });
     this.seams();
     this.sweepSoon(5_000);
     if (!this.sweepEvery) {
@@ -645,7 +644,6 @@ class MailTriage {
     }
     const facts: Facts = { ...f, base, score, notify: base !== 'digest' };
     const ws = wordsOf(all);
-    const p = predict(d.triage.learned, facts, ws);
     const p0 = prior(facts);
 
     // Physical value-of-attention scoring (value.ts).
@@ -715,8 +713,6 @@ class MailTriage {
     const mo = d.triage.momentOf?.(now) ?? { desk: false, sinceSound: null };
     const dNow = new Date(now);
     const inChat = !!d.store.one<Row>('SELECT 1 AS ok FROM visit WHERE end_at >= ? LIMIT 1', now - 5 * MIN);
-    const readilyAdj = prefs.readily === 'less' ? 0.45 : prefs.readily === 'more' ? -0.45 : 0;
-    const hp = d.triage.hindsight?.priceParams;
     const priors = d.triage.priorsOf?.() ?? null;
     let recentSpeakers: string[] | undefined;
     if (mailKind === 'group' && priors) {
@@ -734,13 +730,6 @@ class MailTriage {
         .filter((k): k is string => !!k);
       if (keys.length) recentSpeakers = keys;
     }
-    const post = d.triage.hindsight?.posteriorFor(m.thread_id, authorKey, now);
-    const learnedImpDelta = logit(p.probs.important) - logit(p0.important);
-    // When Hindsight is active it already folds sender/thread marks and behavior; only layer word-only (`w:*`)
-    // residual weights from `learn.ts` (in both positive and negative directions) to avoid double-counting entities.
-    const combinedExplicitLog = d.triage.hindsight
-      ? (post && post.n > 0 ? post.mean : 0) + Math.max(-1.0, Math.min(0.8, wordDelta(d.triage.learned, 'important', ws) * 0.75))
-      : Math.max(-2.5, Math.min(1.5, learnedImpDelta * 0.75));
     const rule = starred || code ? ('always' as const) : listOnly ? ('list' as const) : undefined;
     const valInput = {
       facts,
@@ -756,30 +745,25 @@ class MailTriage {
         weekend: dNow.getDay() === 0 || dNow.getDay() === 6,
         sinceSoundMs: mo.sinceSound,
       },
-      priceParams: {
-        switchLog: (hp?.switchLog ?? 0) + readilyAdj,
-        deskSwitchLog: hp?.deskSwitchLog ?? 0,
-      },
       priors,
       authorKey,
       recentSpeakers,
-      ...(d.triage.hindsight ? { neighborLogMult: d.triage.hindsight.neighborLogMult } : {}),
-      ...(Math.abs(combinedExplicitLog) >= 1e-4 ? { explicitLogMult: combinedExplicitLog } : {}),
       mailKind,
       contentLift,
       senderOpenRate,
       spoofed: !!body.spoof,
       ...(rule ? { rule } : {}),
     };
-    const messageValue = computeMessageValue({ ...valInput, confidence: contentScores ? 0.9 : 0.5 });
-    const shadowVal = decideInterrupt(messageValue, undefined, valInput.priceCtx, valInput);
-    const finalLoudness = rule === 'always' ? (body.spoof ? 79 : 100) : valueLoudness(shadowVal);
+    const pref = preferences(d.store.db).forMessage(subjects(facts, ws, from), valInput.priceCtx.desk, now);
+    const replay = snapshot({ ...valInput, confidence: contentScores ? 0.9 : 0.5 });
     const ruleLabel = starred ? `From ${name}, who is set to always alert` : code ? 'A sign-in code: you are waiting for it' : listOnly ? 'List only' : undefined;
-    const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
+    const { value: messageValue, decision: shadowVal, loudness: finalLoudness, reasons: valReasons } =
+      scorePreference(replay, facts, part, pref, prefs.readily, ruleLabel);
     const loud: StoredLoud = {
       loudness: finalLoudness,
       band: shadowVal.band,
       live: d.triage.valueLive,
+      replay,
       reasons: valReasons,
       part,
       messageValue,
@@ -802,19 +786,10 @@ class MailTriage {
       const level = BAND_DECISION[shadowVal.band];
       let decidedBy: Decided['decidedBy'] = rule ? 'rules' : 'model';
       const outReasons: string[] = [];
-      const hindsightOn = !!d.triage.hindsight;
-      if (!rule && (Math.abs(hindsightOn ? combinedExplicitLog : learnedImpDelta) > 0.2 || Math.abs(post?.mean ?? 0) > 0.1)) {
-        const baseVal = scoreValue({ ...valInput, explicitLogMult: undefined, neighborLogMult: undefined });
-        const before = BAND_DECISION[baseVal.band];
+      if (!rule && (pref.worth.mean || pref.urgency.mean || pref.timing.mean)) {
+        const before = BAND_DECISION[scorePreference(replay, facts, part, null, prefs.readily).decision.band];
         if (level !== before) {
-          const n = d.triage.namer;
-          const whyWords = n
-            ? p.why
-                .filter((w) => w.head === 'important' && (!hindsightOn || w.feature.startsWith('w:')))
-                .slice(0, 2)
-                .map((w) => describeWeight(w.feature, w.head, w.by, n))
-            : [];
-          outReasons.push(`${TIER_NAME[level]}, ${learnedFrom(level, before)} (was ${TIER_NAME[before]})`, ...whyWords);
+          outReasons.push(`${TIER_NAME[level]}, ${learnedFrom(level, before)} (was ${TIER_NAME[before]})`);
           decidedBy = 'learned';
         }
       }
@@ -832,13 +807,14 @@ class MailTriage {
         decidedBy,
         facts,
         words: ws,
-        probs: rounded(p.probs),
+        probs: rounded({ important: shift(p0.important, pref.worth.mean), alert: shift(p0.alert, pref.urgency.mean) }),
         hold,
         loud,
         ...(rule === 'always' && !body.spoof ? { forced: true } : {}),
       };
     }
 
+    const p = predict(d.triage.learned, facts, ws);
     const th = d.triage.thresholds();
     // Legacy opt-out (DITHER_VALUE_LIVE=0): alert only for always-alert / sign-in code; rest on/below list by importance.
     const alert = (starred || code) && !body.spoof;
@@ -1065,6 +1041,7 @@ class MailTriage {
     const t = st.one<Row>('SELECT t.decision, t.feedback, t.alert_mark, m.thread_id FROM mail_triage t LEFT JOIN mail_message m ON m.id = t.message_id WHERE t.message_id = ?', id);
     if (!t) throw new Error('Triage never decided on this message');
     if (!isTier(t.decision)) throw new Error('This thread is muted: unmute it instead');
+    marks = replaceDirection(st.db, id, marks);
     let feedback: string | null = t.feedback ?? null;
     let alert: number | null = t.alert_mark ?? null;
     if (marks.less !== undefined) feedback = marks.less ? 'drop' : null;
@@ -1072,7 +1049,7 @@ class MailTriage {
     const any = feedback !== null || alert !== null;
     st.db.query('UPDATE mail_triage SET feedback = ?, alert_mark = ?, feedback_at = ? WHERE message_id = ?').run(feedback, alert, any ? now : null, id);
     if (t.thread_id) st.recompute(t.thread_id);
-    this.deps?.triage.hindsight?.refit(now);
+    preferences(st.db).sync(now);
     return { ...(alert !== null ? { alert: !!alert } : {}), ...(feedback === 'drop' ? { less: true } : {}) };
   }
 
@@ -1173,8 +1150,12 @@ class MailTriage {
   /** An account's mail went (§14 Q6): its decisions too; a vote keeps its facts, not its words. */
   private forgetAccount(accountId: string) {
     const db = this.hub.store.db;
-    db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL AND alert_mark IS NULL').run(accountId);
-    db.query('UPDATE mail_triage SET words = NULL WHERE account_id = ?').run(accountId);
+    db.transaction(() => {
+      const ids = db.query<{ ids: string }, [string]>('SELECT json_group_array(message_id) AS ids FROM mail_triage WHERE account_id = ?').get(accountId)!;
+      preferences(db).eraseTopics(ids.ids);
+      db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL AND alert_mark IS NULL').run(accountId);
+      db.query('UPDATE mail_triage SET words = NULL WHERE account_id = ?').run(accountId);
+    })();
   }
 }
 

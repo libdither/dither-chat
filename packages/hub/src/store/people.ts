@@ -2,6 +2,7 @@
  * People and identities domain module extracted from `Store`:
  * identity/person ingestion, faces/nicknames, merge/split/undo-snapshot, profiles, activity charts, and `PeopleIndex`.
  */
+import { preferences } from '../preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { hubId, randomId } from '@dither-chat/protocol/ids';
 import { activityChart as buildActivityChart, type Zone } from '../activitychart.ts';
@@ -169,6 +170,7 @@ function sameAccount(host: PeopleHost, acc: AccountRow, id: string, nativeId: st
     if (pid && was && was !== pid) mergePersons(host, pid, was);
     else if (pid && !was) {
       host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, id);
+      preferences(host.db).movePerson(id, pid);
       host.dirty.persons.add(pid);
     }
     return;
@@ -178,6 +180,7 @@ function sameAccount(host: PeopleHost, acc: AccountRow, id: string, nativeId: st
   if (from === into) return;
   if (from) return mergePersons(host, into, from);
   host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(into, id);
+  preferences(host.db).movePerson(id, into);
   refreshFace(host, into);
   host.dirty.persons.add(into);
   host.dirty.identities.add(id);
@@ -219,6 +222,7 @@ function linkSelf(host: PeopleHost, identityId: string, f: P.IdentityFact): void
       host.db.query('INSERT OR IGNORE INTO person (id, name, is_self, created_at) VALUES (?, ?, 1, ?)').run(pid, f.displayName ?? f.handle ?? 'You', Date.now());
     }
     host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
+    preferences(host.db).movePerson(identityId, pid);
     refreshFace(host, pid);
   });
   host.dirty.persons.add(pid);
@@ -234,6 +238,7 @@ export function ensurePerson(host: PeopleHost, identityId: string): string {
     if (r.person_id) return;
     host.db.query('INSERT OR IGNORE INTO person (id, name, avatar_url, created_at) VALUES (?, ?, ?, ?)').run(pid, shownName(r), r.avatar_url, Date.now());
     host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
+    preferences(host.db).movePerson(identityId, pid);
     refreshFace(host, pid);
   });
   host.dirty.persons.add(pid);
@@ -415,6 +420,7 @@ export function mergePersons(host: PeopleHost, intoId: string, fromId: string): 
   host.db
     .transaction(() => {
       host.db.query('UPDATE identity SET person_id = ? WHERE person_id = ?').run(intoId, fromId);
+      preferences(host.db).movePerson(fromId, intoId);
       host.db.query(`UPDATE person SET manual = 1, name_source = 'merge', nickname = COALESCE(nickname, (SELECT nickname FROM person WHERE id = ?)) WHERE id = ?`).run(fromId, intoId);
       host.db.query(`UPDATE OR IGNORE chat_route SET chat_id = ? WHERE chat_id = ?`).run(`person:${intoId}`, `person:${fromId}`);
       host.db.query(`DELETE FROM chat_route WHERE chat_id = ?`).run(`person:${fromId}`);
@@ -507,6 +513,9 @@ export function restoreMergeSnapshot(host: PeopleHost, snap: MergeSnapshot, crea
       for (const id of toDelete) {
         if (host.db.query('SELECT 1 FROM person WHERE id = ?').get(id)) removedNow.push(id);
       }
+      const previous = new Map(query<TableRow<'identity', 'id' | 'person_id'>>(host.db,
+        'SELECT id, person_id FROM identity WHERE id IN (SELECT value FROM json_each(?))')
+        .all(JSON.stringify([...snapIdentIds])).map((r) => [r.id, r.person_id]));
       const detach = host.db.query('UPDATE identity SET person_id = NULL WHERE id = ?');
       for (const i of snap.identities) detach.run(i.id);
       if (allPersonIds.length) {
@@ -524,6 +533,19 @@ export function restoreMergeSnapshot(host: PeopleHost, snap: MergeSnapshot, crea
       }
       const attach = host.db.query('UPDATE identity SET person_id = ? WHERE id = ?');
       for (const i of snap.identities) attach.run(i.person_id, i.id);
+      // One temporary person may split back into several people, including unlinked identities.
+      // Route each observation by its author before discarding the temporary person's exclusions.
+      const moves = new Map<string, Set<string>>();
+      for (const i of snap.identities) {
+        const old = previous.get(i.id) ?? i.id;
+        const target = i.person_id ?? i.id;
+        if (old === target) continue;
+        if (!moves.has(old)) moves.set(old, new Set());
+        moves.get(old)!.add(target);
+      }
+      const model = preferences(host.db);
+      for (const [old, targets] of moves) for (const target of targets) model.movePerson(old, target, true);
+      for (const id of toDelete) model.removePersonExclusions(id);
       for (const r of snap.chatRoutes) {
         host.db.query('INSERT OR REPLACE INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, ?)').run(r.chat_id, r.conversation_id, r.account_id, r.set_at);
       }
@@ -587,6 +609,7 @@ export function splitIdentity(host: PeopleHost, identityId: string): string | un
         refreshFace(host, old);
         keptOld = true;
       }
+      preferences(host.db).movePerson(old, pid, !!left);
       newPid = pid;
     })
     .immediate();

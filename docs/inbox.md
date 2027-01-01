@@ -717,7 +717,19 @@ the alert's place at the top and `importance` ([above](#unread-alerts-and-import
 starts at one in six. Fitting adds weights on top of the prior and pulls them back toward it (L2: 1 for the
 prior's two weights, 30 for the rest), so a few days of opens move the order a little and a few weeks more.
 
-**Learning in the hub** (`ranker.ts`), like triage's refits (`learn.ts`):
+The open and reply ranker stays separate from the [notification preference model](notifications.md#what-it-learns-from).
+It takes the current worth correction (`tanh` of its posterior mean) as the signed `preference` feature and
+uses it for the formula’s affinity points. Forget changes the live input immediately. Historical replay uses
+the value stored at decision time, including the initial value before refinement. Older snapshots supply zero
+so a later answer cannot change what the ranker saw then. Mail replay applies feedback to a thread’s
+level and eligibility only at or after the recorded feedback time. It checks explicit alert marks
+and the stricter listing rules for bulk mail and unknown senders. A classification override
+records the old and new states, so a later sender or thread override preserves earlier samples.
+For older snapshots the last override time and earlier triage facts can recover the prior class.
+Without those records, replay falls back to the stored class.
+
+**Learning in the hub** (`ranker.ts`)
+
 - It rebuilds the inbox as it was at each open in the activity log's last 60 days (at most 1,500 opens), with
   the replay's code (`rankhistory.ts`).
 - It keeps every conversation you opened within the next 3 hours, the 40 with the latest message or stay, and

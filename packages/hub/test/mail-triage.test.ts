@@ -573,7 +573,7 @@ describe('marks', () => {
       put({ messageId: '<theo-gone@x>', from: [THEO], to: [ME], subject: 'Climbing last year', receivedAt: Date.now() - 90 * DAY });
     });
     // What the model learned: a climbing trip is worth seeing.
-    w.triage.learned = { w: { alert: {}, important: { 'w:climbing': 40 } } };
+    w.chat.db.query("INSERT INTO evidence (at,subject_kind,subject_id,aspect,value,weight,source) VALUES (?, 'topic','climbing','worth',1,4,'sheet')").run(Date.now());
     w.mt.quietWaitMs = 300;
     const thread = (m: string) => w.tid(m);
     const listed = () => {
@@ -609,7 +609,7 @@ describe('marks', () => {
 
   test('a quiet rating is never a line of a later notification', async () => {
     const w = await world((put) => put({ messageId: '<theo-old2@x>', from: [THEO], to: [ME], subject: 'Climbing on Sunday?', text: 'Gym at 10?', receivedAt: Date.now() - 2 * DAY }));
-    w.triage.learned = { w: { alert: {}, important: { 'w:climbing': 40 } } };
+    w.chat.db.query("INSERT INTO evidence (at,subject_kind,subject_id,aspect,value,weight,source) VALUES (?, 'topic','climbing','worth',1,4,'sheet')").run(Date.now());
     w.mt.quietWaitMs = 300;
     w.mt.sweep();
     await until(() => w.row('<theo-old2@x>'), 3000, 'the quiet rating');

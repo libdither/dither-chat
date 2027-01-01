@@ -102,7 +102,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   const loud = new LoudLearner(store, triage.inbox);
   rollback.defer(() => loud.stop());
   triage.loud = loud;
-  loud.mark = (id, marks) => void votes.mark(id, marks, undefined, { defer: true });
+  loud.mark = (id, marks, now) => void votes.mark(id, marks, now, { defer: true });
   loud.namer = votes.namer();
   votes.onMark = (id, marks) => loud.fromMark(id, marks, undefined, { defer: true });
   // For you (docs/foryou.md): served items and their events are logged only while the activity log is on.
@@ -128,7 +128,6 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   }
   const attention = new Attention(store, triage);
   rollback.defer(() => attention.stop());
-  attention.affinityOf = (cid, peer) => loud.affinity({ conv: cid, author: peer });
   // The inbox's learned order (ranker.ts, docs/inbox.md). DITHER_INBOX_RANK=shadow works it out without sorting by it; off.
   // DITHER_INBOX_EXPLORE=0 sorts by its mean instead of a Thompson sample. DITHER_INBOX_MAIL: the order with mail sorts
   // chats and mail together (`model`, the default), runs in shadow (`shadow`), or is left out (`off`).
@@ -301,7 +300,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   const demoNotices = demoRuntime ? new demoRuntime.FakeNoticeSource() : null;
   const noticeLink = demoNotices ?? (sup instanceof RoutedSupervisor ? { call: (a: string, op: string, input: Record<string, unknown>, t: number) => sup.callNotices(a, op, input, t), askAgain: () => sup.askNoticesAgain() } : null);
   const notices = noticeLink ? new Notices({ store, triage, link: noticeLink, deliver: deliverNotice, managerUrl: accountsPage, access: demoNotices ? 'granted' : 'unreachable' }) : null;
-  const noticeAttention = notices ? new NoticeAttention(store) : null;
+  const noticeAttention = notices ? new NoticeAttention(store, Date.now, () => loud.prefs().readily) : null;
   if (sup instanceof RoutedSupervisor && notices) sup.notices = notices;
   // Approvals (docs/approvals.md): what services ask you, answered on a paired device (through the manager's `approver`
   // account) or on the page; each request is a notice too, so it notifies. A demo world has invented devices.

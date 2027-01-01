@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { DEFAULT_RETENTION, type ForwardView, type MessageFact } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { ActivityStore } from '../src/activity.ts';
+import { preferences } from '../src/preferences.ts';
 import { savedViews } from '../src/saved.ts';
 import { Store, type AccountRow } from '../src/store.ts';
 import { memTempDir } from './fixtures/memdir.ts';
@@ -251,4 +252,28 @@ test('a saved reminder keeps its note and loses its preview even after the netwo
   w.s.ingest(w.first, { t: 'reminderDue', saved });
   expect(due).toMatchObject([{ messageId: mid('saved'), dueAt: 2, summary: null }]);
   expect(savedViews(w.s.db)[0]).toMatchObject({ note: 'my note', dueAt: 2, summary: null });
+});
+
+test('erasure removes active, revoked and withdrawn topic words, even with pending projections and backfill', async () => {
+  using w = world();
+  w.put(msg('topic'));
+  const id = mid('topic');
+  const model = preferences(w.s.db);
+  const put = w.s.db.query(`INSERT INTO attn_answer (id, message_id, answer, source, reason, at)
+    VALUES (?, ?, 'louder', 'sheet', 'topic_matters', 3000)`);
+  for (const key of ['withdrawn', 'revoked', 'active']) put.run(key, id);
+  model.sync(3000);
+  model.forget('answer:revoked', true, 3000);
+  w.s.db.exec("DELETE FROM attn_answer WHERE id = 'withdrawn'");
+  const worth = () => model.estimate({ topics: ['orchard'] }, 3000).mean;
+  expect(worth()).toBeGreaterThan(0);
+  w.gone('topic');
+  put.run('pending', id);
+  expect(w.s.eraseKept('deleted')).toBe(1);
+  const topics = () => w.s.raw("SELECT * FROM evidence WHERE subject_kind = 'topic'");
+  expect(topics()).toEqual([]);
+  expect(worth()).toBe(0);
+  w.restart();
+  await preferences(w.s.db).start(3000);
+  expect(topics()).toEqual([]);
 });

@@ -1,14 +1,15 @@
 # The activity log: what you open, how you got there, and what notifications led to
 
-Triage decides per message which tier it lands in: an alert, a Conversation, the list, below it, or silent
-([notifications.md](notifications.md), `triage.ts`). To learn whether those decisions were right, the hub needs
-labelled data: which notifications you opened, how fast, what you did then, and which chats you opened without being
-told to. Usage (`place_usage`, [organize.md](organize.md)) only keeps decayed totals per place, so it cannot answer
-that. The activity log can. Triage's importance learns from it: a notification you tapped, a chat you opened after a
-message and stayed in ([notifications.md](notifications.md#importance), `labels.ts`). The replays read it
-([triage-replay.md](triage-replay.md)), and its derived features are available to triage's candidate model and to
-the inbox's explanation of a score behind a flag. The inbox's learned order learns from its visits: which
-conversations you opened, from which row, and whether you wrote ([inbox.md](inbox.md#a-learned-order)).
+The activity log records notification outcomes and visits. The hub combines all delivery attempts for a
+message in the [preference log](notifications.md#what-it-learns-from). A dismissal is weak evidence
+against worth. A later reply replaces that dismissal from the time of the reply. Taps and confirmed
+foreground reads supply timing only, measured from the send attempt that reached the device.
+An explicit correction supersedes passive evidence for the same message and aspect while the
+correction is active. An urgency correction leaves a dismissal’s worth evidence intact. Clearing the log also removes these derived
+observations. Time spent reading and opening a chat alone cannot increase its worth.
+
+Visits still help the [inbox ranker](inbox.md#a-learned-order) predict opens and replies. The hub also
+uses activity for [historical replays](triage-replay.md) and delivery diagnostics.
 
 Everything stays on the hub. It is not in the sync journal and not sent to other clients ([sync.md](sync.md)).
 Devices only send to it.

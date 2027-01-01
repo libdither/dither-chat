@@ -1,31 +1,17 @@
 /**
- * The loudness scale's learning and its settings (docs/notifications.md): what your answers say, routed to the one
- * part of the model each is about, and the models fitted again after each answer (loudness.ts trainAttn) and once a
- * day, when what you did (replied, tapped, swiped away, or ignored a notified burst) joins in at low weight.
- *
- * Where each answer goes:
- *  - The calibration feed's Sound / Show / Inbox (calfeed.ts): what it should have been. With no part named, want and
- *    can-wait move toward it for this kind of message, and a sound's cost at that moment a little. With parts named
- *    ("What was it wrong about?"), only those move: the person (want and owed), the chat, the topic (its words), how
- *    long it can wait, the moment (a sound's cost then); delivery teaches nothing.
- *  - Worth it: want and can't-wait up. Shouldn't have reached me: want down. Could have waited: can-wait longer (want
- *    unchanged), and a sound at that moment a little dearer. Wish I'd known sooner: can't-wait up, want up, a sound a
- *    little cheaper. Fine where it was: nothing moves.
- *  - Louder / Quieter for a person or a chat: that person's or chat's weight only, on both chances.
- *  - The why, when given, replaces what its answer taught with what it names.
- *  - Your own words are read by the local model only, turned into one of the reasons, and never kept.
- *  - Marks given in place (syncMarks, kept as answers of source 'mark'): Should have alerted, Alert was wrong, Less
- *    like this, and older votes at half weight. Notices' and mail's marks join too (inbox sources).
- *
- * Label weights: answers and marks 1 (old votes 0.5); replied/reacted 0.3; tapped notification 0.15; long unprompted
- * open (>=15 s) 0.05; swiped away unopened 0.10 (want=0); notified burst ignored for 24 h 0.08 (want=0); unengaged
- * burst 0.03 (want=0); open right after a sound 0.
+ * Answer, calibration and settings API. Live decisions and previews read preferences.ts immediately.
+ * The older training worker is only needed when the value scorer is disabled.
  */
+import { isValueLive } from './value.ts';
+import { isLevel, isNegativeAnswer, markRouted, MIRRORS_MARK, PLAIN_DIRECTION, routed } from './answer-targets.ts';
+export { isNegativeAnswer, markRouted, routed, feedRouted } from './answer-targets.ts';
+import { preferences } from './preferences.ts';
+import { preview } from './preference-score.ts';
 import type * as P from '@dither-chat/protocol';
 import { bandOf, DEFAULT_ATTENTION_PREFS, CAL_ANSWERS, LOUDER_WHY, QUIETER_WHY, NOTIFICATION_LEVELS } from '@dither-chat/protocol';
 import type { InboxSourceRegistry } from './sources/registry.ts';
 import { OLD_VOTE, type Namer } from './learn.ts';
-import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, learnedList, loudness, negativeAnswerWeight, partPoints, trainAttn, validAttnModel, WAIT_POLICY_VERSION, type AttnExample, type AttnModel, type LoudInput } from './loudness.ts';
+import { answerWeight, ATTN_WEIGHTS, emptyAttnModel, negativeAnswerWeight, trainAttn, validAttnModel, WAIT_POLICY_VERSION, type AttnExample, type AttnModel } from './loudness.ts';
 import { CalibrationFeed, IN_PLACE, ipsWeight, lateWeight, newId } from './calfeed.ts';
 import { gatherOutcomes, type Outcome } from './labels.ts';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -40,10 +26,6 @@ type Row = Record<string, any>;
 const MIN = 60_000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
-
-/** Target log-cost offsets for L2-shrunk moment fitting (loudness.ts MOMENT_LAMBDA = 1.5). */
-const MOMENT_NUDGE = 0.45;
-const MOMENT_STEP = 1.0;
 
 /** Answers that may be followed by "why", and which side's reasons it offers. */
 const WHY_SIDE: Partial<Record<P.AttnAnswer, 'quieter' | 'louder'>> = { quieter: 'quieter', could_wait: 'quieter', shouldnt: 'quieter', louder: 'louder', sooner: 'louder' };
@@ -83,7 +65,7 @@ export class LoudLearner {
   readonly feed: CalibrationFeed;
   /** Loudness is always the sole decision model. Kept as 'on' for API compatibility. */
   readonly mode: P.AttentionMode = 'on';
-  /** What it learned (loudness.ts), read by triage at each decision. */
+  /** Rollback and DITHER_VALUE_LIVE=0 only. Never consulted by live value scoring or previews. */
   model: AttnModel = emptyAttnModel();
   private rejected: string[] = [];
   private implicitCache: { at: number; examples: AttnExample[] } | null = null;
@@ -95,7 +77,7 @@ export class LoudLearner {
   /** The local model, for your words (main.ts: jev; a demo hub: keywords). */
   ask: Ask | null = null;
   /** Mirrors Louder / Quieter onto triage marks (and votes.ts for mail/notices). */
-  mark: ((messageId: string, marks: P.TriageMarks) => void) | null = null;
+  mark: ((messageId: string, marks: P.TriageMarks, now: number) => void) | null = null;
   namer: Namer | null = null;
   /** Called after the model refits so the inbox can rescore conversations whose affinity moved. */
   onLearn?: () => void;
@@ -103,7 +85,7 @@ export class LoudLearner {
   /** Model missing, upgraded (v1 → v2), or new marks at start: the first round refits. */
   private stale = false;
 
-  constructor(private store: Store, private inbox?: InboxSourceRegistry) {
+  constructor(private store: Store, private inbox?: InboxSourceRegistry, private fitLegacy = !isValueLive()) {
     this.retrain = acquireRetrainThread(store);
     const saved = store.metaValue<Saved>('attn_model');
     if (saved && validAttnModel(saved.model)) {
@@ -112,8 +94,14 @@ export class LoudLearner {
     } else if (saved?.rejected) {
       this.rejected = saved.rejected;
     }
-    this.feed = new CalibrationFeed(store.db, (id) => this.describe(id), { loudNow: (id) => this.loudNow(id), points: (id) => this.points(id), signals: (now) => this.signals(now) });
-    this.stale = this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks || saved.policy !== WAIT_POLICY_VERSION || !!saved.stale;
+    const model = preferences(store.db);
+    this.feed = new CalibrationFeed(store.db, (id) => this.describe(id), {
+      preview: (id, now) => this.preview(id, now), signals: (now) => this.signals(now),
+    });
+    this.stale = this.fitLegacy && (this.syncMarks() > 0 || !saved || !validAttnModel(saved.model) || !saved.marks || saved.policy !== WAIT_POLICY_VERSION || !!saved.stale);
+    void model.start().catch((e) => {
+      if (!this.stopped && !isClosedDbError(e)) jobFailed('preferences: backfill', e);
+    });
   }
 
   stop() {
@@ -151,10 +139,7 @@ export class LoudLearner {
       .query(
         `SELECT t.message_id, t.alert_mark, t.less_mark, t.marked_at, t.feedback, t.feedback_at, t.loud, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
            EXISTS (SELECT 1 FROM notification n WHERE n.message_id = t.message_id AND n.alert = 1) AS sounded,
-           EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = t.message_id AND a.source != 'mark'
-             AND (a.answer IN ('louder', 'quieter', 'sooner', 'could_wait', 'shouldnt')
-               OR (a.source = 'notification' AND a.answer IN ('sound', 'regular', 'silent', 'inbox'))
-               OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound'))))) AS mirrored
+           EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = t.message_id AND ${MIRRORS_MARK}) AS mirrored
          FROM triage t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
          WHERE (t.marked_at IS NOT NULL OR t.feedback IS NOT NULL) AND t.facts IS NOT NULL${one}`,
       )
@@ -192,8 +177,15 @@ export class LoudLearner {
 
   /** Answers and marks given in place, the feed's own aside: what the feed waits for before it asks (calfeed.ts FITTED_AT). */
   signals(now = Date.now()): number {
-    const n = this.store.one<Row>(`SELECT COUNT(*) AS n FROM attn_answer WHERE ${IN_PLACE} AND (until IS NULL OR until > ?)`, now)?.n ?? 0;
-    return n + this.otherExamples(now).length;
+    if (this.fitLegacy) {
+      const n = this.store.one<Row>(`SELECT COUNT(*) AS n FROM attn_answer WHERE ${IN_PLACE} AND (until IS NULL OR until > ?)`, now)?.n ?? 0;
+      return n + this.otherExamples(now).length;
+    }
+    const model = preferences(this.store.db);
+    model.sync(now);
+    return this.store.one<Row>(`SELECT COUNT(DISTINCT source_key) AS n FROM evidence
+      WHERE revoked_at IS NULL AND at <= ? AND source IN ('notification','sheet','mark','vote','checkin','session','delay')
+        AND (expires_at IS NULL OR expires_at > ?)`, now, now)!.n;
   }
 
   /** Notices' and mail's marks as what they teach (markRouted), read again at most every ten minutes. */
@@ -265,10 +257,8 @@ export class LoudLearner {
   /** Replace the plain message answer, including a prior tap on its notification. Keep scoped and explained answers. */
   private clearDirection(messageId: string) {
     return this.store.db.query(
-      `DELETE FROM attn_answer WHERE message_id = ? AND scope IS NULL AND reason IS NULL
-       AND ((source = 'sheet' AND answer IN ('louder', 'quieter', 'sooner', 'could_wait'))
-         OR (? AND source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner', 'sound', 'regular', 'silent', 'inbox')))`,
-    ).run(messageId, Number(messageId.startsWith('msg_') || messageId.startsWith('mml_'))).changes;
+      `DELETE FROM attn_answer WHERE message_id = ? AND ${PLAIN_DIRECTION}`,
+    ).run(messageId).changes;
   }
 
   /**
@@ -353,7 +343,7 @@ export class LoudLearner {
     }
     const direction = b.answer === 'louder' || b.answer === 'quieter' || b.answer === 'sooner' || b.answer === 'could_wait';
     const quick = b.source === 'sheet' ? direction : b.source === 'notification' && (!!b.original || b.answer === 'louder' || b.answer === 'quieter');
-    const correction = quick && !b.scope && (mail || b.messageId.startsWith('msg_'));
+    const correction = quick && !b.scope;
     if (correction) this.clearDirection(b.messageId);
     const id = newId('ans');
     s.db
@@ -374,13 +364,13 @@ export class LoudLearner {
     if (this.mark && !(mail && b.scope) && t.decision && t.decision !== 'silent' && (asMark || correction)) {
       try {
         // Switching sides must clear the previous mark even when the new direction uses the other field.
-        this.mark(b.messageId, correction ? { alert: null, less: false, ...(asMark ?? {}) } : asMark!);
+        this.mark(b.messageId, correction ? { alert: null, less: false, ...(asMark ?? {}) } : asMark!, now);
         if (mail) this.otherCache = null;
       } catch (e) {
         console.error('attention: the mark could not be kept', e);
       }
     }
-    if (correction && !mail) s.dirty.messages.set(b.messageId, true);
+    if (correction && b.messageId.startsWith('msg_')) s.dirty.messages.set(b.messageId, true);
     if (b.original) this.syncMarks(b.messageId);
     if (o?.defer) void this.scheduleLearn(now);
     else this.learn(now);
@@ -392,7 +382,7 @@ export class LoudLearner {
    * learned at once (or debounced off-main-thread when `defer` is set).
    */
   fromMark(messageId: string, marks: P.TriageMarks, now = Date.now(), o?: { defer?: boolean }) {
-    if (marks.alert === null) this.clearDirection(messageId);
+    if (marks.alert !== undefined || marks.less) this.clearDirection(messageId);
     else if (marks.less === false) {
       this.store.db.query(`DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND scope IS NULL AND reason IS NULL AND answer = 'quieter'`).run(messageId);
     }
@@ -458,15 +448,17 @@ export class LoudLearner {
     if (!it) throw new Error('No such item');
     const s = this.store;
     if (it.answer_id) this.takeBack(it);
-    const base = typeof it.loud_base === 'number' ? it.loud_base : this.loudNow(it.message_id);
+    // Keep the original delivered prediction for regret. Freeze what the user actually saw separately.
+    it.p = JSON.stringify(this.feed.afterOf(it, now) ?? JSON.parse(it.p));
+    const base = typeof it.loud_base === 'number' ? it.loud_base : this.loudNow(it.message_id, now);
     const t = s.one<Row>(`SELECT t.decision, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author FROM message m LEFT JOIN triage t ON t.message_id = m.id LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?`, it.message_id);
     const answerId = newId('ans');
     s.db
       .query(`INSERT INTO attn_answer (id, message_id, conversation_id, author, answer, source, checkin_id, band, sounded, chance, at) VALUES (?, ?, ?, ?, ?, 'feed', ?, ?, ?, ?, ?)`)
-      .run(answerId, it.message_id, t?.conversation_id ?? it.conversation_id, t?.author ?? it.author, answer, id, bandOf(it.loud), it.did === 'sound' ? 1 : 0, it.chance, now);
-    this.feed.answered(id, answer, answerId, base, now);
+      .run(answerId, it.message_id, t?.conversation_id ?? it.conversation_id, t?.author ?? it.author, answer, id, it.did, it.did === 'sound' ? 1 : 0, it.chance, now);
+    this.feed.answered(id, answer, answerId, base, now, it.p);
     const mark = feedMark(it.did, answer);
-    if (mark && this.mark && t?.decision && t.decision !== 'silent') this.tryMark(it.message_id, mark);
+    if (mark && this.mark && t?.decision && t.decision !== 'silent') this.tryMark(it.message_id, mark, now);
     return { it, answerId };
   }
 
@@ -474,7 +466,7 @@ export class LoudLearner {
   feedAnswer(id: string, answer: P.CalAnswer, now = Date.now()): P.CalAnswerResult {
     const { it, answerId } = this.recordFeedAnswer(id, answer, now);
     this.learn(now);
-    const after = this.feed.afterOf(this.feed.get(id)!) ?? (JSON.parse(it.p) as P.Trio);
+    const after = this.feed.afterOf(this.feed.get(id)!, now) ?? (JSON.parse(it.p) as P.Trio);
     this.feed.settleAfter(id, after, now);
     return { ok: true, answerId, before: JSON.parse(it.p), after };
   }
@@ -484,7 +476,7 @@ export class LoudLearner {
     const { it, answerId } = this.recordFeedAnswer(id, answer, now);
     await this.learnAsync(now);
     const row = this.feed.get(id);
-    const after = (row && this.feed.afterOf(row)) ?? (JSON.parse(it.p) as P.Trio);
+    const after = (row && this.feed.afterOf(row, now)) ?? (JSON.parse(it.p) as P.Trio);
     if (row) this.feed.settleAfter(id, after, now);
     return { ok: true, answerId, before: JSON.parse(it.p), after };
   }
@@ -502,7 +494,7 @@ export class LoudLearner {
   feedParts(id: string, parts: P.CalPart[], now = Date.now()): P.CalPartsResult {
     const it = this.recordFeedParts(id, parts);
     this.learn(now);
-    const after = this.feed.afterOf(this.feed.get(id)!) ?? (JSON.parse(it.p) as P.Trio);
+    const after = this.feed.afterOf(this.feed.get(id)!, now) ?? (JSON.parse(it.p) as P.Trio);
     this.store.db.query('UPDATE cal_item SET after = ? WHERE id = ?').run(JSON.stringify(after), id);
     return { ok: true, after };
   }
@@ -512,7 +504,7 @@ export class LoudLearner {
     const it = this.recordFeedParts(id, parts);
     await this.learnAsync(now);
     const row = this.feed.get(id);
-    const after = (row && this.feed.afterOf(row)) ?? (JSON.parse(it.p) as P.Trio);
+    const after = (row && this.feed.afterOf(row, now)) ?? (JSON.parse(it.p) as P.Trio);
     if (row) this.store.db.query('UPDATE cal_item SET after = ? WHERE id = ?').run(JSON.stringify(after), id);
     return { ok: true, after };
   }
@@ -535,9 +527,9 @@ export class LoudLearner {
     if (it.answer && feedMark(it.did, it.answer)) this.tryMark(it.message_id, { alert: null });
   }
 
-  private tryMark(messageId: string, marks: P.TriageMarks) {
+  private tryMark(messageId: string, marks: P.TriageMarks, now = Date.now()) {
     try {
-      this.mark?.(messageId, marks);
+      this.mark?.(messageId, marks, now);
     } catch (e) {
       console.error('attention: the mark could not be kept', e);
     }
@@ -562,19 +554,19 @@ export class LoudLearner {
       s.db.query('DELETE FROM attn_answer WHERE id = ?').run(id);
       void this.scheduleLearn(now);
     } else {
-      if (this.clearDirection(messageId)) this.mark?.(messageId, { alert: null, less: false });
+      if (this.clearDirection(messageId)) this.mark?.(messageId, { alert: null, less: false }, now);
       const repeats = s.one<Row>(
         `SELECT COUNT(*) AS n FROM attn_answer WHERE conversation_id = ? AND band = ? AND vote = 'down' AND id != ? AND at >= ?`,
         row.cid, band, id, now - 90 * DAY,
       )?.n ?? 0;
-      const effect = { score: row.score, loudness: row.loud, rule: rule ?? null, priorDownvotes: repeats, before: this.points(messageId) };
+      const effect = { score: row.score, loudness: row.loud, rule: rule ?? null, priorDownvotes: repeats, before: this.points(messageId, now) };
       s.db.query(`INSERT OR REPLACE INTO attn_answer (id, message_id, conversation_id, author, answer, source, band, sounded, at, vote, effect)
                   VALUES (?, ?, ?, ?, ?, 'vote', ?, ?, ?, ?, ?)`)
         .run(id, messageId, row.cid, row.author, answer, band, row.sounded ?? 0, now, vote, JSON.stringify(effect));
       // Record the actual change in learned components, even if an explicit rule still fixes the delivered level.
       void this.scheduleLearn(now).then(() => {
         if (this.stopped) return;
-        const after = this.points(messageId);
+        const after = this.points(messageId, now);
         s.db.query('UPDATE attn_answer SET effect = ? WHERE id = ? AND at = ? AND vote = ?')
           .run(JSON.stringify({ ...effect, after }), id, now, vote);
       });
@@ -583,35 +575,16 @@ export class LoudLearner {
     return { vote, conflict };
   }
 
-  /** A message's loudness with what is learned now (or `model`), as triage would work it out again. */
-  loudNow(messageId: string, model: AttnModel = this.model): number | null {
-    const i = this.inputOf(messageId);
-    return i ? loudness(i, model, this.prefs().readily).loudness : null;
+  preview(messageId: string, now = Date.now()) {
+    return preview(this.store.db, messageId, now, this.prefs().readily);
   }
 
-  /** How many points each part of the model gives it now. */
-  points(messageId: string) {
-    const i = this.inputOf(messageId);
-    return i ? partPoints(i, this.model, this.prefs().readily) : null;
+  loudNow(messageId: string, now = Date.now()): number | null {
+    return this.preview(messageId, now)?.loud.loudness ?? null;
   }
 
-  /** What triage worked its loudness out from, as it kept it: the moment from its kinds, the rule from its words. */
-  private inputOf(messageId: string): LoudInput | null {
-    const r = this.store.one<Row>(`SELECT t.facts, t.loud_view, m.body FROM triage t JOIN message m ON m.id = t.message_id WHERE t.message_id = ? AND t.facts IS NOT NULL AND t.loud_view IS NOT NULL`, messageId);
-    const base = r && attnBaseOf(r);
-    if (!base) return null;
-    const lv = JSON.parse(r!.loud_view) as { moment?: string[]; parts?: P.LoudParts; rule?: string };
-    const keys = lv.moment ?? [];
-    const hour = keys.includes('hour:night') ? 2 : keys.includes('hour:morning') ? 9 : keys.includes('hour:evening') ? 20 : 14;
-    return {
-      facts: base.facts,
-      words: base.words,
-      ...(base.alert !== undefined ? { alert: base.alert } : {}),
-      ...(base.part ? { part: base.part } : {}),
-      owed: null,
-      moment: { desk: keys.includes('desk'), hour, sinceSound: keys.includes('burst5') ? MIN : keys.includes('burst30') ? 10 * MIN : null },
-      ...(lv.rule === 'Always alert' ? { rule: 'always' as const } : lv.rule === 'List only' || lv.rule === 'Mentions only' ? { rule: 'list' as const } : {}),
-    };
+  points(messageId: string, now = Date.now()) {
+    return this.preview(messageId, now)?.points() ?? null;
   }
 
   // ------------------------------------------------------------ learning
@@ -690,11 +663,13 @@ export class LoudLearner {
 
   /** Whether the daily retrain is due. */
   dailyDue(now = Date.now()): boolean {
-    return this.stale || !this.model.learnedAt || now - this.model.learnedAt > DAY || now < this.model.learnedAt;
+    return this.fitLegacy && (this.stale || !this.model.learnedAt || now - this.model.learnedAt > DAY || now < this.model.learnedAt);
   }
 
   /** Fit again: after each answer (what you did as last read), and daily (read again). */
   learn(now = Date.now(), daily = false, outcomes?: Map<string, Outcome>) {
+    preferences(this.store.db).sync(now);
+    if (!this.fitLegacy) return this.onLearn?.();
     try {
       const ex = [...this.answerExamples(now), ...this.implicitExamples(now, daily, outcomes)];
       this.model = trainAttn(ex, new Set(this.rejected), now);
@@ -709,7 +684,12 @@ export class LoudLearner {
 
   /** Debounces and coalesces feedback retrains off the main thread so rapid clicks never stall HTTP responses. */
   scheduleLearn(now = Date.now(), o?: { debounceMs?: number }): Promise<void> {
+    preferences(this.store.db).sync(now);
     if (this.stopped) return Promise.resolve();
+    if (!this.fitLegacy) {
+      this.onLearn?.();
+      return Promise.resolve();
+    }
     this.pendingLearn = { now };
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
@@ -743,7 +723,9 @@ export class LoudLearner {
 
   /** Runs a single off-main-thread retrain immediately (serialized with any in-flight fit). */
   async learnAsync(now = Date.now(), o: { daily?: boolean; skipImplicitGather?: boolean } = {}): Promise<void> {
+    preferences(this.store.db).sync(now);
     if (this.stopped) return;
+    if (!this.fitLegacy) return this.onLearn?.();
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer);
       this.debounceTimer = null;
@@ -819,6 +801,7 @@ export class LoudLearner {
     this.store.setMetaValue('attn_model', { model: this.model, rejected: keys, marks: true, stale: true } satisfies Saved);
     this.stale = true;
     this.rejected = keys;
+    preferences(this.store.db).forget(key, rejected, now);
     this.onForget?.(keys, now);
   }
 
@@ -834,20 +817,12 @@ export class LoudLearner {
     await this.learnAsync(now);
   }
 
-  /** For you's factor from what you said was worth seeing: the chat's and the author's want, 0 to 2, 1 knowing nothing. */
-  worth(c: { conv: string; author: string | null }): number {
-    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (this.model.want[`conv:${c.conv}&!you`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
-    return 2 / (1 + Math.exp(-z));
+  worth(c: { conv: string; author: string | null }) {
+    return 1 + this.affinity(c);
   }
 
-  /**
-   * Learned preference for a conversation (and for a DM, its peer) from your loudness answers and marks:
-   * -1 (quieter / less like this) to +1 (louder / this chat matters), 0 when neutral or unlearned.
-   */
-  affinity(c: { conv: string; author?: string | null }): number {
-    const z = (this.model.want[`conv:${c.conv}`] ?? 0) + (this.model.want[`conv:${c.conv}&!you`] ?? 0) + (c.author ? (this.model.want[`author:${c.author}`] ?? 0) : 0);
-    if (Math.abs(z) < 0.05) return 0;
-    return Math.round(Math.tanh(z / 2) * 1000) / 1000;
+  affinity(c: { conv: string; author?: string | null }, now = Date.now()) {
+    return Math.tanh(preferences(this.store.db).estimate({ chat: c.conv, person: c.author ?? undefined, ambient: true }, now).mean);
   }
 
   view(now = Date.now()): P.AttentionStateView {
@@ -864,110 +839,9 @@ export class LoudLearner {
       asked: this.feed.cardsToday(now),
       answered: this.feed.answeredToday(now),
       pending: this.feed.pendingCount(now),
-      learned: learnedList(this.model, this.namer),
+      learned: preferences(this.store.db).learned(this.namer, now),
     };
   }
-}
-
-const QUIETER_WAIT: Record<string, AttnExample['wait']> = { '10min': [0, 1, undefined], hour: [0, 0, 1], tonight: [0, 0, 0], never: [0, 0, 0] };
-const LOUDER_WAIT: Record<string, AttnExample['wait']> = { now: [1, 1, 1], within_hour: [0, 1, 1], today: [0, 0, 1] };
-
-/** One answer (and its why) as what it teaches, each part at the scope it names. */
-export function routed(a: Row, base: AttnExample, weight: number): AttnExample[] {
-  const keys = base.moment?.keys ?? [];
-  const e = (x: Partial<AttnExample>): AttnExample => ({ ...base, moment: undefined, ...x, weight, at: a.at });
-  const scope = a.scope === 'chat' ? 'conv' : a.scope === 'person' ? 'author' : undefined;
-  if (a.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(a.answer)) return feedRouted(a, base, e, keys);
-  if (a.source === 'notification' && isLevel(a.answer)) {
-    // Moving a row down teaches timing only. Inbox still means it was worth listing.
-    const down = levelDown(a);
-    const ambient = base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply;
-    return [e({ wait: LEVEL_WAIT[a.answer], ...(!down ? { want: 1 } : ambient ? { only: 'conv_ambient' } : {}) })];
-  }
-  if (a.source === 'vote') {
-    // A wrong sound is a timing correction. A quiet group post shouldn't suppress direct replies by its author.
-    if (a.band === 'sound' && a.answer === 'show') return [e({ wait: FEED_WAIT.show })];
-    if ((a.answer === 'inbox' || a.answer === 'less') && base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply) {
-      return [e({ wait: FEED_WAIT.inbox, only: 'conv_ambient', ...(a.answer === 'less' ? { want: 0 } : {}) })];
-    }
-    return markRouted(a.answer, e);
-  }
-  if (a.source === 'mark') return markRouted(a.answer, e);
-  const reason = a.reason as P.WhyReason | null;
-  if (reason) {
-    switch (reason) {
-      case 'could_wait':
-        return [e({ wait: QUIETER_WAIT[a.wait] ?? [undefined, 0, undefined], ...(a.wait === 'never' ? { want: 0 } : {}), moment: { keys, by: MOMENT_NUDGE } })];
-      case 'time_sensitive':
-        return [e({ wait: LOUDER_WAIT[a.wait] ?? [undefined, 1, 1] })];
-      case 'not_chat':
-      case 'chat_matters':
-        return [e({ want: reason === 'chat_matters' ? 1 : 0, only: 'conv' })];
-      case 'not_person':
-      case 'person_matters':
-        return [e({ want: reason === 'person_matters' ? 1 : 0, owed: reason === 'person_matters' ? 1 : 0, only: 'author' })];
-      case 'not_topic':
-      case 'topic_matters':
-        return base.words.length ? [e({ want: reason === 'topic_matters' ? 1 : 0, only: 'words' })] : [];
-      case 'bad_moment':
-      case 'was_free':
-        return keys.length ? [e({ moment: { keys, by: reason === 'bad_moment' ? MOMENT_STEP : -MOMENT_STEP } })] : [];
-      case 'seen':
-        return [];
-    }
-  }
-  switch (a.answer as P.AttnAnswer) {
-    case 'worth':
-      return [e({ want: 1, wait: [undefined, 1, 1] })];
-    case 'could_wait':
-      return [e({ wait: [undefined, 0, undefined], moment: { keys, by: MOMENT_NUDGE } })];
-    case 'shouldnt':
-      return [e({ want: 0 })];
-    case 'sooner':
-      return [e({ want: 1, wait: [1, 1, 1], moment: { keys, by: -MOMENT_NUDGE } })];
-    case 'louder':
-      return [e({ want: 1, wait: [undefined, 1, 1], ...(scope ? { only: scope } : {}), ...(scope === 'author' ? { owed: 1 } : {}) })];
-    case 'quieter': {
-      // Unaddressed group/channel chatter scopes to conv:<id>&!you so mentions, replies, and sender DMs stay untouched,
-      // and on silent Show pushes lowers the 6-hour wait cut rather than crushing urgent breakthroughs.
-      const ambientGroup = base.facts.shape !== 'direct' && !base.facts.mention && !base.facts.reply;
-      if (ambientGroup && !scope) {
-        const sounded = !!a.sounded || a.band === 'sound';
-        return [e({ want: 0, wait: sounded ? [undefined, 0, undefined] : [undefined, undefined, 0], only: 'conv_ambient' })];
-      }
-      return [e({ want: 0, wait: [undefined, 0, undefined], ...(scope ? { only: scope } : {}), ...(scope === 'author' ? { owed: 0 } : {}) })];
-    }
-    default:
-      return [];
-  }
-}
-
-/** The answers' order, quietest first: which way a feed answer said it should have gone. */
-const RANK: Record<P.CalAnswer, number> = { inbox: 0, show: 1, sound: 2 };
-const LEVEL_WAIT: Record<P.NotificationLevel, AttnExample['wait']> = {
-  sound: [1, 1, 1], regular: [0, 1, 1], silent: [0, 0, 1], inbox: [0, 0, undefined],
-};
-const isLevel = (v: string): v is P.NotificationLevel => Object.hasOwn(LEVEL_WAIT, v);
-const levelDown = (a: Row) => NOTIFICATION_LEVELS.indexOf(a.answer) > NOTIFICATION_LEVELS.indexOf(a.band);
-const asAnswer = (band: unknown): P.CalAnswer => (band === 'sound' ? 'sound' : band === 'show' || band === 'next' ? 'show' : 'inbox');
-
-const NEGATIVE_ANSWERS = new Set(['quieter', 'shouldnt', 'could_wait', 'less', 'alert_wrong']);
-const NEGATIVE_REASONS = new Set(['could_wait', 'not_chat', 'not_person', 'not_topic', 'bad_moment']);
-const POSITIVE_REASONS = new Set(['time_sensitive', 'person_matters', 'chat_matters', 'topic_matters', 'was_free']);
-
-/** Whether an answer pushes notifications quieter (decays smoothly to 0 with no permanent floor). */
-export function isNegativeAnswer(r: Row): boolean {
-  if (r.source === 'notification' && isLevel(r.answer)) return levelDown(r);
-  if (r.reason === 'seen') return false;
-  if (r.reason && POSITIVE_REASONS.has(r.reason)) return false;
-  if (r.reason && NEGATIVE_REASONS.has(r.reason)) return true;
-  if (r.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(r.answer)) {
-    const ans = r.answer as P.CalAnswer;
-    return ans === 'inbox' || RANK[ans] < RANK[asAnswer(r.band)];
-  }
-  if (r.source === 'vote') return r.answer === 'less' || r.answer === 'inbox' || (r.band === 'sound' && r.answer === 'show');
-  if (r.source === 'mark' && r.answer === 'inbox') return true;
-  return NEGATIVE_ANSWERS.has(r.answer);
 }
 
 /** Whether writing in the conversation later should damp this negative answer (not person-, topic-, or moment-only). */
@@ -1001,55 +875,4 @@ function feedMark(did: P.CalAnswer, answer: P.CalAnswer): P.TriageMarks | null {
   if (did === 'sound' && answer !== 'sound') return { alert: false };
   if (did !== 'sound' && answer === 'sound') return { alert: true };
   return null;
-}
-
-/** What each answer says of how long it can wait: needed within 10 minutes, an hour, the day. */
-const FEED_WAIT: Record<P.CalAnswer, AttnExample['wait']> = { sound: [1, 1, 1], show: [0, undefined, 1], inbox: [0, 0, undefined] };
-
-/**
- * A feed answer (Sound / Show / Inbox) as what it teaches: with no parts named, want and can-wait toward it and a
- * sound's cost at that moment a little; with parts named, only those parts.
- */
-export function feedRouted(a: Row, base: AttnExample, e: (x: Partial<AttnExample>) => AttnExample, keys: string[]): AttnExample[] {
-  const ans = a.answer as P.CalAnswer;
-  const gave = asAnswer(a.band);
-  const dir = Math.sign(RANK[ans] - RANK[gave]);
-  const y: 0 | 1 = dir > 0 ? 1 : dir < 0 ? 0 : ans === 'inbox' ? 0 : 1;
-  let parts: P.CalPart[] = [];
-  try {
-    parts = a.parts ? (JSON.parse(a.parts) as P.CalPart[]) : [];
-  } catch {}
-  const nudge = dir && (ans === 'sound' || gave === 'sound') ? { moment: { keys, by: dir > 0 ? -MOMENT_NUDGE : MOMENT_NUDGE } } : {};
-  if (!parts.length) return [e({ ...(ans === 'inbox' ? {} : { want: 1 as const }), wait: FEED_WAIT[ans], ...nudge })];
-  const out: AttnExample[] = [];
-  for (const p of parts) {
-    if (p === 'person') out.push(e({ want: y, owed: y, only: 'author' }));
-    if (p === 'chat') out.push(e({ want: y, only: 'conv' }));
-    if (p === 'topic' && base.words.length) out.push(e({ want: y, only: 'words' }));
-    if (p === 'wait') out.push(e({ wait: FEED_WAIT[ans] }));
-    if (p === 'moment' && keys.length && dir) out.push(e({ moment: { keys, by: dir > 0 ? -MOMENT_STEP : MOMENT_STEP } }));
-  }
-  return out;
-}
-
-/**
- * A mark given in place as what it teaches: Should have alerted, a sound (wanted, needed within minutes); Alert was
- * wrong, not a sound (not needed within minutes; want unchanged); Less like this, toward the inbox and unread.
- */
-export function markRouted(answer: string, e: (x: Partial<AttnExample>) => AttnExample): AttnExample[] {
-  switch (answer) {
-    case 'should_alert':
-      return [e({ want: 1, wait: [1, 1, 1] })];
-    case 'alert_wrong':
-      return [e({ wait: [0, undefined, undefined] })];
-    case 'less':
-      return [e({ want: 0, wait: [0, 0, undefined] })];
-    case 'sound':
-    case 'show':
-      return [e({ want: 1, wait: FEED_WAIT[answer] })];
-    case 'inbox':
-      return [e({ wait: FEED_WAIT.inbox })];
-    default:
-      return [];
-  }
 }
