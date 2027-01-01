@@ -25,6 +25,7 @@
  * past answer comes back once, a day later, when the model had given it under 20%.
  */
 import type { preview } from './preference-score.ts';
+import { MIRROR_GRACE_MS } from './evidence.ts';
 import { preferences } from './preferences.ts';
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
@@ -382,16 +383,19 @@ export class CalibrationFeed {
 
   /** A quiet question is optional. Recheck current eligibility even when delivery predates a mute,
    * a block or an answer elsewhere. Keep skipped draws in the weekly and daily limits. */
-  private quietEligible(messageId: string, now: number): boolean {
+  private quietEligible(messageId: string, now: number, answerId: string | null = null): boolean {
     const db = this.db;
-    const r = db.query<Row, [string]>(`SELECT c.id, c.network, c.parent_id, m.author_id, COALESCE(i.person_id, m.author_id) AS author
+    const r = db.query<Row, [string, string | null]>(`SELECT c.id, c.network, c.parent_id, m.author_id, COALESCE(i.person_id, m.author_id) AS author
       FROM message m JOIN conversation c ON c.id = m.conversation_id LEFT JOIN identity i ON i.id = m.author_id
-      JOIN triage t ON t.message_id = m.id
-      WHERE m.id = ? AND m.deleted = 0 AND m.kind != 'system' AND m.author_id NOT IN ${SELF}
+      LEFT JOIN person p ON p.id = i.person_id JOIN triage t ON t.message_id = m.id
+      WHERE m.id = ?1 AND COALESCE(p.is_self, 0) = 0 AND m.deleted = 0 AND m.kind != 'system' AND m.author_id NOT IN ${SELF}
         AND c.archived = 0 AND c.shape != 'self' AND c.variant NOT IN ${QUIET_VARIANTS_SQL}
-        AND t.decision IN ('digest','drop') AND t.marked_at IS NULL AND t.feedback IS NULL
-        AND NOT EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = m.id)
-        AND NOT EXISTS (SELECT 1 FROM visit v WHERE v.conversation_id = c.id AND v.start_at < m.ts AND v.end_at >= m.ts)`).get(messageId);
+        AND t.decision IN ('digest','drop') AND t.feedback IS NULL
+        AND NOT EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = m.id AND a.id IS NOT ?2)
+        AND (t.marked_at IS NULL OR EXISTS (SELECT 1 FROM attn_answer a WHERE a.id = ?2 AND a.message_id = m.id
+          AND a.source = 'feed' AND a.answer = 'sound' AND t.alert_mark = 1 AND COALESCE(t.less_mark, 0) = 0
+          AND t.marked_at BETWEEN a.at AND a.at + ${MIRROR_GRACE_MS}))
+        AND NOT EXISTS (SELECT 1 FROM visit v WHERE v.conversation_id = c.id AND v.start_at < m.ts AND v.end_at >= m.ts)`).get(messageId, answerId);
     if (!r || requestHeld(db, r.id) || blockedByYou(db, r.author_id) || quietAuthor(db, r.author_id)) return false;
     const model = preferences(db);
     if (model.isRejected('chat', r.id) || model.isRejected('person', r.author) || model.isRejected('person', r.author_id)) return false;
@@ -409,9 +413,10 @@ export class CalibrationFeed {
   }
 
   private pruneQuiet(now: number) {
-    const pending = this.db.query<Row, [number]>(`SELECT id, message_id FROM cal_item WHERE kind = 'card'
-      AND did = 'inbox' AND held = 0 AND loud < 30 AND skipped = 0 AND answer IS NULL AND drawn_at > ?`).all(now - CARD_FOR);
-    for (const r of pending) if (!this.quietEligible(r.message_id, now)) this.skip(r.id, true);
+    const pending = this.db.query<Row, [number, number, number]>(`SELECT id, message_id, answer_id FROM cal_item WHERE kind = 'card'
+      AND did = 'inbox' AND held = 0 AND loud < 30 AND skipped = 0 AND ((answer IS NULL AND drawn_at > ?)
+        OR (answer IS NOT NULL AND returns_at <= ? AND settled IS NULL AND message_ts > ?))`).all(now - CARD_FOR, now, now - EXPIRE_AFTER);
+    for (const r of pending) if (!this.quietEligible(r.message_id, now, r.answer_id)) this.skip(r.id, true);
   }
 
   /** At most one card per week, inside the same rolling daily limit. No delivery or experimental
@@ -419,22 +424,23 @@ export class CalibrationFeed {
   private quiet(now: number): Scored | null {
     if (this.db.query(`SELECT 1 FROM cal_item WHERE kind = 'card' AND did = 'inbox' AND held = 0 AND drawn_at > ? LIMIT 1`).get(now - 7 * DAY)) return null;
     const pool = this.db.query(`WITH recent AS (
-        SELECT message_id, loud FROM triage INDEXED BY triage_created
-        WHERE created_at > ? AND created_at <= ? AND decision IN ('digest','drop') AND loud < 30 AND facts IS NOT NULL
-        ORDER BY created_at DESC LIMIT ?
-      )
-      SELECT t.*, m.ts, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author
-      FROM recent t JOIN message m ON m.id = t.message_id LEFT JOIN identity i ON i.id = m.author_id
-      WHERE m.ts BETWEEN ? AND ?
-        AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.conversation_id = m.conversation_id AND n.sent_at > ?)
-        AND NOT EXISTS (SELECT 1 FROM cal_item c WHERE c.message_id = t.message_id)
-      ORDER BY m.ts DESC, t.message_id`).all(now - CARD_FOR, now - SETTLE, POOL, now - CARD_FOR, now - SETTLE, now - 14 * DAY) as Row[];
-    const seen = new Set<string>();
+        SELECT t.message_id, t.loud, m.ts, m.conversation_id, COALESCE(i.person_id, m.author_id) AS author,
+          row_number() OVER (PARTITION BY m.conversation_id ORDER BY m.ts DESC, m.id) AS rn
+        FROM triage t INDEXED BY triage_created JOIN message m ON m.id = t.message_id
+        JOIN conversation c ON c.id = m.conversation_id LEFT JOIN identity i ON i.id = m.author_id
+        LEFT JOIN person p ON p.id = i.person_id
+        WHERE t.created_at > ?1 AND t.created_at <= ?2 AND t.decision IN ('digest','drop') AND t.loud < 30 AND t.facts IS NOT NULL
+          AND m.ts BETWEEN ?1 AND ?2 AND m.deleted = 0 AND m.kind != 'system' AND m.author_id NOT IN ${SELF}
+          AND c.archived = 0 AND c.shape != 'self' AND c.variant NOT IN ${QUIET_VARIANTS_SQL} AND COALESCE(p.is_self, 0) = 0
+          AND t.marked_at IS NULL AND t.feedback IS NULL
+          AND NOT EXISTS (SELECT 1 FROM notification n WHERE n.conversation_id = m.conversation_id AND n.sent_at > ?3)
+          AND NOT EXISTS (SELECT 1 FROM cal_item c WHERE c.message_id = t.message_id)
+          AND NOT EXISTS (SELECT 1 FROM attn_answer a WHERE a.message_id = m.id)
+      ) SELECT * FROM recent WHERE rn = 1 ORDER BY ts DESC, message_id LIMIT ?4`).all(now - CARD_FOR, now - SETTLE, now - 14 * DAY, POOL) as Row[];
     let best: Row | undefined;
     let variance = 0;
     for (const r of pool) {
-      if (seen.has(r.conversation_id) || !this.quietEligible(r.message_id, now)) continue;
-      seen.add(r.conversation_id);
+      if (!this.quietEligible(r.message_id, now)) continue;
       const v = this.model.preview(r.message_id, now);
       if (!v || v.loud.rule || v.loud.loudness >= 30) continue;
       const { worth, urgency } = v.pref;
@@ -535,7 +541,7 @@ export class CalibrationFeed {
   }
 
   itemView(r: Row, now: number): P.CalItem | null {
-    if (r.kind === 'card' && !r.answer && r.did === 'inbox' && !r.held && r.loud < 30 && !this.quietEligible(r.message_id, now)) {
+    if (r.kind === 'card' && r.did === 'inbox' && !r.held && r.loud < 30 && !this.quietEligible(r.message_id, now, r.answer_id)) {
       this.skip(r.id, true);
       return null;
     }

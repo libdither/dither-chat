@@ -2,9 +2,10 @@
 
 The activity log records notification outcomes and visits. The hub combines all delivery attempts for a
 message in the [preference log](notifications.md#what-it-learns-from). A dismissal is weak evidence
-against worth. A later reply replaces that dismissal. Taps and confirmed foreground reads supply timing
-only, leaving dismissal evidence intact. An explicit correction supersedes passive evidence for the
-same message while the correction is active. Clearing the log also removes these derived
+against worth. A later reply replaces that dismissal from the time of the reply. Taps and confirmed
+foreground reads supply timing only, measured from the send attempt that reached the device.
+An explicit correction supersedes passive evidence for the same message and aspect while the
+correction is active. An urgency correction leaves a dismissal’s worth evidence intact. Clearing the log also removes these derived
 observations. Time spent reading and opening a chat alone cannot increase its worth.
 
 Visits still help the [inbox ranker](inbox.md#a-learned-order) predict opens and replies. The hub also

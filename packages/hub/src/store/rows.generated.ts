@@ -616,6 +616,12 @@ interface Tables {
     used_at: number;
     keep: number;
   };
+  mail_class_history: {
+    thread_id: string;
+    at: number;
+    class: string;
+    unknown: number;
+  };
   mail_draft: {
     key: string;
     account_id: string;

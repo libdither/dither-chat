@@ -208,14 +208,14 @@ class MailClassifier {
   }
 
   /** Classify one thread again, from the database (after an override, a sender you came to know). */
-  classifyThread(threadId: string): boolean {
+  classifyThread(threadId: string, overrideAt?: number): boolean {
     const ms = this.hub.store.all('SELECT * FROM mail_message WHERE thread_id = ? ORDER BY received_at, id', threadId);
     if (!ms.length) return false;
-    return this.classifyRows(threadId, ms);
+    return this.classifyRows(threadId, ms, overrideAt);
   }
 
   /** Each message's class, then the thread's. Returns whether the thread's changed. */
-  private classifyRows(threadId: string, ms: Row[]): boolean {
+  private classifyRows(threadId: string, ms: Row[], overrideAt?: number): boolean {
     const st = this.hub.store;
     const db = st.db;
     const mine = ms.some((m) => m.addressed === 'self' && !m.draft);
@@ -262,6 +262,12 @@ class MailClassifier {
     const was = st.one<{ class: string | null }>('SELECT class FROM mail_thread WHERE id = ?', threadId);
     const unknownWas = this.unknownOf(threadId);
     if (was?.class === t.class && unknownWas === t.unknown) return false;
+    // Initial sync can resolve an unknown sender during the same import. Only a deliberate
+    // override supplies a reliable historical boundary across all affected threads.
+    if (was?.class && overrideAt != null) {
+      db.query('INSERT OR IGNORE INTO mail_class_history VALUES (?, 0, ?, ?)').run(threadId, was.class, +unknownWas);
+      db.query('INSERT OR REPLACE INTO mail_class_history VALUES (?, ?, ?, ?)').run(threadId, overrideAt, t.class, +t.unknown);
+    }
     db.query('UPDATE mail_thread SET class = ? WHERE id = ?').run(t.class, threadId);
     db.query('INSERT INTO mail_feature (thread_id, unknown) VALUES (?, ?) ON CONFLICT (thread_id) DO UPDATE SET unknown = excluded.unknown').run(threadId, t.unknown ? 1 : 0);
     st.dirty.threads.add(threadId);
@@ -361,14 +367,15 @@ class MailClassifier {
 
   private put(scope: 'sender' | 'thread', key: string, value: Override | null) {
     const db = this.hub.store.db;
-    if (value) db.query('INSERT INTO mail_override (scope, key, class, at) VALUES (?, ?, ?, ?) ON CONFLICT (scope, key) DO UPDATE SET class = excluded.class, at = excluded.at').run(scope, key, value, Date.now());
+    if (value) db.query('INSERT INTO mail_override (scope, key, class, at) VALUES (?, ?, ?, ?) ON CONFLICT (scope, key) DO UPDATE SET class = excluded.class, at = excluded.at').run(scope, key, value, this.hub.now());
     else db.query('DELETE FROM mail_override WHERE scope = ? AND key = ?').run(scope, key);
   }
 
   private again(ids: string[]): string[] {
     const changed: string[] = [];
+    const at = this.hub.now();
     this.hub.store.db.transaction(() => {
-      for (const id of ids) if (this.classifyThread(id)) changed.push(id);
+      for (const id of ids) if (this.classifyThread(id, at)) changed.push(id);
     })();
     for (const id of ids) this.hub.store.dirty.threads.add(id);
     if (changed.length) mailPeople(this.hub)?.settle(changed);

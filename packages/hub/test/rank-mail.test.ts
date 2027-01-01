@@ -309,3 +309,55 @@ test('mail replay applies drops to both the level and unknown-sender eligibility
   expect(seen.get(at)!.get(known)).toBe('drop');
   expect(seen.get(at)!.has(unknown)).toBe(false);
 });
+
+test('mail replay preserves classification before overrides and admits an unknown sender from its alert mark', async () => {
+  const at = T0 + 10 * DAY;
+  const w = await world((put) => {
+    put({ messageId: '<personal@x>', from: [SAM], to: [ME], subject: 'Plans?', receivedAt: at - H, flags: { seen: false } });
+    put({ messageId: '<unknown@x>', from: [JO], to: [ME], subject: 'Hello?', receivedAt: at - H, flags: { seen: false } });
+  }, at);
+  const personal = w.tid('<personal@x>'), unknown = w.tid('<unknown@x>');
+  const { db } = w.chat;
+  for (const id of [personal, unknown]) {
+    db.query(`INSERT OR REPLACE INTO mail_triage
+      (message_id, thread_id, account_id, decision, level, reasons, decided_by, created_at, alert_mark, feedback_at)
+      SELECT id, thread_id, account_id, 'drop', 'drop', '[]', 'model', received_at, ?, ?
+      FROM mail_message WHERE thread_id = ?`).run(id === unknown ? 1 : null, at, id);
+  }
+  db.query('UPDATE mail_feature SET unknown = 1 WHERE thread_id = ?').run(unknown);
+  const classifier = mailClassifier(w.hub)!;
+  classifier.person(personal, false);
+  w.clock.now += H;
+  classifier.person(personal, true);
+  const worldAt = loadWorld(db, mutedBy(w.triage), 0, undefined, { mail: true });
+  worldAt.logStart = at - 2 * H;
+  const times = [at - 1, at, at + H];
+  const rows: boolean[][] = [];
+  new Rebuild(db, worldAt, times, (time, world) => {
+    const ids = new Set(seenAt(world, time).map((x) => x.conv.id));
+    rows.push([ids.has(personal), ids.has(unknown)]);
+  }).run();
+  expect(rows).toEqual([[true, false], [false, true], [true, true]]);
+});
+
+test('older snapshots recover the pre-override classification from the original mail facts', async () => {
+  const at = T0 + 10 * DAY;
+  const w = await world((put) => {
+    put({ messageId: '<original@x>', from: [SAM], to: [ME], subject: 'Plans?', receivedAt: at - H, flags: { seen: false } });
+  }, at);
+  const id = w.tid('<original@x>');
+  const { db } = w.chat;
+  db.query(`INSERT OR REPLACE INTO mail_triage
+    (message_id, thread_id, account_id, decision, level, reasons, decided_by, created_at, facts)
+    SELECT id, thread_id, account_id, 'drop', 'drop', '[]', 'model', received_at, ?
+    FROM mail_message WHERE thread_id = ?`).run(JSON.stringify({ bot: false, known: true }), id);
+  mailClassifier(w.hub)!.setSender(SAM.email, 'bulk');
+  db.exec('DROP TABLE mail_class_history');
+  const worldAt = loadWorld(db, mutedBy(w.triage), 0, undefined, { mail: true });
+  worldAt.logStart = at - 2 * H;
+  const listed: boolean[] = [];
+  new Rebuild(db, worldAt, [at - 1, at], (time, world) => {
+    listed.push(seenAt(world, time).some((x) => x.conv.id === id));
+  }).run();
+  expect(listed).toEqual([true, false]);
+});

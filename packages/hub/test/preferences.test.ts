@@ -286,7 +286,7 @@ test('one observation per message across selected parts, two attempts, and an ex
   expect(pref().worth.effectiveN).toBeCloseTo(0.25 / 4);
   const { answerId } = w.loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, now);
   expect(pref().worth.effectiveN).toBeCloseTo(1);
-  expect(pref().timing.effectiveN).toBe(0);
+  expect(pref().timing.effectiveN).toBeCloseTo(0.05 / 4);
   w.db.query("UPDATE attn_answer SET answer = 'sound', source = 'feed', parts = ? WHERE id = ?")
     .run(JSON.stringify(['person', 'chat', 'topic']), answerId);
   expect(pref().worth.effectiveN).toBeCloseTo(1);
@@ -472,13 +472,18 @@ test('the quiet pool limits settled messages and skips forgotten chats and autho
         nativeId: 'new' + i, author: 'peer-eligible', conversation: 'eligible', body: 'New', ts: now - i,
       } });
       put.run(id, now - i);
+      const ts = now - 4 * HOUR - i;
+      const [settled] = w.store.ingest(w.account, { t: 'message', live: true, message: {
+        nativeId: 'old' + i, author: 'peer-forgotten', conversation: 'forgotten', body: 'Settled', ts,
+      } });
+      put.run(settled, ts);
     }
   })();
   expect(sample()).toEqual([eligible.id]);
   expect(w.store.raw('SELECT * FROM notification')).toEqual([]);
 });
 
-for (const reason of ['mute', 'native mute', 'ignore', 'block', 'request', 'archive', 'feed', 'self', 'watched', 'deleted', 'answered', 'forgotten']) {
+for (const reason of ['mute', 'native mute', 'ignore', 'block', 'request', 'archive', 'feed', 'self', 'self person', 'watched', 'deleted', 'answered', 'forgotten']) {
   test(`quiet cards respect ${reason} on draw and after selection, including pending counts`, async () => {
     using w = chatWorld();
     const sample = fitQuiet(w);
@@ -495,6 +500,7 @@ for (const reason of ['mute', 'native mute', 'ignore', 'block', 'request', 'arch
           VALUES ('request', ?, 'request', 'message', 'conversation', ?, ?, '[]')`).run(account.id, cid, now); break;
         case 'archive': db.query('UPDATE conversation SET archived = 1 WHERE id = ?').run(cid); break;
         case 'feed': db.query("UPDATE conversation SET variant = 'feed' WHERE id = ?").run(cid); break;
+        case 'self person': db.query('UPDATE identity SET person_id = (SELECT id FROM person WHERE is_self = 1) WHERE id = ?').run(identity); break;
         case 'self': db.query("UPDATE conversation SET shape = 'self' WHERE id = ?").run(cid); break;
         case 'watched': db.query(`INSERT INTO visit (id, device, view, conversation_id, start_at, end_at, source, updated_at)
           VALUES ('watch','device','conversation',?,?,?,'inbox',?)`).run(cid, at - 1, at, now); break;
@@ -510,5 +516,175 @@ for (const reason of ['mute', 'native mute', 'ignore', 'block', 'request', 'arch
     expect(sample()).toEqual([]);
     db.exec('DELETE FROM cal_item');
     expect(sample()).toEqual([]);
+  });
+}
+
+test('Louder today and an upward move to Silent both raise urgency', async () => {
+  using w = chatWorld();
+  const { id } = await w.make('room');
+  const { answerId } = w.loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, now);
+  await w.loud.why({ answerId, reason: 'time_sensitive', wait: 'today' }, now);
+  const target = () => w.loud.preview(id, now)!.pref.urgency.top[0].value;
+  expect(target()).toBeCloseTo(0.4);
+  w.db.query("UPDATE attn_answer SET source = 'notification', answer = 'silent', band = 'inbox', reason = NULL WHERE id = ?").run(answerId);
+  expect(target()).toBeCloseTo(0.4);
+});
+
+test('a Sound downvote cannot undo an earlier stronger correction or its dismissal', async () => {
+  using w = chatWorld();
+  const { id, cid, person } = await w.make('room');
+  w.db.query(`INSERT INTO attn_answer(id, conversation_id, author, answer, source, at)
+    VALUES ('prior', ?, ?, 'could_wait', 'sheet', ?)`).run(cid, person, now - 10);
+  w.db.query(`INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, accepted, alert, dismissed_at)
+    VALUES ('n', 'message', ?, ?, ?, 1, 1, ?)`).run(id, cid, now - 1, now);
+  const before = w.loud.preview(id, now)!;
+  expect(before.pref.urgency.mean).toBeLessThan(-1.2);
+  expect(before.pref.worth.mean).toBeLessThan(0);
+  w.loud.vote(id, 'down', now);
+  const after = w.loud.preview(id, now)!;
+  expect(after.pref.urgency.mean).toBeCloseTo(before.pref.urgency.mean);
+  expect(after.pref.worth).toEqual(before.pref.worth);
+  expect(after.loud.loudness).toBeLessThanOrEqual(before.loud.loudness);
+  expect(after.loud.messageValue!.urgency[0]).toBeLessThanOrEqual(before.loud.messageValue!.urgency[0]);
+});
+
+test('the reached attempt sets tap latency and a dismissal remains effective until the reply', () => {
+  using w = chatWorld();
+  const put = w.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, accepted, tapped_at, dismissed_at, replied_at)
+    VALUES (?, 'message', 'message', 'room', ?, ?, ?, ?, ?)`);
+  put.run('failed', now - 12 * 60_000, 0, now, null, null);
+  put.run('reached', now - 5_000, 1, now, now, now + 1);
+  const post = (at: number) => w.model.forMessage({ chat: 'room' }, false, at);
+  expect(post(now + 1).worth.mean).toBeGreaterThan(0);
+  expect(post(now).timing.top[0].value).toBe(-0.15);
+  expect(post(now).worth.top[0].source).toBe('dismiss');
+  expect(post(now).worth.mean).toBeLessThan(0);
+  expect(post(now - 1).worth.effectiveN).toBe(0);
+});
+
+test('a legacy delayed mirror shares the original answer’s precision, Forget and expiration', async () => {
+  using w = chatWorld();
+  const { id, cid } = await w.make('room');
+  const { answerId } = w.loud.answer({ messageId: id, source: 'sheet', answer: 'louder' }, now);
+  w.db.query('UPDATE attn_answer SET until = ? WHERE id = ?').run(now + 10, answerId);
+  w.db.query('UPDATE triage SET marked_at = ? WHERE message_id = ?').run(now + 1, id);
+  w.db.exec("DELETE FROM evidence; DELETE FROM evidence_pending; DELETE FROM meta WHERE key LIKE 'evidence:%'");
+  await w.model.start(now + 1);
+  const check = (at: number, active: boolean) => {
+    expect(w.loud.preview(id, at)!.pref.worth.effectiveN).toBeCloseTo(+active);
+    expect(w.triage.marked(at).convs.has(cid)).toBe(active);
+  };
+  check(now + 1, true);
+  w.model.forget('answer:' + answerId, true, now + 2);
+  check(now + 2, false);
+  w.model.forget('answer:' + answerId, false, now + 3);
+  check(now + 3, true);
+  check(now + 10, false);
+  w.store.triageMark(id, { alert: true }, now + HOUR);
+  expect(w.model.active(now + HOUR).some((r) => r.source === 'mark')).toBe(true);
+});
+
+for (const louder of [true, false]) {
+  test(`a partial mark replaces and clears a mirrored ${louder ? 'Louder' : 'Quieter'}`, async () => {
+    using w = chatWorld();
+    const { id } = await w.make('room');
+    w.loud.answer({ messageId: id, source: 'sheet', answer: louder ? 'louder' : 'quieter' }, now);
+    const apply = (marks: { alert?: boolean | null; less?: boolean }) => {
+      w.store.triageMark(id, marks, now + 1);
+      w.loud.fromMark(id, marks, now + 1);
+      return w.store.one('SELECT alert_mark, less_mark FROM triage WHERE message_id = ?', id);
+    };
+    expect(apply(louder ? { less: true } : { alert: true })).toEqual(louder
+      ? { alert_mark: null, less_mark: 1 } : { alert_mark: 1, less_mark: null });
+    const rows = w.model.active(now + 1);
+    expect(rows.length).toBeGreaterThan(0);
+    expect(rows.every((r) => r.source === 'mark' && (louder ? r.value < 0 : r.value > 0))).toBe(true);
+    expect(apply(louder ? { less: false } : { alert: null })).toEqual({ alert_mark: null, less_mark: null });
+    expect(w.model.active(now + 1)).toEqual([]);
+  });
+}
+
+test('unlinked identities retain their own answers, DM ratings and Forget rules through promotion, linking and undo', async () => {
+  using w = chatWorld();
+  const a = await w.make('first'), b = await w.make('second');
+  const { store, db, loud, model } = w;
+  db.query('UPDATE identity SET person_id = NULL WHERE id IN (?, ?)').run(a.identity, b.identity);
+  const snap = store.snapshotPersonsForMerge([a.identity, b.identity]);
+  for (const x of [a, b]) {
+    loud.answer({ messageId: x.id, source: 'sheet', answer: 'louder', scope: 'person' }, now);
+    new Hindsight(db).rateConversation(x.cid, x.identity, 'more', now);
+  }
+  const count = (id: string) => model.active(now).filter((r) => r.subject_id === id && r.aspect === 'worth').length;
+  expect(count(a.identity)).toBe(2);
+  model.forget('author:' + a.identity, true, now);
+  const into = store.ensurePerson(a.identity);
+  expect(model.isRejected('person', into)).toBe(true);
+  expect(model.isRejected('person', a.identity)).toBe(false);
+  model.forget('author:' + into, false, now);
+  expect(count(into)).toBe(2);
+  store.ingest(w.account, { t: 'identity', identity: { nativeId: 'peer-second', sameAs: 'peer-first' } });
+  expect(count(into)).toBe(4);
+  model.forget('author:' + into, true, now);
+  store.restoreMergeSnapshot(snap, [into], [into]);
+  expect(model.isRejected('person', into)).toBe(false);
+  for (const x of [a, b]) {
+    expect(model.isRejected('person', x.identity)).toBe(true);
+    expect(store.one('SELECT person_key FROM session_feedback WHERE conversation_id = ?', x.cid)).toEqual({ person_key: x.identity });
+    expect(count(x.identity)).toBe(0);
+    model.forget('author:' + x.identity, false, now);
+    expect(count(x.identity)).toBe(2);
+  }
+});
+
+test('a withdrawn copy cannot overwrite active session evidence on split and re-merge', async () => {
+  using w = chatWorld();
+  const a = await w.make('first'), b = await w.make('second');
+  new Hindsight(w.db).rateConversation(a.cid, a.person, 'more', now);
+  w.store.mergePersons(b.person, a.person);
+  const split = w.store.splitIdentity(a.identity)!;
+  expect(w.model.estimate({ person: split }, now).mean).toBeGreaterThan(0);
+  w.store.mergePersons(b.person, split);
+  expect(w.model.estimate({ person: b.person }, now).mean).toBeGreaterThan(0);
+  expect(w.model.active(now).filter((r) => r.subject_kind === 'person')).toHaveLength(1);
+});
+
+test('six minutes reading a muted channel cannot raise worth by weakening the prior against an explicit rating', async () => {
+  using w = chatWorld();
+  const { cid } = await w.make('muted', false, now - HOUR);
+  w.db.query("INSERT INTO notify_rule VALUES ('rule','conversation',?,'none',?)").run(cid, now - DAY);
+  for (let i = 1; i <= 25; i++) w.store.ingest(w.account, { t: 'message', live: true, message: {
+    nativeId: 'post' + i, author: 'peer-muted', conversation: 'muted', body: 'Update', ts: now - HOUR + i,
+  } });
+  new Hindsight(w.db).rateConversation(cid, null, 'more', now);
+  const worth = () => new Hindsight(w.db).worthDetail(cid, null, now).multiplier;
+  const before = worth();
+  expect(before).toBeLessThan(1);
+  w.db.query(`INSERT INTO visit(id, device, view, conversation_id, start_at, end_at, active, source, updated_at)
+    VALUES ('visit', 'device', 'conversation', ?, ?, ?, 360, 'inbox', ?)`).run(cid, now - 360_000, now, now);
+  expect(worth()).toBeLessThanOrEqual(before);
+});
+
+for (const change of ['archive', 'forget', 'other answer', 'self', 'other mark']) {
+  test(`returning quiet cards exempt their own answer and mirror but recheck ${change}`, async () => {
+    using w = chatWorld();
+    const sample = fitQuiet(w);
+    const { id, cid, identity } = await w.make('quiet', false, now - 4 * HOUR);
+    expect(sample()).toEqual([id]);
+    const { loud, db } = w;
+    const feed = loud.feed;
+    const prefs = { ...loud.prefs(), ask: 'often' as const };
+    const card = feed.view(prefs, now).items[0];
+    loud.feedAnswer(card.id, 'sound', now);
+    const later = now + DAY;
+    expect(feed.pendingCount(later)).toBe(1);
+    expect(feed.view(prefs, later).items[0]?.kind).toBe('past');
+    if (change === 'archive') db.query('UPDATE conversation SET archived = 1 WHERE id = ?').run(cid);
+    if (change === 'forget') w.model.forget('chat:' + cid, true, later);
+    if (change === 'other answer') loud.answer({ messageId: id, source: 'sheet', answer: 'quieter' }, later);
+    if (change === 'self') db.query('UPDATE identity SET person_id = (SELECT id FROM person WHERE is_self = 1) WHERE id = ?').run(identity);
+    if (change === 'other mark') w.store.triageMark(id, { alert: true }, later);
+    if (change === 'archive') expect(feed.view(prefs, later).items).toEqual([]);
+    expect(feed.pendingCount(later)).toBe(0);
+    expect(feed.view(prefs, later).items).toEqual([]);
   });
 }

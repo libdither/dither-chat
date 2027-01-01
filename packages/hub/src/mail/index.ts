@@ -103,7 +103,7 @@ export class MailHub {
   readonly stopping: (() => void)[] = [];
   private started = false;
   private log: (msg: string) => void;
-  private now: () => number;
+  readonly now: () => number;
   /** What the slices pace their work and set their timers by. */
   readonly clock: Clock;
   /** Bytes free on the disk holding the hub's data (keep.ts's disk guard); null: not known. */

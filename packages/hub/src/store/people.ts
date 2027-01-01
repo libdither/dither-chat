@@ -170,6 +170,7 @@ function sameAccount(host: PeopleHost, acc: AccountRow, id: string, nativeId: st
     if (pid && was && was !== pid) mergePersons(host, pid, was);
     else if (pid && !was) {
       host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, id);
+      preferences(host.db).movePerson(id, pid);
       host.dirty.persons.add(pid);
     }
     return;
@@ -179,6 +180,7 @@ function sameAccount(host: PeopleHost, acc: AccountRow, id: string, nativeId: st
   if (from === into) return;
   if (from) return mergePersons(host, into, from);
   host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(into, id);
+  preferences(host.db).movePerson(id, into);
   refreshFace(host, into);
   host.dirty.persons.add(into);
   host.dirty.identities.add(id);
@@ -220,6 +222,7 @@ function linkSelf(host: PeopleHost, identityId: string, f: P.IdentityFact): void
       host.db.query('INSERT OR IGNORE INTO person (id, name, is_self, created_at) VALUES (?, ?, 1, ?)').run(pid, f.displayName ?? f.handle ?? 'You', Date.now());
     }
     host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
+    preferences(host.db).movePerson(identityId, pid);
     refreshFace(host, pid);
   });
   host.dirty.persons.add(pid);
@@ -235,6 +238,7 @@ export function ensurePerson(host: PeopleHost, identityId: string): string {
     if (r.person_id) return;
     host.db.query('INSERT OR IGNORE INTO person (id, name, avatar_url, created_at) VALUES (?, ?, ?, ?)').run(pid, shownName(r), r.avatar_url, Date.now());
     host.db.query('UPDATE identity SET person_id = ? WHERE id = ?').run(pid, identityId);
+    preferences(host.db).movePerson(identityId, pid);
     refreshFace(host, pid);
   });
   host.dirty.persons.add(pid);
@@ -529,10 +533,19 @@ export function restoreMergeSnapshot(host: PeopleHost, snap: MergeSnapshot, crea
       }
       const attach = host.db.query('UPDATE identity SET person_id = ? WHERE id = ?');
       for (const i of snap.identities) attach.run(i.person_id, i.id);
+      // One temporary person may split back into several people, including unlinked identities.
+      // Route each observation by its author before discarding the temporary person's exclusions.
+      const moves = new Map<string, Set<string>>();
       for (const i of snap.identities) {
-        const old = previous.get(i.id);
-        if (old && i.person_id && old !== i.person_id) preferences(host.db).movePerson(old, i.person_id, !toDelete.includes(old));
+        const old = previous.get(i.id) ?? i.id;
+        const target = i.person_id ?? i.id;
+        if (old === target) continue;
+        if (!moves.has(old)) moves.set(old, new Set());
+        moves.get(old)!.add(target);
       }
+      const model = preferences(host.db);
+      for (const [old, targets] of moves) for (const target of targets) model.movePerson(old, target, true);
+      for (const id of toDelete) model.removePersonExclusions(id);
       for (const r of snap.chatRoutes) {
         host.db.query('INSERT OR REPLACE INTO chat_route (chat_id, conversation_id, account_id, set_at) VALUES (?, ?, ?, ?)').run(r.chat_id, r.conversation_id, r.account_id, r.set_at);
       }

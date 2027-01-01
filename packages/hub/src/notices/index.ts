@@ -21,6 +21,7 @@
  * Kept 30 days; a marked one while it is learned from. Marks (`ntc_` ids on POST /api/messages/:id/feedback) join
  * chat's examples (inbox sources).
  */
+import { replaceDirection } from '../answer-targets.ts';
 import { preferences } from '../preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ATTENTION_PREFS } from '@dither-chat/protocol';
@@ -634,6 +635,7 @@ export class Notices implements NoticeSink {
     const r = this.st.db.query('SELECT decision, alert_mark, less_mark FROM notice WHERE id = ?').get(id) as Row | null;
     if (!r?.decision) throw new Error('Triage never decided on this notice');
     if (r.decision === 'silent') throw new Error('These notices are muted: unmute them instead');
+    marks = replaceDirection(this.st.db, id, marks);
     let alert: number | null = r.alert_mark;
     let less: number | null = r.less_mark;
     if (marks.alert !== undefined) alert = marks.alert === null ? null : marks.alert ? 1 : 0;

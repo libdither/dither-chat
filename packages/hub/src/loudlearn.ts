@@ -3,7 +3,7 @@
  * The older training worker is only needed when the value scorer is disabled.
  */
 import { isValueLive } from './value.ts';
-import { isLevel, isNegativeAnswer, markRouted, MIRRORS_MARK, routed } from './answer-targets.ts';
+import { isLevel, isNegativeAnswer, markRouted, MIRRORS_MARK, PLAIN_DIRECTION, routed } from './answer-targets.ts';
 export { isNegativeAnswer, markRouted, routed, feedRouted } from './answer-targets.ts';
 import { preferences } from './preferences.ts';
 import { preview } from './preference-score.ts';
@@ -257,9 +257,7 @@ export class LoudLearner {
   /** Replace the plain message answer, including a prior tap on its notification. Keep scoped and explained answers. */
   private clearDirection(messageId: string) {
     return this.store.db.query(
-      `DELETE FROM attn_answer WHERE message_id = ? AND scope IS NULL AND reason IS NULL
-       AND ((source = 'sheet' AND answer IN ('louder', 'quieter', 'sooner', 'could_wait'))
-         OR (source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner', 'sound', 'regular', 'silent', 'inbox')))`,
+      `DELETE FROM attn_answer WHERE message_id = ? AND ${PLAIN_DIRECTION}`,
     ).run(messageId).changes;
   }
 

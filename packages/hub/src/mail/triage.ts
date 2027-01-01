@@ -40,6 +40,7 @@ import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.t
 import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
+import { replaceDirection } from '../answer-targets.ts';
 import { preferences } from '../preferences.ts';
 import { subjects } from '../evidence.ts';
 import { scorePreference, shift, snapshot } from '../preference-score.ts';
@@ -55,6 +56,7 @@ import { mailPeople, type MailSender } from './people.ts';
 import { P1 } from './queue.ts';
 import type { MailRouter } from './routes.ts';
 import { judgeMailContent, mailSort, readChance, sortText, type MailContentScores } from './sort.ts';
+import { isClosedDbError } from '../retrain.ts';
 import { jobFailed } from '../errors.ts';
 
 type Row = Record<string, any>;
@@ -243,7 +245,9 @@ class MailTriage {
     this.deps = deps;
     this.now = now;
     this.toTiers(deps.store.tiersAt());
-    void preferences(deps.store.db).start(now()).catch((e) => jobFailed('mail: import feedback', e));
+    void preferences(deps.store.db).start(now()).catch((e) => {
+      if (!isClosedDbError(e)) jobFailed('mail: import feedback', e);
+    });
     this.seams();
     this.sweepSoon(5_000);
     if (!this.sweepEvery) {
@@ -1037,6 +1041,7 @@ class MailTriage {
     const t = st.one<Row>('SELECT t.decision, t.feedback, t.alert_mark, m.thread_id FROM mail_triage t LEFT JOIN mail_message m ON m.id = t.message_id WHERE t.message_id = ?', id);
     if (!t) throw new Error('Triage never decided on this message');
     if (!isTier(t.decision)) throw new Error('This thread is muted: unmute it instead');
+    marks = replaceDirection(st.db, id, marks);
     let feedback: string | null = t.feedback ?? null;
     let alert: number | null = t.alert_mark ?? null;
     if (marks.less !== undefined) feedback = marks.less ? 'drop' : null;
@@ -1145,8 +1150,12 @@ class MailTriage {
   /** An account's mail went (§14 Q6): its decisions too; a vote keeps its facts, not its words. */
   private forgetAccount(accountId: string) {
     const db = this.hub.store.db;
-    db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL AND alert_mark IS NULL').run(accountId);
-    db.query('UPDATE mail_triage SET words = NULL WHERE account_id = ?').run(accountId);
+    db.transaction(() => {
+      const ids = db.query<{ ids: string }, [string]>('SELECT json_group_array(message_id) AS ids FROM mail_triage WHERE account_id = ?').get(accountId)!;
+      preferences(db).eraseTopics(ids.ids);
+      db.query('DELETE FROM mail_triage WHERE account_id = ? AND feedback IS NULL AND alert_mark IS NULL').run(accountId);
+      db.query('UPDATE mail_triage SET words = NULL WHERE account_id = ?').run(accountId);
+    })();
   }
 }
 

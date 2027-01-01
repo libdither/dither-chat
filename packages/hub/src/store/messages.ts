@@ -2,6 +2,7 @@
  * Messages, reactions, receipts, members, change history, forwards, triage writes, and history imports
  * domain module extracted from `Store`.
  */
+import { replaceDirection } from '../answer-targets.ts';
 import { preferences } from '../preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
@@ -1036,6 +1037,7 @@ export function setTriage(
 export function triageMark(host: MessagesHost, messageId: string, marks: P.TriageMarks, now = Date.now()): void {
   const t = query<TableRow<'triage', 'alert_mark' | 'less_mark'>>(host.db, 'SELECT alert_mark, less_mark FROM triage WHERE message_id = ?').get(messageId);
   if (!t) return;
+  marks = replaceDirection(host.db, messageId, marks);
   const flag = (v: boolean | null | undefined, was: number | null) => (v === undefined ? was : v === null ? null : v ? 1 : 0);
   const alert = flag(marks.alert, t.alert_mark);
   const less = marks.less === undefined ? t.less_mark : marks.less ? 1 : null;

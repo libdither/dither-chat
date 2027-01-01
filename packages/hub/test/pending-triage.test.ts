@@ -554,8 +554,11 @@ test('a lower late judgment updates the replay in Why without changing what was 
   await w.judgments();
   expect(f.errors).toEqual([]);
   expect(f.decision(id)).toBe('quiet');
-  const saved = f.store.one<{ initial_json: string; value_json: string }>('SELECT initial_json, value_json FROM triage WHERE message_id = ?', id)!;
-  expect(JSON.parse(saved.initial_json)).toMatchObject({ level: 'quiet', value: fast.value });
+  const saved = f.store.one<{ initial_json: string; value_json: string; endorsed: number }>(
+    `SELECT initial_json, value_json, json_extract(loud_view, '$.shadowVal.endorsedMin') AS endorsed FROM triage WHERE message_id = ?`, id)!;
+  expect(JSON.parse(saved.initial_json)).toMatchObject({ level: 'quiet', value: fast.value, valueEndorsed: fast.loud!.shadowVal!.endorsedMin });
+  expect(saved.endorsed).toBe(refined.loud!.shadowVal!.endorsedMin);
+  expect(saved.endorsed).not.toBe(fast.loud!.shadowVal!.endorsedMin);
   expect(JSON.parse(saved.value_json)).toEqual(refined.value);
   const current = preview(f.store.db, id, now, 'learned')!.loud;
   expect(fast.loud!.loudness).toBeGreaterThan(refined.loud!.loudness);

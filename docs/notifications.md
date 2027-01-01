@@ -262,7 +262,9 @@ back. Once a week at most, the feed can spend one of the same daily slots on a q
 Inbox or Unread messages between three hours and two days old in chats with no notification in the last two
 weeks. It checks mutes, rules, blocks, held requests, archived chats and forgotten chats or authors both
 when drawing a card and when showing it. Self chats, feeds, messages that arrived while you were watching,
-previous questions, deleted messages and messages you already rated are excluded. Among chats
+previous questions, deleted messages and messages you already rated are excluded. Each chat gets one
+candidate before the pool is capped. Returning cards are checked again, ignoring only their own answer
+and its mirrored mark. Among chats
 with less than half an effective answer for both worth and urgency it picks the largest uncertainty, breaking
 ties by recency. This writes only a question. It never sends a trial notification.
 
@@ -370,7 +372,9 @@ not inherit that rating.
 
 `preferences.ts` starts each correction at zero with variance 0.49. A row contributes precision
 `weight × 2^(−age / 60 days)`. The posterior mean is the sum of precision times value divided by total
-precision, including the prior. Its variance is the reciprocal of total precision. Four units of evidence
+precision, including the prior. Directional corrections apply in time order. If a downward target would
+raise an already lower estimate, it adds confidence at that estimate. The same rule applies in reverse for
+an upward target. The variance is the reciprocal of total precision. Four units of evidence
 precision count as one effective answer. The conversation worth menu uses a conversation-specific prior
 with the same estimator. A reply can modestly raise worth (0.25 precision) and a dismissal can lower it
 (0.1). Even together, passive signals are capped at one unit per estimate. A deliberate answer normally

@@ -373,5 +373,54 @@ test('Not a person after Louder withdraws the plain answer and teaches the new m
   mailClassifier(w.hub)!.person(r.thread_id, false);
   expect(post().mean).toBeLessThan(0);
   expect(post().top[0].source).toBe('mark');
+  expect(w.chat.one('SELECT alert_mark, feedback FROM mail_triage WHERE message_id = ?', id)).toEqual({ alert_mark: null, feedback: 'drop' });
+  expect(w.loud.preview(id, w.clock.now())!.pref.urgency.mean).toBeLessThanOrEqual(0);
+  expect(w.mt.mark(id, { less: false }, w.clock.now())).toEqual({});
+  expect(post().effectiveN).toBe(0);
   expect(w.chat.one("SELECT id FROM attn_answer WHERE source = 'sheet' AND message_id = ?", id)).toBeNull();
+});
+
+test('identity-less mail ratings use both generations of sender keys, with readable sender labels', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<bulletin@x>', from: [NEWS] });
+  const { db } = w.chat;
+  const now = w.clock.now();
+  const sender = hubId('idn', 'email', NEWS.email);
+  expect(w.chat.one('SELECT id FROM identity WHERE id = ?', sender)).toBeNull();
+  for (const key of [sender, 'mail_sender:' + NEWS.email]) {
+    w.hindsight.rateConversation(r.thread_id, key, 'more', now);
+    expect(w.chat.one('SELECT message_id FROM session_feedback WHERE person_key = ?', key)).toEqual({ message_id: r.message_id });
+  }
+  db.exec("UPDATE session_feedback SET message_id = NULL; DELETE FROM meta WHERE key LIKE 'evidence:session_feedback:%'; DELETE FROM evidence");
+  const model = preferences(db);
+  await model.start(now);
+  expect(model.active(now).filter((x) => x.subject_kind === 'sender' && x.subject_id === sender)).toHaveLength(2);
+  expect(model.learned(null, now).some((v) => v.text.startsWith(NEWS.email))).toBe(true);
+});
+
+test('legacy mail marks without a feedback timestamp backfill once at decision time', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<legacy@x>' });
+  const { db } = w.chat;
+  db.query("UPDATE mail_triage SET feedback = 'drop', feedback_at = NULL WHERE message_id = ?").run(r.message_id);
+  db.exec("DELETE FROM evidence_pending; DELETE FROM meta WHERE key LIKE 'evidence:mail_triage:%'");
+  const model = preferences(db);
+  await model.start(w.clock.now());
+  await model.start(w.clock.now());
+  const rows = model.active(w.clock.now()).filter((x) => x.source === 'mark' && x.aspect === 'worth');
+  expect(rows.reduce((sum, row) => sum + row.weight, 0)).toBeCloseTo(4);
+  expect(rows.every((x) => x.at === r.created_at && x.value < 0)).toBe(true);
+});
+
+test('removing a mail account erases topic evidence even for a retained mark', async () => {
+  const w = await setup();
+  const r = await w.arrive({ messageId: '<topic@x>', subject: 'Hiking plans' });
+  const now = w.clock.now();
+  const { answerId } = w.loud.answer({ messageId: r.message_id, answer: 'louder', source: 'sheet' }, now);
+  await w.loud.why({ answerId, reason: 'topic_matters' }, now);
+  const model = preferences(w.chat.db);
+  expect(model.active(now).some((x) => x.subject_kind === 'topic')).toBe(true);
+  w.hub.emit('account', { accountId: ACC, state: 'deleted' });
+  expect(w.chat.one("SELECT 1 FROM evidence WHERE subject_kind = 'topic' AND message_id = ?", r.message_id)).toBeNull();
+  expect(w.chat.one('SELECT words FROM mail_triage WHERE message_id = ?', r.message_id)).toEqual({ words: null });
 });

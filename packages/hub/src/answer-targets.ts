@@ -1,4 +1,5 @@
 /** Shared interpretation of each correction, including its scope and subsequent Why answer. */
+import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { CAL_ANSWERS, NOTIFICATION_LEVELS } from '@dither-chat/protocol';
 import type { AttnExample } from './loudness.ts';
@@ -11,6 +12,24 @@ export const MIRRORS_MARK = `a.source != 'mark' AND (
   OR (a.source = 'notification' AND a.answer IN ('sound', 'regular', 'silent', 'inbox'))
   OR (a.source = 'feed' AND ((a.sounded = 1 AND a.answer != 'sound') OR (a.sounded = 0 AND a.answer = 'sound')))
 )`;
+
+export const PLAIN_DIRECTION = `scope IS NULL AND reason IS NULL
+  AND ((source = 'sheet' AND answer IN ('louder', 'quieter', 'sooner', 'could_wait'))
+    OR (source = 'notification' AND answer IN ('louder', 'quieter', 'worth', 'could_wait', 'sooner', 'sound', 'regular', 'silent', 'inbox')))`;
+
+/** A partial independent mark replaces the whole direction owned by a plain correction.
+ * Leave independently set fields alone when there is no outgoing answer. */
+export function replaceDirection(db: Database, id: string, marks: P.TriageMarks): P.TriageMarks {
+  if (marks.alert !== undefined && marks.less !== undefined) return marks;
+  if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'attn_answer'").get()) return marks;
+  const previous = db.query<Row, [string]>(`SELECT source, answer FROM attn_answer WHERE message_id = ? AND ${PLAIN_DIRECTION}
+    ORDER BY at DESC, rowid DESC LIMIT 1`).get(id);
+  if (!previous) return marks;
+  if (marks.alert !== undefined || marks.less || (marks.less === false && previous.source === 'sheet' && previous.answer === 'quieter')) {
+    return { alert: null, less: false, ...marks };
+  }
+  return marks;
+}
 
 /** Target log-cost offsets for L2-shrunk moment fitting (loudness.ts MOMENT_LAMBDA = 1.5). */
 const MOMENT_NUDGE = 0.45;

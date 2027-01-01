@@ -722,7 +722,11 @@ It takes the current worth correction (`tanh` of its posterior mean) as the sign
 uses it for the formula’s affinity points. Forget changes the live input immediately. Historical replay uses
 the value stored at decision time, including the initial value before refinement. Older snapshots supply zero
 so a later answer cannot change what the ranker saw then. Mail replay applies feedback to a thread’s
-level and unknown-sender eligibility only at or after the recorded feedback time.
+level and eligibility only at or after the recorded feedback time. It checks explicit alert marks
+and the stricter listing rules for bulk mail and unknown senders. A classification override
+records the old and new states, so a later sender or thread override preserves earlier samples.
+For older snapshots the last override time and earlier triage facts can recover the prior class.
+Without those records, replay falls back to the stored class.
 
 **Learning in the hub** (`ranker.ts`)
 

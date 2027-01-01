@@ -36,12 +36,12 @@ CREATE TABLE IF NOT EXISTS evidence_pending (
   PRIMARY KEY(kind, id)
 );
 CREATE INDEX IF NOT EXISTS mail_triage_marked ON mail_triage(feedback_at) WHERE feedback_at IS NOT NULL;
-CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_insert AFTER INSERT ON mail_triage WHEN new.feedback_at IS NOT NULL BEGIN
+CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_insert AFTER INSERT ON mail_triage WHEN new.feedback IS NOT NULL OR new.alert_mark IS NOT NULL BEGIN
   INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_update AFTER UPDATE OF feedback, feedback_at, alert_mark ON mail_triage BEGIN
   INSERT INTO evidence_pending VALUES ('mark', new.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
-CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_delete AFTER DELETE ON mail_triage WHEN old.feedback_at IS NOT NULL BEGIN
+CREATE TRIGGER IF NOT EXISTS evidence_mail_triage_delete AFTER DELETE ON mail_triage WHEN old.feedback IS NOT NULL OR old.alert_mark IS NOT NULL BEGIN
   INSERT INTO evidence_pending VALUES ('mark', old.message_id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;

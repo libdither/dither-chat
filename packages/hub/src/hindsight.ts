@@ -351,7 +351,7 @@ export class Hindsight {
     }
 
     const mean = clamp(sum / prec, -1.6, 0.9);
-    // Keep variance slightly wider when passive dwell is ambiguous or monitoring had substantial observation gaps.
+    // Ambiguous dwell can prompt a question, but must not dilute the prior against explicit feedback.
     const gapFloor = obsCov <= 0.85 ? PRIOR_VAR * (1 - obsCov) * 0.85 : 0;
     if (obsCov <= 0.85 && gapMs > 0) {
       factors.push({
@@ -360,7 +360,7 @@ export class Hindsight {
         effect: 'neutral',
       });
     }
-    const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
+    const variance = Math.max(0.08, 1 / prec, gapFloor);
     const est: BehavioralEstimate = { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now };
     return this.cacheBeh(key, est);
   }
@@ -539,7 +539,7 @@ export class Hindsight {
         effect: 'neutral',
       });
     }
-    const variance = Math.max(ambiguousDwell ? 0.28 : 0.08, 1 / prec, gapFloor);
+    const variance = Math.max(0.08, 1 / prec, gapFloor);
     return { mean, variance, evidence: evidence * obsCov, ambiguousDwell, recentMin, factors, at: now };
   }
 

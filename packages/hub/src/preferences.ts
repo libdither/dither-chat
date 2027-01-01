@@ -48,7 +48,7 @@ export function preferences(db: Database) {
 class Preferences {
   private cache = new Map<string, Row[]>();
   private topics?: Set<string> | null;
-  private corrections = new Map<string, Pick<Row, 'at' | 'expires_at'>[]>();
+  private corrections = new Map<string, Pick<Row, 'at' | 'expires_at' | 'aspect'>[]>();
   private rejected = new Map<string, number>();
   private loading?: Promise<void>;
   private rescan = false;
@@ -86,21 +86,32 @@ class Preferences {
       this.rejection({ subject_kind: kind, subject_id: id, aspect, ambient: 1, source_key: '' }) != null);
   }
 
+  private personExclusions(id: string) {
+    return [...this.rejected].filter(([key]) => {
+      const name = key.slice(key.indexOf('|') + 1);
+      return name === `author:${id}` || name === `person:${id}`;
+    });
+  }
+
+  removePersonExclusions(id: string) {
+    for (const [key] of this.personExclusions(id)) this.forget(key, false);
+  }
+
   /** Called inside the people transaction, after moving identities. On a split keep a Forget on
    * both people, but move observations only with the identity that actually spoke. */
   movePerson(from: string, to: string, split = false) {
     if (from === to || !this.available) return;
     const db = this.db;
-    for (const [key, at] of [...this.rejected]) {
-      const name = key.slice(key.indexOf('|') + 1);
-      if (name !== `author:${from}` && name !== `person:${from}`) continue;
+    const now = Date.now();
+    let moved = false;
+    for (const [key, at] of this.personExclusions(from)) {
       this.forget(key.slice(0, -from.length) + to, true, at);
       if (!split) this.forget(key, false);
     }
     const belongs = (id: string | null, cid: string | null) => !split ||
       (id ? messageContext(db, id)?.person === to : !!cid && !!db.query(`SELECT 1 FROM conversation c
         JOIN participant p ON p.conversation_id = c.id JOIN identity i ON i.id = p.identity_id
-        WHERE c.shape = 'direct' AND c.id = ? AND i.person_id = ?`).get(cid, to));
+        WHERE c.shape = 'direct' AND c.id = ? AND COALESCE(i.person_id, i.id) = ?`).get(cid, to));
     for (const row of db.query<TableRow<'attn_answer'>, [string]>('SELECT * FROM attn_answer WHERE author = ?').all(from)) {
       if (belongs(row.message_id, row.conversation_id)) db.query('UPDATE attn_answer SET author = ? WHERE id = ?').run(to, row.id);
     }
@@ -109,18 +120,21 @@ class Preferences {
         'SELECT message_id FROM evidence WHERE source_key = ? LIMIT 1').get('session:' + row.id)?.message_id;
       if (!belongs(id ?? null, row.conversation_id)) continue;
       db.query('UPDATE session_feedback SET person_key = ?, message_id = ? WHERE id = ?').run(to, id ?? null, row.id);
-      this.replace('session', row.id, Date.now());
+      this.replace('session', row.id, now);
+      moved = true;
     }
     const move = db.query('UPDATE OR REPLACE evidence SET subject_id = ?, revoked_at = ? WHERE id = ?');
-    for (const row of db.query<Row, [string]>("SELECT * FROM evidence WHERE subject_kind = 'person' AND subject_id = ?").all(from)) {
+    for (const row of db.query<Row, [string]>("SELECT * FROM evidence WHERE subject_kind = 'person' AND subject_id = ? AND withdrawn = 0").all(from)) {
       if (!belongs(row.message_id, null)) continue;
-      const revoked = row.withdrawn ? row.revoked_at : this.rejection({ ...row, subject_id: to });
+      const revoked = this.rejection({ ...row, subject_id: to }) ?? (row.expires_at != null && row.expires_at <= now ? row.expires_at : null);
       move.run(to, revoked, row.id);
+      moved = true;
     }
-    this.invalidate();
+    if (moved) this.invalidate();
   }
 
   eraseTopics(idsJson: string) {
+    if (!this.available) return;
     this.db.query(`DELETE FROM evidence WHERE subject_kind = 'topic'
       AND message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
     this.invalidate();
@@ -150,11 +164,12 @@ class Preferences {
     const db = this.db;
     const obs = project(db, kind, id);
     const key = `${kind}:${id}`;
-    if (!obs && kind === 'outcome') {
-      db.query('DELETE FROM evidence WHERE source_key = ?').run(key);
-      return;
+    if (kind === 'outcome') {
+      // An attempt can be removed or corrected, changing the order of the outcomes.
+      db.query("DELETE FROM evidence WHERE message_id = ? AND source_key GLOB 'outcome:*'").run(id);
+    } else {
+      db.query('UPDATE evidence SET withdrawn = 1, revoked_at = COALESCE(revoked_at, ?) WHERE source_key = ? AND withdrawn = 0').run(now, key);
     }
-    db.query('UPDATE evidence SET withdrawn = 1, revoked_at = COALESCE(revoked_at, ?) WHERE source_key = ? AND withdrawn = 0').run(now, key);
     if (!obs) return;
     const put = db.query(`INSERT INTO evidence
       (at, subject_kind, subject_id, aspect, value, weight, source, message_id, source_key, ambient, expires_at, revoked_at)
@@ -163,9 +178,10 @@ class Preferences {
         at = excluded.at, value = excluded.value, weight = excluded.weight, source = excluded.source,
         message_id = excluded.message_id, expires_at = excluded.expires_at, revoked_at = excluded.revoked_at, withdrawn = 0`);
     for (const x of obs.rows) {
-      const row = { subject_kind: x.kind, subject_id: x.id, aspect: x.aspect, ambient: Number(!!x.ambient), source_key: key };
+      const source_key = kind === 'outcome' ? `outcome:${x.source}:${id}` : key;
+      const row = { subject_kind: x.kind, subject_id: x.id, aspect: x.aspect, ambient: Number(!!x.ambient), source_key };
       const revoked = this.rejection(row) ?? (obs.expires != null && obs.expires <= now ? obs.expires : null);
-      put.run(x.at ?? obs.at, x.kind, x.id, x.aspect, x.value, x.weight, x.source ?? obs.source, obs.message ?? null, key, row.ambient, obs.expires ?? null, revoked);
+      put.run(x.at ?? obs.at, x.kind, x.id, x.aspect, x.value, x.weight, x.source ?? obs.source, obs.message ?? null, source_key, row.ambient, x.expires ?? obs.expires ?? null, revoked);
     }
     if (kind === 'answer' && obs.message) this.replace('mark', obs.message, now);
   }
@@ -200,7 +216,7 @@ class Preferences {
       ['mark', 'triage', 'message_id', 'marked_at', 'marked_at IS NOT NULL'],
       ['mark', 'triage', 'message_id', 'COALESCE(feedback_at, 0)', 'feedback IS NOT NULL'],
       ['mark', 'notice', 'id', 'marked_at', 'marked_at IS NOT NULL'],
-      ['mark', 'mail_triage', 'message_id', 'feedback_at', 'feedback_at IS NOT NULL'],
+      ['mark', 'mail_triage', 'message_id', 'COALESCE(feedback_at, created_at, 0)', 'feedback IS NOT NULL OR alert_mark IS NOT NULL'],
       ['outcome', 'notification', 'message_id', 'sent_at', `message_id IS NOT NULL AND
         (tapped_at IS NOT NULL OR dismissed_at IS NOT NULL OR replied_at IS NOT NULL OR visible_at IS NOT NULL)`],
     ];
@@ -211,7 +227,7 @@ class Preferences {
       let at = Number.MAX_SAFE_INTEGER, rid: string | number = table === 'notice' ? '\uffff' : at;
       const page = db.query<{ id: string; at: number; rid: number | string }, [number, number | string]>(
         `SELECT ${col} AS id, ${time} AS at, ${cursor} AS rid FROM ${table}
-         WHERE ${where} AND (${time}, ${cursor}) < (?, ?) ORDER BY ${time} DESC, ${cursor} DESC LIMIT 64`);
+         WHERE (${where}) AND (${time}, ${cursor}) < (?, ?) ORDER BY ${time} DESC, ${cursor} DESC LIMIT 64`);
       for (;;) {
         const batch = page.all(at, rid);
         if (!batch.length) break;
@@ -332,12 +348,12 @@ class Preferences {
     if (!r.message_id || !passive.has(r.source)) return true;
     let windows = this.corrections.get(r.message_id);
     if (!windows) {
-      windows = this.db.query<Pick<Row, 'at' | 'expires_at'>, [string]>(`SELECT at, expires_at FROM evidence
+      windows = this.db.query<Pick<Row, 'at' | 'expires_at' | 'aspect'>, [string]>(`SELECT at, expires_at, aspect FROM evidence
         WHERE message_id = ? AND revoked_at IS NULL AND (source_key GLOB 'answer:*' OR source_key GLOB 'mark:*')`).all(r.message_id);
       if (this.corrections.size >= 2048) this.corrections.delete(this.corrections.keys().next().value!);
       this.corrections.set(r.message_id, windows);
     }
-    return !windows.some((x) => x.at <= now && (x.expires_at == null || x.expires_at > now));
+    return !windows.some((x) => x.aspect === r.aspect && x.at <= now && (x.expires_at == null || x.expires_at > now));
   }
 
   active(now: number) {
@@ -346,8 +362,25 @@ class Preferences {
     const active = this.db.query<Row, [number]>(`SELECT * FROM evidence
       WHERE revoked_at IS NULL AND at <= ?1 AND (expires_at IS NULL OR expires_at > ?1)`).all(now);
     const explicit = new Set(active.filter((r) => r.source_key?.startsWith('answer:') || r.source_key?.startsWith('mark:'))
-      .map((r) => r.message_id));
-    return active.filter((r) => !r.message_id || !passive.has(r.source) || !explicit.has(r.message_id));
+      .map((r) => `${r.aspect}:${r.message_id}`));
+    return active.filter((r) => !r.message_id || !passive.has(r.source) || !explicit.has(`${r.aspect}:${r.message_id}`));
+  }
+
+  private senderLabel(r: Row, n: Namer | null) {
+    const id = r.subject_id;
+    const identity = this.db.query<{ name: string }, [string]>(
+      'SELECT COALESCE(display_name, native_id) AS name FROM identity WHERE id = ?').get(id);
+    if (identity?.name) return identity.name;
+    if (r.message_id?.startsWith('mml_')) {
+      const address = messageContext(this.db, r.message_id)?.address;
+      if (address) return address;
+    }
+    const domain = URL.canParse(id) ? new URL(id).hostname : null;
+    if (domain) return domain;
+    if (id.includes('@')) return id;
+    const name = n?.person(id);
+    if (name && name.toLowerCase() !== 'someone') return name;
+    return id.startsWith('notice:') ? id.slice(7) : id.startsWith('idn_') ? 'This sender' : id;
   }
 
   learned(n: Namer | null, now: number) {
@@ -361,10 +394,8 @@ class Preferences {
     return [...groups].map(([key, rows]) => {
       const r = rows[0], by = estimate(rows, now).mean;
       const id = r.subject_id;
-      const sender = r.subject_kind === 'sender' ? this.db.query<{ name: string }, [string]>(
-        `SELECT COALESCE(display_name, native_id) AS name FROM identity WHERE id = ?`).get(id)?.name : null;
       const label = id === 'moment:desk' ? 'At a computer' : id === 'moment:all' ? 'Any sound'
-        : r.subject_kind === 'sender' ? sender || n?.person(id) || (id.includes('@') ? id : 'This sender')
+        : r.subject_kind === 'sender' ? this.senderLabel(r, n)
         : r.subject_kind === 'place' ? (id.startsWith('ntg_') ? n?.conversation(id) : n?.space(id)) || 'This place'
         : n ? describe(feature(r), n) : feature(r);
       const how = r.aspect === 'worth' ? by > 0 ? 'matters more' : 'matters less' :
@@ -380,16 +411,21 @@ function estimate(rows: Row[], now: number, prior = { mean: 0, variance: PRIOR_V
   let implicit = 0;
   for (const r of rows) if (passive.has(r.source)) implicit += r.weight * decay(r.at, now);
   const groups = new Map<string, Estimate['top'][number]>();
-  for (const r of rows) {
+  // A direction is a bound, not a request to undo a stronger correction already made.
+  // Replay in observation order so decay, Forget and merging subjects all use the same bounds.
+  for (const r of rows.sort((a, b) => a.at - b.at || a.id - b.id)) {
     const weight = r.weight * decay(r.at, now) / (passive.has(r.source) ? Math.max(1, implicit) : 1);
-    sum += r.value * weight;
+    const directional = r.source_key?.startsWith('answer:') || r.source_key?.startsWith('mark:');
+    const value = !directional || !r.value ? r.value :
+      r.value < 0 ? Math.min(r.value, sum / precision) : Math.max(r.value, sum / precision);
+    sum += value * weight;
     precision += weight;
     const key = JSON.stringify([r.subject_kind, r.subject_id, r.source]);
     const group = groups.get(key);
     if (group) {
-      group.value += (r.value - group.value) * weight / (group.weight + weight);
+      group.value += (value - group.value) * weight / (group.weight + weight);
       group.weight += weight;
-    } else groups.set(key, { kind: r.subject_kind, id: r.subject_id, source: r.source, weight, value: r.value });
+    } else groups.set(key, { kind: r.subject_kind, id: r.subject_id, source: r.source, weight, value });
   }
   const top = [...groups.values()].sort((a, b) => b.weight - a.weight);
   return { mean: sum / precision, variance: 1 / precision, effectiveN: (precision - 1 / prior.variance) / 4, top: top.slice(0, 3) };

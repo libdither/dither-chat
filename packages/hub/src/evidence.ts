@@ -35,6 +35,7 @@ interface Measurement {
   ambient?: boolean;
   at?: number;
   source?: string;
+  expires?: number;
 }
 interface Observation {
   key: string;
@@ -119,9 +120,10 @@ function answerRows(r: Row, a: Row, weight: number): Measurement[] {
     if (ex.want != null) distribute(rows, targets, 'worth', ex.want ? 0.85 : negative, weight, ex.only);
     if (ex.wait && !(less && !targets.sender)) {
       const [minutes, hour, day] = ex.wait;
+      const neg = isNegativeAnswer(a);
       const urgency = a.answer === 'alert_wrong' ? (facts.shape === 'notice' ? -5.5 : -2) : a.answer === 'should_alert' ? 1.4 :
-        minutes === 1 ? 3 : hour === 0 ? -2.5 : minutes === 0 && isNegativeAnswer(a) ? -1.2 :
-        hour === 1 ? 1.6 : day === 0 ? -1.5 : day === 1 ? 0.4 : -2;
+        neg ? (hour === 0 ? -2.5 : minutes === 0 ? -1.2 : day === 0 ? -1.5 : -2) :
+        minutes === 1 ? 3 : hour === 1 ? 1.6 : day === 1 ? 0.4 : -2;
       distribute(rows, targets, 'urgency', urgency, weight, ex.only);
     }
     if (ex.moment) rows.push({ kind: 'place', id: `moment:${keys[0]}`, aspect: 'timing', value: ex.moment.by, weight: weight * 0.25 });
@@ -139,13 +141,14 @@ function answerRows(r: Row, a: Row, weight: number): Measurement[] {
 export const ratings = { more: 2, worth: 1, less: 0.4, waste: 0.1 };
 export const RATING_PRECISION = 1 / 0.22;
 
-export function mailAt(db: Database, cid: string, person: string | null, at: number) {
+export function mailAt(db: Database, cid: string, person: string | null, at: number): string | null {
   if (!cid.startsWith('mth_') || !db.query("SELECT 1 FROM sqlite_master WHERE name = 'mail_message'").get()) return null;
-  return db.query<{ id: string }, [string, number, string | null]>(`SELECT m.id FROM mail_message m
-    LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
-    WHERE m.thread_id = ?1 AND m.received_at <= ?2 AND m.addressed != 'self' AND m.draft = 0
-      AND (?3 IS NULL OR ?3 IN (i.person_id, i.id, lower(m.from_addr)))
-    ORDER BY m.received_at DESC, m.id DESC LIMIT 1`).get(cid, at, person)?.id ?? null;
+  const rows = db.query<Row, [string, number]>(`SELECT m.id, i.person_id, i.id AS identity_id, lower(m.from_addr) AS addr
+    FROM mail_message m LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
+    WHERE m.thread_id = ? AND m.received_at <= ? AND m.addressed != 'self' AND m.draft = 0
+    ORDER BY m.received_at DESC, m.id DESC`).all(cid, at);
+  return rows.find((r) => !person || person === r.person_id || person === r.identity_id ||
+    (r.addr && (person === r.addr || person === `mail_sender:${r.addr}` || person === hubId('idn', 'email', r.addr))))?.id ?? null;
 }
 
 function session(db: Database, id: string): Observation | null {
@@ -172,29 +175,48 @@ function session(db: Database, id: string): Observation | null {
 
 // A single exposure can be reported against several push attempts. Keep timing and worth independent.
 function outcome(db: Database, id: string): Observation | null {
-  const n = db.query<Row, [string]>(`SELECT conversation_id, MIN(sent_at) AS sent, MIN(replied_at) AS reply,
-    MIN(tapped_at) AS tap, MIN(visible_at) AS seen, MIN(dismissed_at) AS dismiss
-    FROM notification WHERE message_id = ? AND conversation_id IS NOT NULL GROUP BY conversation_id`).get(id);
-  if (!n) return null;
-  const subject = { kind: n.conversation_id.startsWith('ntg_') ? 'place' as const : 'chat' as const, id: n.conversation_id };
+  type Attempt = TableRow<'notification', 'conversation_id' | 'sent_at' | 'accepted' | 'delivered_at' | 'shown_at'
+    | 'tapped_at' | 'visible_at' | 'dismissed_at' | 'replied_at'>;
+  const attempts = db.query<Attempt, [string]>(`SELECT conversation_id, sent_at, accepted, delivered_at, shown_at,
+      tapped_at, visible_at, dismissed_at, replied_at FROM notification
+    WHERE message_id = ? AND conversation_id IS NOT NULL ORDER BY sent_at DESC, id`).all(id);
+  const cid = attempts[0]?.conversation_id;
+  if (!cid) return null;
+  const subject = { kind: cid.startsWith('ntg_') ? 'place' as const : 'chat' as const, id: cid };
   const rows: Measurement[] = [];
-  if (n.reply != null) rows.push({ ...subject, aspect: 'worth', value: 0.4, weight: 0.25, at: n.reply, source: 'reply' });
-  else if (n.dismiss != null) rows.push({ ...subject, aspect: 'worth', value: -0.55, weight: 0.1, at: n.dismiss, source: 'dismiss' });
-  const at = n.tap ?? n.seen;
-  if (at != null) rows.push({ ...subject, aspect: 'timing', value: at - n.sent < 600_000 ? -0.15 : 0.15,
-    weight: 0.05, at, source: n.tap != null ? 'tap' : 'read' });
-  return rows.length ? { key: `outcome:${id}`, at: n.sent, message: id, source: 'outcome', rows } : null;
+  let reply: number | undefined, dismiss: number | undefined;
+  let timing: Measurement | undefined;
+  for (const n of attempts) {
+    if (n.replied_at != null) reply = Math.min(reply ?? Infinity, n.replied_at);
+    if (n.dismissed_at != null) dismiss = Math.min(dismiss ?? Infinity, n.dismissed_at);
+    if (n.accepted === 0 && n.delivered_at == null && n.shown_at == null) continue;
+    // A visibility report can be copied to multiple attempts. Use the most recent send before
+    // that event, never a different attempt's earlier send time.
+    for (const [at, source] of [[n.tapped_at, 'tap'], [n.visible_at, 'read']] as const) {
+      if (at == null || at < n.sent_at || at >= (timing?.at ?? Infinity)) continue;
+      timing = { ...subject, aspect: 'timing', value: at - n.sent_at < 600_000 ? -0.15 : 0.15, weight: 0.05, at, source };
+    }
+  }
+  if (timing) rows.push(timing);
+  if (dismiss != null && (reply == null || dismiss < reply)) {
+    rows.push({ ...subject, aspect: 'worth', value: -0.55, weight: 0.1, at: dismiss, source: 'dismiss', expires: reply });
+  }
+  if (reply != null) rows.push({ ...subject, aspect: 'worth', value: 0.4, weight: 0.25, at: reply, source: 'reply' });
+  return rows.length ? { key: `outcome:${id}`, at: attempts[0].sent_at, message: id, source: 'outcome', rows } : null;
 }
+
+// Older hubs took a fresh clock reading for the write-through mark just after the answer.
+export const MIRROR_GRACE_MS = 2000;
 
 /** Raw marks have one owner. The synthetic mk_* rows exist for older hubs and must not vote again. */
 function mark(db: Database, id: string): Observation | null {
   const r = messageContext(db, id);
   if (!r || (r.feedback == null && r.alert_mark == null && !r.less_mark)) return null;
-  const at = r.marked_at ?? r.feedback_at ?? 0;
+  const at = r.marked_at ?? r.feedback_at ?? r.created_at ?? 0;
   const down = r.alert_mark === 0 || !!r.less_mark || r.feedback === 'drop';
-  const mirrors = db.query<Row, [string, number, number]>(`SELECT a.* FROM attn_answer a
-    WHERE a.message_id = ? AND a.at >= ? AND ${MIRRORS_MARK}
-      AND NOT (? AND a.scope IS NOT NULL)`).all(id, at, +id.startsWith('mml_'));
+  const mirrors = db.query<Row, [string, number, number, number]>(`SELECT a.* FROM attn_answer a
+    WHERE a.message_id = ? AND a.at BETWEEN ? - ${MIRROR_GRACE_MS} AND ? AND ${MIRRORS_MARK}
+      AND NOT (? AND a.scope IS NOT NULL) ORDER BY a.at DESC, a.rowid DESC LIMIT 1`).all(id, at, at, +id.startsWith('mml_'));
   if (mirrors.some((a) => isNegativeAnswer({ ...a, reason: null }) === down)) return null;
   const vote = r.feedback === 'push' ? 'sound' : r.feedback === 'quiet' ? 'show' : r.feedback === 'digest' ? 'inbox' : 'less';
   const answers = [];

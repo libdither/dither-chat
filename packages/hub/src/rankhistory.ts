@@ -9,7 +9,7 @@
  *
  * With `mail` (loadWorld's option), mail threads from a person are candidates too (mail/attention.ts): their messages
  * fold in the same time order from a second query, listed by MAIL_INBOX's rules as of each moment, with what is not
- * replayed (the account, flagged, rule 11, roles, mutes) as it is now. Opens of a thread are the log's `mail` stays
+ * replayed (the account, flagged, roles, mutes) as it is now. Opens of a thread are the log's `mail` stays
  * (and, before 2026-11-20, `conversation` stays with its id).
  */
 import type { Database } from 'bun:sqlite';
@@ -61,7 +61,7 @@ export interface Conv {
    */
   incoming: (RankingInputs & {
     ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; alertAt?: number | null;
-    triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null;
+    triagedAt?: number | null; alertMark?: boolean; vote: P.TriageDecision | null; votedAt: number | null;
     initial?: RankingInputs & { until: number };
   })[];
   /** Swipes in reverse time order. A swipe never marks the chat read. */
@@ -79,6 +79,8 @@ export interface Conv {
 /** A mail thread as a candidate: what is as it is now, and what the fold keeps. */
 export interface MailConv {
   account: string;
+  class: string;
+  history?: { at: number; class: string; unknown: boolean }[];
   unknown: boolean;
   flagged: boolean;
   /** Your own messages' Message-IDs so far: a reply to one replies to you. */
@@ -223,16 +225,23 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   let valueEndorsed: number | null = null;
   let affinity = 0;
   const levelAt = (x: Conv['incoming'][number]) => x.vote && x.votedAt != null && x.votedAt <= t ? x.vote : x.level;
-  if (m.unknown) {
+  const classification = m.history?.find((v) => v.at <= t) ?? m;
+  const bulk = classification.class === 'bulk';
+  if (!bulk && classification.class !== 'personal') return null;
+  if (bulk || classification.unknown) {
     let latest;
     for (let i = c.incoming.length - 1; i >= 0; i--) {
       const x = c.incoming[i];
-      if (x.level && (x.triagedAt == null || x.triagedAt <= t)) {
+      if ((x.level || x.triagedAt != null) && (x.triagedAt == null || x.triagedAt <= t)) {
         latest = x;
         break;
       }
     }
-    if (!latest || !inTier(levelAt(latest))) return null;
+    if (!latest) return null;
+    const marked = latest.votedAt != null && latest.votedAt <= t;
+    if (marked && latest.vote) {
+      if (latest.vote !== 'push' && latest.vote !== 'quiet') return null;
+    } else if (!(marked && latest.alertMark) && !inTier(latest.level)) return null;
   }
   for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
     const x = c.incoming[i];
@@ -250,7 +259,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const downtimeMs = turn && w.gaps?.length ? overlapMs(w.gaps, turn.addressed!, t) : 0;
   const W = MAIL_INBOX;
   const last = c.lastMessageAt ?? 0;
-  const listed = (unread > 0 && t - last <= W.unread) || (!!turn && t - turn.addressed! <= W.owed) || t - last <= W.recent || (there !== null && t - there <= W.opened);
+  const listed = (unread > 0 && t - last <= W.unread) || (!bulk && ((!!turn && t - turn.addressed! <= W.owed) || t - last <= W.recent)) || (there !== null && t - there <= W.opened);
   if (!listed) return null;
   const authorKey = turn?.authorKey ?? (m.from ? (w.personOf?.get(m.from) ?? m.from) : null);
   const person = authorKey?.startsWith('per_') ? authorKey : null;
@@ -263,7 +272,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     lastThere: there,
     mail: {
       addressed: m.addressed,
-      unknown: m.unknown,
+      unknown: classification.unknown,
       flagged: m.flagged,
       account: m.account,
       known: !!sender || threadPersons.length > 0,
@@ -506,18 +515,45 @@ interface WorldOptions {
 const hasMail = (db: Database) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_triage'`).get();
 
 /**
- * Mail threads the one-list inbox may have listed (mail/attention.ts): from a person, in Inbox, not muted, on an
- * account not hidden. mailSeen applies the unknown-sender rule as of each sample.
+ * Mail threads the one-list inbox may have listed (mail/attention.ts): in Inbox, not muted, on an
+ * account not hidden. mailSeen applies the bulk and unknown-sender rules as of each sample.
  */
 function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTallies' | 'personOf'> {
   const lc = (x: string | null) => (x ?? '').trim().toLowerCase();
+  const history = new Map<string, NonNullable<MailConv['history']>>();
+  if (hasColumn(db, 'mail_class_history', 'at')) {
+    for (const row of db.query('SELECT * FROM mail_class_history ORDER BY thread_id DESC, at DESC').iterate() as Iterable<Row>) {
+      if (!history.has(row.thread_id)) history.set(row.thread_id, []);
+      history.get(row.thread_id)!.push({ at: row.at, class: row.class, unknown: !!row.unknown });
+    }
+  }
+  // Before history existed, the last override still had a timestamp. Recover the earlier
+  // classification from the most recent decision made before it, when the facts survive.
+  const legacy = new Map<string, { at: number; class: string; unknown: boolean }>();
+  if (hasColumn(db, 'mail_override', 'at')) {
+    const overrides = db.query(`WITH changes(thread_id, at) AS (
+        SELECT key, at FROM mail_override WHERE scope = 'thread'
+        UNION ALL SELECT m.thread_id, o.at FROM mail_override o JOIN mail_message m ON m.from_addr = o.key
+          WHERE o.scope = 'sender' AND m.addressed != 'self' AND m.draft = 0
+      ) SELECT thread_id, MAX(at) AS at FROM changes GROUP BY thread_id`);
+    const prior = db.query<Row, [string, number]>(`SELECT json_extract(facts, '$.bot') AS bot, json_extract(facts, '$.known') AS known
+      FROM mail_triage WHERE thread_id = ? AND created_at < ? AND json_valid(facts)
+      ORDER BY created_at DESC, message_id DESC LIMIT 1`);
+    for (const r of overrides.iterate() as Iterable<Row>) {
+      if (history.has(r.thread_id)) continue;
+      const old = prior.get(r.thread_id, r.at);
+      if (old?.bot != null) legacy.set(r.thread_id, { at: r.at, class: old.bot ? 'bulk' : 'personal', unknown: !old.bot && old.known === 0 });
+    }
+  }
   for (const r of db
     .query(
-      `SELECT t.id, t.participants, t.flagged, a.kind, COALESCE(f.unknown, 0) AS unknown, a.address
+      `SELECT t.id, t.class, t.participants, t.flagged, a.kind, COALESCE(f.unknown, 0) AS unknown, a.address
        FROM mail_thread t JOIN mail_account a ON a.id = t.account_id LEFT JOIN mail_feature f ON f.thread_id = t.id
-       WHERE t.class = 'personal' AND t.muted = 0 AND a.hidden = 0 AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')`,
+       WHERE t.class IN ('personal', 'bulk') AND t.muted = 0 AND a.hidden = 0 AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')`,
     )
     .all() as Row[]) {
+    const old = legacy.get(r.id);
+    if (old) history.set(r.id, [{ at: old.at, class: r.class, unknown: !!r.unknown }, { ...old, at: 0 }]);
     const selfAddr = new Set([lc(r.address)]);
     let parts: { e?: string }[] = [];
     try {
@@ -537,7 +573,7 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
       incoming: [],
       lastOwn: null,
       turnFacts: [],
-      mail: { account: r.kind, unknown: !!r.unknown, flagged: !!r.flagged, mine: new Set(), addressed: null, from: null, participants: otherAddrs },
+      mail: { account: r.kind, class: r.class, history: history.get(r.id), unknown: !!r.unknown, flagged: !!r.flagged, mine: new Set(), addressed: null, from: null, participants: otherAddrs },
     });
   }
   const personOf = new Map<string, string>();
@@ -574,7 +610,7 @@ const MAIL_FOLD = `
          json_array_length(m.to_json) AS to_count,
          mt.decision, mt.level, mt.score, mt.created_at AS triaged_at, CASE WHEN m.received_at >= ?1 THEN json_extract(mt.loud_view, '$.messageValue') END AS value_json,
          CASE WHEN m.received_at >= ?1 AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
-         mt.delivered, mt.feedback, mt.feedback_at, mt.facts LIKE '%"question":true%' AS question
+         mt.delivered, mt.feedback, mt.feedback_at, mt.alert_mark, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
 
@@ -656,7 +692,7 @@ export class Rebuild {
         author: r.author || null,
         authorKey: key,
         mine: me,
-        bot: r.class === 'bulk',
+        bot: (m.history?.find((v) => v.at <= r.ts)?.class ?? r.class) === 'bulk',
         mentionsMe: directTo,
         repliesToMe: !!r.in_reply_to && m.mine.has(r.in_reply_to),
         question: !!r.question,
@@ -672,7 +708,7 @@ export class Rebuild {
     }
     m.addressed = r.addressed === 'to' || r.addressed === 'cc' ? r.addressed : 'hidden';
     m.from = r.author || null;
-    if (r.ts >= w.logStart || (m.unknown && r.decision)) {
+    if (r.ts >= w.logStart || (r.decision && (m.unknown || m.history || m.class === 'bulk'))) {
       const level = r.level ?? r.decision;
       c.incoming.push({
         ts: r.ts,
@@ -684,7 +720,8 @@ export class Rebuild {
         ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
         ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
         vote: r.feedback ?? null,
-        votedAt: r.feedback_at ?? null,
+        votedAt: r.feedback_at ?? r.triaged_at ?? null,
+        alertMark: r.alert_mark === 1,
       });
     }
   }

@@ -2054,6 +2054,7 @@ CREATE TABLE IF NOT EXISTS session_feedback (
   dismissed_at     INTEGER
 );
 CREATE INDEX IF NOT EXISTS session_feedback_pending ON session_feedback(conversation_id, created_at) WHERE rated_at IS NULL AND dismissed_at IS NULL;
+CREATE INDEX IF NOT EXISTS session_feedback_person ON session_feedback(person_key) WHERE person_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS session_feedback_rated ON session_feedback(rated_at) WHERE rated_at IS NOT NULL;
 
 -- A measurement is a log adjustment relative to the message prior. One source can teach several
