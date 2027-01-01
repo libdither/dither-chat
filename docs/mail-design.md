@@ -698,9 +698,10 @@ the app's theme, so a reply sent from here does not open as a white sheet among 
 sheet. This only chooses which part to show: the frame, its sandbox, its CSP and the allowlist are as above, and the
 HTML is still served for anyone who asks.
 
-**Links.** The page listens for clicks on the frame's document in the capture phase, prevents the default, and passes
-the href to the same opener chat links use (`desk.ts`: the desk helper, `window.open`, or Android's system browser).
-When a link's visible text names a different host than its href, a sheet asks first, showing the real host.
+**Links.** The page intercepts clicks in the frame's capture phase. As in the letter and its quoted text, a desktop
+click offers Open Link and Copy Link alongside the address. Shift-click and touch taps open directly through the
+desktop helper, a new tab or Android's system browser. When the text names a different host, every gesture
+asks first and shows the destination.
 
 **Remote images** are blocked by default and replaced by a neutral placeholder. The banner offers "Load" (this message,
 `images_allowed`) and "Always from <sender>" (`mail_sender.images`). Sanitising with images allowed rewrites each URL to

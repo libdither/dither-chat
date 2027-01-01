@@ -3,8 +3,8 @@
  * sheet in every theme, scaled down to fit the width when the mail is wider than the screen.
  *
  * Nothing runs in the frame. The page reaches into it (same origin, the only thing `allow-same-origin` is for) to size
- * it, fold the quoted part behind ···, catch every click on a link and open it the way chat's links open (a link whose
- * text names another site asks first), and hand touches to the pager so a swipe over the body still goes back.
+ * it, fold the quoted part behind ···, handle links as in the letter, and hand touches to the pager so a swipe
+ * over the body still goes back.
  * When the frame cannot load (the hub is away), the text part shows instead.
  *
  * Formatted plain HTML (`html.formatted`: bold, headings, code, and no colours or fonts of its own, as Markdown sent
@@ -15,7 +15,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { bodies } from '../../mail/api.ts';
 import { api } from '../../state.ts';
 import { mailChanged } from '../../versions.ts';
-import { askLink, linkMismatch, mailLinkActions, openOut } from './linkOut.tsx';
+import { clickMailLink, mailLinkActions } from './linkOut.tsx';
 import { pictureLabel, viewMailPicture } from './pictures.ts';
 import { openMenu } from '../menuState.tsx';
 import { longPress } from '../longpress.ts';
@@ -128,11 +128,10 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
       if (el instanceof win.HTMLImageElement) viewMailPicture(el);
       return;
     }
-    // Never followed in the frame.
-    e.preventDefault();
-    e.stopPropagation();
     const href = a.getAttribute('href') ?? '';
     if (href.startsWith('#')) {
+      e.preventDefault();
+      e.stopPropagation();
       let id = href.slice(1);
       try {
         id = decodeURIComponent(id);
@@ -140,19 +139,7 @@ function host(f: HTMLIFrameElement, doc: Document, themed: boolean): () => void 
       doc.getElementById(id)?.scrollIntoView({ block: 'start' });
       return;
     }
-    let url: URL;
-    try {
-      url = new URL(a.href);
-    } catch {
-      return;
-    }
-    if (!/^(https?|mailto):$/.test(url.protocol)) return;
-    const shown = linkMismatch(url, a.textContent ?? '');
-    if (shown) {
-      const r = f.getBoundingClientRect();
-      return askLink(url, shown, { x: r.left + e.clientX, y: r.top + e.clientY });
-    }
-    openOut(url.href);
+    clickMailLink(e, a, f);
   };
   const block = (e: Event) => e.preventDefault();
   // The app's keys (Escape, Ctrl+K) work with the focus in the frame too.

@@ -15,7 +15,7 @@ import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
-import { askLink, linkMismatch } from './mail/linkOut.tsx';
+import { mailLinkProps } from './mail/linkOut.tsx';
 import { pictureLabel, viewMailPicture } from './mail/pictures.ts';
 import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, isSelfIdentity, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
@@ -60,7 +60,7 @@ function Linked({ text }: { text: string }) {
     <>
       {linkify(text).map((p) =>
         'url' in p ? (
-          <a href={p.url} target="_blank" rel="noreferrer noopener" title={p.url}>
+          <a {...mailLinkProps(p.url)}>
             {shortLink(p.url)}
           </a>
         ) : (
@@ -119,21 +119,7 @@ function LaterWords({ m, quoteAbove }: { m: P.MessageView; quoteAbove?: boolean 
 function MailLink({ href, c, btn }: { href: string; c: P.MailInline[]; btn?: boolean }) {
   const words = inlineText(c);
   return (
-    <a
-      href={href}
-      class={btn ? 'mail-btn' : undefined}
-      target="_blank"
-      rel="noreferrer noopener"
-      title={href}
-      onClick={(e) => {
-        const url = new URL(href);
-        const shown = linkMismatch(url, words);
-        if (!shown) return;
-        e.preventDefault();
-        e.stopPropagation();
-        askLink(url, shown, { x: e.clientX, y: e.clientY });
-      }}
-    >
+    <a {...mailLinkProps(href)} class={btn ? 'mail-btn' : undefined}>
       {!words.trim() || linkIsAddress(href, words) ? shortLink(href) : <Inline xs={c} link />}
     </a>
   );
@@ -257,7 +243,7 @@ function Picture({ b }: { b: Extract<P.MailBlock, { t: 'img' }> }) {
     );
   const img = <img class="mail-pic" src={b.src} alt={b.alt ?? ''} width={b.w} height={b.h} style={shape} loading="lazy" decoding="async" />;
   return b.href ? (
-    <a class="mail-pic-link" href={b.href} target="_blank" rel="noreferrer noopener" title={b.href}>
+    <a class="mail-pic-link" {...mailLinkProps(b.href)}>
       {img}
     </a>
   ) : (

@@ -506,10 +506,12 @@ files made without the hub surviving a reload of the page (its draft does).
   touches. Opened in a tab on its own, the URL is still sandboxed by its CSP.
 - **Quotes** (`blockquote type=cite`, Gmail's, Proton's, Yahoo's, Thunderbird's and Outlook's marks) fold behind ···
   when only more quotes follow them and something is left above.
-- **Links** open the way chat's do: the desktop helper, else a new tab (Android: the system browser). The frame never
-  follows one. A link whose text names another site ("paypal.com" going to evil.example) asks first, showing where it
-  really goes; the message's ▾ details say so too, with a Reply-To that goes elsewhere and a name that is itself
-  another address.
+- **Links** in a letter, a quote or the mail as sent work alike. On a computer, click to see the address and choose
+  **Open Link** or **Copy Link**. Shift-click to open directly. A tap on a touchscreen still opens the link.
+  If the text names a different site, even Shift-click asks first and shows both sites. The message's ▾ details
+  also flag this, a Reply-To that goes elsewhere and a name that is itself another address. Links open through
+  the desktop helper when available, otherwise in a new tab (on Android, the system browser). A jump within
+  the same mail stays in the frame.
 - **Pictures and trackers** (`hub/src/mail/pictures.ts`). Each picture from the web is one of three kinds:
   - a **tracker**: a 1-2 px or hidden image, or a known open-tracking service or path (`/track/open.php`, `/wf/open`,
     …). Removed, by default; kept ("Trackers: Keep" in Settings → Mail), they load whenever any pictures load (Ones
@@ -1434,7 +1436,7 @@ is fetched by id, and the window stays "missed" until it is read.
   `DITHER_DEMO_MAIL_GMAIL=1` adds a Gmail account (a trip labelled Travel and marked Important, that you answered; Mom's photos under Family; a starred recipe; a booking
   archived under Travel; list mail), and `--gmail` checks it ("Gmail" above). Use a fresh data dir each run: reading marks threads read. With `--html` it also checks the
   frame (slice 3): no script runs in it, not even one put there by hand; no request leaves for anywhere but the hub;
-  link clicks go through the opener, and a misleading one asks first; the image banner and the proxy; quotes, `cid:`
+  desktop clicks show the address, Shift-clicks and taps open it, and a misleading link asks first; the image banner and the proxy; quotes, `cid:`
   pictures, files in the viewers; swiping back over a body. The demo's remote images are drawn by the hub itself
   (`hub/src/mail/demo-html.ts`), so a demo hub reaches nothing outside.
 - Tests: `hub/test/mail-thread.test.ts` (threading, as a table), `mail-store.test.ts`, `mail-sync.test.ts` (the fake:

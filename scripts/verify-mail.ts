@@ -170,9 +170,9 @@ async function tap([x, y]: Pt) {
   await touch('touchEnd', []);
   await drawn();
 }
-async function click([x, y]: Pt) {
+async function click([x, y]: Pt, modifiers = 0) {
   for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased'])
-    await page.send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
+    await page.send('Input.dispatchMouseEvent', { type, x, y, modifiers, button: type === 'mouseMoved' ? 'none' : 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: type === 'mouseMoved' ? 0 : 1 });
   await drawn();
 }
 // A check waits for what it checks to show, never a fixed time: on a busy machine a tap can take seconds to be drawn
@@ -2016,8 +2016,23 @@ async function htmlChecks() {
 
   for (const themeName of ['dither-dark', 'dither-light']) {
     const tag = `html desktop ${themeName}`;
-    await page.size(1400, 900);
+    const shift = 8;
+    const events = 'a[href="https://library.example/events"]';
+    const rsvp = 'a[href="https://library-events.example/rsvp"]';
+    await page.size(1440, 900);
     await theme(themeName, inList('v:updates:*', autumn.id));
+    await stubOpen();
+    await click(await at(`${autumnCard} .mail-words ${events}`));
+    await page.until(`document.querySelector('.cm-target')?.textContent === 'https://library.example/events'`);
+    check(`${tag}: a click in the letter offers a shortcut without opening`, !(await opened()).length && await page.eval(`document.querySelector('.cm-item .cm-detail')?.textContent.includes('Shift-click')`));
+    await click(await menuItem('Open Link'));
+    await page.until(`!document.querySelector('.cm-root') && !history.state?.layer && window.__opened.length === 1`);
+    check(`${tag}: Open Link follows the reviewed address`, (await opened())[0][0] === 'https://library.example/events', await opened());
+    await click(await at(`${autumnCard} .mail-words ${rsvp}`), shift);
+    await page.until(`!!document.querySelector('.cm-root .mail-link-ask')`);
+    check(`${tag}: Shift-click still warns about a misleading link in a letter`, (await opened()).length === 1);
+    await page.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+    await page.until(`!document.querySelector('.cm-root') && !history.state?.layer`);
     await asSent(autumnCard, click);
     await page.until(`!!document.querySelector(${JSON.stringify(FRAME)})?.contentDocument?.querySelector('.dc-mail img[src^="/api/mail/img/"]')`, 15000);
     await stubOpen();
@@ -2025,10 +2040,14 @@ async function htmlChecks() {
     check(`${tag}: a mail that fits is not scaled`, !t.includes('scale'), t);
     await click(await inFrame('img.hero', autumnFrame));
     await checkViewer(`${tag}: the proxied picture`, `document.querySelector(${JSON.stringify(autumnFrame)}).contentDocument.querySelector('img.hero')`, click);
-    await click(await inFrame('a[href="https://library.example/events"]', autumnFrame));
-    check(`${tag}: a click opens through the app's opener`, await holds(`window.__opened?.[0]?.[0] === 'https://library.example/events'`), await opened());
-    await click(await inFrame('a[href="https://library-events.example/rsvp"]', autumnFrame));
-    await page.until(`!!document.querySelector('.cm-root .cm-item')`, 5000);
+    const point = await inFrame(events, autumnFrame);
+    await click(point);
+    await page.until(`document.querySelector('.cm-target')?.textContent === 'https://library.example/events'`);
+    check(`${tag}: a click in the frame does not open a page`, !(await opened()).length);
+    await click(point, shift);
+    check(`${tag}: Shift-click at the same spot opens through the app's opener`, await holds(`window.__opened.length === 1 && window.__opened[0][0] === 'https://library.example/events' && !document.querySelector('.cm-root') && !history.state?.layer`), await opened());
+    await click(await inFrame(rsvp, autumnFrame), shift);
+    await page.until(`!!document.querySelector('.cm-root .mail-link-ask')`, 5000);
     check(`${tag}: a link whose text names another site asks first`, (await page.eval<string>(`document.querySelector('.cm-root').textContent`)).includes('goes to library-events.example') && (await opened()).length === 1);
     await page.eval(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
     check(`${tag}: no sideways overflow`, !(await overflow()).length, await overflow());
