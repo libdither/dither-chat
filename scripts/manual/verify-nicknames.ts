@@ -37,7 +37,7 @@ const check = (ok: unknown, what: string, detail: unknown = '') => {
 const { page: p, close } = await launch();
 const at = async (sel: string, pick = '') => {
   const r = await p.eval<{ x: number; y: number } | null>(
-    `(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getBoundingClientRect().width > 0 && x.innerText.includes(${JSON.stringify(pick)})); if (!e) return null; e.scrollIntoView({ block: 'center' }); const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`,
+    `(() => { const e = [...document.querySelectorAll(${JSON.stringify(sel)})].find((x) => x.getBoundingClientRect().width > 0 && x.innerText.includes(${JSON.stringify(pick)})); if (!e) return null; e.scrollIntoView({ block: 'center', behavior: 'instant' }); const b = e.getBoundingClientRect(); return { x: b.x + b.width / 2, y: b.y + b.height / 2 }; })()`,
   );
   if (!r) throw new Error(`nothing matches ${sel} ${pick}`);
   return r;
@@ -65,15 +65,13 @@ const clearFocused = () =>
   p.eval(`(() => { const t = document.activeElement; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(t, ''); t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 const tile = (handle: string) => p.eval<string>(`[...document.querySelectorAll('.pf-acct')].find((e) => e.innerText.includes(${JSON.stringify(handle)}))?.innerText ?? ''`);
 const heads = () => p.eval<string[]>(`[...document.querySelectorAll('.msg-author')].map((e) => e.innerText.trim())`);
-const profile = async (pid: string) => {
-  await p.goto(`${hub}/#/p/${pid}`);
-  await p.until(`!!document.querySelector('.profile-page .pf-hero')`, 15000);
-  await Bun.sleep(300);
+const kitProfile = async () => {
+  await p.goto(`${hub}/#/p/${kit.id}`);
+  await p.until(`[...document.querySelectorAll('.pf-acct')].some(e => e.innerText.includes('kit.work'))`, 15000);
 };
-const chat = async (hash: string) => {
+const chat = async (hash: string, title: string) => {
   await p.goto(`${hub}/${hash}`);
-  await p.until(`document.querySelectorAll('.msg').length > 1`, 15000);
-  await Bun.sleep(300);
+  await p.until(`document.querySelector('.conv-head-name')?.innerText === ${JSON.stringify(title)} && document.querySelectorAll('.msg').length > 1`, 15000);
 };
 const api = (method: string, path: string, body: unknown) => fetch(`${hub}${path}`, { method, body: JSON.stringify(body) });
 
@@ -81,7 +79,7 @@ await p.size(1280, 900);
 
 // ---- Kit's profile: the demo's nickname on a tile, and one set and taken away from another tile's menu.
 check(alt?.nickname === 'Kit, raid nights' && kit.nameSource === 'merge', 'the demo gives one of Kit’s accounts a nickname, and Kit stays Kit', [alt?.nickname, kit.name]);
-await profile(kit.id);
+await kitProfile();
 let t = await tile('kit_alt');
 check(t.startsWith('Kit, raid nights') && t.includes('their name: kit (raid)'), 'its tile says the nickname, and the account’s own name beneath it', t.split('\n').slice(0, 3));
 if (shots) {
@@ -102,7 +100,8 @@ check((await p.eval<string>(`document.querySelector('.pf-title h1')?.innerText ?
 
 // ---- Kit's chat: the heads follow, the identity menu has the entries, and the name has no pencil.
 const kitDm = boot.conversations.find((c: any) => c.shape === 'direct' && c.participantIds.includes(work.id));
-await chat(`#/inbox/c/${kitDm.id}`);
+await chat(`#/inbox/c/${kitDm.id}`, kit.name);
+await p.until(`['Kit at work', 'Kit, raid nights'].every(name => [...document.querySelectorAll('.msg-author')].some(e => e.innerText.trim() === name))`, 15000);
 let h = await heads();
 check(h.includes('Kit at work') && h.includes('Kit, raid nights'), 'Kit’s chat names those accounts’ messages by your nicknames', [...new Set(h)]);
 check(!(await p.eval<boolean>(`!!document.querySelector('.conv-head .pair-nick-edit')`)), 'a chat of several routes has no pencil by its name');
@@ -112,23 +111,24 @@ if (shots) {
   await p.shot(`${shots}/2-chat-nicknamed-head.png`);
 }
 await click('.msg-author', 'Kit at work', 'right');
-await Bun.sleep(200);
+await p.until(`[...document.querySelectorAll('[role="menuitem"]')].some(e => e.textContent.trim() === 'Change Nickname…')`, 15000);
 items = await menu();
 check(items.includes('Change Nickname…') && items.includes('Remove Nickname'), 'a message head’s menu: Change Nickname… and Remove Nickname', items);
 await escape();
 
-await profile(kit.id);
+await kitProfile();
 items = await editRow('kit.work');
 await pickEdit('Remove Nickname');
 await p.until(`[...document.querySelectorAll('.pf-acct')].some((e) => e.innerText.startsWith('Kit Okafor'))`, 5000).catch(() => {});
 t = await tile('kit.work');
 check(t.startsWith('Kit Okafor') && !t.includes('their name'), 'Remove Nickname gives the tile its own name back', t.split('\n').slice(0, 2));
-await chat(`#/inbox/c/${kitDm.id}`);
+await chat(`#/inbox/c/${kitDm.id}`, kit.name);
+await p.until(`[...document.querySelectorAll('.msg-author')].some(e => e.innerText.trim() === 'Kit Okafor')`, 15000);
 h = await heads();
 check(!h.includes('Kit at work') && h.includes('Kit Okafor'), 'and the heads follow', [...new Set(h)]);
 
 // ---- One route: the pencil by the name; the header and the inbox row follow.
-await chat(`#/inbox/c/${soloDm.id}`);
+await chat(`#/inbox/c/${soloDm.id}`, solo.name);
 const row = () => p.eval<string>(`[...document.querySelectorAll('.sidebar [data-row]')].filter((e) => e.dataset.row.includes(${JSON.stringify(soloDm.id)})).map((e) => e.innerText).join(' | ')`);
 check((await row()).includes(solo.name), `${solo.name} has a row in the inbox`, (await row()).slice(0, 80));
 check(await p.eval<boolean>(`!!document.querySelector('.conv-head .pair-nick-edit')`), `${solo.name}’s one-route chat has the pencil`);
@@ -167,7 +167,7 @@ check(old1.status === 400 && old2.status === 400 && said.includes('/api/identiti
 
 // ---- A phone: the tile still reads.
 await p.size(390, 844, true);
-await profile(kit.id);
+await kitProfile();
 t = await tile('kit_alt');
 check(t.startsWith('Kit, raid nights') && t.includes('their name'), 'on a phone too', t.split('\n').slice(0, 2));
 if (shots) {
