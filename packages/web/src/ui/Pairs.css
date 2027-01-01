@@ -77,27 +77,65 @@
   .pair-token .avatar-net {
     display: none;
   }
-  /* Nickname (ui/Nickname.tsx): a one-route chat's name, with a pencil that shows on hover for your nickname for their
-     account. */
-  .pair-nick-edit {
-    margin-left: 4px;
-    padding: 0 4px;
-    color: var(--text-faint);
-    font-size: 13px;
-    opacity: 0;
+  /* Keep the lock beside the name. The pencil stays visible on touch, too. */
+  .conv-head h2:has(.pair-nick-edit, .pair-nick-editor) {
+    overflow: visible;
   }
-  .conv-head h2:hover .pair-nick-edit,
-  .pair-nick-edit:focus-visible {
-    opacity: 1;
+  .icon-btn.pair-nick-edit {
+    margin-left: -3px;
+  }
+  .pair-nick-editor {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+  .conv-head .pair-nick-editor {
+    display: contents;
+  }
+  .conv-head .pair-nick-input {
+    max-width: 14em;
   }
   .pair-nick-input {
-    font: inherit;
-    color: var(--text);
-    background: var(--bg-raised);
-    border: 1px solid var(--accent);
-    border-radius: 6px;
-    padding: 0 6px;
-    width: 12em;
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: inset 0 -1px var(--accent);
+    outline: none;
+    caret-color: var(--accent);
+  }
+  .pair-nick-editor .icon-btn,
+  .icon-btn.pair-nick-edit {
+    flex: none;
+    width: 26px;
+    height: 23px;
+    order: 1;
+    z-index: var(--z-base); /* The touch targets extend over the route line. */
+    border-radius: var(--radius-sm);
+  }
+  @container center (max-width: 540px) {
+    .conv-head:has(.pair-nick-editor) .conv-head-actions {
+      display: none;
+    }
+  }
+  @media (pointer: coarse) {
+    .icon-btn.pair-nick-edit {
+      height: 40px;
+      width: 40px;
+      margin-block: -6px -10px;
+    }
+    .pair-nick-editor .icon-btn {
+      height: 42px;
+      width: 42px;
+    }
+    /* Centre the actions across both lines without moving the name or the route. */
+    .conv-head .pair-nick-editor .icon-btn {
+      margin-bottom: -19px;
+    }
   }
   /* Under a person's chat's name: the line any direct conversation has (where your message goes), which opens the list. */
   .pair-dd {
