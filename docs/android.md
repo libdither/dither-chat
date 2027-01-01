@@ -298,17 +298,18 @@ Reply sends through the hub. Which devices get a message at all is up to each de
 
 ### How a message notification looks
 
-A push says which tier its message is in ([notifications.md](notifications.md)): `tier` is `push` for an alert,
-`quiet` for a Conversation and `digest` for a row of the ranked list, and `importance` (0 to 1) says where a list row
-comes. A hub from before the tiers sends only `level`, which is read as a Conversation when it is `quiet` and as an
-alert otherwise. Each has a channel, so Android's own settings can change one and leave the others: **Sound**
-(`messages`, the only one that sounds), **Show (silent, in the shade)** (`messages-shade`) and **Ranked list
-(silent)** (`list`). The `messages` id is older than the tiers and the scale, so a sound someone set on it stays.
+The hub sends a chat's [tier](notifications.md) and its loudness divided by 100 as `importance`. The phone uses
+three channels for chat messages. Android settings control how they appear and sound.
 
-**Show is minimized** (`IMPORTANCE_MIN`): in the shade only, with no sound, vibration, status-bar icon or lock-screen
-card. Android never lowers the importance of a channel that is already there, so Show has a new id, and the app deletes
-the channels it no longer uses at each start: the old silent one (`messages-quiet`, low) and the next look's bundle
-(`next-look`), which went with the next look ([notifications.md](notifications.md#one-scale-loudness)).
+| Level | When | Default |
+|---|---|---|
+| Sound | `push` with an alert | `messages`, high importance, sound and possible heads-up |
+| Regular | `quiet` with importance at least 0.55, or a `push` muted on delivery | `messages-regular`, low importance, a separate row without sound |
+| Silent | other `quiet` chats, including ones missing importance | `messages-shade`, minimum importance, minimized together in the shade |
+
+Sound and Silent keep their existing channel ids and user settings. A hub from before the tiers sends only `level`,
+which counts as `quiet` when it says quiet and as `push` otherwise. Legacy `digest` rows still use the separate
+Ranked list channel (`list`), with importance determining the order. **Inbox only** never posts a list notification.
 
 **An alert or a Conversation** is a conversation notification, as Discord, Signal and Google Messages post them
 (`Notifications.kt`, design in [research/notification-design.md](research/notification-design.md) §7–8):
@@ -329,18 +330,17 @@ the channels it no longer uses at each start: the old silent one (`messages-quie
   `setLocusId`, so Android 11+ draws it in the conversation layout: the shortcut's picture in the icon slot, with the
   small icon, the network's mark in its colour, as a badge on it. No large icon. The shortcut opens the conversation.
   Without a valid long-lived shortcut Android falls back to the plain layout, with the picture missing.
-- **A row of its own, when it sounds.** An alert is in a group of its own (`conv:<id>`, the shortcut's id) that never
+- **A row of its own.** A Sound or Regular chat is in a group of its own (`conv:<id>`, the shortcut's id) that never
   gets a summary, and Android shows a notification like that as a separate row in its Conversations section. With no
   group at all, Android 15 gathers an app's notifications into a bundle of its own making (`ranker_group`); it did that
   to five Conversations.
-- **Show ones fold together.** A Conversation (Show) is in the shared group `dither-shade` under one silent summary,
+- **Silent chats fold together.** A Silent chat is in the shared group `dither-shade` under one silent summary,
   *N chats* with their names, so several quiet ones are one row of the shade. The fold is only how they look: each
   still comes when its message does, and the summary goes once the last of them is read or swiped away (recent local
   adds and removals are settled in `shadeChanges` so concurrent clears never leave an orphaned summary, and swiping a
   quiet row invokes `DismissReceiver` with `shade: true`).
-- **One notification through a change of tier.** The tag is the same for both tiers, so a Conversation that gets an
-  alert, or an alert followed by a Conversation, stays one notification: it moves to the other channel, and into or
-  out of the fold.
+- **One notification through a change of tier.** The tag stays the same across all three levels. A change of level moves
+  the same row between channels and into or out of the bundle.
 - **Bursts.** `setOnlyAlertOnce(!alert)`: a push with `alert: false` changes the text without sound, vibration or
   heads-up. When it is the conversation's first notification it is muted with `GROUP_ALERT_SUMMARY`: a notification
   in a group that leaves alerting to the group's summary never alerts, and its group has none. That is what
@@ -397,28 +397,30 @@ Conversations section.
 **Swiped away.** Every kind reports `dismissed` from its delete intent, a list row also when the whole bundle is
 swiped. What the app cancels itself (a clear, a row that left the list, a mark) reports nothing.
 
-**Answers** ([notifications.md](notifications.md#answers)) are buttons, after Reply where there is one. A chat
-message's go to `/api/loudness/answers` as `{ messageId, answer, source: "notification" }`:
+**[Feedback](notifications.md#answers)** follows Reply where available. Each tap moves one step. The Quieter
+button names its destination, including **Quieter → Inbox** on a Silent row.
 
-| Row | Button | `answer` | The row |
-|---|---|---|---|
-| Sounded | Worth it | `worth` | goes |
-| Sounded | Could have waited | `could_wait` | goes |
-| Shown now | Quieter | `quieter` | goes |
-| Shown now | Louder | `louder` | stays |
-| List | Quieter | `quieter` | goes |
-| List | Louder | `louder` | stays |
+| Current row | Quieter | Louder |
+|---|---|---|
+| Sound | Regular | — |
+| Regular | Silent | Sound |
+| Silent | Inbox only | Regular |
+
+The app posts the requested level (`sound`, `regular`, `silent` or `inbox`) as `answer` to `/api/loudness/answers`,
+along with `messageId`, `source: "notification"` and the original level. A further move supplies the previous
+answer id. Returning to the starting level undoes that correction. Once saved, the row updates quietly with the
+new level and actions, preserving Reply, the messages and the tap target. Inbox only removes the row and leaves the
+chat unread in the inbox. A failed save leaves the actions available. A late result cannot move a replacement row.
+
+Legacy list rows still send `quieter` (closes the row) or `louder` (leaves it there).
 
 A notice keeps the marks from before, to `/api/messages/<id>/feedback`: *Not urgent* (`{ "alert": false }`) on one
 that sounded, *Should have alerted* (`{ "alert": true }`) on a silent one, *Less like this* (`{ "less": true }`) and
 *Should have alerted* on a list row. Mail (`mailThreadId`), any tier: *Less like this*, `{ "less": true }` to
 `/api/mail/triage/<id>/vote`.
 
-The next release after the scale is a minor one (the channels and the buttons change); its tag is pushed with the
-other releases'.
-
-A row that stays loses the button once the hub has taken the mark, so it shows that it went; if the hub could not be
-reached the button is still there. A push without `messageId` (a request) has no marks.
+A legacy mark that leaves its row visible loses its button once the hub accepts it.
+A push without `messageId` (a request) has no marks.
 
 Checked on the emulator's Android 15 (2026-11-10), with payloads from adb and a stand-in for the hub that wrote down
 what the app sent: five Conversations as five rows in the Conversations section (one bundle without the group keys);

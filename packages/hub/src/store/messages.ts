@@ -1310,7 +1310,16 @@ export function messageViews(host: MessagesHost, rows: Row[]): P.MessageView[] {
     .query(
       `SELECT t.*,
          (SELECT vote FROM attn_answer WHERE id = 'vote_' || t.message_id) AS rating,
-         (SELECT answer FROM attn_answer WHERE message_id = t.message_id AND scope IS NULL AND reason IS NULL AND source IN ('sheet', 'notification') AND answer IN ('louder', 'quieter', 'sooner', 'could_wait') ORDER BY at DESC LIMIT 1) AS bell_answer
+         (SELECT CASE answer
+            WHEN 'sound' THEN 'sooner'
+            WHEN 'regular' THEN CASE band WHEN 'sound' THEN 'could_wait' ELSE 'louder' END
+            WHEN 'silent' THEN 'quieter'
+            WHEN 'inbox' THEN 'quieter'
+            ELSE answer END
+          FROM attn_answer WHERE message_id = t.message_id AND scope IS NULL AND reason IS NULL
+            AND source IN ('sheet', 'notification')
+            AND answer IN ('louder', 'quieter', 'sooner', 'could_wait', 'sound', 'regular', 'silent', 'inbox')
+          ORDER BY at DESC LIMIT 1) AS bell_answer
        FROM triage t WHERE message_id IN (SELECT value FROM json_each(?))`,
     )
     .all(idsJson) as Row[];

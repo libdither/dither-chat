@@ -4,6 +4,10 @@ import android.app.RemoteInput
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.widget.Toast
+import org.libdither.chat.Notifications.Level
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ExecutorService
@@ -158,19 +162,45 @@ class DismissReceiver : BroadcastReceiver() {
     }
 }
 
-/**
- * An answer or a mark from the shade (docs/notifications.md): the hub learns from it. Most take the row away at once;
- * after "Louder" (or a notice's "Should have alerted") the row stays, without that button once the hub has it. Mail
- * keeps its marks itself, on its own route.
- */
+/** A chat moves only after the hub saves the level. Older actions and non-chat marks keep their own behavior. */
 class VoteReceiver : BroadcastReceiver() {
+    companion object {
+        private val moving = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    }
+
     override fun onReceive(c: Context, intent: Intent) {
         val message = intent.getStringExtra("message") ?: return
         val mark = Notifications.Mark.of(intent.getStringExtra("mark")) ?: return
         val path = mark.path(message, intent.getBooleanExtra("mail", false)) ?: return
         val tag = intent.getStringExtra("tag")
-        if (mark.closes && tag != null) Notifications.cancel(c, tag)
         val app = c.applicationContext
+        val token = intent.action
+        if (token != null && tag != null) {
+            val original = Level.entries.find { it.id == intent.getStringExtra("original") } ?: return
+            val target = Level.entries.find { it.id == intent.getStringExtra("level") }?.step(mark) ?: return
+            val body = mark.body(message).put("answer", target.id).put("original", original.id)
+                .put("previous", intent.getStringExtra("previous"))
+            Notifications.runAsync(this) {
+                if (!moving.add(token)) return@runAsync
+                try {
+                    if (NotificationRender.feedbackRow(app, tag, token) == null) return@runAsync
+                    val saved = runCatching {
+                        val (code, text) = Hub.request(app, "POST", path, body, timeoutMs = Notifications.RECEIVER_TIMEOUT_MS, capTotal = true)
+                        if (code in 200..299) JSONObject(text).getString("answerId") else null
+                    }.getOrNull()
+                    if (saved == null) {
+                        Handler(Looper.getMainLooper()).post { Toast.makeText(app, "Could not save notification level", Toast.LENGTH_SHORT).show() }
+                    } else {
+                        val marks = target.marks(message, original, saved.takeUnless { target == original })
+                        NotificationRender.move(app, tag, token, marks, intent.getStringExtra("nid"), intent.getStringExtra("device"))
+                    }
+                } finally {
+                    moving.remove(token)
+                }
+            }
+            return
+        }
+        if (mark.closes && tag != null) Notifications.cancel(c, tag)
         Notifications.runAsync(this) {
             val code = runCatching {
                 Hub.request(app, "POST", path, mark.body(message), timeoutMs = Notifications.RECEIVER_TIMEOUT_MS, capTotal = true).first
