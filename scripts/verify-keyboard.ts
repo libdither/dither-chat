@@ -65,14 +65,16 @@ async function tap(p: Page, sel: string) {
   await touch(p, 'touchStart', pt);
   await touch(p, 'touchEnd');
 }
-/** Hold the last message in sight until its menu is up: one of plain words, as a link or a mention has a menu of its own. */
-async function hold(p: Page) {
-  const pt = await p.eval<{ x: number; y: number }>(`(() => {
+/** The last plain message in sight. A link or a mention has a menu of its own. */
+function messagePoint(p: Page) {
+  return p.eval<{ x: number; y: number }>(`(() => {
     const s = document.querySelector('.timeline-scroll').getBoundingClientRect();
     const r = [...document.querySelectorAll('.timeline-scroll .msg .msg-body')].filter((m) => !m.querySelector('a, button, [class*=mention]')).map((m) => m.getBoundingClientRect()).filter((r) => r.top > s.top && r.bottom < s.bottom).pop();
     return { x: r.x + 20, y: r.y + r.height / 2 };
   })()`);
-  await touch(p, 'touchStart', pt);
+}
+async function hold(p: Page) {
+  await touch(p, 'touchStart', await messagePoint(p));
   await p.until(`!!document.querySelector('.cm-sheet')`);
   await touch(p, 'touchEnd');
   await at(p, '.cm-sheet .sheet-quick button');
@@ -227,6 +229,12 @@ async function app(p: Page) {
 
   // Quick reactions over the keyboard.
   await p.eval(`document.querySelector('${BOX}').setSelectionRange(5, 12)`);
+  // WebView's native hold can move focus off the draft before the sheet mounts.
+  // Headless Chromium only sends mouse events on release, so play that order here.
+  await p.eval(`window.addEventListener('pointerdown', e => {
+    if (!e.defaultPrevented) document.activeElement.blur();
+    e.target.dispatchEvent(new PointerEvent('contextmenu', { bubbles: true, cancelable: true, pointerType: 'touch' }));
+  }, { once: true })`);
   await hold(p);
   const sheet = await bottom(p, '.cm-sheet');
   check((await log(p)) === '' && (await focus(p)) === 'box' && sheet === H - KB && (await bottom(p)) === H - KB, 'a long press puts the quick reactions over the keyboard, and nothing moves', { sheet, focus: await focus(p) });
@@ -303,6 +311,13 @@ async function browser(p: Page) {
   await size(H - KB);
   await p.until(`!document.querySelector('.kp')`);
   check((await bottom(p)) === H - KB && (await selection(p)) === 'written', 'browser: and the keyboard takes the panel\'s place', await bottom(p));
+  await hold(p);
+  await back(p);
+  await noSheet(p);
+  check((await focus(p)) === 'box' && (await selection(p)) === 'written', 'browser: a hold keeps the draft focused and selected');
+  await touch(p, 'touchStart', await messagePoint(p));
+  await touch(p, 'touchEnd');
+  check((await focus(p)) !== 'box', 'browser: a short tap on a message still dismisses the keyboard');
 }
 
 const hub = await startDemoHub({ prefix: 'dither-keyboard-hub-' });
