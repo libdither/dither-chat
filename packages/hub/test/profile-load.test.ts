@@ -14,6 +14,7 @@ import { buildApiRouter } from '../src/server.ts';
 import { Store } from '../src/store.ts';
 import { Clocks } from '../src/theirclock.ts';
 import { Triage } from '../src/triage.ts';
+import { FakeClock } from './fixtures/clock.ts';
 import { recordPlans, type RecordedQuery } from './fixtures/query-plans.ts';
 
 // A registration counts only when dispatch actually reaches its handler. Use the server's own router
@@ -81,7 +82,7 @@ function hazards(path: string, { sql, plan, sorts }: RecordedQuery): string[] {
   return bad;
 }
 
-async function seed(store: Store, mail: MailHub) {
+async function seed(store: Store, mail: MailHub, clock: FakeClock) {
   const now = Date.now();
   store.setRetention({ ...store.retention(), changes: true, adversarial: true, presence: true, statuses: true, voice: true, members: true });
   const acc = store.createAccount({ network: 'discord', label: 'Chat', color: '#123', adapter: 'demo' });
@@ -113,7 +114,11 @@ async function seed(store: Store, mail: MailHub) {
   const contacts = mailPeople(mail)!;
   contacts.connect(store);
   mail.start();
-  await mail.sync('acc_test')!.whenSynced();
+  const sync = mail.sync('acc_test')!;
+  await clock.wait(sync.whenSynced());
+  // Background mailbox writes must finish before the query recorder measures the GET handlers.
+  await clock.until(() => !sync.backfill.running, 60_000, 'mail backfill');
+  sync.stop();
   contacts.settle();
   mailPlaces(mail)!.ensureOwn();
   store.mergePersons(person, store.ensurePerson(hubId('idn', 'email', 'peer@example.org')));
@@ -130,13 +135,15 @@ async function seed(store: Store, mail: MailHub) {
 test('profile and chat GETs use indexed reads', async () => {
   const store = new Store(':memory:', () => null);
   const db = store.db;
+  const clock = new FakeClock();
   const backend = new FakeMailBackend();
+  backend.clock = clock;
   const me = { name: 'Me', email: 'me@example.org' };
   backend.addAccount('acc_test', me);
   backend.put('acc_test', { mailboxId: 'Sent', messageId: '<note@example.org>', from: [me], to: [{ name: 'Peer', email: 'peer@example.org' }], subject: 'Note', receivedAt: Date.now() });
-  const mail = new MailHub({ db, backend, log: () => {} });
+  const mail = new MailHub({ db, backend, clock, log: () => {} });
   try {
-    const { id, person, dm, room, space, signal, safety } = await seed(store, mail);
+    const { id, person, dm, room, space, signal, safety } = await seed(store, mail, clock);
     const router = new ReadRouter();
     buildApiRouter(router);
     const run = closeness(db);
