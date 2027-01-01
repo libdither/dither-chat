@@ -84,6 +84,21 @@
   .icon-btn.pair-nick-edit {
     margin-left: -3px;
   }
+  .pair-nick-saved {
+    color: var(--good);
+  }
+  .pair-nick-saving {
+    width: 13px;
+    height: 13px;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .pair-nick-saving {
+      animation: spin 0.8s linear infinite;
+    }
+  }
   .pair-nick-editor {
     display: flex;
     align-items: center;

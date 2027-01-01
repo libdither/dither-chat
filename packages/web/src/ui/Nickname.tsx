@@ -5,27 +5,67 @@
  * profile or the identity menu.
  */
 import { http } from '@dither-chat/protocol';
+import { effect } from '@preact/signals';
 import './Pairs.css';
 import './ChatTimeline.css';
 import type * as P from '@dither-chat/protocol';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { accountName } from '../chatroutes.ts';
+import { nicknamePreviews, nicknameSaves } from '../model/nicknames.ts';
 import { netName } from '../model.ts';
 import { askPrompt } from '../confirm.ts';
-import { callEndpoint, isSelfIdentity, toast } from '../state.ts';
+import { callEndpoint, db, isSelfIdentity, toast } from '../state.ts';
 import { Icon } from './icons.tsx';
 import type { MenuEntry } from './menuState.tsx';
 
 /** What the account calls itself on its network, without your nickname. */
 export const ownName = (i: P.IdentityView) => accountName({ ...i, nickname: null });
 
-/** Leaving the displayed name as it was must not turn a network name into a fixed nickname. */
+function resetName(target: P.PersonView | P.IdentityView) {
+  if ('network' in target) return ownName(target);
+  const face = db.identities.peek(target.faceId ?? target.identityIds[0]);
+  return face ? accountName(face) : target.name;
+}
+
 function saveNickname(target: P.IdentityView | P.PersonView, text: string, initial?: string) {
-  const nickname = text.trim() || null;
-  if (nickname === initial?.trim() || nickname === (target.nickname ?? null)) return;
-  const edit = { params: { id: target.id }, body: { nickname } };
-  const saved = 'network' in target ? callEndpoint(http.nickname, edit) : callEndpoint(http.editPerson, edit);
-  void saved.catch((e) => toast({ kind: 'error', title: 'Could not save nickname', body: e.message }));
+  const { id } = target;
+  const nickname = text.trim().slice(0, 200) || null;
+  const prior = nicknamePreviews.peek(id);
+  // Leaving a displayed network name untouched must not pin it as a nickname.
+  if (nickname === initial?.trim() || nickname === (prior ? prior.nickname : target.nickname ?? null)) return;
+  const preview = { name: nickname ?? resetName(target), nickname };
+  nicknamePreviews.set(id, preview);
+
+  // Allow editing again immediately. Send writes in order and only acknowledge the current one.
+  const edit = { params: { id }, body: { nickname } };
+  const send = (): Promise<unknown> => 'network' in target ? callEndpoint(http.nickname, edit) : callEndpoint(http.editPerson, edit);
+  const previous = nicknameSaves.peek(id);
+  const request = previous && !previous.saved ? previous.request.then(send, send) : send();
+  const pending = { request, saved: false };
+  nicknameSaves.set(id, pending);
+  void request.then(() => {
+    if (nicknameSaves.peek(id) !== pending) return;
+    const saved = { request, saved: true };
+    nicknameSaves.set(id, saved);
+    setTimeout(() => {
+      if (nicknameSaves.peek(id) === saved) nicknameSaves.delete(id);
+    }, 1600);
+
+    // The response can beat live sync. Retire the preview when the row catches up, even after leaving this chat.
+    effect(function () {
+      if (nicknamePreviews.get(id) !== preview) return this.dispose();
+      const row = 'network' in target ? db.identities.get(id) : db.persons.get(id);
+      const current = row?.nickname ?? null;
+      if (row && current !== nickname && (current === (target.nickname ?? null) || current === prior?.nickname)) return;
+      this.dispose();
+      nicknamePreviews.delete(id);
+    });
+  }, (e) => {
+    if (nicknameSaves.peek(id) !== pending) return;
+    nicknamePreviews.delete(id);
+    nicknameSaves.delete(id);
+    toast({ kind: 'error', title: 'Could not save nickname', body: e.message });
+  });
 }
 
 /** Whether you can give this account a nickname: anyone's but your own. */
@@ -61,7 +101,8 @@ export function nicknameEntries(i: P.IdentityView | null | undefined, edit?: () 
  */
 export function NicknameInput({ i, person, onDone, class: cls = 'pair-nick-input' }: { i: P.IdentityView; person?: P.PersonView; onDone: () => void; class?: string }) {
   // Take the displayed name once. The browser owns the draft and selection across live header updates.
-  const initial = useRef(person?.name ?? accountName(i)).current;
+  const preview = nicknamePreviews.peek((person ?? i).id);
+  const initial = useRef(preview?.name ?? person?.name ?? accountName(i)).current;
   const field = useRef<HTMLInputElement>(null);
   const finished = useRef(false);
   useLayoutEffect(() => {
@@ -96,7 +137,7 @@ export function NicknameInput({ i, person, onDone, class: cls = 'pair-nick-input
         ref={field}
         class={cls}
         defaultValue={initial}
-        placeholder={(person ? person.nickname : i.nickname) ? 'Reset nickname' : 'Nickname'}
+        placeholder={(preview ? preview.nickname : (person ?? i).nickname) ? 'Reset nickname' : 'Nickname'}
         aria-label={person ? `Your nickname for ${ownName(i)}` : `Nickname for ${ownName(i)} on ${netName(i.network)}`}
         title="Only you see this nickname. Clear it to reset the name."
         autocomplete="off"
@@ -123,15 +164,24 @@ export function NicknamedName({ i, person, label, title, onOpen }: {
   onOpen: () => void;
 }) {
   const [editing, setEditing] = useState(false);
-  if (editing) return <NicknameInput i={i} person={person} onDone={() => setEditing(false)} />;
+  const id = (person ?? i).id;
+  const save = nicknameSaves.get(id);
+  const status = save?.saved ? 'Nickname saved' : save ? 'Saving nickname…' : '';
   return (
     <>
-      <button class="conv-head-name" data-track="name" title={title} onClick={onOpen}>
-        {label}
-      </button>
-      <button class="icon-btn pair-nick-edit" data-track="nickname" title={`Edit nickname for ${ownName(i)} (only you see it)`} aria-label="Edit nickname" onClick={() => setEditing(true)}>
-        <Icon name="pencil" size={14} />
-      </button>
+      <span class="sr-only" role="status">{status}</span>
+      {editing ? (
+        <NicknameInput i={i} person={person} onDone={() => setEditing(false)} />
+      ) : (
+        <>
+          <button class="conv-head-name" data-track="name" title={title} onClick={onOpen}>
+            {label}
+          </button>
+          <button class="icon-btn pair-nick-edit" data-track="nickname" title={status || `Edit nickname for ${ownName(i)} (only you see it)`} aria-label="Edit nickname" onClick={() => setEditing(true)}>
+            {save?.saved ? <Icon name="check" size={17} class="pair-nick-saved" /> : save ? <span class="pair-nick-saving" /> : <Icon name="pencil" size={14} />}
+          </button>
+        </>
+      )}
     </>
   );
 }
