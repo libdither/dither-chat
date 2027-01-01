@@ -1,7 +1,4 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
 import { noticeRefs } from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
@@ -16,7 +13,6 @@ import { Store } from '../src/store.ts';
 import { syncResponse } from '../src/sync.ts';
 import { UsageStore } from '../src/usage.ts';
 
-let dir: string;
 let store: Store;
 const one = 'acc_one';
 const two = 'acc_two';
@@ -41,13 +37,11 @@ function setup(account: string, conversation = 'chat') {
   store.flush();
 }
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'notices-'));
-  store = new Store(join(dir, 'hub.sqlite'), raw => raw ?? null);
+  store = new Store(':memory:', raw => raw ?? null);
   setup(one);
 });
 afterEach(() => {
   store.db.close();
-  rmSync(dir, { recursive: true, force: true });
 });
 
 test('a live arrival survives enrichment in its batch, later enrichments replace quietly and never duplicate', () => {
