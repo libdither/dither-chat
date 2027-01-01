@@ -6,6 +6,7 @@ import { hostsDiffer, shownHost } from '@dither-chat/protocol';
 import { openLink } from '../../desk.ts';
 import { mailFileSource } from '../../files.ts';
 import { bodies } from '../../mail/held.ts';
+import { linkify } from '../../mail/text.ts';
 import { touchOnly } from '../../phone.ts';
 import { attachmentMenuLazy, linkMenuLazy } from '../menusLazy.ts';
 import { copy, openMenu, withMessageActions, type MenuSpec } from '../menuState.tsx';
@@ -27,21 +28,29 @@ export function linkMismatch(url: URL, text: string): string | null {
   return shown && hostsDiffer(shown, url.hostname) ? shown : null;
 }
 
-/** A click and a hold show the same warning. Only the hold includes the mail's own actions. */
-function mismatchMenu(url: URL, shown: string): MenuSpec {
+/** Keep the same actions when warning about a mismatch, without advertising a shortcut past the warning. */
+function linkPrompt({ href, hostname }: URL, shown: string | null): MenuSpec {
   return {
-    label: 'Open link',
+    label: shown ? 'Open link' : 'Link actions',
     items: [
       {
         kind: 'row',
-        render: () => (
+        render: () => shown ? (
           <div class="cm-target mail-link-ask">
-            The link shows {shown} but goes to <b>{url.hostname}</b>
+            The link shows {shown} but goes to <b>{hostname}</b>
           </div>
+        ) : (
+          <div class="cm-target" dir="auto">{href}</div>
         ),
       },
-      { label: `Open ${url.hostname}`, icon: 'external', run: () => openOut(url.href) },
-      { label: 'Copy the link', icon: 'copy', hint: 'C', run: () => void copy(url.href, 'Link copied') },
+      {
+        label: shown ? `Open ${hostname}` : 'Open Link',
+        icon: 'external',
+        hint: shown ? undefined : 'O',
+        detail: shown ? undefined : 'Shift-click the link to open directly',
+        run: () => openOut(href),
+      },
+      { label: shown ? 'Copy the link' : 'Copy Link', icon: 'copy', hint: 'C', run: () => void copy(href, 'Link copied') },
     ],
   };
 }
@@ -62,21 +71,12 @@ export function clickMailLink(e: MouseEvent, link: HTMLAnchorElement, frame?: HT
   const rect = link.getBoundingClientRect();
   const top = offset?.top ?? 0;
   const at = { x: (offset?.left ?? 0) + rect.left, y: top + rect.bottom + 4 };
-  openMenu(at, {
-    ...(shown ? mismatchMenu(url, shown) : linkPrompt(url)),
-    flipY: top + rect.top - 4,
-  });
+  openMenu(at, { ...linkPrompt(url, shown), flipY: top + rect.top - 4 });
 }
 
-function linkPrompt(url: URL): MenuSpec {
-  return {
-    label: 'Link actions',
-    items: [
-      { kind: 'row', render: () => <div class="cm-target" dir="auto">{url.href}</div> },
-      { label: 'Open Link', icon: 'external', hint: 'O', detail: 'Shift-click the link to open directly', run: () => openOut(url.href) },
-      { label: 'Copy Link', icon: 'copy', hint: 'C', run: () => void copy(url.href, 'Link copied') },
-    ],
-  };
+/** Keep the original text in the full message. Chat can supply a shorter label for bare URLs. */
+export function linkedText(text: string, label?: (url: string) => string) {
+  return linkify(text).map((p) => 'url' in p ? <a {...mailLinkProps(p.url)}>{label ? label(p.url) : p.text}</a> : p.text);
 }
 
 export function mailLinkProps(href: string) {
@@ -98,7 +98,7 @@ export async function mailLinkActions(link: HTMLAnchorElement, picture: HTMLImag
   const shown = linkMismatch(url, link.textContent ?? '');
   const target: MenuSpec | null = link.getAttribute('href')?.startsWith('#')
     ? { items: [{ label: 'Open Link', icon: 'link', run: () => link.click() }] }
-    : shown ? mismatchMenu(url, shown) : await linkMenuLazy(url.href, null);
+    : shown ? linkPrompt(url, shown) : await linkMenuLazy(url.href, null);
   if (target && picture) target.items.unshift({ label: 'Open Image', icon: 'image', hint: 'I', run: () => viewMailPicture(picture) });
   return target;
 }
