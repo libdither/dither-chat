@@ -335,7 +335,7 @@ function loadBootstrap(db: Db, b: P.Bootstrap) {
   // the socket (as a `replace`) once they are in.
   if (b.attention) {
     const att = new Map<string, P.AttentionView>();
-    for (let i = 0; i < b.attention.length; i++) att.set(b.attention[i]!.id, b.attention[i]!);
+    for (const a of b.attention) att.set(a.id, { ...a, at: a.at ?? b.attentionAt ?? b.now });
     db.attention = att;
   }
   const pres = new Map<string, P.PresenceNowView>();

@@ -235,9 +235,18 @@ export class Delivery {
         : [null, null, null, null, null, null];
     // The current preview can be quieter, or an older message can escalate after a newer Sound.
     let alertId = prior?.alert_id ?? (prior?.band === 'push' ? prior.message_id : null);
-    if (level === 'push' && (!alertId || !this.store.one(
-      'SELECT 1 FROM message WHERE id = ? AND deleted = 0 AND ts > ?', alertId, trigger,
-    ))) alertId = messageId;
+    if (level === 'push') {
+      const current = alertId && this.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ? AND deleted = 0', alertId);
+      if (!current && alertId) {
+        // The latest trigger was deleted. An older upgrade must not displace a surviving newer Sound.
+        alertId = this.store.one<{ id: string }>(
+          `SELECT m.id FROM message m CROSS JOIN triage t ON t.message_id = m.id
+           WHERE m.conversation_id = ? AND m.ts > ? AND m.deleted = 0 AND m.kind != 'system'
+             AND t.decision = 'push' AND (t.alert_at IS NOT NULL OR t.value_json IS NULL)
+           ORDER BY m.ts DESC, m.id DESC LIMIT 1`, conversationId, trigger,
+        )?.id ?? messageId;
+      } else if (!current || current.ts <= trigger) alertId = messageId;
+    }
     const db = this.store.db;
     // Once another alert replaces the trigger, replay still needs to distinguish Sound from a skipped rating.
     if (level === 'push') db.query('UPDATE triage SET alert_at = ? WHERE message_id = ? AND alert_at IS NULL').run(now, messageId);

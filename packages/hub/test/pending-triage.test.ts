@@ -495,3 +495,19 @@ for (const desktop of [false, true]) {
     await w.stop();
   });
 }
+
+test('expired DM slots cannot reject a fresh group judgment', async () => {
+  const timers = new HubTimers();
+  const judged: string[] = [];
+  const pool = new JudgePool(timers, async ({ id }) => {
+    judged.push(id);
+    return false;
+  });
+  for (let i = 0; i < 64; i++) pool.add('old' + i, 'dm', now + 1, { ...alert, facts: { shape: 'direct' } as Decision['facts'] });
+  setSystemTime(new Date(now + 1));
+  pool.add('fresh', 'group', now + halfHour, alert);
+  pool.run();
+  await pool.settled();
+  expect(judged).toEqual(['fresh']);
+  await pool.stop();
+});

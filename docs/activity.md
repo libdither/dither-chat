@@ -215,7 +215,9 @@ Both are JSON lines, downloadable from Settings → Privacy.
 - **`GET /api/activity/export`**: the log as kept. A header line `{type: 'activity-log', settings}`, then every
   visit `{type: 'visit', ...}` and every notification `{type: 'notification', ..., events: [{device, event, at}]}`.
 - **`GET /api/activity/examples`**: one line per triaged message within retention, for training and evaluating the
-  model. Its metadata (conversation, network, shape, variant, members, kind, mentions you, replies to you, in a
+  model. Both training and this export prefer a Sound that reached a device over an earlier Show. They keep
+  observations such as a display, a tap and the visit it opened from either attempt.
+  Each line includes metadata (conversation, network, shape, variant, members, kind, mentions you, replies to you, in a
   thread, bot, starred (`authorStarred`: false for everyone since stars were cleared on 2026-11-10), author's
   person), triage's decision (the tier's code), score (delivery loudness divided by 100), reasons (a model's reason is replaced by
   "Model", since it may paraphrase the message), and `feedback`; `inputs`, what triage knew from the log then (if

@@ -38,6 +38,8 @@ export class JudgePool {
 
   /** A retry competes for the same slots as arrivals. At equal priority the newer message wins. */
   private admit(task: Task): boolean {
+    const now = Date.now();
+    for (const queued of this.pending.values()) if (queued.expires <= now) this.remove(queued);
     const prev = this.pending.get(task.key);
     if (prev) {
       if (task.waiting ? prev.priority >= task.priority : prev.priority >= 4 && task.priority < 4) return false;

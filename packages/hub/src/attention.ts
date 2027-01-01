@@ -254,12 +254,17 @@ function dismiss(s: ConvState, tallyOf: (key: string) => Tally, m: FoldMessage, 
   s.turn = null;
 }
 
+/** Count the first transition into a notified tier at the original message age. */
+export function foldLatePush(s: ConvState, id: string, ts: number) {
+  s.pushed += ts >= s.at ? 1 : toward(ts, s.at);
+  if (!s.lastPush || ts >= s.lastPush.ts) s.lastPush = { ts, id };
+}
+
 /** Triage decided after the message was folded: a push counts, and a question in a small group opens what you owe. */
 function lateTriage(s: ConvState, place: Place, m: Pick<FoldMessage, 'id' | 'ts' | 'author' | 'authorKey'>, d: { pushed: boolean; question: boolean }): boolean {
   let changed = false;
   if (d.pushed) {
-    s.pushed += m.ts >= s.at ? 1 : toward(m.ts, s.at);
-    if (!s.lastPush || m.ts >= s.lastPush.ts) s.lastPush = { ts: m.ts, id: m.id };
+    foldLatePush(s, m.id, m.ts);
     changed = true;
   }
   const small = place.shape === 'group' && place.members > 0 && place.members <= SMALL_GROUP;
@@ -1725,15 +1730,18 @@ export class Attention {
     const p = view.replyMark === 'needs' ? 1 : view.needsReply;
     if (!p) return null;
     const chance = Math.min(1, p * (1 + Math.min(1, Math.max(0, now - view.owedSince) / DAY)));
-    if (view.kind === 'mail') return { chance, openAuthor: null, messageId: null };
+    if (view.kind === 'mail') return { chance, openAuthor: null, messageId: null, openTs: view.owedSince, openRid: null };
     const row = this.store.one<{ state: string }>('SELECT state FROM conv_feature WHERE conversation_id = ? AND stale_at IS NULL', cid);
     const turn: Turn | null = row && JSON.parse(row.state).turn;
     if (!turn || turn.addressed !== view.owedSince) return null;
-    const messageId = turn.messageId ?? this.store.one<{ id: string }>(
-      'SELECT id FROM message WHERE conversation_id = ? AND ts = ? AND author_id IS ? AND deleted = 0 ORDER BY rowid LIMIT 1',
-      cid, turn.addressed, turn.author,
-    )?.id ?? null;
-    return { chance, openAuthor: turn.authorKey, messageId };
+    const first = turn.messageId
+      ? this.store.one<{ id: string; rid: number }>('SELECT id, rowid AS rid FROM message WHERE id = ? AND deleted = 0', turn.messageId)
+      : this.store.one<{ id: string; rid: number }>(
+          'SELECT id, rowid AS rid FROM message WHERE conversation_id = ? AND ts = ? AND author_id IS ? AND deleted = 0 ORDER BY rowid LIMIT 1',
+          cid, turn.addressed, turn.author,
+        );
+    if (!first) return null;
+    return { chance, openAuthor: turn.authorKey, messageId: first.id, openTs: view.owedSince, openRid: first.rid };
   }
 
   /** One conversation's score as last sent, if the inbox lists it. */

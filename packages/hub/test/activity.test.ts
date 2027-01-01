@@ -7,6 +7,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { gatherOutcomes } from '../src/labels.ts';
+import { carrier } from '../src/seen.ts';
 import { ActivityStore, bursts, cleanVisit, describeActivity, OPEN_WINDOW, placeFeatures, pushOutcome, weakLabel, type FeatureInput } from '../src/activity.ts';
 import { HubServer } from '../src/server.ts';
 import { Store, type AccountRow } from '../src/store.ts';
@@ -333,6 +335,28 @@ describe('the log on the hub', () => {
     a.notification({ kind: 'digest' }, NOW);
     a.clear();
     expect(a.info()).toMatchObject({ visits: 0, notifications: 0, oldest: null });
+  });
+
+  test('training and export follow the reached Sound and preserve observations from Show', () => {
+    const ts = NOW - DAY;
+    const msg = message(dm, 'ann', ts, 'push');
+    const show = a.notification({ kind: 'message', messageId: msg, conversationId: dm, tier: 'quiet' }, ts)!;
+    a.sent(show, { devices: 1, accepted: 1 }, false);
+    a.events([{ id: show, device: 'sub', event: 'shown', at: ts + SEC }], NOW);
+    const sound = a.notification({ kind: 'message', messageId: msg, conversationId: dm, tier: 'push' }, ts + 2 * SEC)!;
+    a.sent(sound, { devices: 1, accepted: 1 }, true);
+    a.events([{ id: sound, device: 'sub', event: 'dismissed', at: ts + 5 * SEC }], NOW);
+    a.visits([visit({ id: 'upgraded', conversationId: dm, source: 'notification', pushId: sound,
+      start: ts + MIN, end: ts + 2 * MIN, active: 45 })], NOW);
+    expect(gatherOutcomes(store.db, ts, NOW, { now: NOW }).get(msg)).toMatchObject({
+      shown: true, dismissed: true, tapped: MIN, tapDwell: 45,
+    });
+    expect(JSON.parse([...a.examples(NOW)][0]).outcome).toMatchObject({
+      notificationId: sound, shown: true, dismissed: true, tapped: true, timeToTap: MIN - 2 * SEC, dwell: 45,
+    });
+    // A desktop toast can be an upgrade at the same tier, even within the same millisecond.
+    store.db.query("UPDATE notification SET tier = 'quiet', alert = 0, sent_at = ? WHERE id = ?").run(ts, sound);
+    expect(carrier(store.db, msg, dm, ts)?.id).toBe(sound);
   });
 
   test('exports: the raw log, and labelled examples without any message text', () => {

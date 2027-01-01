@@ -235,6 +235,8 @@ export interface LoudInput {
   part?: Participation;
   /** The needs-reply chance where the inbox knows it (attention.ts); else worked out from the message. */
   owed?: number | null;
+  /** On refinement the fast pass already applied the author multiplier. */
+  resolvedOwed?: number;
   moment: Moment;
   /** A rule of yours: Always alert (100), List only / natively muted (capped at Inbox, never pushes). */
   rule?: 'always' | 'list';
@@ -467,7 +469,7 @@ function resolve(i: LoudInput, m: AttnModel, readily: P.AttentionPrefs['readily'
   const r: Resolved = {
     wantZ: wantZ0 + sum(m.want),
     urgZ: urgZ0 + sum(m.wait),
-    owed: Math.min(1, owedStart(i, part) * owedMult),
+    owed: i.resolvedOwed ?? Math.min(1, owedStart(i, part) * owedMult),
     soundLog: keys.reduce((s, k) => s + mom(k), 0) + nudge,
     // A silent row costs the same at a desk: the computer coming first is about sounds.
     showLog: nudge / 2,

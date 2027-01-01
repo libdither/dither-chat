@@ -434,11 +434,16 @@ export class NotifyQueue {
     const trigger = original && original.id !== s.message_id ? this.source(tag, original.id) : previewSource;
     const soundUntil = original ? Math.min(original.ts + STALE_SOUND_MS, trigger.until) : 0;
     const owedForced = !!original?.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, original.id, level));
-    const owed = original && original.ts > read && now < soundUntil && allowed(original.addressed) &&
+    // A swipe can arrive while warming, backing off, or waiting to leave the desk.
+    // A newer preview may still be due, but it must not carry the dismissed Sound.
+    const dismissed = original ? store.one<{ at: number | null }>(
+      'SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?', tag,
+    )?.at ?? 0 : 0;
+    const owed = original && original.ts > Math.max(read, dismissed) && now < soundUntil && allowed(original.addressed) &&
       !trigger.list && !trigger.quiet && level !== 'quiet' && (level !== 'digest' || owedForced) &&
       (!watched || owedForced) ? original : undefined;
     const previewForced = !!s.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, s.message_id, level));
-    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > read && now < previewSource.until &&
+    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > Math.max(read, dismissed) && now < previewSource.until &&
       (s.band === 'digest' || (!previewSource.list && (level !== 'digest' || previewForced))) &&
       allowed(!!s.addressed) && (!watched || previewForced);
     const id = preview ? s.message_id : owed?.id;

@@ -947,3 +947,86 @@ test('a recent mobile browser Sound refreshes both pruning and handoff markers',
   expect(w.hub.store.one('SELECT at, ts, phone_sound_at, phone_sound_revision FROM active_notification WHERE target_id = ?', mobile))
     .toEqual({ at: start + 1000, ts: start + 1000, phone_sound_at: start + 1000, phone_sound_revision: 2 });
 });
+
+test('the second concurrent DM is priced after the first Sound reaches the relay', async () => {
+  using w = world();
+  const { store, server, push, triage } = w.hub;
+  const at = new Date(2026, 4, 12, 14).getTime();
+  setSystemTime(new Date(at));
+  const account = store.accounts()[0]!;
+  store.ingest(account, { t: 'status', status: 'online', self: { nativeId: 'self', isSelf: true } });
+  const add = (name: string) => {
+    store.ingest(account, { t: 'identity', identity: { nativeId: name, contact: true, displayName: name } });
+    store.ingest(account, { t: 'conversation', conversation: { nativeId: name, shape: 'direct', participants: ['self', name] } });
+    return store.ingest(account, { t: 'message', live: true, message: {
+      nativeId: name, conversation: name, author: name, ts: at, body: name,
+    } })[0]!;
+  };
+  const first = add('first');
+  const second = add('second');
+  const started = Promise.withResolvers<void>();
+  const accepted = Promise.withResolvers<void>();
+  const left = Promise.withResolvers<number>();
+  const right = Promise.withResolvers<number>();
+  let active = 0;
+  triage.judge = async body => {
+    if (++active === 2) started.resolve();
+    return body === 'first' ? left.promise : right.promise;
+  };
+  const save = store.setMetaValue;
+  store.setMetaValue = (key, value) => {
+    save(key, value);
+    if (key === 'last_sound_at') accepted.resolve();
+  };
+  const runtime = createNotifications({ ...w.hub, attention: { triaged() {} }, loud: { prefs: () => ({ computerFirst: true }) },
+    timers: { every() {} } } as unknown as Parameters<typeof createNotifications>[0]);
+  runtime.connect(server as unknown as Parameters<typeof runtime.connect>[0], push);
+  try {
+    runtime.start();
+    await started.promise;
+    setSystemTime(new Date(at + 1000));
+    left.resolve(0.95);
+    await accepted.promise;
+    setSystemTime(new Date(at + 61_000));
+    right.resolve(0.06);
+    await runtime.judgments();
+    const row = (id: string) => store.one<{ decision: string; moment: string }>(
+      "SELECT decision, json_extract(loud_view, '$.moment') AS moment FROM triage WHERE message_id = ?", id,
+    )!;
+    expect(row(first).decision).toBe('push');
+    expect(JSON.parse(row(second).moment)).toContain('burst5');
+    expect(row(second).decision).toBe('quiet');
+    expect(w.attempts.filter(a => a.extra.alert === true)).toHaveLength(1);
+  } finally {
+    await runtime.stop();
+  }
+});
+
+for (const phase of ['warm', 'retry', 'handoff']) {
+  test(`dismissing Show cancels an upgraded Sound during ${phase}`, async () => {
+    using w = world();
+    const { activity, store, notifier, server } = w.hub;
+    activity.setSettings({ enabled: true, retentionDays: 365 });
+    const id = w.plan('quiet');
+    await w.run();
+    const show = w.state().nid!;
+    expect(w.attempts[0].extra.alert).toBe(false);
+    const dismiss = () => store.db.query('UPDATE notification SET dismissed_at = ? WHERE id = ?').run(Date.now(), show);
+    if (phase === 'warm') server.warm = async () => { dismiss(); };
+    if (phase === 'retry') w.responses.push(502);
+    if (phase === 'handoff') w.away(false);
+    time(1000);
+    store.setTriage(id, { decision: 'push', reasons: [], score: 1, decidedBy: 'rules' });
+    notifier.message('Room', 'Update', w.tag, id, [], {}, 'message', 'push', 1);
+    await w.run();
+    if (phase !== 'warm') {
+      expect(phase === 'retry' ? w.job()?.attempts : w.state().desk_muted_id).toBe(phase === 'retry' ? 1 : id);
+      dismiss();
+      w.away(true);
+      time(ACTIVE_MS + 10_000);
+      await w.run();
+    }
+    expect(w.attempts.filter(a => a.extra.alert === true)).toHaveLength(phase === 'retry' ? 1 : 0);
+    expect(w.job()).toBeNull();
+  });
+}

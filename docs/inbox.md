@@ -135,7 +135,9 @@ The hub also [scores approvals and message requests](../packages/hub/src/sources
 start at 72 points and requests at 68. Each waiting item adds two points up to eight. Spam and requests for
 other people do not count. With nothing waiting, unread approvals and recent history decay with a three-day
 half-life. The hub sends scores and reasons in the same attention snapshot and updates as chats. On an older
-hub without those scores, the web app falls back to unread state and recency.
+hub without those scores, the web app falls back to unread state and recency. Bootstrap sends a shared
+`attentionAt` for scores computed together. Rows updated separately retain their own `at`. The client
+restores each timestamp before storing its snapshot.
 
 ## The score
 
@@ -587,7 +589,7 @@ in the order on screen, a DM as its person, then the rest by the latest message.
 
 | | |
 |---|---|
-| bootstrap `attention` | `AttentionView[]`: `{ id, score, needs, reasons, owedSince, replyMark?, needsReply?, at }` for every listed conversation, with `kind` set for mail, notices, approvals and requests (`mail`, `notice`, `approval`, `requests`) |
+| bootstrap `attention` | `{ id, score, needs, reasons, owedSince, replyMark?, needsReply?, at? }` (missing `at` uses `attentionAt`) for every listed conversation, with `kind` set for mail, notices, approvals and requests (`mail`, `notice`, `approval`, `requests`) |
 | event `{ t: 'attention', items, removed }` | changed scores, and conversations no longer listed |
 | `GET /api/attention` | `{ now, items }` |
 | `GET /api/attention/:conversationId` | everything about one score: the formula's parts, noise, relationship, reply rate, usual reply time; `learned`: the model's open and send chances and points, and the sampled points the inbox sorts by while exploring |
@@ -690,7 +692,9 @@ through the formula's score. The separate endorsed-minutes feature retains its f
 (`seenAt` in `rankhistory.ts`) evaluates the same value at each historical age. It uses `triage.alert_at` to
 tell a planned Sound from a skipped one after the durable trigger has moved on. A late judgment preserves the
 original decision time and saves the first value, tier and time of the change in `triage.initial_json`. The
-replay uses that first version until the change. It applies recorded swipes only from the time they happened,
+replay uses that first version until the change. A message entering a notified tier starts to count in the
+decayed notification total then, weighted by its original age. Show to Sound still counts once.
+Replay applies recorded swipes only from the time they happened,
 removing the notification bonus and pin while leaving the unread count intact.
 
 **What triage knows, tried as features (2026-11-10, before the tiers).** Under the four levels the tiers replaced:

@@ -27,7 +27,8 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bandOf, calAnswerOf } from '@dither-chat/protocol';
-import { attemptSounded, carrier, seenContext } from './seen.ts';
+import { attemptSounded } from './notification-attempts.ts';
+import { carrier, seenContext } from './seen.ts';
 
 type Row = Record<string, any>;
 type Trio = P.Trio;

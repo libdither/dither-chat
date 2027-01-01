@@ -9,6 +9,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ACTIVITY, NOTIFICATION_EVENTS, RETENTION_CHOICES, VISIT_EXITS, VISIT_SOURCES, VISIT_VIEWS } from '@dither-chat/protocol';
+import { attemptSql, messageOutcome } from './notification-attempts.ts';
 import type { Store } from './store.ts';
 import type { NumericFeatures } from './interact.ts';
 import { sliced, whole, type SliceOptions } from './slices.ts';
@@ -982,7 +983,7 @@ export class ActivityStore {
    */
   *examples(now = Date.now(), since = now - this.settings().retentionDays * DAY): Generator<string> {
     const db = this.db;
-    const notif = db.query('SELECT * FROM notification WHERE message_id = ? ORDER BY sent_at LIMIT 1');
+    const notif = db.query(`SELECT n.*, n.rowid AS rid, ${attemptSql(db).tier} AS attempt FROM notification n WHERE message_id = ?`);
     const input = db.query('SELECT features FROM triage_input WHERE message_id = ?');
     const rating = db.query(`SELECT vote, band, answer, at, effect FROM attn_answer WHERE id = 'vote_' || ?`);
     const visitAfter = db.query(
@@ -1007,7 +1008,8 @@ export class ActivityStore {
       const cid = r.conversation_id as string;
       if (!peers.has(cid)) peers.set(cid, r.shape === 'direct' ? this.peerOf(cid) : null);
       const peer = peers.get(cid)!;
-      const n = notif.get(r.message_id) as Row | null;
+      const attempts = notif.all(r.message_id) as Row[];
+      const n = attempts.length ? attempts.reduce(messageOutcome) : null;
       const horizon = Math.min(now, r.ts + DAY);
       const vs = visitAfter.all(cid, peer, peer, r.ts, horizon) as Row[];
       const seenLive = vs.some((v) => v.start_at <= r.ts && v.end_at >= r.ts);
@@ -1032,7 +1034,7 @@ export class ActivityStore {
         displayToOpen: fromDisplay(opened),
         displayToVisible: fromDisplay(n?.visible_at),
         displayToReply: fromDisplay(reply),
-        timeToTap: n?.tapped_at != null ? n.tapped_at - n.sent_at : null,
+        timeToTap: n?.tapped_at != null ? n.tapped_at - (n.tapSentAt ?? n.sent_at) : null,
         repliedFromNotification: n?.replied_at != null,
         seenLive,
         openedAfter: opened != null ? opened - r.ts : null,

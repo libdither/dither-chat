@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test';
 import { ALERT_PIN, Attention, PIN_FOR, type ScoreInput } from '../src/attention.ts';
+import { LoudLearner } from '../src/loudlearn.ts';
+import { loadWorld, Rebuild, seenAt } from '../src/rankhistory.ts';
 import { Delivery } from '../src/delivery.ts';
 import { ReplyMarks } from '../src/replymarks.ts';
 import { ActionAttention, requestSummary } from '../src/sources/actions.ts';
@@ -65,7 +67,7 @@ test('a group reply belongs to its author, quoted chain and attached thread', as
   triage.owedOf = (id, at) => attention.openReply(id, at);
   const person = store.one<{ person_id: string }>("SELECT person_id FROM identity WHERE native_id = 'alice'")!.person_id;
   expect(person).toBeTruthy();
-  expect(attention.openReply(cid('room'), afternoon)).toEqual({ messageId: root, openAuthor: person, chance: 1 });
+  expect(attention.openReply(cid('room'), afternoon)).toMatchObject({ messageId: root, openAuthor: person, openTs: afternoon - minute, chance: 1 });
   const evaluate = async (id: string) => (await triage.decide(id, afternoon))!.value;
   expect(await evaluate(send('aside', 'room', 'bob', afternoon))).toMatchObject({ owed: 0, addressed: false });
   const mention = send('new-question', 'room', 'bob', afternoon, { mentionsSelf: true });
@@ -233,4 +235,86 @@ test('invalid or future message values fall back, and a nonfinite age cannot poi
     expect(storedValue(JSON.stringify({ ...v, ...fields }))).toBeNull();
   }
   expect(storedValue('{')).toBeNull();
+});
+
+for (const offset of [0, minute]) {
+  test(`a batched question cannot make an earlier aside owed (gap ${offset})`, async () => {
+    using w = world();
+    const { send, store, attention, triage, cid } = w;
+    const aside = send('aside', 'room', 'alice', afternoon);
+    const question = send('question', 'room', 'alice', afternoon + offset, { mentionsSelf: true });
+    new ReplyMarks(store).setMessage(question, 'needs', { surface: 'message', now: afternoon + offset });
+    attention.rescoreAll(afternoon + offset);
+    attention.sync([cid('room')]);
+    triage.owedOf = (chat, at) => attention.openReply(chat, at);
+    expect(triage.owedOf(cid('room'), afternoon + offset)).toMatchObject({ chance: 1, messageId: question });
+    expect((await triage.decide(aside, afternoon + offset, 'fast'))?.value).toMatchObject({ owed: 0, addressed: false });
+    expect((await triage.decide(question, afternoon + offset, 'fast'))?.value).toMatchObject({ owed: 1, addressed: true });
+  });
+}
+
+test('refinement does not apply the learned author multiplier twice', async () => {
+  using w = world();
+  const { triage, store } = w;
+  triage.loud = new LoudLearner(store);
+  try {
+    const id = w.send('check', 'dm', 'peer', afternoon);
+    triage.judge = async () => 0.3;
+    const f = triage.rulesFor(id)!.facts!;
+    triage.loud.model.owed['author:' + f.author] = Math.log(3);
+    const fast = (await triage.decide(id, afternoon, 'fast'))!;
+    expect(fast.value?.owed).toBe(0.375);
+    store.setTriage(id, fast, fast.facts);
+    const refined = await triage.decide(id, afternoon + minute, { refine: new AbortController().signal });
+    expect(refined?.value?.owed).toBe(fast.value!.owed);
+    expect(refined?.loud?.parts?.owed).toBe(fast.loud!.parts!.owed);
+  } finally {
+    triage.loud.stop();
+  }
+});
+
+test('deleting C and upgrading A keeps the newer unread Sound B pinned after reading A', async () => {
+  using w = world();
+  const { store, delivery, attention, cid, send, triage } = w;
+  const dm = cid('dm');
+  const ids = ['a', 'b', 'c'].map((id, i) => send(id, 'dm', 'peer', afternoon + i * minute));
+  for (const [i, id] of ids.entries()) {
+    const d = (await triage.decide(id, afternoon + i * minute))!;
+    store.setTriage(id, { ...d, decision: i ? 'push' : 'quiet', reasons: ['planned ' + i] }, d.facts);
+    delivery.plan(dm, id, i ? 'push' : 'quiet', true, afternoon + i * minute);
+  }
+  store.db.query('UPDATE message SET deleted = 1 WHERE id = ?').run(ids[2]);
+  store.db.query("UPDATE triage SET decision = 'push' WHERE message_id = ?").run(ids[0]);
+  delivery.plan(dm, ids[0], 'push', true, afternoon + 3 * minute);
+  expect(delivery.state(dm)?.alert_id).toBe(ids[1]);
+  store.markRead(dm, afternoon);
+  attention.rescoreAll(afternoon + 3 * minute);
+  attention.sync([dm]);
+  expect(attention.view(dm)?.score).toBeGreaterThan(ALERT_PIN);
+  expect(attention.view(dm)?.reasons.join(' ')).toContain('planned 1');
+});
+
+test('replay adds pushed history only when a drop becomes a tier, even for out-of-order answers', () => {
+  using w = world();
+  const { store, cid, send } = w;
+  const dm = cid('dm');
+  const ids = ['first', 'later'].map((name, i) => send(name, 'dm', 'peer', afternoon + i * minute));
+  for (const [i, id] of ids.entries()) {
+    store.setTriage(id, { decision: 'quiet', score: 1, reasons: [], decidedBy: 'rules' });
+    store.db.query('UPDATE triage SET created_at = ?, initial_json = ? WHERE message_id = ?')
+      .run(afternoon + i * minute, JSON.stringify({ level: 'drop', until: afternoon + (4 - i) * minute }), id);
+  }
+  const worldAt = loadWorld(store.db, () => null);
+  worldAt.logStart = afternoon - 1;
+  const samples: [number, string | undefined, string | null | undefined][] = [];
+  const replay = new Rebuild(store.db, worldAt, [2, 3, 4, 5].map(i => afternoon + i * minute), (t, current) => {
+    const row = seenAt(current, t).find(x => x.conv.id === dm)!;
+    samples.push([row.input.state.pushed, row.input.state.lastPush?.id, row.input.pinged]);
+  });
+  while (!replay.step(Infinity)) {}
+  expect(samples[0]).toEqual([0, undefined, null]);
+  expect(samples[1]).toEqual([1, ids[1], 'a push']);
+  expect(samples[2][0]).toBeCloseTo(2, 3);
+  expect(samples[2][1]).toBe(ids[1]);
+  expect(samples[3]).toEqual(samples[2]);
 });

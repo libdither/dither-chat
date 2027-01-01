@@ -75,6 +75,8 @@ export function registerAccountRoutes<C extends AccountsRouteContext>(router: Ro
     const s = ctx.store;
     const attention = ctx.opts.attention;
     const scores = attention && attention.hasScores ? attention.list() : undefined;
+    // A full rescore gives every row the same time. Keep individual times for subsequent live changes.
+    const attentionAt = scores?.[0]?.at;
     const calendar = ctx.opts.calendar?.link();
     const overlay = {
       accounts: s.accounts().map((a) => s.accountView(a)),
@@ -82,7 +84,7 @@ export function registerAccountRoutes<C extends AccountsRouteContext>(router: Ro
       ...(s.accountsManager ? { accountsManager: s.accountsManager } : {}),
       presence: s.presenceNow.list(),
       now: Date.now(),
-      ...(scores ? { attention: scores } : {}),
+      ...(scores ? { attentionAt, attention: scores.map(({ at, ...row }) => at === attentionAt ? row : { ...row, at }) } : {}),
       devices: ctx.opts.devices?.list(),
       ...(ctx.opts.mail ? { mail: ctx.opts.mail.bootstrap() } : {}),
       sends: (({ t: _, ...q }) => q)(ctx.queue.event()),

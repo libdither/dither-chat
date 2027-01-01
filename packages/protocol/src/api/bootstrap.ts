@@ -45,7 +45,9 @@ export interface Bootstrap {
    * The inbox's ranking (docs/inbox.md). Absent from hubs that predate it, and just after a start while the first scores
    * are worked out: then the page keeps what it holds, and the whole list follows as an `attention` event with `replace`.
    */
-  attention?: AttentionView[];
+  attention?: (Omit<AttentionView, 'at'> & { at?: number })[];
+  /** A full rescore shares one timestamp. Rows computed at a different time still carry their own. */
+  attentionAt?: number;
   now: number;
   /** Where in the hub's change journal this bootstrap stands, so the next reconnect asks only for what changed since (docs/sync.md). */
   sync?: SyncPosition;

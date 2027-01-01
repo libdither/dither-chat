@@ -49,8 +49,9 @@ The older scale, also kept alongside the live decision, has four parts (`package
   first-contact novelty, and smooth participation.
 - **Owed** comes from the open reply turn. In a DM it applies to the conversation. Elsewhere it applies to a
   follow-up from that person (person key, falling back to identity), a reply quoting the owed message directly
-  or through a chain, or its attached thread. An unrelated message inherits zero. The chance grows with
-  time waited, up to twice its initial value and capped at one.
+  or through a chain, or its attached thread. A message outside that turn uses its own prior, so a new
+  question addressed to you can matter on its own. A turn cannot affect earlier messages in the same batch.
+  Its chance grows with time waited, up to twice its initial value and capped at one.
 - **The moment's cost**: what a sound costs now. It starts at one and is dearer while a computer is in use, at night,
   and minutes after another sound. Updates are L2-shrunk toward the start (`MOMENT_LAMBDA = 1.5`) so the cost stays
   calibrated and bounded.
@@ -530,7 +531,9 @@ sounded or produced a desktop toast has no further escalation to try. Empty mess
 model and an empty answer need no retry. Both the original arrival and the message must still be younger than
 30 minutes when the answer returns. Shutdown cancels outstanding calls and retry timers.
 
-A fresh answer refines the value and checks current rules and interruption cost. An increase from Inbox or Show
+A fresh answer refines the value and checks current rules, computer use and recent sounds after inference.
+The worker checks for a swipe again after warming and before each send, retry or phone handoff.
+An increase from Inbox or Show
 can produce a Sound through the same durable `NotifyQueue` transaction. A prior Sound or desktop toast cannot
 ring again. Read, watched or dismissed messages do not ring on escalation. A silent Show upgrade still respects
 the ten-minute group cap. A lower estimate can refine inbox importance while preserving the delivery already

@@ -16,7 +16,8 @@ import type { Database } from 'bun:sqlite';
 import { QUIET_VARIANTS_SQL } from './feed.ts';
 import type * as P from '@dither-chat/protocol';
 import { decayed } from '@dither-chat/protocol';
-import { emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
+import { hasColumn } from './store/columns.ts';
+import { emptyTally, foldLatePush, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
 import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
 import { observedFraction, overlapMs, readHubGaps, type Interval } from './downtime.ts';
 import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
@@ -63,7 +64,7 @@ export interface Conv {
     triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null;
     initial?: RankingInputs & { until: number };
   })[];
-  /** Swipes in time order. A swipe never marks the chat read. */
+  /** Swipes in reverse time order. A swipe never marks the chat read. */
   dismissals?: number[];
   /** When you last wrote. */
   lastOwn: number | null;
@@ -307,7 +308,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
       const line = c.incoming[i];
       const early = line.initial && t < line.initial.until ? line.initial : null;
-      const m = early ? { ...line, ...early, pushed: early.level === 'push' || early.level === 'quiet' || early.level === 'digest' } : line;
+      const m = early ? { ...line, ...early, pushed: inTier(early.level) } : line;
       unread++;
       if (m.mention) mentions++;
       if (m.wildcard) wildcards++;
@@ -486,7 +487,6 @@ interface WorldOptions {
 }
 
 const hasMail = (db: Database) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_triage'`).get();
-const hasColumn = (db: Database, table: string, col: string) => (db.query(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`).get(table, col) as Row | null) !== null;
 
 /**
  * Mail threads the one-list inbox may have listed (mail/attention.ts): from a person, in Inbox, not muted, on an
@@ -530,24 +530,29 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
   return { mailTallies: new Map(), personOf };
 }
 
+const inTier = (level: P.TriageDecision | null) => level === 'push' || level === 'quiet' || level === 'digest';
+
 function initialInputs(raw: string) {
   const input: RankingInputs & { until: number } = JSON.parse(raw);
   input.value = storedValue(input.value);
   return input;
 }
 
-const FOLD = `
+function chatFold(db: Database) {
+  const optional = (column: string) => hasColumn(db, 'triage', column) ? 't.' + column : 'NULL';
+  return `
   SELECT m.id, m.ts, m.conversation_id AS cid, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id,
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
-         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, t.alert_at, t.created_at AS triaged_at,
-         CASE WHEN m.ts >= ?1 THEN t.value_json END AS value_json,
-         CASE WHEN m.ts >= ?1 THEN t.initial_json END AS initial_json,
+         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, ${optional('alert_at')} AS alert_at, t.created_at AS triaged_at,
+         CASE WHEN m.ts >= ?1 THEN ${optional('value_json')} END AS value_json,
+         ${optional('initial_json')} AS initial_json,
          CASE WHEN m.ts >= ?1 AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
   WHERE m.conversation_id IN (SELECT value FROM json_each(?)) ORDER BY m.ts, m.rowid`;
+}
 
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
@@ -571,6 +576,8 @@ export class Rebuild {
   private mailRows: Iterator<Row> | null = null;
   private chatHead: Row | null | undefined = undefined;
   private mailHead: Row | null | undefined = undefined;
+  // Refinements arrive out of message order. Only drop → tier changes add to the decayed tally.
+  private upgrades: { until: number; state: ConvState; id: string; ts: number }[] = [];
   private next = 0;
   private done = false;
 
@@ -589,7 +596,7 @@ export class Rebuild {
       const c = w.convs.get(r.cid);
       if (c) (c.dismissals ??= []).push(r.at);
     }
-    this.rows = (db.query(FOLD).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
+    this.rows = (db.query(chatFold(db)).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
     if (mails.length) this.mailRows = (db.query(MAIL_FOLD).iterate(sinceLog, JSON.stringify(mails)) as IterableIterator<Row>)[Symbol.iterator]();
   }
 
@@ -667,6 +674,19 @@ export class Rebuild {
     }
   }
 
+  private advance(to: number) {
+    while (this.upgrades.length && this.upgrades[this.upgrades.length - 1].until <= to) {
+      const u = this.upgrades.pop()!;
+      foldLatePush(u.state, u.id, u.ts);
+    }
+  }
+
+  private sample() {
+    const t = this.at[this.next++];
+    this.advance(t);
+    this.visit(t, this.w);
+  }
+
   step(maxMs = 30): boolean {
     const start = performance.now();
     const w = this.w;
@@ -675,12 +695,13 @@ export class Rebuild {
     while (!this.done && (++n % 256 || performance.now() - start < maxMs)) {
       const it = this.take();
       if (!it) {
-        while (this.next < this.at.length) this.visit(this.at[this.next++], w);
+        while (this.next < this.at.length) this.sample();
         this.done = true;
         break;
       }
       const r = it.r;
-      while (this.next < this.at.length && this.at[this.next] < r.ts) this.visit(this.at[this.next++], w);
+      while (this.next < this.at.length && this.at[this.next] < r.ts) this.sample();
+      this.advance(r.ts);
       if (it.mail) {
         this.foldMail(r);
         continue;
@@ -688,6 +709,14 @@ export class Rebuild {
       const c = w.convs.get(r.cid)!;
       const me = mine(r.author_id, r.person_id);
       const ignore = !!r.deleted || r.kind === 'system';
+      const initial = r.initial_json ? initialInputs(r.initial_json) : undefined;
+      const pushed = initial ? inTier(initial.level) : !!r.pushed;
+      if (!me && !ignore && initial && !pushed && r.pushed) {
+        // Keep the next transition at the tail. The live pool limits refinements to fresh messages.
+        let i = this.upgrades.length;
+        while (i > 0 && this.upgrades[i - 1].until < initial.until) i--;
+        this.upgrades.splice(i, 0, { until: initial.until, state: c.state, id: r.id, ts: r.ts });
+      }
       foldMessage(
         c.state,
         (k) => {
@@ -707,7 +736,7 @@ export class Rebuild {
           mentionsMe: !!r.mentions_self && !r.mentions_all,
           repliesToMe: mine(r.reply_author, null),
           question: !!r.question,
-          pushed: !!r.pushed,
+          pushed,
           ignore,
           reactedByMe: !!r.reacted,
         },
@@ -732,7 +761,7 @@ export class Rebuild {
           pushed: !!r.pushed,
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
           value: storedValue(r.value_json),
-          ...(r.initial_json ? { initial: initialInputs(r.initial_json) } : {}),
+          ...(initial ? { initial } : {}),
           ...(r.value_json ? { alertAt: r.alert_at } : {}),
           score: r.score ?? null,
           ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),

@@ -81,7 +81,9 @@ no budget: the counts are kept and shown as they are.
   the first push about its chat in five minutes, one after only silent ones, or one to you, and none while a computer
   was in use in the last two minutes), a call ringing, a reminder. The hub keeps it with the notification
   (`notification.alert`, written when the push servers answer: notify.ts `sounded`), and counts it when a push server
-  took the push. Before that was kept, the scorecard plays the hub's rule back over the log: the chat's triage
+  took the push. An attempt still warming or superseded before acceptance does not count. Only legacy records
+  without an attempt tier can count without acceptance data.
+  Before sound outcomes were kept, the scorecard plays the hub's rule back over the log: the chat's triage
   decision, the burst, a mention of you, and the computer stays then; mail's and notices' alerts have no triage row
   there and are not played back, so days before the column count none of theirs. A device in Do Not Disturb, or a
   phone set silent, still counts: the hub cannot know.

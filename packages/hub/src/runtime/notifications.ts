@@ -203,7 +203,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     try {
       await store.callSetup.wait();
       if (!eligible()) return false;
-      const d = await triage.decide(id, Date.now(), { refine: signal });
+      const d = await triage.decide(id, undefined, { refine: signal });
       if (!d || d.decision === 'silent') return false;
       if (d.unjudged) {
         const prior = eligible();

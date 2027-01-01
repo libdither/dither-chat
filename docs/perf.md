@@ -589,7 +589,8 @@ fails `bun run test`, locally and in CI. Each takes about a second.
 
 **What the hub sends** (`packages/hub/test/budgets.test.ts`). The perf world at a tenth of the size (`seedWorld` at
 scale 0.1: 574 conversations, 22k messages, a week of triage), the demo's mail account, and a hub wired like main.ts's
-for what it sends (attention with the learned order's prior, devices, activity, mail, the read queue). The clock is
+for what it sends (attention with the learned order's prior, devices, activity, mail, the read queue). Two DMs are
+pending message requests and one approval is waiting when bootstrap is measured. The clock is
 stopped at 2026-11-10 12:00 UTC and the sync journal's epoch fixed, so every number is the same on every run, machine
 and time zone. Through the same HTTP and socket paths the web app uses on a cold start, in its order:
 

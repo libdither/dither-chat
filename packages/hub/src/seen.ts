@@ -9,6 +9,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { attemptSounded, attemptSql, preferredAttempt } from './notification-attempts.ts';
 import { PHONE } from './delivery.ts';
 
 type Row = Record<string, any>;
@@ -28,22 +29,14 @@ const parse = <T>(s: unknown): T | null => {
 
 const hasTable = (db: Database, name: string) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 
-/** Attempt tier survives preview pruning. Older attempts only have their composed look. */
-export const ATTEMPT_TIER = `COALESCE(n.tier, CASE WHEN json_valid(n.look) THEN json_extract(n.look, '$.tier') END)`;
-
-// An explicit silent result wins over a Sound plan coalesced on every device.
-export function attemptSounded(n: Row): boolean {
-  return n.alert === 1 || (n.alert == null && n.attempt === 'push' && n.accepted > 0);
-}
-
-/** Among attempts that reached a device, prefer a Sound to the initial silent attempt. */
+/** A message's own delivery or the first later notification that included it among its lines. */
 export function carrier(db: Database, messageId: string, conversationId: string | null, ts: number): Row | null {
-  const own = db.query(`SELECT n.*, ${ATTEMPT_TIER} AS attempt FROM notification n WHERE message_id = ?
-    ORDER BY (n.accepted > 0 OR n.delivered_at IS NOT NULL OR n.shown_at IS NOT NULL OR n.tapped_at IS NOT NULL) DESC,
-             n.alert IS 1 DESC, ${ATTEMPT_TIER} IS 'push' DESC, n.sent_at, n.rowid LIMIT 1`).get(messageId) as Row | null;
-  if (own || !conversationId) return own;
-  // A line in a later push of the same chat (one notification per conversation): the first whose lines reach it.
-  const later = db.query('SELECT * FROM notification WHERE conversation_id = ? AND sent_at >= ? AND sent_at < ? ORDER BY sent_at LIMIT 20').all(conversationId, ts, ts + 60 * MIN) as Row[];
+  const select = `SELECT n.*, n.rowid AS rid, ${attemptSql(db).tier} AS attempt FROM notification n`;
+  const own = db.query(`${select} WHERE message_id = ?`).all(messageId) as Row[];
+  if (own.length) return own.reduce(preferredAttempt);
+  if (!conversationId) return null;
+  const later = db.query(`${select} WHERE conversation_id = ? AND sent_at >= ? AND sent_at < ? ORDER BY sent_at LIMIT 20`)
+    .all(conversationId, ts, ts + 60 * MIN) as Row[];
   return later.find((n) => (parse<P.SeenSent>(n.look)?.lines ?? []).some((l) => l.ts === ts)) ?? null;
 }
 
