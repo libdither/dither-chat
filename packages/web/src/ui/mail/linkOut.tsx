@@ -23,13 +23,13 @@ export function openOut(url: string) {
 }
 
 /** The site a link's text names when it is not where the link goes; null when they agree (or the text names none). */
-export function linkMismatch(url: URL, text: string): string | null {
+export function linkMismatch(url: Pick<URL, 'protocol' | 'hostname'>, text: string): string | null {
   const shown = url.protocol === 'mailto:' ? null : shownHost(text);
   return shown && hostsDiffer(shown, url.hostname) ? shown : null;
 }
 
 /** Keep the same actions when warning about a mismatch, without advertising a shortcut past the warning. */
-function linkPrompt({ href, hostname }: URL, shown: string | null): MenuSpec {
+function linkPrompt({ href, hostname }: HTMLAnchorElement, shown: string | null): MenuSpec {
   return {
     label: shown ? 'Open link' : 'Link actions',
     items: [
@@ -55,23 +55,30 @@ function linkPrompt({ href, hostname }: URL, shown: string | null): MenuSpec {
   };
 }
 
+/** Leave normal presses to the caret. Only Shift-click should reach the opener, including when paired. */
+export function draftLink(e: MouseEvent) {
+  const link = (e.target as Element).closest<HTMLAnchorElement>('a[href]');
+  if (!link) return;
+  if (e.type === 'click' && e.shiftKey) clickMailLink(e, link);
+  else if (e.type !== 'mousedown' || e.shiftKey) e.preventDefault();
+}
+
 /** Handle Shift here too. The browser would open a separate window and bypass the desktop helper. */
 export function clickMailLink(e: MouseEvent, link: HTMLAnchorElement, frame?: HTMLIFrameElement) {
   e.preventDefault();
   e.stopPropagation();
   if (!/^(https?|mailto):$/.test(link.protocol)) return;
-  const url = new URL(link.href);
-  const shown = linkMismatch(url, link.textContent ?? '');
+  const shown = linkMismatch(link, link.textContent ?? '');
   const pointer = (e as PointerEvent).pointerType;
   const tap = pointer === 'touch' || pointer === 'pen' || (!pointer && touchOnly.value);
-  if (!shown && (tap || e.shiftKey)) return openOut(url.href);
+  if (!shown && (tap || e.shiftKey)) return openOut(link.href);
 
   // Leave the link visible and ready for a Shift-click in the same spot.
   const offset = frame?.getBoundingClientRect();
   const rect = link.getBoundingClientRect();
   const top = offset?.top ?? 0;
   const at = { x: (offset?.left ?? 0) + rect.left, y: top + rect.bottom + 4 };
-  openMenu(at, { ...linkPrompt(url, shown), flipY: top + rect.top - 4 });
+  openMenu(at, { ...linkPrompt(link, shown), flipY: top + rect.top - 4 });
 }
 
 /** Keep the original text in the full message. Chat can supply a shorter label for bare URLs. */
@@ -94,11 +101,10 @@ export function mailLinkProps(href: string) {
 
 /** A linked picture's menu can open the picture itself in either mail view. */
 export async function mailLinkActions(link: HTMLAnchorElement, picture: HTMLImageElement | null): Promise<MenuSpec | null> {
-  const url = new URL(link.href);
-  const shown = linkMismatch(url, link.textContent ?? '');
+  const shown = linkMismatch(link, link.textContent ?? '');
   const target: MenuSpec | null = link.getAttribute('href')?.startsWith('#')
     ? { items: [{ label: 'Open Link', icon: 'link', run: () => link.click() }] }
-    : shown ? linkPrompt(url, shown) : await linkMenuLazy(url.href, null);
+    : shown ? linkPrompt(link, shown) : await linkMenuLazy(link.href, null);
   if (target && picture) target.items.unshift({ label: 'Open Image', icon: 'image', hint: 'I', run: () => viewMailPicture(picture) });
   return target;
 }
