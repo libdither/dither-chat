@@ -21,6 +21,7 @@ import { applyFormat, type Format, formatsAt, indentList, type Sel } from '../..
 import { useOverlay } from '../../../phone.ts';
 import { Icon } from '../../icons.tsx';
 import { lazyChunk } from '../../lazy.ts';
+import { draftLink } from '../linkOut.tsx';
 import { docHtml, docMarkdown, extensions, fitFrame, type IslandAttrs, islandDoc, type IslandEdit, islandName, islandText, newRef, refsOf, setLeftOut, webBox } from './schema.ts';
 import './MailEditor.css';
 
@@ -316,23 +317,24 @@ const loadCode = () => codeChunk.load();
 // ------------------------------------------------------------------ the bar
 
 type Cmd = Format | 'underline' | 'color' | 'align' | 'picture' | 'table';
+const RICH_AND_MARKDOWN: EditorMode[] = ['rich', 'markdown'];
 /** `more`: behind the bar's ⋯ until opened (it stays open), to keep the bar to one row. */
 const BUTTONS: { c: Cmd; label: ComponentChildren; title: string; modes: EditorMode[]; more?: true }[] = [
-  { c: 'bold', label: <b>B</b>, title: 'Bold (Ctrl+B)', modes: ['rich', 'markdown'] },
-  { c: 'italic', label: <i>I</i>, title: 'Italic (Ctrl+I)', modes: ['rich', 'markdown'] },
+  { c: 'bold', label: <b>B</b>, title: 'Bold (Ctrl+B)', modes: RICH_AND_MARKDOWN },
+  { c: 'italic', label: <i>I</i>, title: 'Italic (Ctrl+I)', modes: RICH_AND_MARKDOWN },
   { c: 'underline', label: <u>U</u>, title: 'Underline (Ctrl+U)', modes: ['rich'] },
-  { c: 'strike', label: <s>S</s>, title: 'Struck through (Ctrl+Shift+S)', modes: ['rich', 'markdown'], more: true },
+  { c: 'strike', label: <s>S</s>, title: 'Struck through (Ctrl+Shift+S)', modes: RICH_AND_MARKDOWN, more: true },
   { c: 'color', label: <span class="me-color-a">A</span>, title: 'Text colour', modes: ['rich'], more: true },
-  { c: 'link', label: <Icon name="link" size={15} />, title: 'Link (Ctrl+K); or paste an address over the text', modes: ['rich', 'markdown'] },
-  { c: 'bullets', label: <Icon name="list" size={15} />, title: 'Bulleted list (Ctrl+Shift+8)', modes: ['rich', 'markdown'] },
-  { c: 'numbers', label: <span class="mc-fmt-num">1.</span>, title: 'Numbered list (Ctrl+Shift+7)', modes: ['rich', 'markdown'] },
-  { c: 'quote', label: <span class="mc-fmt-quote">❝</span>, title: 'Quote (Ctrl+Shift+B)', modes: ['rich', 'markdown'] },
-  { c: 'heading', label: <span class="mc-fmt-h">H</span>, title: 'Heading: larger, then smaller, then off', modes: ['rich', 'markdown'], more: true },
-  { c: 'code', label: <code>{'</>'}</code>, title: 'Code: in the line, or a block over several lines', modes: ['rich', 'markdown'], more: true },
+  { c: 'link', label: <Icon name="link" size={15} />, title: 'Link (Ctrl+K); or paste an address over the text', modes: RICH_AND_MARKDOWN },
+  { c: 'bullets', label: <Icon name="list" size={15} />, title: 'Bulleted list (Ctrl+Shift+8)', modes: RICH_AND_MARKDOWN },
+  { c: 'numbers', label: <span class="mc-fmt-num">1.</span>, title: 'Numbered list (Ctrl+Shift+7)', modes: RICH_AND_MARKDOWN },
+  { c: 'quote', label: <span class="mc-fmt-quote">❝</span>, title: 'Quote (Ctrl+Shift+B)', modes: RICH_AND_MARKDOWN },
+  { c: 'heading', label: <span class="mc-fmt-h">H</span>, title: 'Heading: larger, then smaller, then off', modes: RICH_AND_MARKDOWN, more: true },
+  { c: 'code', label: <code>{'</>'}</code>, title: 'Code: in the line, or a block over several lines', modes: RICH_AND_MARKDOWN, more: true },
   { c: 'align', label: <span class="me-align">≡</span>, title: 'Align: left, centre, right', modes: ['rich'], more: true },
-  { c: 'picture', label: <Icon name="image" size={15} />, title: 'Picture in the text (or paste or drop one)', modes: ['rich', 'markdown'] },
+  { c: 'picture', label: <Icon name="image" size={15} />, title: 'Picture in the text (or paste or drop one)', modes: RICH_AND_MARKDOWN },
   { c: 'table', label: <span class="me-table-ic">▦</span>, title: 'Table (again to remove it)', modes: ['rich'], more: true },
-  { c: 'clear', label: <span class="mc-fmt-clear">T<sub>x</sub></span>, title: 'Remove formatting (Ctrl+\\)', modes: ['rich', 'markdown'], more: true },
+  { c: 'clear', label: <span class="mc-fmt-clear">T<sub>x</sub></span>, title: 'Remove formatting (Ctrl+\\)', modes: RICH_AND_MARKDOWN, more: true },
 ];
 // No near-black: "None" is the text's own colour, which a dark theme draws light.
 const COLORS = ['#c2410c', '#b91c1c', '#a21caf', '#1d4ed8', '#0f766e', '#15803d', '#a16207'];
@@ -846,7 +848,7 @@ export function MailEditor(p: MailEditorProps) {
   return (
     <div ref={rootEl} class={`me me-is-${shown}`}>
       <div class="me-views">
-        <div class={view('rich')} ref={richHost} />
+        <div class={view('rich')} ref={richHost} onMouseDownCapture={draftLink} onClick={draftLink} onAuxClick={draftLink} />
         <div class={view('markdown')} ref={mdHost} />
         <div class={view('plain')} ref={plainHost} />
         <div class={view('html')} data-pane={pane}>

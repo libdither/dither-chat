@@ -341,7 +341,8 @@ Tests: `hub/test/mail-chats.test.ts`.
     (Ctrl+K, or paste an address over the text), bullets, numbers, quote, heading (larger, then smaller, then off),
     code (in the line, or a block over several lines), alignment, a table, Remove formatting (Ctrl+\\); struck, colour,
     heading, code, alignment, tables and Remove formatting wait behind ⋯ (opened, it stays open on the device), so the
-    bar and the switch between views are one row; on a phone the row scrolls sideways under the switch. Markdown's
+    bar and the switch between views are one row; on a phone the row scrolls sideways under the switch. Click or tap
+    a link to edit its text. Shift-click to open it. If the text names a different site, confirm the destination first. Markdown's
     shortcuts work as you type (`**`, `# `, `- `, `> `). A picture pasted, dropped or chosen goes in the text where the
     caret is (a `data:` URL in the draft; over 5 MB, or not PNG, JPEG, GIF or WebP, it is attached instead); pasted
     anywhere else in the composer, it is attached. Aa hides the formatting buttons; the switch between views stays.

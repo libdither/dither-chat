@@ -787,10 +787,26 @@ async function inThread(themeName: string) {
   const doc = (layer: string) => `(document.querySelector(${JSON.stringify(`${layer} .me-rich-doc`)})?.innerText ?? '').trim()`;
   const draftOf = async () => ((await fetch(`${base}/api/mail/drafts?key=${encodeURIComponent(`t:${lease.id}`)}`).then((r) => r.json())) as any).drafts[0]?.draft as { text: string; quote: boolean } | undefined;
   await page.size(1400, 900);
+  // The paired desktop helper also handles clicks at document level. Use a fake for this editor session.
+  const { identifier } = await page.send<{ identifier: string }>('Page.addScriptToEvaluateOnNewDocument', {
+    source: `if (window === top && location.origin === ${JSON.stringify(new URL(base).origin)}) localStorage.setItem('dither.desk', JSON.stringify({ port: 0, token: 'demo', links: true, files: false }))`,
+  });
   await theme(themeName, `#/inbox/c/${encodeURIComponent(lease.id)}`);
+  await page.send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+  await page.eval(`(() => {
+    localStorage.removeItem('dither.desk');
+    window.__draftOpens = [];
+    const send = window.fetch;
+    window.fetch = (input, init) => {
+      if (input !== 'http://127.0.0.1:0/open') return send(input, init);
+      window.__draftOpens.push(JSON.parse(init.body).url);
+      return Promise.resolve(Response.json({}));
+    };
+    window.open = () => (window.__draftOpens.push('unexpected browser window'), null);
+  })()`);
   await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && document.querySelectorAll('${PANE} .msg').length >= 3`, 15000);
   check(`${tag}: the box has the way to the full editor`, await has('.composer .composer-full'));
-  const words = 'That works for me. I can sign on **Monday**.';
+  const words = '[Lease details](https://lease.example/details). I can sign on **Monday**.';
   await typeInBox(words);
   await click(await at('.composer .composer-full'));
   await page.until(`${doc(ED)}.includes('I can sign on Monday.') && !!document.querySelector('${ED} .mc-quote-add')`, 20000);
@@ -808,6 +824,18 @@ async function inThread(themeName: string) {
   await shot(`mail-${tag.replace(/ /g, '-')}`);
   const kept = await settles(draftOf, (d) => !!d?.text.includes('I can sign on'));
   check(`${tag}: kept as a draft at once, with no quote`, !!kept?.text.includes('I can sign on') && kept.quote === false, kept);
+
+  const link = `${ED} .me-rich-doc a[href="https://lease.example/details"]`;
+  const takeOpens = () => page.eval<string[]>('window.__draftOpens.splice(0)');
+  await click(await at(link));
+  const caret = await page.eval<boolean>(`getSelection().isCollapsed && document.querySelector('${link}').contains(getSelection().anchorNode)`);
+  const plain = await takeOpens();
+  check(`${tag}: a click places the caret in the draft link without opening it`, caret && !plain.length && !(await has('.cm-root')), { caret, plain });
+  await page.send('Input.insertText', { text: ' revised ' });
+  await page.until(`document.querySelector('${link}')?.textContent.includes('revised')`);
+  await click(await at(link), 8);
+  const shifted = await takeOpens();
+  check(`${tag}: Shift-click opens the draft link through the helper exactly once`, shifted.length === 1 && shifted[0] === 'https://lease.example/details', shifted);
 
   // Typed on, then out into a window of its own and back: the same message.
   await click(await at(`${ED} .me-rich-doc`));
