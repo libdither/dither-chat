@@ -842,7 +842,7 @@ export class HubServer {
         const d = ws.data;
         if (d.kind === 'client') {
           self.clients.delete(ws as ServerWebSocket<ClientData>);
-          if (ws.data.kind === 'client' && ws.data.watching) self.queue.watchChanged();
+          if (ws.data.kind === 'client' && ws.data.watching) self.watchChanged();
         } else if (d.kind === 'adapter') self.sup.detach(ws as ServerWebSocket<AdapterSocketData>);
         else if (d.kind === 'call') self.calls.close(ws as ServerWebSocket<CallSocketData>);
         else if (d.kind === 'voice') self.calls.voiceClose(ws as ServerWebSocket<VoiceSocketData>);
@@ -1037,6 +1037,7 @@ export class HubServer {
     // The scheduler tracks new arrivals in the ingest transaction. UI updates also include edits and feedback.
     if (!this.stopped) void this.sendExtras.later.drainArrivals().catch((e) => jobFailed('sendlater: message', e));
     for (const ev of events) {
+      if (ev.t === 'conversation') this.notificationChanged?.(ev.conversation.id);
       if (ev.t === 'presence' && ev.items.length) void this.sendExtras.later.onPresence(ev.items).catch((e) => jobFailed('sendlater: presence', e));
     }
     if (rules && this.opts.attention) this.scheduleRulesRescore(this.opts.attention);
@@ -1148,7 +1149,7 @@ export class HubServer {
   private dropClient(c: ServerWebSocket<ClientData>, code: number, reason: string) {
     const hadWatch = !!c.data?.watching;
     this.clients.delete(c);
-    if (hadWatch) this.queue.watchChanged();
+    if (hadWatch) this.watchChanged();
     try {
       if (typeof c.terminate === 'function') c.terminate();
       else c.close?.(code, reason);
@@ -2008,7 +2009,15 @@ export class HubServer {
     const device = typeof m.device === 'string' && m.device ? m.device.slice(0, 64) : null;
     if (device) ws.data.device = device;
     ws.data.watching = active || present || ids.length ? { device, label, phone: PHONE.test(label), active, present, conversationIds: ids, at: now } : undefined;
+    this.watchChanged();
+  }
+
+  /** A chat changed its read position, or desktop presence changed (no tag). */
+  notificationChanged?: (tag?: string) => void;
+
+  private watchChanged() {
     this.queue.watchChanged();
+    this.notificationChanged?.();
   }
 
   hasDevice(device: string): boolean {
@@ -2023,6 +2032,16 @@ export class HubServer {
       if (w?.active && now - w.at <= 2 * WATCH_EVERY) return true;
     }
     return false;
+  }
+
+  /** If no more heartbeats arrive, the last currently present desktop goes idle at this time. */
+  desktopIdleAt(now: number) {
+    let at = now;
+    for (const ws of this.clients) {
+      const w = ws.data.watching;
+      if (w && !w.phone && w.present) at = Math.max(at, w.at + (w.active ? 2 * WATCH_EVERY : PRESENT_STALE_MS) + 1);
+    }
+    return at;
   }
 
   presence(now = Date.now()): { desktops: number; phones: number } {

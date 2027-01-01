@@ -4,7 +4,7 @@ import { compileWorker } from '../packages/web/build/worker.ts';
 export const src = await compileWorker();
 
 /** `showing`: the notifications already up, by tag and data; without it every tag has one, with no data. */
-export function worker(opts: { canReply?: boolean; fetch?: (url: string, init: any) => Promise<Response>; showing?: { tag: string; data?: any }[]; indexedDB?: unknown; windows?: unknown[] } = {}) {
+export function worker(opts: { canReply?: boolean; caches?: unknown; fetch?: (url: string, init: any) => Promise<Response>; showing?: { tag: string; data?: any }[]; indexedDB?: unknown; windows?: unknown[] } = {}) {
   const listeners: Record<string, (e: any) => void> = {};
   const shown: { title: string; o: any }[] = [];
   const closed: string[] = [];
@@ -26,7 +26,7 @@ export function worker(opts: { canReply?: boolean; fetch?: (url: string, init: a
     return (opts.fetch ?? (async () => Response.json({ ok: true })))(url, init);
   };
   // No waiting in a test: a timer runs at once (the "Noted" a mark leaves closes after one).
-  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'setTimeout', src)(self, fetchStub, NotificationEvent, {}, (fn: () => void) => fn());
+  new Function('self', 'fetch', 'NotificationEvent', 'caches', 'setTimeout', src)(self, fetchStub, NotificationEvent, opts.caches ?? {}, (fn: () => void) => fn());
   const run = async (type: string, e: any) => {
     let done: Promise<unknown> = Promise.resolve();
     listeners[type]({ ...e, waitUntil: (p: Promise<unknown>) => (done = p) });

@@ -16,6 +16,50 @@ import java.nio.file.Files
 /** What a push's payload means before anything is drawn (docs/android.md, "Notifications"): its tier, marks and chat. */
 class NotificationsTest {
     @Test
+    fun aClearDoesNotSuppressLaterRevisionsAtTheSameTimeEvenAfterRestart() {
+        val history = NotificationRender.ReadHistory(Notifications.encodeCleared(mapOf("legacy" to 10L)))
+        assertTrue(history.record("mail", 10L, 2L))
+        assertTrue(history.record("notice", 10L, 4L))
+        val restored = NotificationRender.ReadHistory(history.encode())
+        assertEquals(10L, restored.through("legacy", 5L))
+        assertEquals(10L, restored.through("mail", 0L))
+        assertEquals(10L, restored.through("mail", 2L))
+        assertNull(restored.through("mail", 3L))
+        assertNull(restored.through("notice", 5L))
+        assertFalse(restored.record("notice", 10L, 3L))
+        assertTrue(NotificationRender.newerThanClear(5L, 4L))
+        assertFalse(NotificationRender.newerThanClear(5L, 0L))
+        assertFalse(NotificationRender.newerThanClear(4L, 4L))
+    }
+
+    @Test
+    fun aRetriedSoundKeepsItsIdentityAcrossPreviewChangesAndRestarts() {
+        val posted = Notifications.PostedTimes(5000L)
+        posted.record("room", 10L, 0L, true, 7L)
+        assertFalse(posted.sound("room", true, 7L, emptyList(), 1L, 0L).alert)
+        assertTrue(posted.sound("room", true, 8L, emptyList(), 1L, 0L).alert)
+        val active = listOf(Notifications.Display(20L, false, 7L))
+        assertEquals(7L, posted.sound("room", false, 0L, active, 6000L, 0L).revision)
+        val payload = JSONObject().put("revision", 8).put("soundRevision", 7)
+        assertEquals(7L, Notifications.soundRevision(payload))
+        assertEquals(0L, Notifications.soundRevision(payload.put("alert", false)))
+    }
+
+    @Test
+    fun aDismissedSoundCannotRingAgainAfterRestartButANewerPreviewStillPosts() {
+        val history = linkedMapOf<String, Long>()
+        Notifications.recordCleared(history, "room", 7L)
+        val restored = Notifications.decodeCleared(Notifications.encodeCleared(history))
+        val posted = Notifications.PostedTimes(5000L)
+        val retry = posted.sound("room", true, 7L, emptyList(), 6000L, restored.getValue("room"))
+        assertEquals(Notifications.Sound(false, 7L), retry)
+        val active = listOf(Notifications.Display(10L, true, 7L))
+        assertFalse(posted.newer("room", 11L, active, 6000L, retry.alert))
+        assertTrue(posted.sound("room", true, 8L, active, 6000L, 7L).alert)
+        assertEquals(7L, posted.sound("room", false, 0L, emptyList(), 6000L, 7L).revision)
+    }
+
+    @Test
     fun delayedPicturesCannotReplaceANewerRow() {
         val posted = Notifications.PostedTimes(5000L)
         val active = listOf(Notifications.Display(20L, alert = false))

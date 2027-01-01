@@ -514,6 +514,7 @@ CREATE TABLE IF NOT EXISTS push_subscription (
   last_error_at   INTEGER,
   last_test_at    INTEGER,
   last_arrived_at INTEGER,                   -- the device said a test push reached it
+  first_failed_at INTEGER,                   -- start of the current run of relay failures
   refilled_at     INTEGER                    -- a push reached it while its page was in use: Firefox's quota is full (clears.ts)
 );
 
@@ -527,6 +528,9 @@ CREATE TABLE IF NOT EXISTS active_notification (
   tag       TEXT NOT NULL,                   -- the chat, mail thread or group of notices
   ts        INTEGER NOT NULL,                -- the newest message it showed
   at        INTEGER NOT NULL,                -- when it was sent
+  revision  INTEGER,                         -- last device preview, for ordering clears at equal timestamps
+  dispatching INTEGER,                       -- delivery awaiting a relay response
+  phone_sound_revision INTEGER,              -- distinct alerts can share a timestamp
   top       TEXT,                            -- highest display tier, for target_id = ''
   phone_sound_at INTEGER,                    -- most recent Sound in the phone burst (excludes desk-silenced pushes)
   desk_sound_at  INTEGER,                    -- most recent Sound in the desktop burst
@@ -542,6 +546,69 @@ CREATE TABLE IF NOT EXISTS push_clear (
   tags   TEXT NOT NULL                       -- JSON [{ "id": tag, "upTo": ts }]: what it closes
 );
 CREATE INDEX IF NOT EXISTS push_clear_sub ON push_clear(sub_id, at);
+
+-- One desired notification per chat, mail thread or notice group. No copy of the message text.
+-- The empty-target active_notification row remains readable by a rolled-back hub.
+CREATE TABLE IF NOT EXISTS notify_state (
+  tag TEXT PRIMARY KEY,
+  revision INTEGER NOT NULL,
+  newest_ts INTEGER NOT NULL,
+  band TEXT NOT NULL CHECK (band IN ('push', 'quiet', 'digest')),
+  message_id TEXT,                           -- null for rows adopted from an older hub
+  trigger_ts INTEGER NOT NULL,
+  read_ts INTEGER NOT NULL DEFAULT 0,
+  phone_sound_at INTEGER,
+  desk_sound_at INTEGER,
+  phone_sender TEXT,
+  phone_ping_at INTEGER,
+  desk_sender TEXT,
+  desk_ping_at INTEGER,
+  desk_muted_ts INTEGER,
+  desk_muted_revision INTEGER,
+  desk_muted_id TEXT,
+  desk_muted_addressed INTEGER,
+  desk_muted_forced INTEGER,
+  desk_muted_nid TEXT,
+  handoff_retry_at INTEGER,
+  forced INTEGER NOT NULL DEFAULT 0,
+  addressed INTEGER NOT NULL DEFAULT 0,
+  importance REAL,
+  nid TEXT,
+  approval_chat TEXT,
+  flush_at INTEGER,
+  flush_id TEXT,
+  flush_ts INTEGER,
+  refresh_at INTEGER,
+  refresh_next INTEGER,
+  updated_at INTEGER NOT NULL
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS notify_flush ON notify_state(flush_at) WHERE flush_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS notify_handoff ON notify_state(desk_muted_ts) WHERE desk_muted_ts IS NOT NULL;
+
+-- A registration has one outstanding operation for a tag. A carried sound keeps its original age and identity.
+CREATE TABLE IF NOT EXISTS notify_job (
+  device TEXT NOT NULL REFERENCES push_subscription(id) ON DELETE CASCADE,
+  tag TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  action TEXT NOT NULL CHECK (action IN ('send', 'clear')),
+  sound INTEGER NOT NULL CHECK (sound IN (0, 1)),
+  sound_ts INTEGER,
+  sound_revision INTEGER,
+  sound_message_id TEXT,
+  sound_addressed INTEGER,
+  sound_forced INTEGER,
+  sound_nid TEXT,
+  quiet_only INTEGER NOT NULL DEFAULT 0,
+  up_to INTEGER NOT NULL,
+  not_before INTEGER NOT NULL,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  expires_at INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  last_error TEXT,
+  PRIMARY KEY (device, tag)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS notify_due ON notify_job(not_before);
+CREATE INDEX IF NOT EXISTS notify_tag ON notify_job(tag);
 
 -- A rule of yours on a place or a person (docs/notifications.md): 'all' always alerts, 'digest' keeps a place to
 -- the list, 'none' mutes it; no rule is Automatic. Most specific scope wins: conversation > thread parent > section >

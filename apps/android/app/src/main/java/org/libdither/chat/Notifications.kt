@@ -89,12 +89,12 @@ object Notifications {
         // Read on some device: its notification goes, quietly, and that is no outcome of the notification's own.
         // Only what was read: a newer message that came after the read stays (`upTo`, docs/notifications.md).
         d.optString("clear").ifEmpty { null }?.let { first ->
-            clear(c, first, if (d.opt("upTo") is Number) d.getLong("upTo") else null)
+            NotificationRender.clear(c, first, if (d.opt("upTo") is Number) d.getLong("upTo") else null, d.optLong("revision"))
             d.optJSONArray("more")?.let { more ->
                 for (i in 0 until more.length()) {
                     val item = more.optJSONObject(i) ?: continue
                     val tag = item.optString("clear").ifEmpty { null } ?: continue
-                    clear(c, tag, if (item.opt("upTo") is Number) item.getLong("upTo") else null)
+                    NotificationRender.clear(c, tag, if (item.opt("upTo") is Number) item.getLong("upTo") else null, item.optLong("revision"))
                 }
             }
             return
@@ -153,13 +153,14 @@ object Notifications {
                     return@Thread
                 }
             }
+            if (d.optLong("soundUntil", Long.MAX_VALUE) <= System.currentTimeMillis()) d.put("alert", false)
             val result = if (tier == "digest") {
                 NotificationRender.listRow(app, conv ?: request?.let { "request:$it" } ?: "inbox", d, hash, nid, device, marks, startGen)
             } else if (notice != null) {
                 // Not a conversation: no shortcut, no Conversations section. One plain notification per group (tagged
                 // with it, so the hub's clear takes it away), sounding only when the hub says so.
                 val look = Looks.of(app, d.optString("network"), d.optString("icon").ifEmpty { null }, title)
-                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen)
+                NotificationRender.post(app, conv ?: "notice:$notice", title, d.optString("body"), hash, nid = nid, device = device, look = look, quiet = tier == "quiet" || !d.optBoolean("alert", true), marks = marks, ts = newest(d), keep = d.optBoolean("keep"), startGen = startGen, payload = d)
             } else if (conv != null) {
                 NotificationRender.conversation(app, conv, d, tier, hash, replyTo, canReply, nid, device, marks, startGen)
             } else {
@@ -227,9 +228,14 @@ object Notifications {
     internal fun marksOf(d: JSONObject, tier: String): Marks? = NotificationRender.marksOf(d, tier)
 
     /** Equal timestamps allow upgrades and refreshes, but a silent update cannot displace a Sound. */
-    internal data class Display(val ts: Long, val alert: Boolean) {
+    internal data class Display(val ts: Long, val alert: Boolean, val soundRevision: Long = 0L) {
         fun outranks(incoming: Long, sounds: Boolean) = ts > incoming || (ts == incoming && alert && !sounds)
     }
+
+    internal fun soundRevision(d: JSONObject): Long =
+        if (d.optBoolean("alert", true)) d.optLong("soundRevision", d.optLong("revision")) else 0L
+
+    internal data class Sound(val alert: Boolean, val revision: Long)
 
     internal fun seenMessageId(d: JSONObject): String? =
         d.optString("seenMessageId").ifEmpty { d.optString("messageId") }.ifEmpty { null }
@@ -245,8 +251,16 @@ object Notifications {
             return active.any { it.outranks(incoming, alert) } || posted[tag]?.first?.outranks(incoming, alert) == true
         }
 
-        fun record(tag: String, ts: Long?, now: Long, alert: Boolean = false) {
-            if (ts == null) posted.remove(tag) else posted[tag] = Display(ts, alert) to now
+        /** A silent replacement inherits the last Sound. Dismissal never erases the durable watermark. */
+        fun sound(tag: String, alert: Boolean, revision: Long, active: List<Display>, now: Long, persisted: Long): Sound {
+            val recent = posted[tag]?.takeIf { now - it.second < settleMs }?.first
+            val heard = maxOf(persisted, recent?.soundRevision ?: 0L, active.maxOfOrNull { it.soundRevision } ?: 0L)
+            val ring = alert && (revision == 0L || revision > heard)
+            return Sound(ring, if (ring) maxOf(heard, revision) else heard)
+        }
+
+        fun record(tag: String, ts: Long?, now: Long, alert: Boolean = false, soundRevision: Long = 0L) {
+            if (ts == null) posted.remove(tag) else posted[tag] = Display(ts, alert, soundRevision) to now
         }
     }
 

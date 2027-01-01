@@ -40,6 +40,9 @@ interface Tables {
     tag: string;
     ts: number;
     at: number;
+    revision: number | null;
+    dispatching: number | null;
+    phone_sound_revision: number | null;
     top: string | null;
     phone_sound_at: number | null;
     desk_sound_at: number | null;
@@ -1067,12 +1070,65 @@ interface Tables {
     at: number;
     seen: string | null;
   };
+  notify_job: {
+    device: string;
+    tag: string;
+    revision: number;
+    action: string;
+    sound: number;
+    sound_ts: number | null;
+    sound_revision: number | null;
+    sound_message_id: string | null;
+    sound_addressed: number | null;
+    sound_forced: number | null;
+    sound_nid: string | null;
+    quiet_only: number;
+    up_to: number;
+    not_before: number;
+    attempts: number;
+    expires_at: number;
+    created_at: number;
+    last_error: string | null;
+  };
   notify_rule: {
     id: string;
     scope: string;
     target: string | null;
     level: string;
     created_at: number;
+  };
+  notify_state: {
+    tag: string;
+    revision: number;
+    newest_ts: number;
+    band: string;
+    message_id: string | null;
+    trigger_ts: number;
+    read_ts: number;
+    phone_sound_at: number | null;
+    desk_sound_at: number | null;
+    phone_sender: string | null;
+    phone_ping_at: number | null;
+    desk_sender: string | null;
+    desk_ping_at: number | null;
+    desk_muted_ts: number | null;
+    desk_muted_revision: number | null;
+    desk_muted_id: string | null;
+    desk_muted_addressed: number | null;
+    desk_muted_forced: number | null;
+    desk_muted_nid: string | null;
+    handoff_retry_at: number | null;
+    forced: number;
+    addressed: number;
+    importance: number | null;
+    nid: string | null;
+    approval_chat: string | null;
+    flush_at: number | null;
+    flush_id: string | null;
+    flush_ts: number | null;
+    refresh_at: number | null;
+    refresh_next: number | null;
+    updated_at: number;
   };
   observation_gap: {
     id: string;
@@ -1317,6 +1373,7 @@ interface Tables {
     last_error_at: number | null;
     last_test_at: number | null;
     last_arrived_at: number | null;
+    first_failed_at: number | null;
     refilled_at: number | null;
   };
   reaction: {

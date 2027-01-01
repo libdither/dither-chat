@@ -25,6 +25,9 @@ declare global {
 }
 
 interface Push extends NotificationPayload {
+  revision?: number;
+  soundRevision?: number;
+  soundUntil?: number;
   level?: string;
   tier?: 'push' | 'quiet' | 'digest';
   lines?: { body: string; author: string; ts?: number }[];
@@ -39,7 +42,7 @@ interface Push extends NotificationPayload {
   replyTo?: string;
   clear?: string;
   upTo?: number;
-  more?: { clear: string; upTo?: number }[];
+  more?: { clear: string; upTo?: number; revision?: number }[];
   arrived?: PushArrived;
 }
 
@@ -279,7 +282,12 @@ self.addEventListener('message', (e) => {
   if (data.t === 'mediaCleared') {
     mediaEpoch++;
     cancelMediaFlush();
-    e.waitUntil(withMediaLock(() => resetMediaState()));
+    e.waitUntil(Promise.all([withMediaLock(() => resetMediaState()), postInOrder(async () => {
+      sounds = heard = undefined;
+      clearedUpTo.clear();
+      clearedGen.clear();
+      await caches.delete('dither-sounds').catch(() => {});
+    })]));
   }
   // Per-device cache budget (storage.ts): adjust the media byte ceiling, persist independently, and trim immediately if over.
   if (data.t === 'setMediaBudget' && typeof data.bytes === 'number' && Number.isFinite(data.bytes) && data.bytes > 0) {
@@ -796,8 +804,7 @@ function outcome(data: { nid?: string; device?: string }, event: NotificationEve
  * another push's notification is written but not yet on screen drops that one from Chromium's list for good, and with
  * it from close-on-read (scripts/verify-clear.ts), so the hub works that out from what it sent (active_notification).
  */
-function seenHere(d: Push, clients: WindowClient[]): NotificationSeen {
-  const alert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);
+function seenHere(alert: boolean, clients: WindowClient[]): NotificationSeen {
   return { surface: 'browser', sound: alert ? 'sound' : 'silent', pageOpen: clients.length > 0 };
 }
 
@@ -980,13 +987,13 @@ const postStatus = (title: string, options: NotificationOptions) => postInOrder(
  * When a clear already supersedes this push (before or during `looks()`), posts silently on a throwaway tag and closes
  * it immediately so browser `userVisibleOnly` is satisfied without overwriting any newer or kept notification on `tag`.
  */
-async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Promise<{ tag: string; suppressed: boolean; stale?: boolean }> {
+async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Promise<{ tag: string; suppressed: boolean; stale?: boolean; alert?: boolean }> {
   // A request waiting on you (docs/add.md) has one of its own, and opens under Requests. A calendar reminder has one
   // per event (docs/calendar.md), so a second lead time takes the first one's place.
   const cal = d.calendar && typeof d.calendar.open === 'string' ? d.calendar : null;
   // A call ringing you (docs/calls.md "Ringing"): one per call, with Answer and Decline, kept up until it is handled.
   const ring = d.call && typeof d.call.id === 'string' ? d.call : null;
-  if (ring) return { tag: await showRing(d, ring), suppressed: false };
+  if (ring) return { tag: await showRing(d, ring), suppressed: false, alert: true };
   const tag = cal ? `calendar:${cal.eventKey}` : d.conversationId ?? (d.requestId ? `request:${d.requestId}` : d.inbox ? 'dither-inbox' : 'dither');
   const suppressSilently = async (stale = false) => {
     // Only a Web Push event owes the browser a visible notification. A page request can simply stop.
@@ -1009,13 +1016,30 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
   // One notification per conversation (docs/notifications.md): its unread lines. Only an alert may sound, and only
   // when the hub says so; an older hub does not say, and every alert sounds. A Conversation and a list row are shown
   // without sound or vibration.
-  const alert = tier === 'push' && (d.alert ?? true);
+  let alert = tier === 'push' && (d.alert ?? true) && (d.soundUntil === undefined || Date.now() < d.soundUntil);
+  let soundRevision = alert ? d.soundRevision ?? d.revision : undefined;
   const { title, body } = grouped(d);
   const ts = newest(d);
   return postInOrder(async () => {
     if (!d.keep && ts !== undefined) {
       const active = await self.registration.getNotifications({ tag });
-      if (active.some(({ data }) => typeof data?.ts === 'number' && (data.ts > ts || (data.ts === ts && data.alert && !alert && !allowEqualDowngrade)))) {
+      // Serialize the durable watermark with posting so dismissal and worker eviction cannot replay a Sound.
+      if (soundRevision && !heard) {
+        try {
+          sounds = await caches.open('dither-sounds');
+          heard = new Map(await (await sounds.match('/'))?.json());
+        } catch { heard = new Map(); }
+      }
+      const last = Math.max(heard?.get(tag) ?? 0, ...active.map(n => n.data?.soundRevision ?? 0));
+      // Picture loading, the posting queue and reading the registration can all outlast the Sound.
+      if (d.soundUntil !== undefined && Date.now() >= d.soundUntil) {
+        alert = false;
+        soundRevision = undefined;
+      }
+      if (soundRevision && soundRevision <= last) alert = false;
+      if (last && d.revision && !alert) soundRevision = last;
+      if (active.some(({ data }) => later(data, d) || data?.ts > ts || (!allowEqualDowngrade && data?.ts === ts &&
+          ((d.revision && data.revision === d.revision) || (data.alert && !alert))))) {
         return suppressSilently(true);
       }
     }
@@ -1029,44 +1053,55 @@ async function show(d: Push, startGen?: number, allowEqualDowngrade = false): Pr
       badge: look.badge,
       // `ts`: the newest message it shows, so a clear that comes late closes it only up to where it was read (below).
       // `keep`: a reminder or a held summary, which no read closes, here or in a page (shade.ts).
-      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, seenMessageId: d.seenMessageId, calendar: cal, ts, alert, keep: d.keep === true || undefined },
+      data: { conversationId: d.conversationId, request: d.requestId, notice: d.noticeId, approvalChat: d.approvalChat, inbox: d.inbox, test: d.test, replyTo: d.replyTo, nid: d.nid, device: d.device, messageId: d.messageId ?? d.tapMessageId, seenMessageId: d.seenMessageId, calendar: cal, ts, alert, revision: d.revision, soundRevision, keep: d.keep === true || undefined },
       actions: actions.slice(0, self.Notification?.maxActions ?? 2),
     });
+    if (alert && soundRevision && heard) {
+      remember(heard, tag, soundRevision);
+      await sounds?.put('/', Response.json([...heard])).catch(() => {});
+    }
     // On screen now. Chromium drops one still on its way from what getNotifications() lists (docs/notifications.md,
     // "Read elsewhere, gone here"), so scripts/verify-clear.ts waits for this mark before it looks.
     performance.mark('dither:shown', { detail: tag });
-    return { tag, suppressed: false };
+    return { tag, suppressed: false, alert };
   });
 }
 
 // A clear can arrive while the worker is fetching a picture or before the message/ring push arrives.
 const stoppedRings = new Set<string>();
-const CLEARED_MAX = 128;
-const clearedUpTo = new Map<string, number>();
+let sounds: Cache | undefined;
+let heard: Map<string, number> | undefined;
+type ReadMark = { upTo: number; revision?: number };
+const clearedUpTo = new Map<string, ReadMark>();
 const clearedGen = new Map<string, number>();
 
-function noteCleared(tag: string, upTo?: number) {
-  if (typeof upTo === 'number') {
-    const prev = clearedUpTo.get(tag);
-    if (prev === undefined || upTo > prev) {
-      clearedUpTo.delete(tag);
-      clearedUpTo.set(tag, upTo);
-      if (clearedUpTo.size > CLEARED_MAX) clearedUpTo.delete(clearedUpTo.keys().next().value!);
-    }
-    return;
-  }
-  const next = (clearedGen.get(tag) ?? 0) + 1;
-  clearedGen.delete(tag);
-  clearedGen.set(tag, next);
-  if (clearedGen.size > CLEARED_MAX) clearedGen.delete(clearedGen.keys().next().value!);
+function remember(map: Map<string, number>, tag: string, value: number) {
+  if (value <= (map.get(tag) ?? -Infinity)) return;
+  map.delete(tag);
+  map.set(tag, value);
+  if (map.size > 128) map.delete(map.keys().next().value!);
+}
+
+function later(row: { revision?: number } | undefined, clear: { revision?: number }) {
+  return !!row?.revision && !!clear.revision && row.revision > clear.revision;
+}
+
+function noteCleared(tag: string, upTo?: number, revision?: number) {
+  if (typeof upTo !== 'number') return remember(clearedGen, tag, (clearedGen.get(tag) ?? 0) + 1);
+  const old = clearedUpTo.get(tag);
+  if (old && (later(old, { revision }) || (old.upTo > upTo && !later({ revision }, old)) ||
+      (old.upTo === upTo && (old.revision ?? 0) >= (revision ?? 0)))) return;
+  clearedUpTo.delete(tag);
+  clearedUpTo.set(tag, { upTo, revision });
+  if (clearedUpTo.size > 128) clearedUpTo.delete(clearedUpTo.keys().next().value!);
 }
 
 function wasCleared(d: Push, startGen: number): boolean {
   if (d.keep === true || d.test || !d.conversationId) return false;
   if ((clearedGen.get(d.conversationId) ?? 0) !== startGen) return true;
   const ts = newest(d);
-  const upTo = clearedUpTo.get(d.conversationId);
-  return typeof ts === 'number' && upTo !== undefined && ts <= upTo;
+  const mark = clearedUpTo.get(d.conversationId);
+  return typeof ts === 'number' && !!mark && ts <= mark.upTo && !later(d, mark);
 }
 
 /** A call ringing you: Answer opens the chat and joins that call; Decline stops it ringing everywhere. */
@@ -1105,17 +1140,17 @@ function newest(d: Push) {
  * One with `keep` (a reminder, a held summary, "Reply not sent" with what you typed) stays whatever was read.
  */
 async function clear(d: Push) {
-  const all = [{ clear: d.clear, upTo: d.upTo }, ...(Array.isArray(d.more) ? d.more : [])];
+  const all = [d, ...(Array.isArray(d.more) ? d.more : [])];
   for (const c of all) {
     if (typeof c?.clear !== 'string') continue;
     if (c.clear.startsWith('call:')) {
       stoppedRings.add(c.clear);
       if (stoppedRings.size > 64) stoppedRings.delete(stoppedRings.values().next().value!);
     } else {
-      noteCleared(c.clear, c.upTo);
+      noteCleared(c.clear, c.upTo, c.revision);
     }
     for (const n of await notificationsFor(c.clear)) {
-      if (n.data?.keep === true) continue;
+      if (n.data?.keep === true || later(n.data, c)) continue;
       const ts = n.data?.ts;
       if (typeof c.upTo !== 'number' || typeof ts !== 'number' || ts <= c.upTo) n.close();
     }
@@ -1238,12 +1273,13 @@ self.addEventListener('push', (e) => {
       const staleRead = !looking && !clearedEarly && !(await stillUnread(d));
       const quiet = (looking || clearedEarly || staleRead) && !d.test;
       const origAlert = (d.tier ?? (d.level === 'quiet' ? 'quiet' : 'push')) === 'push' && (d.alert ?? true);
-      const { tag, suppressed: clearedInShow, stale } = await show(quiet ? { ...d, alert: false } : d, startGen, staleRead);
+      const { tag, suppressed: clearedInShow, stale, alert } = await show(quiet ? { ...d, alert: false } : d, startGen, staleRead);
       const suppress = quiet || clearedInShow || stoppedRings.has(tag) || wasCleared(d, startGen);
       if (suppress) {
         if (!clearedInShow) {
           for (const n of await notificationsFor(tag)) {
             const ts = newest(d);
+            if (later(n.data, d)) continue;
             if (ts !== undefined && typeof n.data?.ts === 'number' && n.data.ts > ts) continue;
             // Do not close a replacement (e.g. an equal-timestamp Sound) posted while this focused-page push waited.
             if (looking && !staleRead && !clearedEarly && !stoppedRings.has(tag)) {
@@ -1252,7 +1288,7 @@ self.addEventListener('push', (e) => {
             }
             if (!looking && !staleRead && !stoppedRings.has(tag)) {
               if (n.data?.keep === true) continue;
-              const upTo = clearedUpTo.get(tag);
+              const upTo = clearedUpTo.get(tag)?.upTo;
               if ((clearedGen.get(tag) ?? 0) === startGen && typeof n.data?.ts === 'number' && upTo !== undefined && n.data.ts > upTo) continue;
             }
             n.close();
@@ -1262,7 +1298,7 @@ self.addEventListener('push', (e) => {
       }
       await outcome(d, 'delivered');
       // A stale replacement left the newer row on screen. Only report delivery of the older push.
-      if (!stale) await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(d, clients));
+      if (!stale) await outcome(d, suppress ? 'suppressed' : 'shown', suppress ? { pageOpen: looking } : seenHere(!!alert, clients));
       await keeping;
     })(),
   );

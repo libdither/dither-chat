@@ -15,6 +15,8 @@ import { CHROME_COSTLY_PER_DAY, CHROME_PER_DAY, CLEAR_TTL, clearLateShown, clear
 import { Delivery, FORGET_MS } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { LoudLearner } from '../src/loudlearn.ts';
+import { realClock } from '../src/clock.ts';
+import { NotifyQueue } from '../src/notify-queue.ts';
 import { Notifier } from '../src/notify.ts';
 import { PushService } from '../src/push.ts';
 import { Store } from '../src/store.ts';
@@ -957,4 +959,92 @@ test('refreshes reach only active, opted-in Android rows and never replace an ou
   alerted(tag, 10, ['app'], now);
   devices.hello('phone', 'Android app', ENDPOINTS.app[0], now, true);
   expect(await refresh()).toBe(false);
+});
+
+test('durable reads batch eligible browser clears while Android retries only its own failed clear', async () => {
+  const triage = new Triage(store);
+  const delivery = new Delivery(store, triage);
+  const devices = new Devices(store, triage);
+  let now = Date.now();
+  const server = { warm: async () => {}, watched: () => false, watchedOnPhone: () => false, replyFields: () => ({}) };
+  const jobs = new NotifyQueue({ store, delivery, devices, push, activity: new ActivityStore(store), server, clock: { ...realClock, now: () => now }, onSound() {} });
+  const acc = store.createAccount({ network: 'matrix', label: 'Test', color: '#000', adapter: 'matrix' });
+  const read = (room: string) => {
+    store.ingest(acc, { t: 'conversation', conversation: { nativeId: room, shape: 'group' } });
+    const [id] = store.ingest(acc, { t: 'message', live: true, message: { nativeId: room, conversation: room, author: 'peer', ts: now, body: 'Update' } });
+    const tag = store.one<{ id: string }>('SELECT id FROM conversation WHERE native_id = ?', room)!.id;
+    const plan = delivery.plan(tag, id, 'push', false, now)!;
+    jobs.enqueue(tag, plan, [], null, null, {}, 'Room', 'Update');
+    alerted(tag, now, ['app', 'chrome', 'firefox'], now);
+    store.markRead(tag, now);
+    jobs.read(tag);
+    return tag;
+  };
+  const transport = push.transport;
+  let refuse = true;
+  push.transport = (async (url, init) => {
+    if (String(url) === ENDPOINTS.app[0] && refuse) {
+      refuse = false;
+      return new Response('', { status: 502 });
+    }
+    return transport(url, init);
+  }) as typeof fetch;
+  try {
+    const tags = [read('first'), read('second')];
+    expect(store.raw('SELECT * FROM notify_job WHERE action = ?', 'send')).toBeEmpty();
+    expect(store.raw('SELECT * FROM notify_job WHERE action = ?', 'clear')).toHaveLength(6);
+    expect(store.dirty.extra.filter(e => e.t === 'cleared')).toHaveLength(2);
+    // An older retry must not shorten the TTL of the new clear batched with it.
+    store.db.query('UPDATE notify_job SET not_before = ?, expires_at = ? WHERE tag = ? AND device = ?')
+      .run(now - 1, now + 1000, tags[0], ids.chrome);
+    jobs.start();
+    await jobs.wake();
+    for (const browser of ['chrome', 'firefox'] as const) {
+      expect(clears(browser)).toHaveLength(1);
+      expect(clears(browser)[0].headers.TTL).toBe(String(CLEAR_TTL));
+      const { clear, more, upTo } = clears(browser)[0].body;
+      expect([clears(browser)[0].body.revision, more[0].revision]).toEqual([2, 2]);
+      expect([clear, more[0].clear].sort()).toEqual([...tags].sort());
+      expect(upTo).toBe(now);
+    }
+    expect(store.raw('SELECT * FROM push_clear')).toHaveLength(2);
+    expect(store.raw('SELECT device, attempts FROM notify_job')).toEqual([{ device: ids.app, attempts: 1 }]);
+    now += 1000;
+    await jobs.wake();
+    expect(clears('app')).toHaveLength(2);
+    expect(clears('app').map(c => c.body.revision)).toEqual([2, 2]);
+    expect(store.raw('SELECT * FROM notify_job')).toBeEmpty();
+    // Exhaust Chrome's costly clears and remove the Firefox refill. Neither browser gets another clear.
+    store.db.query("INSERT INTO push_clear VALUES (?, ?, 0, '[]')").run(ids.chrome, now);
+    store.db.query('UPDATE push_subscription SET refilled_at = NULL WHERE id = ?').run(ids.firefox);
+    read('last');
+    await jobs.wake();
+    expect(clears('chrome')).toHaveLength(1);
+    expect(clears('firefox')).toHaveLength(1);
+    expect(clears('app')).toHaveLength(3);
+  } finally {
+    jobs.stop();
+  }
+});
+
+test('a carried browser clear cannot replace a newer read at an earlier timestamp', async () => {
+  const now = Date.now();
+  const r = store.one('SELECT * FROM push_subscription WHERE id = ?', ids.chrome)!;
+  push.browsers.shown(r, 'thread', 12, now, 1);
+  await push.clearBatch(r, [{ id: 'thread', upTo: 12, revision: 2 }], now, CLEAR_TTL);
+  push.browsers.shown(r, 'thread', 11, now, 3);
+  await push.clearBatch(r, [{ id: 'thread', upTo: 11, revision: 4 }], now, CLEAR_TTL);
+  expect(clears('chrome')[1].body).toMatchObject({ clear: 'thread', upTo: 11, revision: 4 });
+});
+
+test('an uncertain browser send cannot make another clear free or undo a newer delivery', () => {
+  const now = Date.now();
+  const r = store.one('SELECT * FROM push_subscription WHERE id = ?', ids.chrome)!;
+  push.browsers.shown(r, 'first', 10, now, 1);
+  const undo = push.browsers.dispatch(r, 'next', 10, now, 1)!;
+  expect(push.browsers.plan(r, [{ id: 'first', upTo: 10 }], now)?.free).toBe(false);
+  push.browsers.shown(r, 'next', 10, now, 3);
+  undo(ids.chrome);
+  push.browsers.forget(ids.chrome, [{ id: 'next', upTo: 10, revision: 2 }]);
+  expect(store.one('SELECT revision FROM active_notification WHERE tag = ?', 'next')).toEqual({ revision: 3 });
 });

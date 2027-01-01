@@ -171,6 +171,9 @@ describe('the service', () => {
     expect(svc.devices().length).toBe(1);
     store.db.query('UPDATE push_subscription SET created_at = 0').run();
     await svc.notify('t', 'b', 'c', {});
+    expect(svc.devices()).toHaveLength(1);
+    store.db.query('UPDATE push_subscription SET first_failed_at = 0').run();
+    await svc.notify('t', 'b', 'c', {});
     expect(svc.devices().length).toBe(0);
     answer = 201;
   });

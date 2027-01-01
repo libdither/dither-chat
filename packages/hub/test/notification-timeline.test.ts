@@ -3,6 +3,7 @@ import { worker } from '../../../scripts/push-worker-fixture.ts';
 import { createNotifications } from '../src/runtime/notifications.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { ALERT_PIN, Attention, type ConvState } from '../src/attention.ts';
+import { BrowserClears } from '../src/clears.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { Notifier } from '../src/notify.ts';
@@ -174,21 +175,23 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     const visible: { tag: string; data: { ts: number } }[] = [];
     const client = worker({ showing: visible });
     const accepted = new Map<string, ReturnType<typeof Promise.withResolvers<void>>>();
-    const sent = activity.sent.bind(activity);
-    activity.sent = (nid, result, alert) => {
-      sent(nid, result, alert);
+    const sent = activity.sentOne.bind(activity);
+    activity.sentOne = (nid, result) => {
+      sent(nid, result);
       const { message_id } = store.one<{ message_id: string }>('SELECT message_id FROM notification WHERE id = ?', nid)!;
-      accepted.get(message_id + (alert ? '/sound' : '/show'))?.resolve();
+      accepted.get(message_id + (result.sounds ? '/sound' : '/show'))?.resolve();
     };
     const server = {
       presence: () => ({ desktops: 0 }), usingChat: () => false, watched: () => false,
       replyFields: (_cid: string, id: string) => ({ canReply: true, replyTo: id }), warm: async () => {}, notify() {},
     };
+    store.db.exec(`INSERT INTO push_subscription (id,endpoint,p256dh,auth,label,created_at,clears)
+      VALUES ('phone','mock','stub','stub','Android',0,1)`);
     const relay = {
-      browsers: {}, desktops: () => [],
-      async notify(title: string, body: string, conversationId: string, extra: Record<string, unknown>) {
+      browsers: new BrowserClears(store.db),
+      async sendOne(_registration: unknown, title: string, body: string, conversationId: string, extra: Record<string, unknown>) {
         await client.push(pushPayload(title, body, conversationId, extra));
-        return { devices: 1, accepted: 1 };
+        return { ok: true, device: 'phone' };
       },
     };
     runtime.connect(server as any, relay as any);
