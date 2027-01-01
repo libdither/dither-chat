@@ -2136,7 +2136,8 @@ END;
 CREATE TRIGGER IF NOT EXISTS evidence_notification_insert AFTER INSERT ON notification WHEN new.tapped_at IS NOT NULL OR new.dismissed_at IS NOT NULL OR new.replied_at IS NOT NULL OR new.visible_at IS NOT NULL BEGIN
   INSERT INTO evidence_pending SELECT 'outcome', new.message_id WHERE new.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
-CREATE TRIGGER IF NOT EXISTS evidence_notification_update AFTER UPDATE OF tapped_at, dismissed_at, replied_at, visible_at ON notification BEGIN
+CREATE TRIGGER IF NOT EXISTS evidence_notification_update AFTER UPDATE OF tapped_at, dismissed_at, replied_at, visible_at, accepted, delivered_at, shown_at ON notification
+WHEN new.tapped_at IS NOT NULL OR new.dismissed_at IS NOT NULL OR new.replied_at IS NOT NULL OR new.visible_at IS NOT NULL BEGIN
   INSERT INTO evidence_pending SELECT 'outcome', new.message_id WHERE new.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS evidence_notification_delete AFTER DELETE ON notification WHEN old.tapped_at IS NOT NULL OR old.dismissed_at IS NOT NULL OR old.replied_at IS NOT NULL OR old.visible_at IS NOT NULL BEGIN

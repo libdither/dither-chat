@@ -688,3 +688,52 @@ for (const change of ['archive', 'forget', 'other answer', 'self', 'other mark']
     expect(feed.view(prefs, later).items).toEqual([]);
   });
 }
+
+test('deleting a chat account erases learned topic words inside the transaction', async () => {
+  using w = chatWorld();
+  const { id } = await w.make('gone', false, now);
+  w.db.query("UPDATE message SET body = 'Juniper telescope' WHERE id = ?").run(id);
+  const { answerId } = w.loud.answer({ messageId: id, source: 'sheet', answer: 'louder' }, now);
+  await w.loud.why({ answerId, reason: 'topic_matters' }, now);
+  expect(w.model.estimate({ topics: ['juniper'] }, now).effectiveN).toBeGreaterThan(0);
+  w.store.deleteAccount(w.account.id);
+  expect(w.model.estimate({ topics: ['juniper'] }, now).effectiveN).toBe(0);
+  expect(w.db.query("SELECT 1 FROM evidence WHERE subject_kind = 'topic' AND subject_id = 'juniper'").get()).toBeNull();
+});
+
+test('promoting an unlinked identity preserves forgotten sender exclusions', async () => {
+  using w = chatWorld();
+  const { identity } = await w.make('sender-promo', false, now);
+  w.db.query('UPDATE identity SET person_id = NULL WHERE id = ?').run(identity);
+  w.db.query(`INSERT INTO evidence(source_key, at, subject_kind, subject_id, aspect, value, weight, source, ambient)
+    VALUES ('answer:s1', ?, 'sender', ?, 'worth', 0.85, 4, 'answer:louder', 1)`).run(now, identity);
+  w.model.forget('want|author:' + identity, true, now);
+  expect(w.model.estimate({ sender: identity }, now).mean).toBe(0);
+  const pid = w.store.ensurePerson(identity)!;
+  expect(w.model.isRejected('person', pid)).toBe(true);
+  expect(w.model.estimate({ sender: identity }, now).mean).toBe(0);
+});
+
+test('a rolled-back merge leaves in-memory Forget exclusions consistent with SQLite', async () => {
+  using w = chatWorld();
+  const a = await w.make('rb-a'), b = await w.make('rb-b');
+  w.model.forget('author:' + a.person, true, now);
+  expect(() => w.db.transaction(() => {
+    w.model.movePerson(a.person, b.person);
+    throw new Error('simulated abort');
+  })()).toThrow('simulated abort');
+  expect(w.model.isRejected('person', a.person)).toBe(true);
+  expect(w.model.isRejected('person', b.person)).toBe(false);
+});
+
+test('late notification shown_at update recomputes outcome timing evidence', async () => {
+  using w = chatWorld();
+  const { id, cid } = await w.make('late-shown', true, now - 12 * 60_000);
+  w.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, accepted, visible_at)
+    VALUES ('n_old', 'message', ?, ?, ?, 1, ?)`).run(id, cid, now - 12 * 60_000, now);
+  w.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, accepted, visible_at)
+    VALUES ('n_new', 'message', ?, ?, ?, 0, ?)`).run(id, cid, now - 1_000, now);
+  expect(w.model.forMessage({ chat: cid }, false, now).timing.mean).toBeGreaterThan(0);
+  w.db.query("UPDATE notification SET shown_at = ? WHERE id = 'n_new'").run(now - 500);
+  expect(w.model.forMessage({ chat: cid }, false, now).timing.mean).toBeLessThan(0);
+});

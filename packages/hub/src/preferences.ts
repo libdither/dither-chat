@@ -50,6 +50,7 @@ class Preferences {
   private topics?: Set<string> | null;
   private corrections = new Map<string, Pick<Row, 'at' | 'expires_at' | 'aspect'>[]>();
   private rejected = new Map<string, number>();
+  private rejectedLoaded = false;
   private loading?: Promise<void>;
   private rescan = false;
   revision = 0;
@@ -61,15 +62,33 @@ class Preferences {
     this.available = !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table'
       AND name IN ('evidence','evidence_rejection','evidence_pending') GROUP BY type HAVING count(*) = 3`).get();
     if (!this.available) return;
-    for (const r of db.query<TableRow<'evidence_rejection'>, []>('SELECT * FROM evidence_rejection').all()) this.rejected.set(r.key, r.at);
+    this.loadRejections();
     // Import both stores together, once. A later re-allow through either surface must survive restart.
     if (db.query("SELECT 1 FROM meta WHERE key = 'evidence:legacy-rejections'").get()) return;
     this.write(() => {
       db.exec("INSERT INTO meta VALUES ('evidence:legacy-rejections', '1')");
       const legacy = db.query<{ key: string }, []>(`SELECT DISTINCT j.value AS key FROM meta m,
         json_each(m.value, '$.rejected') j WHERE m.key IN ('attn_model','triage_policy') AND json_valid(m.value)`).all();
-      for (const { key } of legacy) if (!this.rejected.has(key)) this.forget(key, true);
+      const existing = this.rejections();
+      for (const { key } of legacy) if (!existing.has(key)) this.forget(key, true);
     });
+  }
+
+  private loadRejections() {
+    this.rejected.clear();
+    for (const r of this.db.query<TableRow<'evidence_rejection'>, []>('SELECT * FROM evidence_rejection').all()) this.rejected.set(r.key, r.at);
+    this.rejectedLoaded = true;
+  }
+
+  private rejections(): Map<string, number> {
+    if (!this.available) return this.rejected;
+    if (this.db.inTransaction) {
+      const live = new Map<string, number>();
+      for (const r of this.db.query<TableRow<'evidence_rejection'>, []>('SELECT * FROM evidence_rejection').all()) live.set(r.key, r.at);
+      return live;
+    }
+    if (!this.rejectedLoaded) this.loadRejections();
+    return this.rejected;
   }
 
   private write(fn: () => void) {
@@ -87,7 +106,7 @@ class Preferences {
   }
 
   private personExclusions(id: string) {
-    return [...this.rejected].filter(([key]) => {
+    return [...this.rejections()].filter(([key]) => {
       const name = key.slice(key.indexOf('|') + 1);
       return name === `author:${id}` || name === `person:${id}`;
     });
@@ -104,9 +123,10 @@ class Preferences {
     const db = this.db;
     const now = Date.now();
     let moved = false;
+    const hasSender = !split && !!db.query("SELECT 1 FROM evidence WHERE subject_kind = 'sender' AND subject_id = ? LIMIT 1").get(from);
     for (const [key, at] of this.personExclusions(from)) {
       this.forget(key.slice(0, -from.length) + to, true, at);
-      if (!split) this.forget(key, false);
+      if (!split && !hasSender) this.forget(key, false);
     }
     const belongs = (id: string | null, cid: string | null) => !split ||
       (id ? messageContext(db, id)?.person === to : !!cid && !!db.query(`SELECT 1 FROM conversation c
@@ -147,7 +167,7 @@ class Preferences {
     this.invalidate();
   }
 
-  private invalidate() {
+  invalidate() {
     this.topics = undefined;
     this.cache.clear();
     this.corrections.clear();
@@ -155,7 +175,7 @@ class Preferences {
   }
 
   private rejection(r: Target) {
-    for (const [key, at] of this.rejected) if (matches(key, r)) return at;
+    for (const [key, at] of this.rejections()) if (matches(key, r)) return at;
     return null;
   }
 
@@ -263,14 +283,13 @@ class Preferences {
   /** Forget is synchronous. Re-enabling one key must respect overlapping bans and withdrawn answers. */
   forget(key: string, rejected: boolean, now = Date.now()) {
     const db = this.db;
+    const nested = db.inTransaction;
     db.transaction(() => {
-      if (rejected) {
-        db.query('INSERT OR REPLACE INTO evidence_rejection VALUES (?, ?)').run(key, now);
-        this.rejected.set(key, now);
-      } else {
-        db.query('DELETE FROM evidence_rejection WHERE key = ?').run(key);
-        this.rejected.delete(key);
-      }
+      if (rejected) db.query('INSERT OR REPLACE INTO evidence_rejection VALUES (?, ?)').run(key, now);
+      else db.query('DELETE FROM evidence_rejection WHERE key = ?').run(key);
+      if (nested) this.rejectedLoaded = false;
+      else if (rejected) this.rejected.set(key, now);
+      else this.rejected.delete(key);
       const put = db.query('UPDATE evidence SET revoked_at = ? WHERE id = ?');
       const name = key.slice(key.indexOf('|') + 1);
       const id = name.slice(name.indexOf(':') + 1).replace(/&!you$/, '');
