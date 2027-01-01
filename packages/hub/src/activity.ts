@@ -1028,7 +1028,7 @@ export class ActivityStore {
         delivered: n?.delivered_at != null,
         shown: n?.shown_at != null,
         suppressed: n?.suppressed_at != null,
-        inApp: !!n && !!db.query(`SELECT 1 FROM notification_event WHERE notification_id = ? AND event = 'inapp'`).get(n.id),
+        inApp: !!n && !!db.query(`SELECT 1 FROM notification n2 JOIN notification_event e ON e.notification_id = n2.id WHERE n2.message_id = ? AND e.event = 'inapp' LIMIT 1`).get(r.message_id),
         dismissed: n?.dismissed_at != null,
         tapped: n?.tapped_at != null,
         displayToOpen: fromDisplay(opened),

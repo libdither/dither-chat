@@ -1030,3 +1030,69 @@ for (const phase of ['warm', 'retry', 'handoff']) {
     expect(w.job()).toBeNull();
   });
 }
+
+test('dismissing an older notification does not suppress a delayed new message', async () => {
+  using w = world();
+  const { activity, store, notifier } = w.hub;
+  activity.setSettings({ enabled: true, retentionDays: 365 });
+  w.plan('quiet');
+  await w.run();
+  const shown = w.state().nid!;
+  time(2000);
+  store.db.query('UPDATE notification SET dismissed_at = ? WHERE id = ?').run(Date.now(), shown);
+  time(1000);
+  const acc = store.accounts()[0]!;
+  const [second] = store.ingest(acc, { t: 'message', live: true, message: {
+    nativeId: 'delayed-b', conversation: 'room', author: 'ann', ts: start + 1000, body: 'delayed urgent',
+  } });
+  store.setTriage(second!, { decision: 'push', reasons: [], score: 1, decidedBy: 'rules' });
+  notifier.message('Room', 'delayed urgent', w.tag, second!, [], {}, 'message', 'push', 1, { rule: true });
+  await w.run();
+  expect(w.attempts.filter(a => a.extra.messageId === second && a.extra.alert === true)).toHaveLength(1);
+});
+
+test('concurrent DM model answers released together serialize burst pricing', async () => {
+  using w = world();
+  const { store, server, push, triage } = w.hub;
+  const at = new Date(2026, 4, 12, 14).getTime();
+  setSystemTime(new Date(at));
+  const account = store.accounts()[0]!;
+  store.ingest(account, { t: 'status', status: 'online', self: { nativeId: 'self', isSelf: true } });
+  const add = (name: string) => {
+    store.ingest(account, { t: 'identity', identity: { nativeId: name, contact: true, displayName: name } });
+    store.ingest(account, { t: 'conversation', conversation: { nativeId: name, shape: 'direct', participants: ['self', name] } });
+    return store.ingest(account, { t: 'message', live: true, message: {
+      nativeId: name, conversation: name, author: name, ts: at, body: name,
+    } })[0]!;
+  };
+  const first = add('first-sim');
+  const second = add('second-sim');
+  const started = Promise.withResolvers<void>();
+  const left = Promise.withResolvers<number>();
+  const right = Promise.withResolvers<number>();
+  let active = 0;
+  triage.judge = async body => {
+    if (++active === 2) started.resolve();
+    return body === 'first-sim' ? left.promise : right.promise;
+  };
+  const runtime = createNotifications({ ...w.hub, attention: { triaged() {} }, loud: { prefs: () => ({ computerFirst: true }) },
+    timers: { every() {} } } as unknown as Parameters<typeof createNotifications>[0]);
+  runtime.connect(server as unknown as Parameters<typeof runtime.connect>[0], push);
+  try {
+    runtime.start();
+    await started.promise;
+    setSystemTime(new Date(at + 1000));
+    left.resolve(0.95);
+    right.resolve(0.06);
+    await runtime.judgments();
+    const row = (id: string) => store.one<{ decision: string; moment: string }>(
+      "SELECT decision, json_extract(loud_view, '$.moment') AS moment FROM triage WHERE message_id = ?", id,
+    )!;
+    expect(row(first).decision).toBe('push');
+    expect(JSON.parse(row(second).moment)).toContain('burst5');
+    expect(row(second).decision).toBe('quiet');
+    expect(w.attempts.filter(a => a.extra.alert === true)).toHaveLength(1);
+  } finally {
+    await runtime.stop();
+  }
+});

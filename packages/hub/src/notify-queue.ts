@@ -435,15 +435,32 @@ export class NotifyQueue {
     const soundUntil = original ? Math.min(original.ts + STALE_SOUND_MS, trigger.until) : 0;
     const owedForced = !!original?.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, original.id, level));
     // A swipe can arrive while warming, backing off, or waiting to leave the desk.
-    // A newer preview may still be due, but it must not carry the dismissed Sound.
-    const dismissed = original ? store.one<{ at: number | null }>(
-      'SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?', tag,
-    )?.at ?? 0 : 0;
-    const owed = original && original.ts > Math.max(read, dismissed) && now < soundUntil && allowed(original.addressed) &&
+    // Scope dismissal to notifications that actually carried or could have included the item,
+    // so swiping an old notification during transit/polling lag never drops a brand-new message.
+    const wasDismissed = (msgId: string, msgTs: number, itemNid: string | null, fallbackAt: number) => {
+      const knownAt = store.one<{ at: number | null }>(
+        `SELECT COALESCE(
+           (SELECT created_at FROM triage WHERE message_id = ?),
+           (SELECT sent_at FROM notification WHERE id = ?),
+           ?
+         ) AS at`, msgId, itemNid, fallbackAt,
+      )?.at ?? fallbackAt;
+      const floor = Math.max(msgTs, knownAt);
+      return !!store.one(
+        `SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at IS NOT NULL
+         AND (message_id = ? OR (sent_at >= ? AND dismissed_at >= ?)) LIMIT 1`,
+        tag, msgId, floor, floor,
+      );
+    };
+    const owedDismissed = original ? wasDismissed(original.id, original.ts, original.nid, original.ts) : false;
+    const previewDismissed = s.message_id === original?.id
+      ? owedDismissed
+      : wasDismissed(s.message_id, s.trigger_ts, s.nid, s.updated_at);
+    const owed = original && original.ts > read && !owedDismissed && now < soundUntil && allowed(original.addressed) &&
       !trigger.list && !trigger.quiet && level !== 'quiet' && (level !== 'digest' || owedForced) &&
       (!watched || owedForced) ? original : undefined;
     const previewForced = !!s.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, s.message_id, level));
-    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > Math.max(read, dismissed) && now < previewSource.until &&
+    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > read && !previewDismissed && now < previewSource.until &&
       (s.band === 'digest' || (!previewSource.list && (level !== 'digest' || previewForced))) &&
       allowed(!!s.addressed) && (!watched || previewForced);
     const id = preview ? s.message_id : owed?.id;

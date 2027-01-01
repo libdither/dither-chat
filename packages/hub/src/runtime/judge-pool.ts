@@ -27,13 +27,13 @@ export class JudgePool {
 
   constructor(private timers: HubTimers, private judge: (task: Judgment, signal: AbortSignal) => Promise<boolean>) {}
 
-  add(id: string, chat: string, expires: number, d: Decision) {
+  add(id: string, chat: string, expires: number, d: Decision, toasted = !!d.deskToast) {
     if (expires <= Date.now() || this.stopSignal.signal.aborted) return;
     const direct = d.facts?.shape === 'direct';
     const key = direct ? 'message:' + id : 'chat:' + chat;
     const targeted = d.value?.addressed || d.facts?.mention || d.facts?.reply || d.facts?.followed || d.facts?.urgent || d.facts?.keyword;
     const priority = (direct ? 8 : targeted ? 4 : 0) + (d.value?.worth ?? 0);
-    this.admit({ key, id, expires, priority, toasted: !!d.deskToast, delay: FIRST_RETRY, waiting: false });
+    this.admit({ key, id, expires, priority, toasted, delay: FIRST_RETRY, waiting: false });
   }
 
   /** A retry competes for the same slots as arrivals. At equal priority the newer message wins. */

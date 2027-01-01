@@ -156,7 +156,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
         return;
       }
       // An exception leaves the original pending row (and its age) intact for the next start.
-      const conversationId = timedWrite('triage decision', () =>
+      const result = timedWrite('triage decision', () =>
         store.db.transaction(() => {
           const row = pending(id, sp, work.at);
           if (!row) return;
@@ -168,18 +168,19 @@ export function createNotifications({ store, activity, attention, devices, deliv
           store.setTriage(id, d, d.facts);
           if (d.features) activity.keepInputs(id, d.features);
           attention.triaged(id, d);
-          plan(row.conversation_id, id, d);
-          return row.conversation_id;
+          const planned = plan(row.conversation_id, id, d);
+          return { conversationId: row.conversation_id, planned };
         }).immediate(),
       );
-      if (!d || !conversationId) return;
+      if (!d || !result) return;
+      const { conversationId, planned } = result;
       committed = true;
       sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.pendingJudge });
       store.dirty.messages.set(id, true);
       if (d.decision !== 'silent' && !d.features) warmAfterCommit(conversationId);
       if (d.pendingJudge) {
         const expires = Math.min(work.at + MAX_WAIT_MS, work.ts + STALE_SOUND_MS);
-        pool.add(id, conversationId, expires, d);
+        pool.add(id, conversationId, expires, d, !!d.deskToast && planned);
       }
     } catch (e) {
       console.error('triage failed', id, e);
@@ -190,49 +191,71 @@ export function createNotifications({ store, activity, attention, devices, deliv
   }
 
   const tier = { silent: -1, drop: 0, digest: 1, quiet: 2, push: 3 };
+  let finalizing: Promise<void> = Promise.resolve();
+  const serializeFinalize = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = finalizing.then(fn, fn);
+    finalizing = next.then(() => {}, () => {});
+    return next;
+  };
 
   /** Only a transport failure merits another attempt. Check freshness on both sides of the model call. */
   async function judgeLate({ id, expires, toasted }: Judgment, signal: AbortSignal): Promise<boolean> {
     const eligible = () => {
       if (signal.aborted || Date.now() >= expires) return;
-      return store.one<TableRow<'message', 'conversation_id' | 'ts'> & { decision: Decision['decision'] }>(
-        `SELECT m.conversation_id, m.ts, t.decision FROM message m JOIN triage t ON t.message_id = m.id
+      return store.one<TableRow<'message', 'conversation_id' | 'ts'> & { decision: Decision['decision']; created_at: number }>(
+        `SELECT m.conversation_id, m.ts, t.decision, t.created_at FROM message m JOIN triage t ON t.message_id = m.id
          WHERE m.id = ? AND m.deleted = 0 AND m.ts > ? AND t.decision != 'silent'`, id, Date.now() - STALE_SOUND_MS,
       );
     };
     try {
       await store.callSetup.wait();
       if (!eligible()) return false;
-      const d = await triage.decide(id, undefined, { refine: signal });
+      let updated = false;
+      let handled = false;
+      const commitLate = (decided: Decision) => {
+        if (decided.decision === 'silent' || decided.unjudged) return;
+        updated = timedWrite('late triage decision', () =>
+          store.db.transaction(() => {
+            const prior = eligible();
+            if (!prior) return false;
+            // Replay uses these inputs until the answer actually arrived, including across midnight.
+            store.db.query(`UPDATE triage SET initial_json = json_object(
+              'until', ?, 'level', decision, 'score', COALESCE(loud / 100.0, score), 'value', json(value_json),
+              'valueEndorsed', json_extract(loud_view, '$.shadowVal.endorsedMin'))
+              WHERE message_id = ? AND initial_json IS NULL`).run(Date.now(), id);
+            const upgrade = tier[decided.decision] > tier[prior.decision] || (decided.decision === 'quiet' && !!decided.deskToast);
+            // Preserve the tier already delivered. A second judgment can refine the inbox even after a Sound.
+            if (tier[decided.decision] < tier[prior.decision] || (toasted && decided.decision === 'push')) {
+              store.db.query('UPDATE triage SET value_json = ?, facts = ?, probs = ? WHERE message_id = ?')
+                .run(JSON.stringify(decided.value), JSON.stringify(decided.facts), JSON.stringify(decided.probs), id);
+            } else {
+              store.setTriage(id, decided, decided.facts);
+            }
+            attention.triaged(id, decided, prior.decision);
+            const floor = Math.max(prior.ts, prior.created_at);
+            if (upgrade && !toasted && prior.decision !== 'push' && !store.one(
+              `SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at IS NOT NULL
+               AND (message_id = ? OR (sent_at >= ? AND dismissed_at >= ?)) LIMIT 1`,
+              prior.conversation_id, id, floor, floor,
+            )) plan(prior.conversation_id, id, decided, decided.decision === 'push' || !!decided.deskToast);
+            return true;
+          }).immediate(),
+        );
+      };
+      const d = await triage.decide(id, undefined, {
+        refine: signal,
+        serialize: serializeFinalize,
+        onDecided(decided) {
+          handled = true;
+          commitLate(decided);
+        },
+      });
       if (!d || d.decision === 'silent') return false;
       if (d.unjudged) {
         const prior = eligible();
         return !!prior && prior.decision !== 'push' && !toasted;
       }
-      const updated = timedWrite('late triage decision', () =>
-        store.db.transaction(() => {
-          const prior = eligible();
-          if (!prior) return false;
-          // Replay uses these inputs until the answer actually arrived, including across midnight.
-          store.db.query(`UPDATE triage SET initial_json = json_object(
-            'until', ?, 'level', decision, 'score', COALESCE(loud / 100.0, score), 'value', json(value_json),
-            'valueEndorsed', json_extract(loud_view, '$.shadowVal.endorsedMin'))
-            WHERE message_id = ? AND initial_json IS NULL`).run(Date.now(), id);
-          const upgrade = tier[d.decision] > tier[prior.decision] || (d.decision === 'quiet' && !!d.deskToast);
-          // Preserve the tier already delivered. A second judgment can refine the inbox even after a Sound.
-          if (tier[d.decision] < tier[prior.decision] || (toasted && d.decision === 'push')) {
-            store.db.query('UPDATE triage SET value_json = ?, facts = ?, probs = ? WHERE message_id = ?')
-              .run(JSON.stringify(d.value), JSON.stringify(d.facts), JSON.stringify(d.probs), id);
-          } else {
-            store.setTriage(id, d, d.facts);
-          }
-          attention.triaged(id, d, prior.decision);
-          if (upgrade && !toasted && prior.decision !== 'push' && !store.one(
-            'SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at >= ? LIMIT 1', prior.conversation_id, prior.ts,
-          )) plan(prior.conversation_id, id, d, d.decision === 'push' || !!d.deskToast);
-          return true;
-        }).immediate(),
-      );
+      if (!handled) await serializeFinalize(async () => { commitLate(d); });
       if (updated) store.dirty.messages.set(id, true);
     } catch (e) {
       console.error('late alert check failed', id, e);
@@ -241,9 +264,9 @@ export function createNotifications({ store, activity, attention, devices, deliv
     return false;
   }
 
-  function plan(tag: string, id: string, d: Decision, escalation = false) {
-    if (d.decision !== 'push' && d.decision !== 'quiet') return;
-    deliver(d.title, d.body, tag, id, d.reasons, {}, 'message', d.decision, d.score, {
+  function plan(tag: string, id: string, d: Decision, escalation = false): boolean {
+    if (d.decision !== 'push' && d.decision !== 'quiet') return false;
+    return deliver(d.title, d.body, tag, id, d.reasons, {}, 'message', d.decision, d.score, {
       rule: !!(d.alwaysNotify || d.forced), capped: !escalation && capped(d.decision, d.facts), deskToast: d.deskToast,
     });
   }
@@ -261,7 +284,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
    * on a computer, opening the request under Requests. Device rules for its account or network keep it off.
    */
   function deliverRequest(n: RequestNotice) {
-    const nid = activity.notification({ kind: 'request' });
+    const nid = activity.notification({ kind: 'request', tier: 'digest' });
     const quiet = devices.quietOn(n.requestId, false);
     const look = { network: n.network, ...(n.icon ? { icon: n.icon } : {}) };
     server.notify({ t: 'notify', requestId: n.requestId, title: n.title, body: n.body, reasons: [n.reason], level: 'digest', ...look, ...(nid ? { nid } : {}), ...(quiet.length ? { quiet } : {}) });
@@ -297,7 +320,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     const look = store.notifyLook(c.conversationId, undefined);
     const call = { id: c.id, tag, accountId: c.accountId, canAnswer: c.canAnswer, canDecline: c.canDecline };
     // Logged as a notification of its own, so the phones' delivered and shown reports say whether it rang there.
-    const nid = activity.notification({ kind: 'ring', conversationId: c.conversationId });
+    const nid = activity.notification({ kind: 'ring', conversationId: c.conversationId, tier: 'push' });
     push
       .notify(title, body, c.conversationId, { ...look, call, level: 'push', tier: 'push', ...(nid ? { nid } : {}) }, devices.quietOn(c.conversationId, false), 'push')
       .then((r) => nid && activity.sent(nid, r, true))

@@ -391,7 +391,11 @@ export class Triage {
   }
 
   /** Live delivery always chooses fast. A standalone evaluation can still request a complete decision. */
-  async decide(messageId: string, now?: number, pass: 'fast' | 'complete' | { refine: AbortSignal } = 'complete'): Promise<Decision | null> {
+  async decide(
+    messageId: string,
+    now?: number,
+    pass: 'fast' | 'complete' | { refine: AbortSignal; serialize?: <T>(fn: () => Promise<T>) => Promise<T>; onDecided?: (d: Decision) => void } = 'complete',
+  ): Promise<Decision | null> {
     let d = this.decideByRules(messageId);
     if (!d) return null;
     let arrival: { owed: number; resolved: number } | undefined;
@@ -406,15 +410,24 @@ export class Triage {
       if (pass.refine.aborted || j === null) return null;
       if (j === undefined) return { ...d, unjudged: true };
       await this.store.callSetup.wait();
-      if (pass.refine.aborted || !this.store.one('SELECT 1 FROM message WHERE id = ? AND body = ? AND deleted = 0', messageId, original.body)) return null;
-      // Re-read rules after inference. A mute, block or edit during the call must win.
-      d = this.decideByRules(messageId);
-      if (!d?.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
-      d.facts.judge = round(j);
-      if (original.novel) d.facts.novel = true;
-      // A later turn cannot retroactively make an earlier message addressed.
-      const value = storedValue(original.value_json);
-      if (value) arrival = { owed: value.owed, resolved: original.resolved ?? value.owed };
+      const finish = async (): Promise<Decision | null> => {
+        if (pass.refine.aborted || !this.store.one('SELECT 1 FROM message WHERE id = ? AND body = ? AND deleted = 0', messageId, original.body)) return null;
+        // Re-read rules after inference. A mute, block or edit during the call must win.
+        d = this.decideByRules(messageId);
+        if (!d?.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
+        d.facts.judge = round(j);
+        if (original.novel) d.facts.novel = true;
+        // A later turn cannot retroactively make an earlier message addressed.
+        const value = storedValue(original.value_json);
+        if (value) arrival = { owed: value.owed, resolved: original.resolved ?? value.owed };
+        const silently = d.decision !== 'silent' && this.sentSilently(messageId);
+        // The model can take seconds. Price against desk presence and accepted sounds as of its answer.
+        const evalNow = now ?? Date.now();
+        await this.withLoudness(d, messageId, evalNow, silently, false, arrival);
+        pass.onDecided?.(d);
+        return d;
+      };
+      return pass.serialize ? pass.serialize(finish) : finish();
     } else {
       if (d.decision !== 'silent') await this.withActivity(d, messageId, now ?? Date.now(), pass === 'fast' ? 0 : this.activityTimeoutMs);
       await this.store.callSetup.wait();

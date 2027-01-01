@@ -511,3 +511,24 @@ test('expired DM slots cannot reject a fresh group judgment', async () => {
   expect(judged).toEqual(['fresh']);
   await pool.stop();
 });
+
+test('a skipped desktop toast still allows a late Sound upgrade', async () => {
+  using f = fixture();
+  let calls = 0;
+  f.send.mockImplementation((_t, _b, _c, id) => {
+    calls++;
+    if (calls === 1) return false;
+    f.sent.push(id);
+    return true;
+  });
+  const [id] = f.message('capped-toast');
+  const w = f.worker(async () => f.judged.length === 1
+    ? { ...alert, decision: 'quiet', deskToast: true, pendingJudge: true }
+    : alert);
+  w.start();
+  await w.pending();
+  await w.judgments();
+  expect(f.decision(id)).toBe('push');
+  expect(f.sent).toEqual([id]);
+  await w.stop();
+});
