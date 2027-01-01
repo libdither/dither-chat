@@ -1,16 +1,24 @@
-# Notifications: one loudness scale and what it learns from you
+# Notifications and message value
 
-Every new chat message from someone else gets a **loudness**, 0 to 100, on [one scale](#one-scale-loudness): what it is
-worth to see it now rather than later, against what an interruption costs at that moment. Where it falls says how it
-reaches you: it sounds, shows silently in the shade, sits in the inbox, or stays unread in its chat. It learns mostly
-from your answers: Louder and Quieter on a message, Sound, Show or Inbox on [the calibration
-feed](#the-calibration-feed), the buttons on a notification, and per-burst engagement outcomes.
+Chat, mail and notices share two decisions in [value.ts](../packages/hub/src/value.ts).
 
-The physical attention/value engine (`value.ts`, `hindsight.ts`, `loudlearn.ts`) is the unified decision engine across
-chat, mail, and notices: every message, email (personal, automated, and newsletter), and notice is weighed in expected
-attention minutes against interruption cost and placed into Sound, Show, Inbox, or Unread. The older three-tier rule
-(`tiers.ts`), candidate shadow model (`shadow.ts`), `DITHER_ATTENTION` switch, and phone-list gate (`phonelist.ts`) were
-removed; `learn.ts` / `votes.ts` stay only for legacy opt-out (`DITHER_VALUE_LIVE=0`) and shared feature/mark helpers.
+1. **What is the message worth?** `computeMessageValue` stores a versioned `MessageValue` in chat's
+   `triage.value_json` for each message that passes the silence rules. Mail and notices keep it under
+   `messageValue` in their existing `loud_view`. It holds
+   the worth multiplier, urgency probabilities for half-lives of 10 minutes, an hour, six hours and a week,
+   the chance a reply is owed, whether it addresses you, and confidence (0.5 before a model answer, 0.9 after).
+   The same message with the same relationship and content inputs gets the same value at any hour, at a desk
+   or away, even just after another sound. The [inbox](inbox.md#unread-alerts-and-importance) evaluates this
+   value at the current age of the message.
+2. **Is an interruption worth it now?** `decideInterrupt` weighs expected loss from waiting against the
+   current price of an interruption. Hour, computer use and recent sounds enter here. The resulting delivery
+   band and loudness explain why a message sounded or stayed quiet. They stay available to the phone, the Why
+   sheet and older clients.
+
+The hub learns from Louder and Quieter on a message, Sound, Show or Inbox on the
+[calibration feed](#the-calibration-feed), notification buttons and engagement per burst. The existing
+`loudness.ts` and `learn.ts` still supply estimates, marks and the alternative delivery decision used with
+`DITHER_VALUE_LIVE=0`.
 
 ## One scale: loudness
 
@@ -21,7 +29,7 @@ removed; `learn.ts` / `votes.ts` stay only for legacy opt-out (`DITHER_VALUE_LIV
 | **Inbox** | 10 to 30 | nothing sent; listed in the inbox |
 | **Unread** | 0 to 10 | unread in its chat only |
 
-The number is worked out from four separate parts (`packages/hub/src/loudness.ts`, model `v: 2`):
+The older scale, also kept alongside the live decision, has four parts (`packages/hub/src/loudness.ts`, model `v: 2`):
 
 - **Want**: the chance you would be glad to have seen it at all. Starts directly from social topology, people-graph
   closeness (`closeness.ts` / `bonds.ts`), trailing chatter volume (`interact.ts`), and rules (never from a separate
@@ -39,8 +47,10 @@ The number is worked out from four separate parts (`packages/hub/src/loudness.ts
   ordinal logistic model whose cuts are normalized by the number of active cuts so one mark counts as one example. It
   starts from the local model's answer to the alert question (`STOP_QUESTION` against `ALERT_BAR`), plus directness,
   first-contact novelty, and smooth participation.
-- **Owed**: a person waiting on your reply (people only, never a channel, bot, or large unaddressed group; scaled
-  smoothly by intimacy in groups), growing with how long they have waited.
+- **Owed** comes from the open reply turn. In a DM it applies to the conversation. Elsewhere it applies to a
+  follow-up from that person (person key, falling back to identity), a reply quoting the owed message directly
+  or through a chain, or its attached thread. An unrelated message inherits zero. The chance grows with
+  time waited, up to twice its initial value and capped at one.
 - **The moment's cost**: what a sound costs now. It starts at one and is dearer while a computer is in use, at night,
   and minutes after another sound. Updates are L2-shrunk toward the start (`MOMENT_LAMBDA = 1.5`) so the cost stays
   calibrated and bounded.
@@ -67,7 +77,7 @@ The decision codes stay the tiers' (`push`, `quiet`, `digest`, `drop`): with the
 whole of it (`GET /api/messages/:id/loudness`: band, parts and reasons).
 
 **Physical value-of-attention engine (`value.ts`, `hindsight.ts`).** By default (`DITHER_VALUE_LIVE !== '0'`),
-`scoreValue()` decides the four bands (`sound`, `show`, `inbox`, `unread`) directly using physical units: spoilage over
+`decideInterrupt()` decides the four bands (`sound`, `show`, `inbox`, `unread`) directly using physical units: spoilage over
 delay in endorsed attention minutes against 100% inferred attention pricing (`lambda >= 1`, `switchMin >= 0.1` from
 desktop activity, in-chat state, cyclic time of day, and sound bursts), graph-smoothed value multipliers, and effective
 independence (`n_eff`). Desk-softened sounds preserve `deskToast` (phone stays silent, active desktop still toasts).
@@ -421,12 +431,18 @@ For every new live message from someone else, in this order (`triage.ts`, `Triag
 The hub stores the decision, its reasons for display and its facts for learning. The inbox uses the stored question
 flag to recognize questions in small groups, even when the network would have notified you anyway.
 
-The hub saves each eligible message and its pending triage entry together. Triage runs in arrival order. A failure
-before the decision commits is logged and leaves the entry for the next start. The worker skips deleted messages
-and stops trying after half an hour in the queue or 24 hours from the message timestamp, even if the local model
-is still working. The decision, removal of its pending entry, notification state and any device jobs commit in
-one SQLite transaction. A repeated callback cannot plan a second alert. After a restart the hub resumes delivery
-without asking the model to decide again. Late escalations use the same transaction boundary.
+The hub saves each eligible chat message and its pending triage entry together. The **fast pass** runs in arrival
+order using rules and available features. It never waits for the local language model or a cold activity scan.
+The decision, value, removal of the pending entry, notification state and device jobs commit in one SQLite
+transaction. A failure before commit leaves the pending entry for startup. The worker skips deleted messages,
+entries older than half an hour and messages older than 24 hours. A repeated callback cannot plan a second alert.
+
+After commit, eligible messages enter a [priority pool](../packages/hub/src/runtime/judge-pool.ts) with two
+workers and up to 64 waiting entries. DMs go first, then mentions and direct replies. Higher worth goes first
+within each class. Each group has one pending slot, including during backoff. The latest eligible message
+represents the burst, preserving a targeted message over a subsequent aside. The pool drops lower-priority
+work when full. Each message keeps its own fast decision even if no model answer follows. A restart resumes
+durable delivery jobs and discards in-memory model work.
 
 ## Conversation
 
@@ -507,11 +523,15 @@ of the 14 passed 0.05 and 4 of the other 62 did; at 0.2, 4 of the 14 and 1 of th
 in, most urgent messages stay silent Conversations until a mark of yours raises them. That is the price of not
 sounding many times a day.
 
-**When it is slow or absent.** A decision waits at most three seconds for the local model (`judgeTimeoutMs`).
-After a timeout or connection failure on a message that did not alert or toast, the hub tries again after 20 seconds,
-then doubles the interval up to five minutes. It stops after half an hour, when the message is too old to sound or
-when a decision is final. A late answer can escalate the same row once. An empty message or disabled model needs no
-retry.
+**When it is slow or absent.** Each background call has a three-second timeout (`judgeTimeoutMs`).
+Timeouts and transport failures retry after 20 seconds, doubling up to five minutes. Empty messages, a disabled
+model and an empty answer need no retry. Both the original arrival and the message must still be younger than
+30 minutes when the answer returns. Shutdown cancels outstanding calls and retry timers.
+
+A fresh answer refines the value and checks current rules and interruption cost. An increase from Inbox or Show
+can produce a Sound through the same durable `NotifyQueue` transaction. A prior Sound or desktop toast cannot
+ring again. Read, watched or dismissed messages do not ring on escalation. A lower estimate can still refine
+inbox importance while preserving the delivery already made.
 
 `DITHER_ALERT_MODEL` chooses what reads: `jev` (the default), `keyword` (a demo hub's default, so its world is the
 same every time: 0.6 for a text with an urgent word such as "urgent", "asap", "call me" or "tonight", 0.01 without),
@@ -834,7 +854,8 @@ conversation's unread lines, so the notification grows instead of being replaced
 
 Each chat, mail thread or notice group has a tag. Its `notify_state` row records a monotonically increasing
 revision, the trigger and newest displayed timestamps, band, read position, separate phone and computer burst
-clocks, and any pending refresh or handoff. The hub rebuilds the preview from the current unread lines. The
+clocks, and any pending refresh or handoff. The separate `alert_id` retains the newest Sound trigger across
+quieter previews so the unread alert stays pinned in the inbox. The hub rebuilds the preview from the current unread lines. The
 delivery tables hold no copy of the text. These records work with activity logging disabled.
 
 `notify_job` has one row per push registration and tag. A newer send replaces a queued send. If the older

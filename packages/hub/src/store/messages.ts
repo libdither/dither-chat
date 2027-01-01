@@ -43,6 +43,7 @@ import {
   type StoredLoud,
 } from './shared.ts';
 import type { Store } from '../store.ts';
+import type { MessageValue } from '../value.ts';
 
 type MessagesHost = Pick<Store,
   | 'db' | 'dirty' | 'dropped' | 'ensureConversation' | 'ensureIdentity' | 'ensurePerson'
@@ -1003,16 +1004,16 @@ export function eraseKept(host: MessagesHost, what: P.KeptKind): number {
 export function setTriage(
   host: MessagesHost,
   messageId: string,
-  t: Pick<P.TriageView, 'decision' | 'score' | 'reasons' | 'decidedBy' | 'probs'> & { shadow?: P.TriageProbs; loud?: StoredLoud },
+  t: Pick<P.TriageView, 'decision' | 'score' | 'reasons' | 'decidedBy' | 'probs'> & { shadow?: P.TriageProbs; loud?: StoredLoud; value?: MessageValue },
   facts?: unknown,
 ): void {
   host.db
     .query(
-      `INSERT INTO triage (message_id, decision, score, reasons, decided_by, facts, probs, shadow, loud, loud_view, created_at, message_ts)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, (SELECT ts FROM message WHERE id = ?1))
+      `INSERT INTO triage (message_id, decision, score, reasons, decided_by, facts, probs, shadow, loud, loud_view, value_json, created_at, message_ts)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, (SELECT ts FROM message WHERE id = ?1))
        ON CONFLICT (message_id) DO UPDATE SET decision = excluded.decision, score = excluded.score, reasons = excluded.reasons,
          decided_by = excluded.decided_by, facts = COALESCE(excluded.facts, facts), probs = excluded.probs, shadow = excluded.shadow,
-         loud = excluded.loud, loud_view = excluded.loud_view, created_at = excluded.created_at, message_ts = excluded.message_ts`,
+         loud = excluded.loud, loud_view = excluded.loud_view, value_json = excluded.value_json, created_at = excluded.created_at, message_ts = excluded.message_ts`,
     )
     .run(
       messageId,
@@ -1025,6 +1026,7 @@ export function setTriage(
       t.shadow ? JSON.stringify(t.shadow) : null,
       t.loud ? t.loud.loudness : null,
       t.loud ? JSON.stringify(t.loud) : null,
+      t.value ? JSON.stringify(t.value) : null,
       Date.now(),
     );
 }

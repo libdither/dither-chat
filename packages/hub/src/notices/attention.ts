@@ -4,6 +4,7 @@
  * Reading a notice removes it immediately; below-the-list (`drop`) and muted (`silent`) notices stay out of the inbox.
  */
 import type * as P from '@dither-chat/protocol';
+import { inboxImportance, type MessageValue } from '../value.ts';
 import { ALERT_PIN, PIN_FOR, sameView, type AttentionSource } from '../attention.ts';
 import type { Store } from '../store.ts';
 import { sourceName } from './triage.ts';
@@ -44,7 +45,7 @@ export class NoticeAttention implements AttentionSource {
   }
 
   private viewOf(r: Row, now: number): P.AttentionView {
-    const lv = r.loud_view ? json<{ band?: string; reasons?: { text: string; by: number }[]; shadowVal?: { estMin?: number; endorsedMin?: number; band?: string } } | null>(r.loud_view, null) : null;
+    const lv = r.loud_view ? json<{ messageValue?: MessageValue; band?: string; reasons?: { text: string; by: number }[]; shadowVal?: { estMin?: number; endorsedMin?: number; band?: string } } | null>(r.loud_view, null) : null;
     const sv = lv?.shadowVal;
     const band = sv?.band ?? (r.decision === 'push' ? 'sound' : r.decision === 'quiet' ? 'show' : 'inbox');
     const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
@@ -56,7 +57,8 @@ export class NoticeAttention implements AttentionSource {
           ? 40 + Math.min(22, endorsed * 6)
           : 18 + Math.min(22, endorsed * 8);
     const pin = r.decision === 'push' && r.delivered && now - Number(r.at ?? now) <= PIN_FOR ? ALERT_PIN : 0;
-    const score = Math.round(base * (0.35 + 0.65 * decay) * 10) / 10 + pin;
+    const points = lv?.messageValue ? 18 + 72 * inboxImportance(lv.messageValue, now - r.at) : base * (0.35 + 0.65 * decay);
+    const score = Math.round(points * 10) / 10 + pin;
     const estMin = Math.max(0.1, Math.round((typeof sv?.estMin === 'number' && sv.estMin > 0 ? sv.estMin : 0.4) * 10) / 10);
     const lvReasons = (lv?.reasons ?? []).map((x) => x.text).filter(Boolean);
     const rowReasons = json<string[]>(r.reasons, []).filter(Boolean);

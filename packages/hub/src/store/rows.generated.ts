@@ -1104,6 +1104,7 @@ interface Tables {
     band: string;
     message_id: string | null;
     trigger_ts: number;
+    alert_id: string | null;
     read_ts: number;
     phone_sound_at: number | null;
     desk_sound_at: number | null;
@@ -1623,6 +1624,8 @@ interface Tables {
     marked_at: number | null;
     loud: number | null;
     loud_view: string | null;
+    value_json: string | null;
+    alert_at: number | null;
     message_ts: number | null;
   };
   triage_input: {

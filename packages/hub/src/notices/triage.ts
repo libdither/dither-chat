@@ -23,7 +23,7 @@ import { ALERT_BAR, describeWeight, importance, judgedAlert, learnedFrom, NOTIFI
 import type { GraphPriors, NeighborObservation } from '../graph-priors.ts';
 import { BAND_DECISION, type Participation } from '../loudness.ts';
 import type { StoredLoud } from '../store.ts';
-import { noticeWaitVector, scoreValue, valueLoudness, valueReasons, type PriceContext, type PriceParams } from '../value.ts';
+import { noticeWaitVector, computeMessageValue, decideInterrupt, scoreValue, valueLoudness, valueReasons, type PriceContext, type PriceParams } from '../value.ts';
 
 const MIN = 60_000;
 
@@ -230,7 +230,8 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     noticeUrgency: n.urgency,
     ...(rule ? { rule } : {}),
   };
-  const shadowVal = scoreValue(valInput);
+  const messageValue = computeMessageValue({ ...valInput, confidence: c.judge != null ? 0.9 : 0.5 });
+  const shadowVal = decideInterrupt(messageValue, priceCtx.silentDelaysMin, valInput.priceCtx, valInput);
   const finalLoudness = rule === 'always' ? 100 : valueLoudness(shadowVal);
   const ruleLabel = c.rule?.level === 'all' ? `Always alert: ${c.rule.source}` : c.rule?.level === 'digest' ? `List only: ${c.rule.source}` : undefined;
   const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
@@ -240,6 +241,7 @@ export function decideNotice(n: NoticeInput, c: NoticeContext): NoticeDecision {
     live: c.valueLive !== false,
     reasons: valReasons,
     part,
+    messageValue,
     shadowVal,
     ...(ruleLabel ? { rule: ruleLabel } : {}),
   };

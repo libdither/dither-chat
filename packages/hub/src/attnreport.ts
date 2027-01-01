@@ -5,6 +5,7 @@
  * come from the scorecard's rows (scorecard.ts); the waits, what is owed now and the drifting person are read live.
  * No budget: the counts are shown as they are. Ids for the app to name; no names, no text.
  */
+import type { AttentionView } from '@dither-chat/protocol';
 import type { Database } from 'bun:sqlite';
 import type { AttentionReport, Pair } from '@dither-chat/protocol/scorecard';
 import type { Hindsight } from './hindsight.ts';
@@ -26,7 +27,7 @@ const DRIFT_WEEKS = 4;
 
 /** What the report needs from the inbox: the replies owed now (attention.ts). */
 interface ReportDeps {
-  owed(): { id: string; kind?: 'mail' | 'notice'; owedSince: number | null; needsReply?: number }[];
+  owed(): Pick<AttentionView, 'id' | 'kind' | 'owedSince' | 'needsReply'>[];
   self(): string[];
   hindsight?: Hindsight | null;
 }
@@ -98,7 +99,7 @@ export function attentionReport(db: Database, deps: ReportDeps, now = Date.now()
   const isPeople = db.query(`SELECT 1 FROM conversation c WHERE c.id = ? AND ${PEOPLE_SQL('c')}`);
   const waiting = deps
     .owed()
-    .filter((a) => a.kind !== 'mail' && a.kind !== 'notice' && a.owedSince !== null && a.owedSince >= now - OWED_LOOKBACK && isPeople.get(a.id))
+    .filter((a) => !a.kind && a.owedSince !== null && a.owedSince >= now - OWED_LOOKBACK && isPeople.get(a.id))
     .sort((a, b) => a.owedSince! - b.owedSince!)
     .map((a) => ({ conversationId: a.id, since: a.owedSince!, needs: a.needsReply ?? null }));
 

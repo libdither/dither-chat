@@ -1073,6 +1073,7 @@ export class HubServer {
       for (const e of events) {
         if (e.t === 'conversation') changed.push(e.conversation.id);
         else if (e.t === 'conversation.removed') removed.push(e.id);
+        else if (e.t === 'requests' || e.t === 'account.removed') this.triage.inbox.changed('requests');
         else if (e.t === 'rules') rules = true;
       }
       try {

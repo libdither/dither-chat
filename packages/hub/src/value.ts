@@ -240,32 +240,31 @@ export function endorsedMultiplier(
   return round3(Math.max(0.05, Math.min(2.5, Math.exp(logM))));
 }
 
-/** Input to the physical value-of-attention decision rule. */
-interface ValueInput {
+/** A message's worth and time sensitivity, independent of where or when it arrived. */
+export interface MessageValue {
+  /** Endorsed minutes per actual minute. */
+  worth: number;
+  urgency: [number, number, number, number];
+  owed: number;
+  addressed: boolean;
+  confidence: number;
+  version: number;
+}
+
+interface MessageInput {
+  confidence?: number;
   facts: Facts;
   part: Participation;
   /** Can-wait probability vector [10m, 1h, 6h, 7d] summing to 1 (from loudness.ts / mailWaitVector / noticeWaitVector). */
   wait: readonly [number, number, number, number];
-  /** Expected read-only duration in minutes (from timecost.ts). */
-  readMin: number;
-  /** Expected reply-visit duration in minutes (from timecost.ts, >= readMin). */
-  replyMin: number;
   /** Probability user will reply or act (0..1, from needsreply.ts / owed.ts / content judge). */
   pReply: number;
-  /** Observed context for 100% inferred attention pricing. */
-  priceCtx: PriceContext;
   /** Optional soft person-graph priors for n_eff and multiplier smoothing. */
   priors?: GraphPriors | null;
   /** Canonical author person key (person_id ?? identity_id). */
   authorKey?: string | null;
-  /** Other recent speakers in the same conversation burst (for n_eff discounting in groups/channels). */
-  recentSpeakers?: readonly string[];
   /** Absolute user rule overrides. */
   rule?: 'always' | 'list';
-  /** Message sent silently (@silent): never sounds. */
-  silently?: boolean;
-  /** Optional learned pricing adjustments (for offline calibration / future online fitting). */
-  priceParams?: PriceParams;
   /** Optional neighbor log-multiplier observations from hindsight ratings. */
   neighborLogMult?: ReadonlyMap<string, NeighborObservation>;
   /** Optional explicit log-multiplier offset for this conversation/person. */
@@ -367,22 +366,73 @@ export function groupInboxOnly(f: Facts): boolean {
   return f.shape === 'group' && f.notify === false && !f.mention && !f.reply && !f.keyword && !f.followed;
 }
 
-/** Evaluate physical value, spoilage, interruption cost, and resulting band. */
-export function scoreValue(input: ValueInput): ValueDecision {
-  const price = inferAttentionPrice(input.priceCtx, input.priceParams);
-  const mult = endorsedMultiplier(input.facts, input.part, {
-    priors: input.priors,
-    authorKey: input.authorKey,
-    neighborLogMult: input.neighborLogMult,
-    explicitLogMult: input.explicitLogMult,
-    mailKind: input.mailKind,
-    contentLift: input.contentLift,
-    senderOpenRate: input.senderOpenRate,
-    noticeUrgency: input.noticeUrgency,
-    spoofed: input.spoofed,
-    observationGapFrac: input.observationGapFrac,
-  });
+interface InterruptionInput extends Pick<MessageInput,
+  'facts' | 'part' | 'authorKey' | 'priors' | 'explicitLogMult' | 'rule' | 'observationGapFrac' | 'spoofed'> {
+  /** Expected read-only duration in minutes (from timecost.ts). */
+  readMin: number;
+  /** Expected reply-visit duration in minutes (from timecost.ts, >= readMin). */
+  replyMin: number;
+  /** Other recent speakers in the same conversation burst (for n_eff discounting in groups/channels). */
+  recentSpeakers?: readonly string[];
+  priceParams?: PriceParams;
+  silently?: boolean;
+}
 
+export function computeMessageValue(input: MessageInput): MessageValue {
+  const pReply = Math.max(0, Math.min(1, input.pReply));
+  const directToYou =
+    input.facts.shape === 'direct' ||
+    (!!input.facts.mention && !input.facts.bot) ||
+    !!input.facts.reply ||
+    ((!!input.facts.keyword || !!input.facts.group) && input.rule !== 'list') ||
+    pReply >= 0.35;
+  return {
+    worth: endorsedMultiplier(input.facts, input.part, input),
+    urgency: [...input.wait],
+    owed: pReply,
+    addressed: directToYou,
+    confidence: Math.max(0, Math.min(1, input.confidence ?? (input.facts.judge == null ? 0.5 : 0.9))),
+    version: 1,
+  };
+}
+
+/** Remaining urgency over the next hour, plus the slower-fading value of reading and replying. */
+export function inboxImportance(value: MessageValue, ageMs: number): number {
+  const age = Math.max(0, ageMs) / 60_000;
+  const near = waitSpoilageFrac(value.urgency, age + 60) - waitSpoilageFrac(value.urgency, age);
+  const read = (value.addressed ? 0.32 : 0.2) * 2 ** (-age / HALF_LIFE_MIN[3]);
+  const reply = value.owed * 2 ** (-age / 1440);
+  return Math.min(1, value.worth * (read + 0.65 * near + 0.4 * reply));
+}
+
+export function storedValue(raw: string | null): MessageValue | null {
+  if (!raw) return null;
+  try {
+    const v: MessageValue = JSON.parse(raw);
+    if (v.version === 1 && Number.isFinite(v.worth) && Number.isFinite(v.owed) &&
+        Array.isArray(v.urgency) && v.urgency.length === 4 && v.urgency.every(Number.isFinite)) return v;
+  } catch {}
+  return null;
+}
+
+/** Average loss, including misses. Each observation replaces one of thirty prior delays. */
+function expectedLoss(delays: readonly number[], priorDelay: number, lossAt: (delay: number) => number) {
+  const prior = Math.max(0, 30 - delays.length);
+  return (prior * lossAt(priorDelay) + delays.reduce((sum, d) => sum + lossAt(d), 0)) / (prior + delays.length);
+}
+
+/** Compatibility entry point for replays and counterfactuals. */
+export function scoreValue(input: MessageInput & InterruptionInput & { priceCtx: PriceContext }): ValueDecision {
+  return decideInterrupt(computeMessageValue(input), input.priceCtx.silentDelaysMin, input.priceCtx, input);
+}
+
+/** Only delivery prices the moment. Changing the price never changes the stored message. */
+export function decideInterrupt(value: MessageValue, delays: readonly number[] | undefined, priceCtx: PriceContext,
+  input: InterruptionInput): ValueDecision {
+  const price = inferAttentionPrice(priceCtx, input.priceParams);
+  const { worth: mult, owed: pReply, urgency } = value;
+  // First contact earns the same delivery consideration without making every speaker an addressee.
+  const directToYou = value.addressed || !!input.facts.novel;
   // Effective independence: DMs and direct mentions/replies are always independent (1.0);
   // group/channel bursts discount correlated tight-circle pile-ons.
   const neff =
@@ -392,18 +442,10 @@ export function scoreValue(input: ValueInput): ValueDecision {
 
   const readMin = Math.max(0.08, input.readMin);
   const replyMin = Math.max(readMin, input.replyMin);
-  const pReply = Math.max(0, Math.min(1, input.pReply));
   const extraReplyMin = Math.max(0, replyMin - readMin);
   const estMin = readMin + pReply * extraReplyMin;
 
   const bond = input.facts.authorBond ?? (input.facts.known ? 0.3 : 0.15);
-  const directToYou =
-    input.facts.shape === 'direct' ||
-    (!!input.facts.mention && !input.facts.bot) ||
-    !!input.facts.reply ||
-    !!input.facts.novel ||
-    ((!!input.facts.keyword || !!input.facts.group) && input.rule !== 'list') ||
-    pReply >= 0.35;
   const activeThread = !directToYou && input.part.recent >= 0.25;
   const epistemicV =
     neff * mult * readMin +
@@ -415,23 +457,18 @@ export function scoreValue(input: ValueInput): ValueDecision {
   const owedV = pReply * owedMult * Math.max(0.4, extraReplyMin) * (1 + 0.5 * bond);
   // Timely coordination stakes: an urgent 15-second ping ("I'm outside") carries stakes beyond typing duration.
   const urgentScale = directToYou ? 1.0 : activeThread ? 0.45 : 0.22;
-  const urgentStakesV = neff * mult * urgentScale * (7.5 * input.wait[0] + 1.4 * input.wait[1]);
+  const urgentStakesV = neff * mult * urgentScale * (7.5 * urgency[0] + 1.4 * urgency[1]);
   const endorsedMin = epistemicV + owedV + urgentStakesV;
 
   // Owed-reply half-life: faster for direct/close ties (~90m), slower for async groups (~6h).
   const owedHalfLifeMin = input.facts.shape === 'direct' ? 90 : 360;
   const spoilageAt = (d: number) => {
-    const wf = waitSpoilageFrac(input.wait, d);
+    const wf = waitSpoilageFrac(urgency, d);
     const of = 1 - Math.pow(2, -d / owedHalfLifeMin);
     return (epistemicV + urgentStakesV) * wf + owedV * (0.65 * wf + 0.35 * of);
   };
 
-  // Average loss, not delay: a missed notification can cost much more than the median quick glance.
-  // Replace one of 30 prior observations with each actual sighting, then use the sample alone.
-  const delays = input.priceCtx.silentDelaysMin ?? [];
-  const prior = Math.max(0, 30 - delays.length);
-  const priorDelay = input.priceCtx.inChat ? 5 : DELAY_MIN.show;
-  const lossIfSilent = (prior * spoilageAt(priorDelay) + delays.reduce((sum, d) => sum + spoilageAt(d), 0)) / (prior + delays.length);
+  const lossIfSilent = expectedLoss(delays ?? [], priceCtx.inChat ? 5 : DELAY_MIN.show, spoilageAt);
   const spoilageSoundMin = Math.max(0, lossIfSilent - spoilageAt(DELAY_MIN.sound));
   const spoilageShowMin = Math.max(0, spoilageAt(DELAY_MIN.inbox) - lossIfSilent);
 
@@ -451,7 +488,7 @@ export function scoreValue(input: ValueInput): ValueDecision {
   } else if (input.rule === 'list' || groupInboxOnly(input.facts)) {
     band = endorsedMin > ROW_COST_MIN * 0.5 ? 'inbox' : 'unread';
   } else if (spoilageSoundMin > interruptCostMin) {
-    band = input.silently || input.spoofed || input.priceCtx.quietHours ? 'show' : 'sound';
+    band = input.silently || input.spoofed || priceCtx.quietHours ? 'show' : 'sound';
   } else if (spoilageShowMin > shadeCost) {
     band = 'show';
   } else if (endorsedMin > ROW_COST_MIN) {

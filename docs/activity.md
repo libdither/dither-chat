@@ -171,7 +171,8 @@ counts so a consumer can weigh small numbers (smoothing toward a prior is the co
 `ActivityStore.features(conversationId)` gives `{ conversation, person }` and caches it for 5 minutes. A busy channel's
 90 days are tens of thousands of messages, most of a second to read, so triage uses `featuresSliced`, which reads
 them a page at a time with a turn of the hub's event loop between (docs/perf.md, "Live traffic"); the features are
-the same. Settings →
+the same. Live triage uses a warm cache immediately. On a miss it starts the sliced scan in the background
+and proceeds without those optional features. Settings →
 Privacy → "What it has learned" shows them for the busiest places; `GET /api/activity/features` returns them.
 
 ### Where they plug in
@@ -215,7 +216,7 @@ Both are JSON lines, downloadable from Settings → Privacy.
 - **`GET /api/activity/examples`**: one line per triaged message within retention, for training and evaluating the
   model. Its metadata (conversation, network, shape, variant, members, kind, mentions you, replies to you, in a
   thread, bot, starred (`authorStarred`: false for everyone since stars were cleared on 2026-11-10), author's
-  person), triage's decision (the tier's code), score (its importance), reasons (a model's reason is replaced by
+  person), triage's decision (the tier's code), score (delivery loudness divided by 100), reasons (a model's reason is replaced by
   "Model", since it may paraphrase the message), and `feedback`; `inputs`, what triage knew from the log then (if
   kept); and `outcome`: notified, delivered, shown, suppressed, in-app, tapped, time to tap, dismissed, replied from
   the notification, seen live, opened after, dwell, replied after, and how long it was observed (up to a day). Then a

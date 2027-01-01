@@ -1,7 +1,7 @@
 /**
- * Notification triage: one loudness scale (docs/notifications.md).
+ * Notification triage: message value and interruption cost (docs/notifications.md).
  *
- * Every new message from someone else gets a loudness from 0 to 100 (loudness.ts), which puts it in one of four
+ * Every new message from someone else gets a delivery loudness from 0 to 100, which puts it in one of four
  * bands: Sound ('push': sounds on phone, notifies on desktop), Show ('quiet': silent row in the phone's shade),
  * Inbox ('digest': ranked in the inbox, nothing pushed), or Unread ('drop': unread in its chat only).
  *
@@ -10,10 +10,9 @@
  *   2. A person or place you set to Always alert, or a calendar reminder: loudness 100 (Sound).
  *   3. Smooth participation (recency decaying with group intimacy, long-term reply habit) and first-contact novelty
  *      for brand-new small groups (<= 10 members).
- *   4. Where it may need you soon (DM, about you, keyword, followed post, brand-new small group, active back-and-forth,
- *      small regular group, or a place/person marked "should have alerted" lately), the local model (`judge`) reads it.
- *   5. Loudness weighs want, can-wait, owed, and the moment's interruption cost (desk, burst, hour).
- *   6. List-only and natively muted places cap at Inbox; @silent messages never sound.
+ *   4. Compute value, then price an interruption separately. List-only and natively muted places cap at Inbox.
+ *      Messages sent silently never sound.
+ *   5. After live delivery, the local model can refine eligible messages and escalate them once.
  *
  * A place's rule, most specific first:
  *   conversation > thread parent > containing spaces (nearest first) > account > network > global
@@ -29,7 +28,7 @@ import { describeActivity, type ActivityStore, type Features } from './activity.
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
 import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, residualWantDelta, wantPrior, type Participation } from './loudness.ts';
-import { groupInboxOnly, isValueLive, scoreValue, valueLoudness, valueReasons } from './value.ts';
+import { computeMessageValue, decideInterrupt, groupInboxOnly, isValueLive, valueLoudness, valueReasons, type MessageValue } from './value.ts';
 import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
 import type { Hindsight } from './hindsight.ts';
@@ -42,7 +41,16 @@ import { FEED_REASON, feedItemOf, QUIET_FEED, sharedLine } from './feed.ts';
 
 type Row = Record<string, any>;
 
+export interface OpenReply {
+  chance: number;
+  openAuthor: string | null;
+  messageId: string | null;
+}
+
 export interface Decision {
+  value?: MessageValue;
+  /** Eligible for background judgment after the fast decision commits. */
+  pendingJudge?: boolean;
   decision: P.TriageDecision;
   /** Loudness scaled 0 to 1 (or null for silenced). */
   score: number | null;
@@ -100,7 +108,7 @@ export class Triage {
   namer: Namer | null = null;
   /** The local model (main.ts: jev). Without one nothing sounds by chance: only your rules do. */
   judge: Judge | null = null;
-  /** How long a decision waits for the local model. */
+  /** Maximum duration of a single background model attempt. */
   judgeTimeoutMs = 3000;
   /** How long a decision waits on cold activity features before letting them warm in the background. */
   activityTimeoutMs: number | null = null;
@@ -111,7 +119,7 @@ export class Triage {
   /** The moment a message arrives in: a computer in use, and how long since the last sound (main.ts). */
   momentOf: ((now: number) => { desk: boolean; sinceSound: number | null }) | null = null;
   /** The inbox's needs-reply chance for a chat (attention.ts), where it has one. */
-  owedOf: ((conversationId: string) => number | null) | null = null;
+  owedOf: ((conversationId: string, now: number) => OpenReply | null) | null = null;
   /** Non-blocking people-graph closeness map (`person_id` and `identity_id` → monthly pairs, bonds.ts). */
   bonds: (() => ReadonlyMap<string, number[]> | null) | null = null;
   /** Non-blocking soft person-graph priors (closeness.ts `peekPriors`), for value.ts n_eff & smoothing. */
@@ -380,13 +388,34 @@ export class Triage {
     return false;
   }
 
-  async decide(messageId: string, now = Date.now()): Promise<Decision | null> {
-    const d = this.decideByRules(messageId);
+  /** Live delivery always chooses fast. A standalone evaluation can still request a complete decision. */
+  async decide(messageId: string, now = Date.now(), pass: 'fast' | 'complete' | { refine: AbortSignal } = 'complete'): Promise<Decision | null> {
+    let d = this.decideByRules(messageId);
     if (!d) return null;
-    if (d.decision !== 'silent') await this.withActivity(d, messageId, now);
-    await this.store.callSetup.wait();
+    if (typeof pass === 'object') {
+      // Eligibility was established on arrival. Counting the rest of the burst now could erase first contact.
+      if (pass.refine.aborted || !d.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
+      const original = this.store.one<{ body: string; novel: number | null }>(
+        `SELECT m.body, json_extract(t.facts, '$.novel') AS novel FROM message m JOIN triage t ON t.message_id = m.id WHERE m.id = ?`, messageId,
+      );
+      if (!original) return null;
+      const j = await this.ask(original.body, pass.refine);
+      if (pass.refine.aborted || j === null) return null;
+      if (j === undefined) return { ...d, unjudged: true };
+      await this.store.callSetup.wait();
+      if (pass.refine.aborted || !this.store.one('SELECT 1 FROM message WHERE id = ? AND body = ? AND deleted = 0', messageId, original.body)) return null;
+      // Re-read rules after inference. A mute, block or edit during the call must win.
+      d = this.decideByRules(messageId);
+      if (!d?.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
+      d.facts.judge = round(j);
+      if (original.novel) d.facts.novel = true;
+      now = Date.now();
+    } else {
+      if (d.decision !== 'silent') await this.withActivity(d, messageId, now, pass === 'fast' ? 0 : this.activityTimeoutMs);
+      await this.store.callSetup.wait();
+    }
     const silently = d.decision !== 'silent' && this.sentSilently(messageId);
-    await this.withLoudness(d, messageId, now, silently);
+    await this.withLoudness(d, messageId, now, silently, pass === 'fast');
     return d;
   }
 
@@ -422,7 +451,7 @@ export class Triage {
    * Decide loudness (loudness.ts), asking the local model where eligible, applying @silent and quiet hours.
    * Your rules stay absolute: Always alert is 100, Mute is 0, List only / natively muted caps at Inbox.
    */
-  private async withLoudness(d: Decision, messageId: string, now: number, silently: boolean) {
+  private async withLoudness(d: Decision, messageId: string, now: number, silently: boolean, fast: boolean) {
     if (d.decision === 'silent' || !d.facts) {
       d.loud = { loudness: 0, band: 'unread', live: true, rule: 'Silenced', reasons: [{ text: d.reasons[0] ?? 'Silenced', by: 0 }] };
       return;
@@ -430,7 +459,7 @@ export class Triage {
     const f = d.facts;
     const mentionsOnly = !d.forced && !f.cap && groupInboxOnly(f);
     if (mentionsOnly) f.cap = true;
-    const m = this.store.one<Row>('SELECT conversation_id, ts, body FROM message WHERE id = ?', messageId);
+    const m = this.store.one<Row>('SELECT conversation_id, ts, body, reply_to_id FROM message WHERE id = ?', messageId);
     if (!m) return;
     const log = this.interact();
     const fold = log.fold;
@@ -446,6 +475,7 @@ export class Triage {
     const read = readAffinityOf(usageRow ? { score: usageRow.score, visitScore: usageRow.visit_score, at: usageRow.score_at } : null, now);
     const part: Participation = participationOf(f.shape, f.members, sinceOwn, answerRate, chatter, read, log.continuation(messageId));
     if (
+      f.judge === undefined &&
       f.shape === 'group' &&
       !f.cap &&
       !f.bot &&
@@ -474,11 +504,13 @@ export class Triage {
         (f.shape !== 'group' && part.habit >= 0.1) ||
         marked.convs.has(m.conversation_id) ||
         (!!f.author && marked.authors.has(f.author)));
-    if (eligible) {
+    if (fast) {
+      if (eligible && this.judge && m.body?.slice(0, JUDGE_CHARS).trim()) d.pendingJudge = true;
+    } else if (eligible && f.judge === undefined) {
       const j = await this.ask(m.body ?? '');
       await this.store.callSetup.wait();
       if (j === undefined) d.unjudged = true;
-      else if (j !== null) f.judge = Math.round(j * 1000) / 1000;
+      else if (j !== null) f.judge = round(j);
     }
     const alert = f.judge !== undefined ? judgedAlert(f.judge, alertBar(f)) : undefined;
     const content = this.content?.(messageId);
@@ -494,7 +526,7 @@ export class Triage {
       words: ws,
       ...(alert !== undefined ? { alert } : {}),
       part,
-      owed: this.owedOf?.(m.conversation_id) ?? null,
+      owed: this.messageOwed(f, m.reply_to_id, now),
       moment,
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
     };
@@ -582,7 +614,9 @@ export class Triage {
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
       silently,
     };
-    const shadowVal = scoreValue(valInput);
+    const value = d.value = computeMessageValue(valInput);
+    const interrupt = (desk: boolean) => decideInterrupt(value, valInput.priceCtx.silentDelaysMin, { ...valInput.priceCtx, desk }, valInput);
+    const shadowVal = interrupt(moment.desk);
 
     const useVal = this.valueLive;
     if (useVal && silently && (d.forced || (shadowVal.band === 'show' && shadowVal.spoilageSoundMin > shadowVal.interruptCostMin && !valInput.priceCtx.quietHours))) {
@@ -600,7 +634,7 @@ export class Triage {
         !silently &&
         moment.desk &&
         shadowVal.band === 'show' &&
-        scoreValue({ ...valInput, priceCtx: { ...valInput.priceCtx, desk: false } }).band === 'sound'
+        interrupt(false).band === 'sound'
       ) {
         d.deskToast = true;
       }
@@ -635,25 +669,44 @@ export class Triage {
     if (wasSilenced) d.reasons.unshift('Sent silently: it never alerts');
   }
 
-  /** Ask the local model, for at most `judgeTimeoutMs`. null: it has no answer; undefined: timeout or transport failure. */
-  private async ask(body: string): Promise<number | null | undefined> {
+  private messageOwed(f: Facts, replyTo: string | null, now: number): number | null {
+    if (!this.owedOf) return null;
+    const open = this.owedOf(f.conversation, now);
+    if (f.shape === 'direct') return open?.chance ?? null;
+    if (open && f.author && f.author === open.openAuthor) return open.chance;
+    if (open?.messageId && replyTo && this.store.one(
+      `WITH RECURSIVE replies(id) AS (
+         SELECT ? UNION SELECT m.reply_to_id FROM message m JOIN replies r ON m.id = r.id
+         WHERE m.reply_to_id IS NOT NULL AND m.conversation_id = ? LIMIT 32
+       ) SELECT 1 FROM replies WHERE id = ?`, replyTo, f.conversation, open.messageId,
+    )) return open.chance;
+    if (f.shape === 'thread') {
+      const parent = this.store.one<{ parent_id: string }>('SELECT parent_id FROM conversation WHERE id = ?', f.conversation)?.parent_id;
+      const root = parent && this.owedOf(parent, now);
+      if (root && root.messageId && (root.messageId === replyTo ||
+          this.store.one('SELECT 1 FROM message WHERE id = ? AND thread_id = ?', root.messageId, f.conversation))) return root.chance;
+    }
+    return open ? 0 : null;
+  }
+
+  /** Timeout and shutdown both release the worker, even if a judge ignores its signal. */
+  private async ask(body: string, stop?: AbortSignal): Promise<number | null | undefined> {
     const text = body.slice(0, JUDGE_CHARS).trim();
     if (!this.judge || !text) return null;
     const ac = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cancelled = Promise.withResolvers<undefined>();
+    const abort = () => {
+      cancelled.resolve(undefined);
+      ac.abort();
+    };
+    const timer = setTimeout(abort, this.judgeTimeoutMs);
+    stop?.addEventListener('abort', abort, { once: true });
     try {
-      return await Promise.race([
-        this.judge(text, ac.signal),
-        new Promise<undefined>((r) => {
-          timer = setTimeout(() => {
-            r(undefined);
-            ac.abort();
-          }, this.judgeTimeoutMs);
-        }),
-      ]);
+      return await Promise.race([this.judge(text, ac.signal), cancelled.promise]);
     } catch {
       return undefined;
     } finally {
+      stop?.removeEventListener('abort', abort);
       clearTimeout(timer);
     }
   }
@@ -744,11 +797,11 @@ export class Triage {
     return { score: Math.round(Math.max(0, Math.min(1, score)) * 100) / 100, why };
   }
 
-  private async withActivity(d: Decision, messageId: string, now: number) {
+  private async withActivity(d: Decision, messageId: string, now: number, timeout: number | null) {
     const a = this.activity;
     if (!a?.featuresInTriage || !a.enabled) return;
     const cid = this.store.one<Row>('SELECT conversation_id FROM message WHERE id = ?', messageId)?.conversation_id;
-    const f = cid ? await a.featuresInBudget(cid, now, this.activityTimeoutMs) : null;
+    const f = cid ? await a.featuresInBudget(cid, now, timeout) : null;
     if (!f) return;
     await this.store.callSetup.wait();
     const m = this.store.one<Row>('SELECT m.ts, COALESCE(i.person_id, m.author_id) AS author FROM message m LEFT JOIN identity i ON i.id = m.author_id WHERE m.id = ?', messageId);

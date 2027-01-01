@@ -973,7 +973,7 @@ export class Store {
   eraseKept(what: P.KeptKind): number {
     return msgsMod.eraseKept(this, what);
   }
-  setTriage(messageId: string, t: Pick<P.TriageView, 'decision' | 'score' | 'reasons' | 'decidedBy' | 'probs'> & { shadow?: P.TriageProbs; loud?: StoredLoud }, facts?: unknown) {
+  setTriage(messageId: string, t: Parameters<typeof msgsMod.setTriage>[2], facts?: unknown) {
     msgsMod.setTriage(this, messageId, t, facts);
   }
   triageMark(messageId: string, marks: P.TriageMarks, now = Date.now()) {

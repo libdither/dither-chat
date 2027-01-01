@@ -151,7 +151,7 @@ export class Delivery {
         SELECT tag,1,ts,ts,CASE WHEN top IN ('push','quiet','digest') THEN top ELSE 'digest' END,at,phone_sound_at,desk_sound_at FROM active_notification WHERE target_id = ''
         ON CONFLICT(tag) DO UPDATE SET revision = revision + 1, newest_ts = excluded.newest_ts, trigger_ts = excluded.trigger_ts,
           band = excluded.band, updated_at = excluded.updated_at, phone_sound_at = excluded.phone_sound_at,
-          desk_sound_at = excluded.desk_sound_at, message_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL, desk_muted_id = NULL,
+          desk_sound_at = excluded.desk_sound_at, message_id = NULL, alert_id = NULL, desk_muted_ts = NULL, desk_muted_revision = NULL, desk_muted_id = NULL,
           desk_muted_addressed = NULL, desk_muted_forced = NULL, desk_muted_nid = NULL, handoff_retry_at = NULL,
           flush_at = NULL, refresh_at = NULL, flush_id = NULL, flush_ts = NULL
         WHERE excluded.updated_at > notify_state.updated_at`);
@@ -233,12 +233,19 @@ export class Delivery {
       : (!alert || stronger) && priorFresh
         ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced, prev.desk_muted_nid]
         : [null, null, null, null, null, null];
+    // The current preview can be quieter, or an older message can escalate after a newer Sound.
+    let alertId = prior?.alert_id ?? (prior?.band === 'push' ? prior.message_id : null);
+    if (level === 'push' && (!alertId || !this.store.one(
+      'SELECT 1 FROM message WHERE id = ? AND deleted = 0 AND ts > ?', alertId, trigger,
+    ))) alertId = messageId;
     const db = this.store.db;
+    // Once another alert replaces the trigger, replay still needs to distinguish Sound from a skipped rating.
+    if (level === 'push') db.query('UPDATE triage SET alert_at = ? WHERE message_id = ? AND alert_at IS NULL').run(now, messageId);
     db.query(`INSERT OR REPLACE INTO notify_state
-      (tag, revision, newest_ts, trigger_ts, band, message_id, read_ts, forced, addressed, updated_at,
+      (tag, revision, newest_ts, trigger_ts, band, message_id, alert_id, read_ts, forced, addressed, updated_at,
        phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, desk_muted_id, desk_muted_addressed, desk_muted_forced, desk_muted_nid,
        phone_sender, phone_ping_at, desk_sender, desk_ping_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId,
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(conversationId, revision, newest, trigger, level, messageId, alertId,
       read, +forced, +addressed, now, phoneAt, deskAt, ...pending,
       !queued && addressed && alert ? g.sender.key : prev?.phone_sender ?? null, !queued && addressed && alert ? now : prev?.phone_ping_at ?? null,
       addressed && desktopAlert ? g.sender.key : prev?.desk_sender ?? null, addressed && desktopAlert ? now : prev?.desk_ping_at ?? null);

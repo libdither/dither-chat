@@ -20,6 +20,11 @@ export class HubTimers {
     return timer;
   }
 
+  cancel(timer: Timer) {
+    clearTimeout(timer);
+    this.pending.delete(timer);
+  }
+
   stop() {
     for (const timer of this.pending) clearTimeout(timer);
     this.pending.clear();

@@ -524,10 +524,10 @@ export class Approvals {
     return this.close(e.id, { state: e.outcome === 'expired' ? 'expired' : 'cancelled', cancel_reason: e.message ?? null }, null);
   }
 
-  /** Lists all approval chats (one per source/place), sorted newest first, plus whether a laptop desk signer is online. */
-  async chats(): Promise<{ chats: ApprovalChatSummary[]; deskOnline: boolean }> {
-    this.sweep();
-    const rows = this.db.query('SELECT * FROM request ORDER BY created DESC LIMIT 1000').all() as Row[];
+  /** The same rows feed the inbox scores, without a device lookup or loading images and payloads. */
+  chatSummaries(): ApprovalChatSummary[] {
+    const rows = this.db.query(`SELECT kind, asker, state, read_at, require_phone, created, answered_at,
+      progress, action, message, device_name, title FROM request ORDER BY created DESC LIMIT 1000`).all() as Row[];
     const bySlug = new Map<string, { meta: { id: string; slug: string; name: string }; rows: Row[] }>();
     for (const r of rows) {
       const meta = approvalChatOf(r.kind, r.asker);
@@ -580,7 +580,12 @@ export class Approvals {
         hasPhoneOnly,
       });
     }
-    out.sort((a, b) => b.lastAt - a.lastAt);
+    return out.sort((a, b) => b.lastAt - a.lastAt);
+  }
+
+  async chats(): Promise<{ chats: ApprovalChatSummary[]; deskOnline: boolean }> {
+    this.sweep();
+    const out = this.chatSummaries();
     const devs = await this.devices().catch(() => []);
     const deskOnline = devs.some((d) => d.kind === 'desk' && d.online);
     return { chats: out, deskOnline };

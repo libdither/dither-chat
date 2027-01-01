@@ -4,6 +4,8 @@ import { join } from 'node:path';
 import { ErrorLog, type ErrorRecord, setErrorLog } from '../src/errors.ts';
 import { STALE_LIVE_MS } from '../src/latenews.ts';
 import { Notifier } from '../src/notify.ts';
+import { JudgePool } from '../src/runtime/judge-pool.ts';
+import { HubTimers } from '../src/runtime/timers.ts';
 import { createNotifications } from '../src/runtime/notifications.ts';
 import { Store } from '../src/store.ts';
 import { type Attrs, setTraceSink } from '../src/trace.ts';
@@ -197,7 +199,7 @@ for (const [change, outcome] of Object.entries({
   delete: 'deleted', 'already decided': 'already decided', stop: 'stopped', replacement: 'superseded',
   'queue age': 'expired', 'message age': 'expired',
 })) {
-  test(`triage checks again after the model answers: ${change}`, async () => {
+  test(`triage checks again before committing the fast pass: ${change}`, async () => {
     using f = fixture();
     const [id] = f.message('waiting', { ts: change === 'message age' ? now - STALE_LIVE_MS : now });
     const entered = Promise.withResolvers<void>();
@@ -228,17 +230,20 @@ for (const expired of [false, true]) {
     using f = fixture();
     const [id] = f.message('deferred');
     const w = f.worker(async () => {
-      if (f.judged.length === 1) return { ...alert, decision: 'digest', unjudged: true };
+      if (f.judged.length === 1) return { ...alert, decision: 'digest', pendingJudge: true };
+      if (f.judged.length === 2) return { ...alert, decision: 'digest', unjudged: true };
       if (expired) setSystemTime(new Date(now + halfHour + 1));
       return alert;
     });
     w.start();
     await w.pending();
+    await w.judgments();
     expect(f.decision(id)).toBe('digest');
     expect(f.attempts[0]).toMatchObject({ decision: 'digest', unjudged: true });
     expect(f.later).toHaveLength(1);
     await f.later[0]();
     await f.later[0]();
+    await w.judgments();
     expect(f.decision(id)).toBe(expired ? 'digest' : 'push');
     expect(f.sent).toEqual(expired ? [] : [id]);
   });
@@ -247,10 +252,11 @@ for (const expired of [false, true]) {
 test('a desktop alert is not delivered again when the slow model answers', async () => {
   using f = fixture();
   const [id] = f.message('desktop');
-  const w = f.worker(async () => ({ ...alert, decision: 'quiet', deskToast: true, unjudged: f.judged.length === 1 }));
+  const w = f.worker(async () => ({ ...alert, decision: 'quiet', deskToast: true, pendingJudge: f.judged.length === 1 }));
   w.start();
   await w.pending();
-  await f.later[0]?.();
+  await w.judgments();
+  expect(f.judged).toEqual([id, id]);
   expect(f.sent).toEqual([id]);
 });
 
@@ -258,17 +264,17 @@ for (const fail of [false, true]) {
   test(`a deferred desktop escalation commits once with its attention update (failure=${fail})`, async () => {
     using f = fixture();
     const [id] = f.message('escalation');
+    const answer = Promise.withResolvers<Decision>();
     const w = f.worker(async () => f.judged.length === 1
-      ? { ...alert, decision: 'digest', unjudged: true }
-      : { ...alert, decision: 'quiet', deskToast: true, facts: { shape: 'group' } as Decision['facts'] }, () => {
+      ? { ...alert, decision: 'digest', pendingJudge: true }
+      : answer.promise, () => {
       if (fail && f.judged.length > 1) throw new Error('attention failed');
     });
     w.start();
     await w.pending();
     f.store.dirty.messages.clear();
-    const [check] = f.later;
-    await Promise.all([check(), check()]);
-    await check();
+    answer.resolve({ ...alert, decision: 'quiet', deskToast: true, facts: { shape: 'group' } as Decision['facts'] });
+    await w.judgments();
     expect(f.decision(id)).toBe(fail ? 'digest' : 'quiet');
     expect(f.store.dirty.messages.has(id)).toBe(!fail);
     expect(f.sent).toEqual(fail ? [] : [id]);
@@ -298,15 +304,19 @@ test('conversation forced Always-alert rule sets hold.rule=true in delivery', as
 test('outage checks back off until recovery, bounded by the original arrival', async () => {
   using f = fixture();
   const [id] = f.message('outage');
-  const w = f.worker(async () => f.judged.length < 4 ? { ...alert, decision: 'digest', unjudged: true } : alert);
+  const w = f.worker(async () => f.judged.length < 5 ? { ...alert, decision: 'digest', pendingJudge: f.judged.length === 1, unjudged: f.judged.length > 1 } : alert);
   w.start();
   await w.pending();
+  await w.judgments();
   expect(f.delays).toEqual([20_000]);
   await f.later[0]();
+  await w.judgments();
   await f.later[1]();
+  await w.judgments();
   expect(f.delays).toEqual([20_000, 40_000, 80_000]);
   expect(f.sent).toEqual([]);
   await f.later[2]();
+  await w.judgments();
   expect(f.sent).toEqual([id]);
   expect(f.later).toHaveLength(3);
 });
@@ -314,11 +324,70 @@ test('outage checks back off until recovery, bounded by the original arrival', a
 test('an outage never schedules another check beyond the half-hour ceiling', async () => {
   using f = fixture();
   f.message('still-down');
-  const w = f.worker(async () => ({ ...alert, decision: 'digest', unjudged: true }));
+  const w = f.worker(async () => ({ ...alert, decision: 'digest', pendingJudge: f.judged.length === 1, unjudged: f.judged.length > 1 }));
   w.start();
   await w.pending();
+  await w.judgments();
   setSystemTime(new Date(now + halfHour - 1));
   await f.later[0]();
+  await w.judgments();
   expect(f.delays).toEqual([20_000]);
   expect(f.sent).toEqual([]);
+});
+
+test('a fast Sound cannot ring again when confirmed', async () => {
+  using f = fixture();
+  const [id] = f.message('confirmed');
+  const w = f.worker(async () => ({ ...alert, pendingJudge: f.judged.length === 1 }));
+  w.start();
+  await w.pending();
+  await w.judgments();
+  expect(f.judged).toEqual([id, id]);
+  expect(f.sent).toEqual([id]);
+  await w.stop();
+});
+
+test('a late answer cannot ring a notification that was swiped away', async () => {
+  using f = fixture();
+  const [id] = f.message('swiped');
+  const answer = Promise.withResolvers<Decision>();
+  const w = f.worker(async () => f.judged.length === 1 ? { ...alert, decision: 'quiet', pendingJudge: true } : answer.promise);
+  w.start();
+  await w.pending();
+  f.store.db.query(`INSERT INTO notification(id, kind, conversation_id, sent_at, dismissed_at)
+    SELECT 'swipe', 'message', conversation_id, ts, ts + 1 FROM message WHERE id = ?`).run(id);
+  answer.resolve(alert);
+  await w.judgments();
+  expect(f.sent).toEqual([id]);
+  await w.stop();
+});
+
+test('a bounded pool retains mentions and high-worth groups, and cancels scheduled retries on stop', async () => {
+  const timers = new HubTimers();
+  const cancelled = spyOn(timers, 'cancel');
+  const judged: string[] = [];
+  const pool = new JudgePool(timers, async ({ id }) => {
+    judged.push(id);
+    return id === 'target';
+  });
+  const add = (id: string, room: string, worth: number, mention = false) => pool.add(id, room, now + halfHour, {
+    ...alert, facts: { shape: 'group', mention } as Decision['facts'],
+    value: { worth, urgency: [0, 0, 0, 1], addressed: mention, owed: 0, confidence: 0.5, version: 1 },
+  });
+  try {
+    for (let i = 0; i < 70; i++) add('line' + i, 'chat' + i, 0.5);
+    add('expensive', 'regular', 2);
+    add('target', 'mention', 1, true);
+    add('aside', 'mention', 1);
+    pool.run();
+    await pool.settled();
+    expect(judged.slice(0, 2)).toEqual(['target', 'expensive']);
+    expect(judged).toHaveLength(64);
+    expect(judged).not.toContain('aside');
+    await pool.stop();
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  } finally {
+    cancelled.mockRestore();
+    timers.stop();
+  }
 });

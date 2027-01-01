@@ -888,7 +888,7 @@ export class ActivityStore {
     const alreadyWarming = this.inflight.has(cid);
     const p = this.featuresSliced(cid, now, o);
     if (timeoutMs == null) return p;
-    if (alreadyWarming) {
+    if (alreadyWarming || timeoutMs === 0) {
       p.catch(() => {});
       return null;
     }

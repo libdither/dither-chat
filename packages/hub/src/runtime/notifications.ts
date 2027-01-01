@@ -18,6 +18,7 @@ import type { Store } from '../store.ts';
 import type { TableRow } from '../store/rows.generated.ts';
 import { span, type Span } from '../trace.ts';
 import type { Decision, Triage } from '../triage.ts';
+import { JudgePool, type Judgment } from './judge-pool.ts';
 import type { HubTimers } from './timers.ts';
 
 interface Dependencies {
@@ -57,17 +58,23 @@ export function createNotifications({ store, activity, attention, devices, deliv
   // Adapter callbacks only wake the queue. Start with every pending row, including arrivals before listen succeeded.
   const MAX_WAIT_MS = 30 * 60_000;
   let running = false;
+  let pool: JudgePool;
+  let sweep: Timer | undefined;
   let queue = Promise.resolve();
   function start() {
     if (running) return;
     const ids = store.takePendingTriage(Date.now() - MAX_WAIT_MS);
     running = true;
+    pool = new JudgePool(timers, judgeLate);
+    sweep = timers.every(sweepNotifications, 5_000);
     jobs.start();
     triageLater(ids);
   }
   function stop() {
     running = false;
-    return jobs?.stop();
+    if (sweep) timers.cancel(sweep);
+    sweep = undefined;
+    return Promise.all([jobs?.stop(), pool?.stop(), queue]);
   }
   function triageLater(ids: string[]) {
     if (!running || !ids.length) return;
@@ -84,13 +91,16 @@ export function createNotifications({ store, activity, attention, devices, deliv
     if (!running) return;
     // Live loudness/value decisions do not read embedding content features, so never block triage on /v1/embed.
     // GPU deferral happens only when jev.judge() is actually invoked (create-hub.ts alertJudge).
+    let count = 0;
     for (const id of ids) {
       // Give pending socket events a turn even when a whole batch hits warm caches.
       await new Promise<void>((resolve) => setImmediate(resolve));
       await store.callSetup.wait();
       if (!running) return;
       await span('triage', {}, (sp) => triageOne(id, sp));
+      if (++count % 32 === 0) pool.run();
     }
+    pool.run();
   }
 
   function fresh(at: number, ts: number) {
@@ -108,7 +118,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     return { ...row, eligible: !row.deleted && !row.decided && fresh(row.at, row.ts) };
   }
 
-  // Check both before asking the model and inside the write transaction. A replay of a decided message
+  // Check both before the fast pass and inside the write transaction. A replay of a decided message
   // (even an old database with both rows) must never deliver the alert again.
   function pending(id: string, sp: Span, started?: number) {
     const row = lookup(id);
@@ -129,7 +139,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     try {
       const work = pending(id, sp);
       if (!work) return;
-      const d = await triage.decide(id);
+      const d = await triage.decide(id, Date.now(), 'fast');
       if (!running) {
         sp.set({ outcome: 'stopped' });
         return;
@@ -153,10 +163,12 @@ export function createNotifications({ store, activity, attention, devices, deliv
       );
       if (!d || !conversationId) return;
       committed = true;
-      sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.unjudged });
+      sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.pendingJudge });
       store.dirty.messages.set(id, true);
-      // Only a silent first pass can escalate. A desktop toast is already an alert.
-      if (d.unjudged && !d.deskToast && d.decision !== 'push') scheduleLate(id, work.at);
+      if (d.pendingJudge) {
+        const expires = Math.min(work.at + MAX_WAIT_MS, work.ts + STALE_SOUND_MS);
+        pool.add(id, conversationId, expires, d);
+      }
     } catch (e) {
       console.error('triage failed', id, e);
       jobFailed(committed ? 'triage delivery' : 'triage', e, { messageId: id });
@@ -165,56 +177,48 @@ export function createNotifications({ store, activity, attention, devices, deliv
     }
   }
 
-  /** How long after a decision the local model could not read in time it is asked again. */
-  const LATE_JUDGE_MS = 20_000;
-  function scheduleLate(id: string, at: number, delay = LATE_JUDGE_MS) {
-    if (Date.now() + delay > at + MAX_WAIT_MS) return;
-    // A desktop escalation still stores 'quiet'. Claim the one check before yielding to the model.
-    let started = false;
-    timers.after(() => {
-      if (started) return;
-      started = true;
-      return judgeLate(id, at, delay);
-    }, delay);
-  }
+  const tier = { silent: -1, drop: 0, digest: 1, quiet: 2, push: 3 };
 
-  /** A message the local model was too slow for, read again: if it is an alert after all, it goes out as one. */
-  async function judgeLate(id: string, at: number, delay: number) {
+  /** Only a transport failure merits another attempt. Check freshness on both sides of the model call. */
+  async function judgeLate({ id, expires, toasted }: Judgment, signal: AbortSignal): Promise<boolean> {
     const eligible = () => {
-      if (!running) return;
-      const m = store.one<TableRow<'message', 'conversation_id' | 'ts'> & { decision: Decision['decision'] }>(
+      if (signal.aborted || Date.now() >= expires) return;
+      return store.one<TableRow<'message', 'conversation_id' | 'ts'> & { decision: Decision['decision'] }>(
         `SELECT m.conversation_id, m.ts, t.decision FROM message m JOIN triage t ON t.message_id = m.id
-         WHERE m.id = ? AND m.deleted = 0 AND t.decision NOT IN ('push', 'silent')`, id,
+         WHERE m.id = ? AND m.deleted = 0 AND m.ts > ? AND t.decision != 'silent'`, id, Date.now() - STALE_SOUND_MS,
       );
-      return m && fresh(at, m.ts) && isFreshLive(m.ts, Date.now(), STALE_SOUND_MS) ? m : undefined;
     };
     try {
       await store.callSetup.wait();
-      if (!eligible()) return;
-      const d = await triage.decide(id);
-      if (!running || !d) return;
-      if (d.unjudged) {
-        if (eligible()) scheduleLate(id, at, Math.min(5 * 60_000, delay * 2));
-        return;
-      }
-      if (d.decision !== 'push' && !(d.decision === 'quiet' && d.deskToast)) return;
-      const conversationId = timedWrite('late triage decision', () =>
+      if (!eligible()) return false;
+      const d = await triage.decide(id, Date.now(), { refine: signal });
+      if (!d || !eligible()) return false;
+      if (d.unjudged) return true;
+      if (d.decision === 'silent') return false;
+      timedWrite('late triage decision', () =>
         store.db.transaction(() => {
           const prior = eligible();
           if (!prior) return;
-          store.setTriage(id, d, d.facts);
+          const upgrade = tier[d.decision] > tier[prior.decision] || (d.decision === 'quiet' && !!d.deskToast);
+          // Preserve the tier already delivered. A second judgment can refine the inbox even after a Sound.
+          if (tier[d.decision] < tier[prior.decision] || toasted && d.decision === 'push') {
+            store.db.query('UPDATE triage SET value_json = ?, facts = ?, probs = ? WHERE message_id = ?')
+              .run(JSON.stringify(d.value), JSON.stringify(d.facts), JSON.stringify(d.probs), id);
+          } else {
+            store.setTriage(id, d, d.facts);
+          }
           attention.triaged(id, d, prior.decision);
-          // A late desktop escalation must get past the silent group cap even if the first pass just showed it.
-          plan(prior.conversation_id, id, d, true);
-          return prior.conversation_id;
+          if (upgrade && !toasted && prior.decision !== 'push' && !store.one(
+            'SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at >= ? LIMIT 1', prior.conversation_id, prior.ts,
+          )) plan(prior.conversation_id, id, d, true);
         }).immediate(),
       );
-      if (!conversationId) return;
       store.dirty.messages.set(id, true);
     } catch (e) {
       console.error('late alert check failed', id, e);
       jobFailed('late alert check', e, { messageId: id });
     }
+    return false;
   }
 
   function plan(tag: string, id: string, d: Decision, escalation = false) {
@@ -282,17 +286,16 @@ export function createNotifications({ store, activity, attention, devices, deliv
 
   // Read anywhere since its notification went out: off open pages, the phones and the computers (clears.ts). New
   // requests that settled: judged, once each.
-  timers.every(
-    () =>
-      span('notifications: read and requests', {}, () => {
-        if (running) jobs.read();
-        if (running) void notifier?.flushRefreshes().catch(e => jobFailed('push: refresh', e));
-        for (const n of requestNotices.due()) deliverRequest(n);
-        // Rings the network left hanging stop, as missed (callstate.ts).
-        sweepCalls(store);
-      }),
-    5_000,
-  );
+  function sweepNotifications() {
+    if (!running) return;
+    span('notifications: read and requests', {}, () => {
+      jobs.read();
+      void notifier?.flushRefreshes().catch(e => jobFailed('push: refresh', e));
+      for (const n of requestNotices.due()) deliverRequest(n);
+      // Rings the network left hanging stop, as missed (callstate.ts).
+      sweepCalls(store);
+    });
+  }
 
   function connect(hub: HubServer, service: PushService) {
     server = hub;
@@ -331,5 +334,5 @@ export function createNotifications({ store, activity, attention, devices, deliv
   }
 
   const clearDevice = (device: string, tag: string, upTo: number) => jobs.clearDevice(device, tag, upTo);
-  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, clearDevice, pending: () => queue };
+  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, clearDevice, pending: () => queue, judgments: () => pool.settled() };
 }

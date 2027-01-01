@@ -22,6 +22,7 @@ import { observedFraction, overlapMs, readHubGaps, type Interval } from './downt
 import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
 import { MAIL_DIRECT_TO_MAX, MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
 import type { Triage } from './triage.ts';
+import { inboxImportance, storedValue, type MessageValue } from './value.ts';
 import { DEFAULT_MAIL_OWED_TABLE, type OwedTable } from './owed.ts';
 import { FACTS_SQL, factsOf, type MessageFacts, type NeedsModel } from './needsreply.ts';
 
@@ -50,7 +51,7 @@ export interface Conv {
    * (`pushed`), which (null: not decided, or silent) and its importance, with your vote and when. Older ones count as
    * read.
    */
-  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
+  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; value?: MessageValue | null; alertAt?: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
   /** When you last wrote. */
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
@@ -252,7 +253,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
       mentions,
       pinged: told && told.level === 'push' ? 'a push' : null,
       alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
-      importance: told?.score ?? null,
+      importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
       muted: null,
       usage: u,
       level,
@@ -286,6 +287,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     let pushedUnread = false;
     let level: P.TriageDecision | null = null;
     // A fresh unread Sound takes precedence over quieter follow-ups, as in Attention.input.
+    let alerted = false;
     let told: (typeof c.incoming)[number] | null = null;
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
       const m = c.incoming[i];
@@ -295,7 +297,11 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
       const triaged = m.triagedAt == null || m.triagedAt <= t;
       if (m.pushed && triaged) {
         pushedUnread = true;
-        if (!told || (told.level !== 'push' && m.level === 'push' && t - m.ts <= PIN_FOR)) told = m;
+        told ??= m;
+        if (!alerted && m.level === 'push' && t - m.ts <= PIN_FOR && (m.alertAt === undefined || (m.alertAt !== null && m.alertAt <= t))) {
+          told = m;
+          alerted = true;
+        }
       }
       // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
       if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
@@ -323,8 +329,8 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         // As the live inbox has it: an alert or a Conversation is pinged, an alert is pinned while fresh, and any tier
         // brings its importance. (A swipe since is not replayed: the row then counts a little more than it did.)
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
-        alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
-        importance: told?.score ?? null,
+        alerted,
+        importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
         ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,
         usage: u,
@@ -513,8 +519,8 @@ const FOLD = `
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
-         t.decision, t.score, t.created_at AS triaged_at,
-         CASE WHEN m.ts >= ? AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, t.alert_at, CASE WHEN m.ts >= ?1 THEN t.value_json END AS value_json, t.created_at AS triaged_at,
+         CASE WHEN m.ts >= ?1 AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
   WHERE m.conversation_id IN (SELECT value FROM json_each(?)) ORDER BY m.ts, m.rowid`;
@@ -522,8 +528,8 @@ const FOLD = `
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
          json_array_length(m.to_json) AS to_count,
-         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at,
-         CASE WHEN m.received_at >= ? AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at, CASE WHEN m.received_at >= ?1 THEN json_extract(mt.loud_view, '$.messageValue') END AS value_json,
+         CASE WHEN m.received_at >= ?1 AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
@@ -621,6 +627,7 @@ export class Rebuild {
         mention: directTo,
         pushed: !!r.delivered,
         level: level && level !== 'silent' ? level : null,
+        value: storedValue(r.value_json),
         score: r.delivered ? (r.score ?? null) : null,
         ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
         ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
@@ -694,6 +701,8 @@ export class Rebuild {
           ...(r.mentions_self && r.mentions_all ? { wildcard: true } : {}),
           pushed: !!r.pushed,
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
+          value: storedValue(r.value_json),
+          ...(r.value_json ? { alertAt: r.alert_at } : {}),
           score: r.score ?? null,
           ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
           ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),

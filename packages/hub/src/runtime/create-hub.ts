@@ -6,6 +6,7 @@ import { clearLateShown } from '../clears.ts';
 import { ActivityStore } from '../activity.ts';
 import { ForYou } from '../foryou.ts';
 import { Attention } from '../attention.ts';
+import { ActionAttention, requestSummary } from '../sources/actions.ts';
 import { InboxRanker } from '../ranker.ts';
 import { DemoManager, type ManagerLink } from '../accounts-manager.ts';
 import { loadDemoRuntime } from '../demo-loader.ts';
@@ -95,8 +96,6 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   activity.prune(Date.now(), true);
   startup.mark('activity log');
   const triage = new Triage(store, activity);
-  // Cap cold-cache activity feature scans so a 200k-message channel warming after restart never stalls live triage.
-  triage.activityTimeoutMs = 500;
   const votes = new TriageVotes(store, triage);
   rollback.defer(() => votes.stop());
   // One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
@@ -155,14 +154,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   const delivery = new Delivery(store, triage);
   // A chat's row keeps its loudest band for an hour.
   delivery.keepTop = 3_600_000;
-  // A person waiting on you: the inbox's needs-reply chance, more the longer they have waited (up to twice, at a day).
-  triage.owedOf = (cid) => {
-    // Before the first (sliced) scores are in, view() would score every chat at once on triage's thread.
-    if (!attention.hasScores) return null;
-    const v = attention.view(cid);
-    if (!v?.needsReply || !v.owedSince) return null;
-    return v.needsReply * (1 + Math.min(1, Math.max(0, Date.now() - v.owedSince) / 86_400_000));
-  };
+  triage.owedOf = (cid, now) => attention.openReply(cid, now);
   triage.estimateTimeOf = (cid, shape, personKey, pReply, now) => {
     if (!attention.hasScores) return null;
     return attention.estimateTime(cid, shape, personKey, { pReply, owed: pReply > 0.2 }, now);
@@ -329,9 +321,11 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   if (sup instanceof RoutedSupervisor) sup.approvals = approvals;
   // Device rule precedence is requests, approvals, mail, notices. A missing request still owns its prefix.
   const mailSource = mailTriaged?.source() ?? mailAttention(mail)?.source();
+  const requests = new ActionAttention('requests', () => requestSummary(store));
+  const approvalChats = new ActionAttention('approval', () => approvals.chatSummaries());
   triage.inbox.start([
-    { id: 'requests', resolveChain: (id) => id.startsWith('req_') ? requestChain(store.db, id) ?? [] : null },
-    { id: 'approvals', resolveChain: (id) => id.startsWith('apv_chat:') ? [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'] : null },
+    { id: 'requests', attention: requests, changed: () => requests.touch(), resolveChain: (id) => id.startsWith('req_') ? requestChain(store.db, id) ?? [] : null },
+    { id: 'approvals', attention: approvalChats, resolveChain: (id) => id.startsWith('apv_chat:') ? [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'] : null },
     ...(mailSource ? [mailSource] : []),
     ...(notices ? [notices.source(noticeAttention ?? undefined)] : []),
   ], delivery);
@@ -416,7 +410,10 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
 
   rollback.defer(() => server.auth.close());
   rollback.defer(() => server.stop());
-  approvals.onChange = (id, chatId) => server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
+  approvals.onChange = (id, chatId) => {
+    approvalChats.touch();
+    server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
+  };
   notifications.connect(server, push);
 
   // A calendar account alone does not make a hub a real one: a demo world reopened with a calendar beside it keeps its world.
@@ -464,7 +461,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     demoRuntime.applyDemoOverlay(store);
   }
   startup.mark('adapters');
-  rollback.defer(() => { stopping = true; notifications.stop(); });
+  rollback.defer(async () => { stopping = true; await notifications.stop(); });
   server.start();
   startup.mark('http listen');
   // How long the stop before this one took to come back to here: the usual time a stopping hub tells the pages (restarts.ts).
