@@ -15,9 +15,8 @@ import { bareSubject, linkIsAddress } from '@dither-chat/protocol';
 import { archivedInAll } from '../mail/filing.ts';
 import { dayLabel } from '../format.ts';
 import { type BlockLetter, type BlockLine, inlineText, type Letter, letter, letterBlocks, shortLink } from '../mail/letter.ts';
-import { mailLinkProps } from './mail/linkOut.tsx';
+import { linkedText, mailLinkProps } from './mail/linkOut.tsx';
 import { pictureLabel, viewMailPicture } from './mail/pictures.ts';
-import { linkify } from '../mail/text.ts';
 import { db, go, identitiesRev, isSelfIdentity, mailRev, metaRev, openProfile, parseHash, timelineKey, timelineRev, toast } from '../state.ts';
 import { timelines } from '../store.ts';
 import { chooseThread, mailBoxes, needsRecipients, replyOf, restoreMailReply, setTarget, subjectOf, threadMessage } from '../mail/threadReply.ts';
@@ -52,23 +51,6 @@ async function undoChatSend(item: P.MailOutboxView) {
   } catch (e) {
     toast({ kind: 'error', title: 'Could not undo', body: e instanceof Error ? e.message : String(e) });
   }
-}
-
-/** Text with its links, each shown as its host and a short path (mail/letter.ts shortLink), the full address on hover. */
-function Linked({ text }: { text: string }) {
-  return (
-    <>
-      {linkify(text).map((p) =>
-        'url' in p ? (
-          <a {...mailLinkProps(p.url)}>
-            {shortLink(p.url)}
-          </a>
-        ) : (
-          p.text
-        ),
-      )}
-    </>
-  );
 }
 
 /** What the sender may sign a mail with: the From name, their identity's and person's names, your account's on mail you sent. */
@@ -132,7 +114,7 @@ function Inline({ xs, link }: { xs: P.MailInline[]; link?: boolean }) {
   return (
     <>
       {xs.map((x) => {
-        if (typeof x === 'string') return link ? x : <Linked text={x} />;
+        if (typeof x === 'string') return link ? x : linkedText(x, shortLink);
         if (x.t === 'br') return <br />;
         if (x.t === 'a') return link ? <Inline xs={x.c} link /> : <MailLink href={x.href} c={x.c} btn={x.btn} />;
         const Tag = MARK[x.t];
