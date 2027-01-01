@@ -72,7 +72,6 @@ function seed(f: FakeMailBackend, now = Date.now()) {
 interface World {
   fake: FakeMailBackend;
   hub: MailHub;
-  chat: Store;
 }
 
 async function world(o: { classify?: boolean } = {}): Promise<World> {
@@ -82,9 +81,11 @@ async function world(o: { classify?: boolean } = {}): Promise<World> {
   fake.clock = clock;
   fake.addAccount(ACC, { email: ME.email, name: ME.name, opts: { ids: 'gmail' } });
   seed(fake, clock.now());
-  const chat = new Store(join(dir, 'hub.sqlite'), (raw) => raw ?? null);
-  const hub = new MailHub({ db: o.classify ? chat.db : new Database(':memory:', { strict: true }), backend: fake, log: () => {}, dataDir: dir, holdMs: 20, clock });
-  if (o.classify) {
+  // Only classification needs the chat tables. The other cases use just the mail schema.
+  const chat = o.classify ? new Store(':memory:', (raw) => raw ?? null) : null;
+  const db = chat?.db ?? new Database(':memory:', { strict: true });
+  const hub = new MailHub({ db, backend: fake, log: () => {}, dataDir: dir, holdMs: 20, clock });
+  if (chat) {
     mailPeople(hub)!.connect(chat);
     mailClassifier(hub)!.connect(chat);
   }
@@ -96,11 +97,11 @@ async function world(o: { classify?: boolean } = {}): Promise<World> {
   cleanup.push(() => {
     mailPeople(hub)?.stop();
     hub.stop();
-    chat.db.close();
+    db.close();
     rmSync(dir, { recursive: true, force: true });
   });
   await clock.wait(hub.sync(ACC)!.whenSynced());
-  return { fake, hub, chat };
+  return { fake, hub };
 }
 
 /** The backfill has listed what it lists (All Mail back a year, here). */
