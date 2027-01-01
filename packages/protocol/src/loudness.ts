@@ -6,8 +6,8 @@
  */
 
 /**
- * Where a loudness lands. Loudest last. `show` is a silent notification you see only when you look in the shade (on
- * Android the minimized kind: no status-bar icon, no lock-screen line). Until 2026-11 a "next look" band sat between
+ * Where a loudness lands. Loudest last. `show` reaches the shade without sounding. Android splits chat rows into
+ * Regular and minimized Silent at 55. Until 2026-11 a "next look" band sat between
  * the inbox and show (30-55), holding things for one bundle when you next looked; what fell in it is show now.
  */
 export type LoudBand = 'unread' | 'inbox' | 'show' | 'sound';
@@ -144,11 +144,14 @@ export interface ConversationWorthAnswerResult {
   worth: ConversationWorthView;
 }
 
+/** Android splits Show into a standalone Regular row and a minimized Silent row. */
+export const NOTIFICATION_LEVELS = ['sound', 'regular', 'silent', 'inbox'] as const;
+export type NotificationLevel = typeof NOTIFICATION_LEVELS[number];
+
 /** The answers the app can give about a message (POST /api/loudness/answers). */
 export type AttnAnswer =
-  | 'sound' // The calibration feed: it should have sounded
-  | 'show' // … shown silently, in the shade
-  | 'inbox' // … waited in the inbox
+  | NotificationLevel
+  | 'show' // The calibration feed combines Regular and Silent
   | 'worth' // Worth it (a sound)
   | 'could_wait' // Could have waited
   | 'shouldnt' // Shouldn't have reached me
@@ -205,6 +208,10 @@ export interface AttnAnswerBody {
   source: AttnSource;
   /** Louder / Quieter: for this person or this chat (default: the message itself, its kind). */
   scope?: 'person' | 'chat';
+  /** On a chat notification, answer is the desired level. Returning to the original undoes the correction. */
+  original?: Exclude<NotificationLevel, 'inbox'>;
+  /** The saved correction being moved again, so undo cannot erase a more recent vote. */
+  previous?: string;
 }
 
 /** The saved answer, without a follow-up prompt. */

@@ -146,7 +146,7 @@ class NotificationsTest {
     @Test
     fun theAnswersEachTierOffers() {
         val m = JSONObject().put("messageId", "msg_1")
-        assertEquals(listOf(Notifications.Mark.WORTH, Notifications.Mark.COULD_WAIT), Notifications.marksOf(m, "push")!!.offered)
+        assertEquals(listOf(Notifications.Mark.QUIETER), Notifications.marksOf(m, "push")!!.offered)
         assertEquals(listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER), Notifications.marksOf(m, "quiet")!!.offered)
         assertEquals(listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER), Notifications.marksOf(m, "digest")!!.offered)
         // A notice keeps the marks from before the scale.
@@ -159,6 +159,33 @@ class NotificationsTest {
         assertEquals(listOf(Notifications.Mark.LESS), mail.offered)
         // A push about no message (a request) has none.
         assertNull(Notifications.marksOf(JSONObject(), "push"))
+    }
+
+    @Test
+    fun chatLevelsUseTheDeliveredAlertAndStepAllTheWayToInbox() {
+        val m = JSONObject().put("messageId", "msg_1")
+        fun level(tier: String) = Notifications.marksOf(m, tier)!!.level
+        val sound = Notifications.Level.SOUND
+        val regular = Notifications.Level.REGULAR
+        val silent = Notifications.Level.SILENT
+        assertEquals(sound, level("push"))
+        m.put("alert", false)
+        assertEquals(regular, level("push"))
+        assertEquals(silent, level("quiet"))
+        m.put("importance", 0.54)
+        assertEquals(silent, level("quiet"))
+        m.put("importance", 0.55)
+        assertEquals(regular, level("quiet"))
+        assertEquals(listOf(Notifications.Mark.QUIETER, Notifications.Mark.LOUDER), Notifications.marksOf(m, "quiet")!!.offered)
+        assertNull(level("digest"))
+        assertNull(sound.step(Notifications.Mark.LOUDER))
+        assertEquals(regular, sound.step(Notifications.Mark.QUIETER))
+        assertEquals(sound, regular.step(Notifications.Mark.LOUDER))
+        assertEquals(silent, regular.step(Notifications.Mark.QUIETER))
+        assertEquals(regular, silent.step(Notifications.Mark.LOUDER))
+        assertEquals(Notifications.Level.INBOX, silent.step(Notifications.Mark.QUIETER))
+        assertEquals("Quieter → Inbox", silent.marks("msg_1").label(Notifications.Mark.QUIETER))
+        assertNull(Notifications.Level.INBOX.channel)
     }
 
     @Test

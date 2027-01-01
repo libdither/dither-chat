@@ -15,6 +15,7 @@ import { behaviourLabel, isNegativeAnswer, LoudLearner, markRouted, reengagement
 import { Store, type AccountRow } from '../src/store.ts';
 import { dayBounds, dayOf, loudnessScores } from '../src/scorecard.ts';
 import { Hindsight } from '../src/hindsight.ts';
+import { saidOf } from '../src/calfeed.ts';
 import { Triage } from '../src/triage.ts';
 import { TriageVotes } from '../src/votes.ts';
 import { memTempDir } from './fixtures/memdir.ts';
@@ -442,6 +443,60 @@ describe('through the hub', () => {
     loud.fromMark(id, marks);
   };
   const marksOn = (id: string) => store.raw<{ id: string; answer: string; source: string }>('SELECT id, answer, source FROM attn_answer WHERE message_id = ? ORDER BY id', id);
+
+  test('moving a notification replaces one correction, returning undoes it and stale undo leaves a newer vote alone', async () => {
+    const now = Date.now();
+    const messageId = post('dm', 'ann', now);
+    await decide(messageId, now);
+    const move = (answer: P.NotificationLevel, previous?: string) =>
+      loud.answer({ messageId, source: 'notification', original: 'sound', answer, previous }, now).answerId;
+    const view = () => store.messageView(messageId)!.triage!;
+    loud.vote(messageId, 'up', now);
+    expect(() => move('inbox')).toThrow('one notification level');
+    expect(view().rating).toBe('up');
+    const first = move('regular');
+    expect(view().rating).toBeUndefined();
+    expect(view().answer).toBe('could_wait');
+    const next = move('silent', first);
+    expect(marksOn(messageId).map(a => a.answer)).toEqual(['silent']);
+    expect(() => move('sound', first)).toThrow('changed');
+    expect(view().answer).toBe('quieter');
+    move('sound', move('regular', next));
+    expect(marksOn(messageId)).toEqual([]);
+    expect(view().answer).toBeUndefined();
+    const last = move('regular');
+    loud.vote(messageId, 'up', now);
+    expect(() => move('sound', last)).toThrow('changed');
+    expect(view().rating).toBe('up');
+  });
+
+  test('Quieter on Silent teaches Inbox without a less-like-this mark or a read', async () => {
+    const now = Date.now();
+    const messageId = post('g', 'ann', now);
+    await decide(messageId, now);
+    const before = store.conversationView(conv('g'))!.vantages;
+    loud.answer({ messageId, source: 'notification', original: 'silent', answer: 'inbox' }, now);
+    const row = store.one<Record<string, unknown>>('SELECT * FROM attn_answer WHERE message_id = ?', messageId)!;
+    expect(row).toMatchObject({ source: 'notification', answer: 'inbox', band: 'silent' });
+    expect(saidOf('inbox', 'show')).toBe('inbox');
+    expect(store.messageView(messageId)!.triage?.marks ?? {}).toEqual({});
+    expect(store.conversationView(conv('g'))!.vantages).toEqual(before);
+    const base = { facts: facts({ shape: 'group' }), words: [], weight: 1, at: now };
+    const example = routed(row, base, 1)[0];
+    expect(example).toMatchObject({ only: 'conv_ambient', wait: [0, 0, undefined] });
+    expect(example.want).toBeUndefined();
+    expect(isNegativeAnswer(row)).toBe(true);
+    for (const [answer, wait] of [['sound', [1, 1, 1]], ['regular', [0, 1, 1]], ['silent', [0, 0, 1]]] as const) {
+      const down = { ...row, band: 'sound', answer };
+      expect(routed(down, base, 1)[0].wait).toEqual([...wait]);
+      expect(saidOf(answer, 'sound')).toBe(answer === 'sound' ? 'sound' : 'show');
+    }
+    const up = { ...row, answer: 'regular' };
+    expect(routed(up, base, 1)[0].want).toBe(1);
+    expect(isNegativeAnswer(up)).toBe(false);
+    mark(messageId, { alert: null, less: false });
+    expect(marksOn(messageId)).toEqual([]);
+  });
 
   test('a chat correction switches direction, replaces a thumb and undoes without losing a person preference', async () => {
     const now = Date.now();

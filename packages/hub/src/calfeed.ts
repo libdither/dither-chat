@@ -199,6 +199,9 @@ export function saidOf(answer: string, did: P.CalAnswer): P.CalAnswer | null {
       return step(did, 1);
     case 'quieter':
       return step(did, -1);
+    case 'regular':
+    case 'silent':
+      return 'show';
     // An old vote kept as a mark: its band.
     case 'sound':
     case 'show':
@@ -212,6 +215,10 @@ export function saidOf(answer: string, did: P.CalAnswer): P.CalAnswer | null {
 const ago = (ms: number) => (ms < MIN ? `${Math.max(1, Math.round(ms / 1000))} s` : ms < HOUR ? `${Math.round(ms / MIN)} min` : ms < DAY ? `${Math.round(ms / HOUR)} h` : `${Math.round(ms / DAY)} d`);
 
 const SAID_WORDS: Record<string, string> = {
+  sound: 'Sound',
+  regular: 'Regular',
+  silent: 'Silent',
+  inbox: 'Inbox only',
   worth: 'Worth it',
   fine: 'Fine where it was',
   sooner: "Wish I'd known sooner",
