@@ -22,6 +22,8 @@
  * Folding is from the start each time a thread changes: threads are short, and it keeps nothing to go stale.
  */
 import type * as P from '@dither-chat/protocol';
+import { hubId } from '@dither-chat/protocol/ids';
+import { preferences } from '../preferences.ts';
 import { inboxImportance, storedValue, type MessageValue } from '../value.ts';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
 import type { InboxSource } from '../sources/types.ts';
@@ -490,7 +492,10 @@ class MailAttention implements AttentionSource {
       mentions: unread.filter((m) => m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX)).length,
       pinged: push?.pushed && push.alert ? (push.reason ?? 'a message you have not read') : null,
       alerted: !!push?.pushed && !!push.alert && now - pushTs <= PIN_FOR,
-      affinity: latest?.loudView?.messageValue?.preference ?? 0,
+      affinity: latest?.loudView?.messageValue?.preference ?? Math.tanh(preferences(this.hub.store.db).estimate({
+        chat: threadId, place: t.account_id, person: other ? this.who(lc(other)).personId ?? hubId('idn', 'email', lc(other)) : undefined,
+        sender: other ? hubId('idn', 'email', lc(other)) : undefined,
+      }, now).mean),
       importance: push?.pushed ? (push.value ? inboxImportance(push.value, now - pushTs) : push.importance ?? null) : null,
       muted: null,
       // You were here: opened_at (MailStore.opened), and the time spent there once something counts it.

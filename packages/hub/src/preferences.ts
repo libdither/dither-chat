@@ -1,6 +1,6 @@
 /** One local, precision-weighted estimate of the correction to a source's prior. */
 import type { Database } from 'bun:sqlite';
-import { project, type Aspect, type Kind, type Subjects } from './evidence.ts';
+import { messageContext, project, type Aspect, type Kind, type Subjects } from './evidence.ts';
 import { sliced } from './slices.ts';
 import type { TableRow } from './store/rows.generated.ts';
 import { describe, type Namer } from './learn.ts';
@@ -34,7 +34,7 @@ function matches(key: string, r: Target) {
   const [part, name] = key.includes('|') ? key.split('|', 2) : ['', key];
   if (part && part !== head[r.aspect as Aspect] && part !== r.aspect) return false;
   const id = r.subject_id;
-  return name === r.source_key || name === feature(r) || name === `${r.subject_kind}:${id}` ||
+  return name === r.source_key || name === feature(r) || (r.subject_kind === 'sender' && name === `author:${id}`) || name === `${r.subject_kind}:${id}` ||
     name === `${prefix[r.subject_kind as Kind]}:${id}` || (r.subject_kind === 'place' && (name === `conv:${id}` || name === `space:${id}`));
 }
 
@@ -48,17 +48,82 @@ export function preferences(db: Database) {
 class Preferences {
   private cache = new Map<string, Row[]>();
   private topics?: Set<string> | null;
+  private corrections = new Map<string, Pick<Row, 'at' | 'expires_at'>[]>();
   private rejected = new Map<string, number>();
   private loading?: Promise<void>;
   private rescan = false;
   revision = 0;
 
+  readonly available: boolean;
+  private readonlySnapshot = false;
+
   constructor(private db: Database) {
+    this.available = !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table'
+      AND name IN ('evidence','evidence_rejection','evidence_pending') GROUP BY type HAVING count(*) = 3`).get();
+    if (!this.available) return;
     for (const r of db.query<TableRow<'evidence_rejection'>, []>('SELECT * FROM evidence_rejection').all()) this.rejected.set(r.key, r.at);
+    // Import both stores together, once. A later re-allow through either surface must survive restart.
+    if (db.query("SELECT 1 FROM meta WHERE key = 'evidence:legacy-rejections'").get()) return;
+    this.write(() => {
+      db.exec("INSERT INTO meta VALUES ('evidence:legacy-rejections', '1')");
+      const legacy = db.query<{ key: string }, []>(`SELECT DISTINCT j.value AS key FROM meta m,
+        json_each(m.value, '$.rejected') j WHERE m.key IN ('attn_model','triage_policy') AND json_valid(m.value)`).all();
+      for (const { key } of legacy) if (!this.rejected.has(key)) this.forget(key, true);
+    });
   }
 
-  rejectLegacy(key: string) {
-    if (!this.rejected.has(key)) this.forget(key, true);
+  private write(fn: () => void) {
+    try {
+      this.db.transaction(fn)();
+    } catch (e) {
+      if ((e as { code?: string }).code !== 'SQLITE_READONLY') throw e;
+      this.readonlySnapshot = true;
+    }
+  }
+
+  isRejected(kind: Kind, id: string) {
+    return (['worth', 'urgency', 'timing'] as const).some((aspect) =>
+      this.rejection({ subject_kind: kind, subject_id: id, aspect, ambient: 1, source_key: '' }) != null);
+  }
+
+  /** Called inside the people transaction, after moving identities. On a split keep a Forget on
+   * both people, but move observations only with the identity that actually spoke. */
+  movePerson(from: string, to: string, split = false) {
+    if (from === to || !this.available) return;
+    const db = this.db;
+    for (const [key, at] of [...this.rejected]) {
+      const name = key.slice(key.indexOf('|') + 1);
+      if (name !== `author:${from}` && name !== `person:${from}`) continue;
+      this.forget(key.slice(0, -from.length) + to, true, at);
+      if (!split) this.forget(key, false);
+    }
+    const belongs = (id: string | null, cid: string | null) => !split ||
+      (id ? messageContext(db, id)?.person === to : !!cid && !!db.query(`SELECT 1 FROM conversation c
+        JOIN participant p ON p.conversation_id = c.id JOIN identity i ON i.id = p.identity_id
+        WHERE c.shape = 'direct' AND c.id = ? AND i.person_id = ?`).get(cid, to));
+    for (const row of db.query<TableRow<'attn_answer'>, [string]>('SELECT * FROM attn_answer WHERE author = ?').all(from)) {
+      if (belongs(row.message_id, row.conversation_id)) db.query('UPDATE attn_answer SET author = ? WHERE id = ?').run(to, row.id);
+    }
+    for (const row of db.query<TableRow<'session_feedback'>, [string]>('SELECT * FROM session_feedback WHERE person_key = ?').all(from)) {
+      const id = row.message_id ?? db.query<{ message_id: string }, [string]>(
+        'SELECT message_id FROM evidence WHERE source_key = ? LIMIT 1').get('session:' + row.id)?.message_id;
+      if (!belongs(id ?? null, row.conversation_id)) continue;
+      db.query('UPDATE session_feedback SET person_key = ?, message_id = ? WHERE id = ?').run(to, id ?? null, row.id);
+      this.replace('session', row.id, Date.now());
+    }
+    const move = db.query('UPDATE OR REPLACE evidence SET subject_id = ?, revoked_at = ? WHERE id = ?');
+    for (const row of db.query<Row, [string]>("SELECT * FROM evidence WHERE subject_kind = 'person' AND subject_id = ?").all(from)) {
+      if (!belongs(row.message_id, null)) continue;
+      const revoked = row.withdrawn ? row.revoked_at : this.rejection({ ...row, subject_id: to });
+      move.run(to, revoked, row.id);
+    }
+    this.invalidate();
+  }
+
+  eraseTopics(idsJson: string) {
+    this.db.query(`DELETE FROM evidence WHERE subject_kind = 'topic'
+      AND message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
+    this.invalidate();
   }
 
   clearOutcomes() {
@@ -71,6 +136,7 @@ class Preferences {
   private invalidate() {
     this.topics = undefined;
     this.cache.clear();
+    this.corrections.clear();
     this.revision++;
   }
 
@@ -99,7 +165,7 @@ class Preferences {
     for (const x of obs.rows) {
       const row = { subject_kind: x.kind, subject_id: x.id, aspect: x.aspect, ambient: Number(!!x.ambient), source_key: key };
       const revoked = this.rejection(row) ?? (obs.expires != null && obs.expires <= now ? obs.expires : null);
-      put.run(obs.at, x.kind, x.id, x.aspect, x.value, x.weight, obs.source, obs.message ?? null, key, row.ambient, obs.expires ?? null, revoked);
+      put.run(x.at ?? obs.at, x.kind, x.id, x.aspect, x.value, x.weight, x.source ?? obs.source, obs.message ?? null, key, row.ambient, obs.expires ?? null, revoked);
     }
     if (kind === 'answer' && obs.message) this.replace('mark', obs.message, now);
   }
@@ -107,15 +173,17 @@ class Preferences {
   /** Triggers also run in the previous release. Never advance the queue past an incomplete write. */
   sync(now = Date.now(), limit = this.loading ? 256 : -1) {
     const db = this.db;
+    if (!this.available || this.readonlySnapshot) return 0;
     // A rollback can leave many old jobs. A live edit moves its id to the front of that queue.
     const pending = db.query<TableRow<'evidence_pending'>, [number]>('SELECT * FROM evidence_pending ORDER BY rowid DESC LIMIT ?').all(limit);
     if (!pending.length) return 0;
-    db.transaction(() => {
+    this.write(() => {
       for (const { kind, id } of pending) {
         this.replace(kind, id, now);
         db.query('DELETE FROM evidence_pending WHERE kind = ? AND id = ?').run(kind, id);
       }
-    })();
+    });
+    if (this.readonlySnapshot) return 0;
     this.invalidate();
     return pending.length;
   }
@@ -125,14 +193,16 @@ class Preferences {
   *backfill(now: number): Generator<number> {
     const db = this.db;
     while (this.sync(now, 64)) yield 64;
+    if (!this.available || this.readonlySnapshot) return;
     const sources = [
       ['answer', 'attn_answer', 'id', 'at', '1'],
       ['session', 'session_feedback', 'id', 'rated_at', 'rated_at IS NOT NULL'],
       ['mark', 'triage', 'message_id', 'marked_at', 'marked_at IS NOT NULL'],
-      ['mark', 'triage', 'message_id', 'feedback_at', 'feedback IS NOT NULL'],
+      ['mark', 'triage', 'message_id', 'COALESCE(feedback_at, 0)', 'feedback IS NOT NULL'],
       ['mark', 'notice', 'id', 'marked_at', 'marked_at IS NOT NULL'],
       ['mark', 'mail_triage', 'message_id', 'feedback_at', 'feedback_at IS NOT NULL'],
-      ['outcome', 'notification', 'id', 'sent_at', '1'],
+      ['outcome', 'notification', 'message_id', 'sent_at', `message_id IS NOT NULL AND
+        (tapped_at IS NOT NULL OR dismissed_at IS NOT NULL OR replied_at IS NOT NULL OR visible_at IS NOT NULL)`],
     ];
     for (const [kind, table, col, time, where] of sources) {
       const marker = `evidence:${table}:${time}`;
@@ -145,14 +215,16 @@ class Preferences {
       for (;;) {
         const batch = page.all(at, rid);
         if (!batch.length) break;
-        db.transaction(() => {
-          for (const r of batch) this.replace(kind, r.id, now);
-        })();
+        this.write(() => {
+          for (const id of new Set(batch.map((r) => r.id))) this.replace(kind, id, now);
+        });
+        if (this.readonlySnapshot) return;
         this.invalidate();
         ({ at, rid } = batch[batch.length - 1]);
         yield batch.length;
       }
-      db.query("INSERT OR IGNORE INTO meta(key, value) VALUES (?, '1')").run(marker);
+      this.write(() => { db.query("INSERT OR IGNORE INTO meta(key, value) VALUES (?, '1')").run(marker); });
+      if (this.readonlySnapshot) return;
     }
     while (this.sync(now, 64)) yield 64;
   }
@@ -208,25 +280,26 @@ class Preferences {
 
   private matching(s: Subjects, now: number, desk?: boolean) {
     this.sync(now);
+    const matches: Record<Aspect, Row[]> = { worth: [], urgency: [], timing: [] };
+    if (!this.available) return matches;
     // Most messages have no rated words. Avoid a query and cache entry for each new word.
     if (s.topics?.length && this.topics === undefined) {
       const words = this.db.query<{ subject_id: string }, []>(`SELECT DISTINCT subject_id FROM evidence
         WHERE revoked_at IS NULL AND subject_kind = 'topic' LIMIT 2049`).all();
       this.topics = words.length > 2048 ? null : new Set(words.map((r) => r.subject_id));
     }
-    const matches: Record<Aspect, Row[]> = { worth: [], urgency: [], timing: [] };
     for (const kind of kinds) {
       const ids = kind === 'topic' ? new Set(s.topics) : s[kind] ? [s[kind]!] : [];
       for (const id of ids) {
         if (kind === 'topic' && this.topics && !this.topics.has(id)) continue;
         for (const r of this.rows(kind, id)) {
-          if ((!r.ambient || s.ambient) && (r.expires_at == null || r.expires_at > now)) matches[r.aspect as Aspect].push(r);
+          if ((!r.ambient || s.ambient) && this.activeAt(r, now)) matches[r.aspect as Aspect].push(r);
         }
       }
     }
     if (desk != null) {
-      for (const r of this.rows('place', desk ? 'moment:desk' : 'moment:all')) {
-        if (r.aspect === 'timing' && (r.expires_at == null || r.expires_at > now)) matches.timing.push(r);
+      for (const r of this.rows('place', 'moment:all')) {
+        if (r.aspect === 'timing' && this.activeAt(r, now)) matches.timing.push(r);
       }
     }
     return matches;
@@ -238,12 +311,43 @@ class Preferences {
 
   forMessage(s: Subjects, desk: boolean, now: number): Preference {
     const rows = this.matching(s, now, desk);
-    return { worth: estimate(rows.worth, now), urgency: estimate(rows.urgency, now), timing: estimate(rows.timing, now) };
+    const timing = estimate(rows.timing, now);
+    if (desk) {
+      // Desk-specific evidence estimates an additional cost, on top of the general switch cost.
+      const extra = estimate(this.available ? this.rows('place', 'moment:desk')
+        .filter((r) => r.aspect === 'timing' && this.activeAt(r, now)) : [], now);
+      if (extra.effectiveN) {
+        timing.mean += extra.mean;
+        timing.variance += extra.variance;
+        timing.effectiveN += extra.effectiveN;
+        timing.top = [...timing.top, ...extra.top].sort((a, b) => b.weight - a.weight).slice(0, 3);
+      }
+    }
+    return { worth: estimate(rows.worth, now), urgency: estimate(rows.urgency, now), timing };
+  }
+
+  private activeAt(r: Row, now: number) {
+    if (r.at > now || (r.expires_at != null && r.expires_at <= now)) return false;
+    // Keep raw outcomes for Undo. A deliberate correction supersedes correlated device reports.
+    if (!r.message_id || !passive.has(r.source)) return true;
+    let windows = this.corrections.get(r.message_id);
+    if (!windows) {
+      windows = this.db.query<Pick<Row, 'at' | 'expires_at'>, [string]>(`SELECT at, expires_at FROM evidence
+        WHERE message_id = ? AND revoked_at IS NULL AND (source_key GLOB 'answer:*' OR source_key GLOB 'mark:*')`).all(r.message_id);
+      if (this.corrections.size >= 2048) this.corrections.delete(this.corrections.keys().next().value!);
+      this.corrections.set(r.message_id, windows);
+    }
+    return !windows.some((x) => x.at <= now && (x.expires_at == null || x.expires_at > now));
   }
 
   active(now: number) {
     this.sync(now);
-    return this.db.query<Row, [number]>('SELECT * FROM evidence WHERE revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)').all(now);
+    if (!this.available) return [];
+    const active = this.db.query<Row, [number]>(`SELECT * FROM evidence
+      WHERE revoked_at IS NULL AND at <= ?1 AND (expires_at IS NULL OR expires_at > ?1)`).all(now);
+    const explicit = new Set(active.filter((r) => r.source_key?.startsWith('answer:') || r.source_key?.startsWith('mark:'))
+      .map((r) => r.message_id));
+    return active.filter((r) => !r.message_id || !passive.has(r.source) || !explicit.has(r.message_id));
   }
 
   learned(n: Namer | null, now: number) {
@@ -256,8 +360,13 @@ class Preferences {
     }
     return [...groups].map(([key, rows]) => {
       const r = rows[0], by = estimate(rows, now).mean;
-      const label = r.subject_kind === 'sender' ? 'This sender' : r.subject_kind === 'place' ? n?.conversation(r.subject_id) ?? 'This place' :
-        n ? describe(feature(r), n) : feature(r);
+      const id = r.subject_id;
+      const sender = r.subject_kind === 'sender' ? this.db.query<{ name: string }, [string]>(
+        `SELECT COALESCE(display_name, native_id) AS name FROM identity WHERE id = ?`).get(id)?.name : null;
+      const label = id === 'moment:desk' ? 'At a computer' : id === 'moment:all' ? 'Any sound'
+        : r.subject_kind === 'sender' ? sender || n?.person(id) || (id.includes('@') ? id : 'This sender')
+        : r.subject_kind === 'place' ? (id.startsWith('ntg_') ? n?.conversation(id) : n?.space(id)) || 'This place'
+        : n ? describe(feature(r), n) : feature(r);
       const how = r.aspect === 'worth' ? by > 0 ? 'matters more' : 'matters less' :
         r.aspect === 'urgency' ? by > 0 ? 'can wait less' : 'can wait longer' : by > 0 ? 'interrupt less' : 'interrupt more';
       return { key, text: `${label}: ${how}`, by };
@@ -270,13 +379,18 @@ function estimate(rows: Row[], now: number, prior = { mean: 0, variance: PRIOR_V
   // A thousand swipes still have less precision than a single deliberate answer.
   let implicit = 0;
   for (const r of rows) if (passive.has(r.source)) implicit += r.weight * decay(r.at, now);
-  const top: Estimate['top'] = [];
+  const groups = new Map<string, Estimate['top'][number]>();
   for (const r of rows) {
     const weight = r.weight * decay(r.at, now) / (passive.has(r.source) ? Math.max(1, implicit) : 1);
     sum += r.value * weight;
     precision += weight;
-    top.push({ kind: r.subject_kind, id: r.subject_id, source: r.source, weight, value: r.value });
+    const key = JSON.stringify([r.subject_kind, r.subject_id, r.source]);
+    const group = groups.get(key);
+    if (group) {
+      group.value += (r.value - group.value) * weight / (group.weight + weight);
+      group.weight += weight;
+    } else groups.set(key, { kind: r.subject_kind, id: r.subject_id, source: r.source, weight, value: r.value });
   }
-  top.sort((a, b) => b.weight - a.weight);
+  const top = [...groups.values()].sort((a, b) => b.weight - a.weight);
   return { mean: sum / precision, variance: 1 / precision, effectiveN: (precision - 1 / prior.variance) / 4, top: top.slice(0, 3) };
 }

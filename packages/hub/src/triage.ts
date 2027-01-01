@@ -161,7 +161,7 @@ export class Triage {
   }
 
   private interactions: InteractionLog | null = null;
-  private markedCache: { revision: number; at: number; convs: Set<string>; authors: Set<string> } | null = null;
+  private markedCache: { revision: number; at: number; until: number; convs: Set<string>; authors: Set<string> } | null = null;
 
   constructor(
     private store: Store,
@@ -194,18 +194,24 @@ export class Triage {
     const model = preferences(this.store.db);
     model.sync(now);
     const c = this.markedCache;
-    if (c && c.revision === model.revision && now - c.at < 60_000 && now >= c.at) return c;
+    if (c && c.revision === model.revision && now < c.until && now >= c.at) return c;
     const convs = new Set<string>();
     const authors = new Set<string>();
-    for (const r of this.store.raw<Row>(
-      `SELECT subject_kind, subject_id FROM evidence WHERE at > ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
+    let until = now + 60_000;
+    if (model.available) for (const r of this.store.raw<Row>(
+      `SELECT subject_kind, subject_id, at, expires_at FROM evidence WHERE at > ? AND at <= ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
        AND value > 0 AND aspect IN ('worth','urgency') AND source NOT IN ('reply','session')
-       AND subject_kind IN ('chat','person')`, now - MARKED_FOR, now,
+       AND subject_kind IN ('chat','person')`, now - MARKED_FOR, until, now,
     )) {
+      if (r.at > now) {
+        until = Math.min(until, r.at);
+        continue;
+      }
+      until = Math.min(until, r.at + MARKED_FOR, r.expires_at ?? Infinity);
       if (r.subject_kind === 'chat') convs.add(r.subject_id);
       else authors.add(r.subject_id);
     }
-    this.markedCache = { at: now, revision: model.revision, convs, authors };
+    this.markedCache = { at: now, until, revision: model.revision, convs, authors };
     return this.markedCache;
   }
 

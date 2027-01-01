@@ -1,3 +1,5 @@
+import { Database } from 'bun:sqlite';
+import { Hindsight } from '../src/hindsight.ts';
 import { expect, test } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
@@ -84,7 +86,7 @@ test('an older chat vote imports once alongside a mirrored mark and survives cle
       message: { nativeId, conversation: 'room', author: 'peer', ts: now, body: 'Outing' } })[0]!;
     const first = send('first');
     const second = send('second');
-    put.run(first, now, now);
+    put.run(first, now, null);
     put.run(second, now, now);
     store.triageMark(second, { alert: false }, now);
     db.query("INSERT INTO attn_answer (id, message_id, source, answer, at) VALUES (?, ?, 'mark', 'alert_wrong', ?)").run('mk_a_' + second, second, now);
@@ -93,6 +95,7 @@ test('an older chat vote imports once alongside a mirrored mark and survives cle
     await model.start(now);
     const rows = model.active(now);
     expect(rows.filter((r) => r.message_id === first && r.aspect === 'worth').reduce((n, r) => n + r.weight, 0)).toBeCloseTo(2);
+    expect(rows.find((r) => r.message_id === first)?.at).toBe(0);
     const marked = rows.filter((r) => r.message_id === second);
     expect(marked.every((r) => r.aspect === 'urgency' && r.value < 0)).toBe(true);
     expect(marked.reduce((n, r) => n + r.weight, 0)).toBeCloseTo(4);
@@ -207,3 +210,305 @@ test('a quiet, uncertain chat gets one question without a notification. Delivery
     db.close();
   }
 });
+
+function chatWorld() {
+  const store = new Store(':memory:', () => null);
+  const { db } = store;
+  const a = store.createAccount({ network: 'discord', label: 'Example', color: '#000', adapter: 'discord' });
+  store.ingest(a, { t: 'status', status: 'online', self: { nativeId: 'me', isSelf: true } });
+  const account = store.account(a.id)!;
+  const triage = new Triage(store);
+  const loud = new LoudLearner(store);
+  triage.loud = loud;
+  triage.momentOf = () => ({ desk: false, sinceSound: null });
+  loud.mark = (id, marks, at) => store.triageMark(id, marks, at);
+  const make = async (room: string, direct = true, at = now) => {
+    const author = 'peer-' + room;
+    store.ingest(account, { t: 'identity', identity: { nativeId: author, displayName: room, contact: true } });
+    store.ingest(account, { t: 'conversation', conversation: { nativeId: room, name: room,
+      shape: direct ? 'direct' : 'channel', participants: ['me', author] } });
+    const id = store.ingest(account, { t: 'message', live: true, message: {
+      nativeId: room, author, conversation: room, body: 'Weekend outing', ts: at,
+    } })[0]!;
+    triage.judge = async () => direct ? 0.3 : 0.01;
+    const d = (await triage.decide(id, at))!;
+    store.setTriage(id, d, d.facts);
+    db.query('UPDATE triage SET created_at = ? WHERE message_id = ?').run(at, id);
+    const identity = store.one<{ id: string }>('SELECT id FROM identity WHERE native_id = ?', author)!.id;
+    return { id, cid: d.facts!.conversation, person: d.facts!.author!, identity, d };
+  };
+  const model = preferences(db);
+  return { store, db, triage, loud, account, make, model, [Symbol.dispose]() { loud.stop(); db.close(); } };
+}
+
+for (const scenario of ['thumb down', 'step down', 'could wait ten minutes', 'feed show']) {
+  test(`a Sound gets quieter after ${scenario}, in delivery and calibration`, async () => {
+    using w = chatWorld();
+    const { id, cid, d } = await w.make('room');
+    expect(d.decision).toBe('push');
+    w.db.query(`INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, accepted, alert)
+      VALUES ('n', 'message', ?, ?, ?, 1, 1)`).run(id, cid, now);
+    const { loud, triage } = w;
+    const card = loud.feed.place(id, 'card', now)!;
+    const predict = () => loud.feed.afterOf(loud.feed.get(card)!, now)![0];
+    const before = predict();
+    if (scenario === 'thumb down') loud.vote(id, 'down', now);
+    if (scenario === 'step down') loud.answer({ messageId: id, source: 'notification', original: 'sound', answer: 'regular' }, now);
+    if (scenario === 'could wait ten minutes') {
+      const { answerId } = loud.answer({ messageId: id, answer: 'quieter', source: 'sheet' }, now);
+      await loud.why({ answerId, reason: 'could_wait', wait: '10min' }, now);
+    }
+    if (scenario === 'feed show') loud.feedAnswer(card, 'show', now);
+    const after = (await triage.decide(id, now))!;
+    expect(after.value!.urgency[0]).toBeLessThan(d.value!.urgency[0]);
+    expect(after.value!.worth).toBeLessThanOrEqual(d.value!.worth);
+    expect(after.loud!.loudness).toBeLessThan(d.loud!.loudness);
+    expect(loud.preview(id, now)!.loud.loudness).toBe(after.loud!.loudness);
+    expect(predict()).toBeLessThan(before);
+    expect(triage.marked(now).convs.has(cid)).toBe(false);
+  });
+}
+
+test('one observation per message across selected parts, two attempts, and an explicit correction after a reply', async () => {
+  using w = chatWorld();
+  const { id, cid } = await w.make('room');
+  const put = w.db.query(`INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, dismissed_at, visible_at)
+    VALUES (?, 'message', ?, ?, ?, ?, ?)`);
+  put.run('a', id, cid, now, now, null);
+  const pref = () => w.loud.preview(id, now)!.pref;
+  const dismissal = pref().worth.mean;
+  expect(dismissal).toBeLessThan(0);
+  put.run('b', id, cid, now, null, now);
+  w.db.query('UPDATE notification SET visible_at = ?').run(now);
+  expect(pref().worth.mean).toBe(dismissal);
+  expect(pref().timing.effectiveN).toBeCloseTo(0.05 / 4);
+  w.db.query('UPDATE notification SET replied_at = ?').run(now);
+  expect(pref().worth.effectiveN).toBeCloseTo(0.25 / 4);
+  const { answerId } = w.loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, now);
+  expect(pref().worth.effectiveN).toBeCloseTo(1);
+  expect(pref().timing.effectiveN).toBe(0);
+  w.db.query("UPDATE attn_answer SET answer = 'sound', source = 'feed', parts = ? WHERE id = ?")
+    .run(JSON.stringify(['person', 'chat', 'topic']), answerId);
+  expect(pref().worth.effectiveN).toBeCloseTo(1);
+  expect(w.model.active(now).filter((r) => r.aspect === 'worth').map((r) => r.subject_kind).sort()).toEqual(['chat', 'person', 'topic', 'topic']);
+});
+
+test('a newer independent mark displaces a plain Why answer, even when both were mirrored', async () => {
+  using w = chatWorld();
+  const { id } = await w.make('room');
+  w.loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, now);
+  expect(w.loud.preview(id, now)!.pref.worth.effectiveN).toBeCloseTo(1);
+  const marks = { alert: false, less: true };
+  w.store.triageMark(id, marks, now + 1);
+  expect(w.model.active(now + 1).some((r) => r.source === 'mark' && r.value < 0)).toBe(true);
+  w.loud.fromMark(id, marks, now + 1);
+  expect(w.loud.preview(id, now + 1)!.pref.worth.mean).toBeLessThan(0);
+  expect(w.loud.preview(id, now + 1)!.pref.urgency.mean).toBeLessThan(0);
+  expect(w.model.active(now + 1).every((r) => r.source === 'mark')).toBe(true);
+});
+
+test('merge, split and Forget follow the author of each message in Why, delivery and DM hindsight', async () => {
+  using w = chatWorld();
+  const a = await w.make('first');
+  const b = await w.make('second');
+  const { store, loud, model, triage } = w;
+  const answer = (id: string) => loud.answer({ messageId: id, source: 'sheet', answer: 'louder', scope: 'person' }, now);
+  answer(a.id);
+  expect(loud.preview(b.id, now)!.pref.worth.mean).toBe(0);
+  store.mergePersons(b.person, a.person);
+  expect(loud.preview(b.id, now)!.pref.worth.effectiveN).toBeCloseTo(1);
+  answer(b.id);
+  const check = async (n: number) => {
+    const why = loud.preview(a.id, now)!;
+    expect(why.pref.worth.effectiveN).toBeCloseTo(n);
+    expect((await triage.decide(a.id, now))!.value!.preference).toBe(why.loud.messageValue!.preference);
+    expect(new Hindsight(w.db).posteriorFor(a.cid, null, now).n).toBeCloseTo(n);
+  };
+  await check(2);
+  model.forget('author:' + b.person, true, now);
+  await check(0);
+  const separate = store.splitIdentity(a.identity)!;
+  await check(0);
+  model.forget('author:' + separate, false, now);
+  await check(1);
+  expect(loud.preview(b.id, now)!.pref.worth.mean).toBe(0);
+  model.forget('author:' + separate, true, now);
+  model.forget('author:' + b.person, false, now);
+  store.mergePersons(b.person, separate);
+  await check(0);
+});
+
+test('activation and expiration invalidate marked and estimates exactly at the boundary', () => {
+  using w = chatWorld();
+  w.db.query(`INSERT INTO attn_answer(id, conversation_id, answer, source, at, until)
+    VALUES ('later','room','louder','sheet',?,?)`).run(now + 1, now + 2);
+  for (const [at, active] of [[now, false], [now + 1, true], [now + 2, false]] as const) {
+    expect(w.triage.marked(at).convs.has('room')).toBe(active);
+    expect(w.model.estimate({ chat: 'room' }, at).mean > 0).toBe(active);
+    expect(w.loud.signals(at)).toBe(+active);
+  }
+});
+
+test('a short visit cannot pull a muted chat up to the bounce target', async () => {
+  using w = chatWorld();
+  const { cid } = await w.make('muted', false);
+  w.db.query("INSERT INTO notify_rule VALUES ('rule','conversation',?,'none',?)").run(cid, now);
+  const worth = () => new Hindsight(w.db).behavioralEstimate(cid, null, now).mean;
+  const before = worth();
+  const visit = w.db.query(`INSERT INTO visit(id, device, view, conversation_id, start_at, end_at, active, source, updated_at)
+    VALUES (?, 'device', 'conversation', ?, ?, ?, 10, 'notification', ?)`);
+  for (let i = 1; i <= 4; i++) visit.run('v' + i, cid, now - i * HOUR, now - i * HOUR + 10_000, now);
+  expect(worth()).toBeLessThanOrEqual(before);
+});
+
+test('timing from any sound also applies at the desk, with an additive desk adjustment and readable labels', () => {
+  using w = chatWorld();
+  const put = w.db.query(`INSERT INTO evidence(at, subject_kind, subject_id, aspect, value, weight, source)
+    VALUES (?, 'place', ?, 'timing', ?, 4, 'sheet')`);
+  put.run(now, 'moment:all', 0.5);
+  put.run(now, 'moment:desk', 0.25);
+  const h = new Hindsight(w.db, [], () => now);
+  const general = w.model.forMessage({}, false, now).timing.mean;
+  const desk = w.model.forMessage({}, true, now).timing.mean;
+  expect(general).toBeGreaterThan(0);
+  expect(h.priceParams.switchLog + h.priceParams.deskSwitchLog).toBeCloseTo(desk);
+  expect(desk).toBeCloseTo(general + w.model.estimate({ place: 'moment:desk' }, now, 'timing').mean);
+  const labels = w.model.learned(null, now).map((x) => x.text);
+  expect(labels).toEqual(['Any sound: interrupt less', 'At a computer: interrupt less']);
+  w.model.forget('moment|desk', true, now);
+  expect(w.model.forMessage({}, true, now).timing.mean).toBe(general);
+});
+
+test('combined decayed weight determines the top contributor and its weighted target', () => {
+  using w = chatWorld();
+  const put = w.db.query(`INSERT INTO evidence(at, subject_kind, subject_id, aspect, value, weight, source)
+    VALUES (?, 'chat', 'room', 'worth', ?, ?, ?)`);
+  put.run(now, 1, 4, 'sheet');
+  put.run(now - 60 * DAY, -1, 4, 'sheet');
+  put.run(now, -1, 5, 'vote');
+  const top = w.model.estimate({ chat: 'room' }, now).top;
+  expect(top.map((r) => r.weight)).toEqual([6, 5]);
+  expect(top[0].value).toBeCloseTo(1 / 3);
+});
+
+test('author Forget includes sender aliases and a re-allow survives stale legacy settings on restart', () => {
+  const dir = memTempDir('preference-allow-');
+  const open = () => new Store(join(dir, 'hub.sqlite'), () => null);
+  let s = open();
+  try {
+    const key = 'author:peer';
+    s.setMetaValue('attn_model', { rejected: [key] });
+    s.setMetaValue('triage_policy', { rejected: [key] });
+    s.db.exec("DELETE FROM meta WHERE key = 'evidence:legacy-rejections'");
+    s.db.query(`INSERT INTO evidence(at, subject_kind, subject_id, aspect, value, weight, source)
+      VALUES (?, 'sender', 'peer', 'worth', 1, 4, 'sheet')`).run(now);
+    s.db.close();
+    s = open();
+    const worth = () => preferences(s.db).estimate({ sender: 'peer' }, now).mean;
+    expect(worth()).toBe(0);
+    preferences(s.db).forget(key, false, now);
+    expect(worth()).toBeGreaterThan(0);
+    s.db.close();
+    s = open();
+    expect(worth()).toBeGreaterThan(0);
+  } finally {
+    s.db.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('read-only snapshots with queued work or pre-evidence schema remain usable for hindsight', async () => {
+  const dir = memTempDir('preference-snapshot-');
+  const file = join(dir, 'hub.sqlite');
+  try {
+    const { db } = new Store(file, () => null);
+    db.query("INSERT INTO attn_answer(id, conversation_id, answer, source, at) VALUES ('a','room','louder','sheet',?)").run(now);
+    db.close();
+    for (const legacy of [false, true]) {
+      if (legacy) {
+        const old = new Database(file);
+        old.exec('DROP TABLE evidence; DROP TABLE evidence_rejection; DROP TABLE evidence_pending');
+        old.close();
+      }
+      const snapshot = new Database(file, { readonly: true });
+      try {
+        const h = new Hindsight(snapshot);
+        await preferences(snapshot).start(now);
+        expect(h.worthDetail('room', null, now).ratings).toBe(0);
+        expect(h.posteriorFor('room', null, now).n).toBe(0);
+      } finally {
+        snapshot.close();
+      }
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function fitQuiet(w: ReturnType<typeof chatWorld>) {
+  const seed = w.db.query("INSERT INTO attn_answer (id, conversation_id, answer, source, at) VALUES (?, 'elsewhere', 'worth', 'sheet', ?)");
+  for (let i = 0; i < FITTED_AT; i++) seed.run('seed' + i, now - DAY);
+  const prefs = { ...w.loud.prefs(), ask: 'often' as const };
+  const feed = w.loud.feed;
+  return () => {
+    feed.fill(prefs, now, true);
+    return feed.view(prefs, now).items.map((x) => x.messageId);
+  };
+}
+
+test('the quiet pool limits settled messages and skips forgotten chats and authors', async () => {
+  using w = chatWorld();
+  const sample = fitQuiet(w);
+  const eligible = await w.make('eligible', false, now - 7 * HOUR);
+  const forgotten = await w.make('forgotten', false, now - 5 * HOUR);
+  const ignored = await w.make('ignored', false, now - 4 * HOUR);
+  w.model.forget('want|conv:' + forgotten.cid, true, now);
+  w.model.forget('author:' + ignored.person, true, now);
+  w.db.transaction(() => {
+    const put = w.db.query(`INSERT INTO triage(message_id, decision, reasons, decided_by, facts, loud, created_at)
+      VALUES (?, 'drop', '[]', 'model', '{}', 10, ?)`);
+    for (let i = 0; i < 401; i++) {
+      const [id] = w.store.ingest(w.account, { t: 'message', live: true, message: {
+        nativeId: 'new' + i, author: 'peer-eligible', conversation: 'eligible', body: 'New', ts: now - i,
+      } });
+      put.run(id, now - i);
+    }
+  })();
+  expect(sample()).toEqual([eligible.id]);
+  expect(w.store.raw('SELECT * FROM notification')).toEqual([]);
+});
+
+for (const reason of ['mute', 'native mute', 'ignore', 'block', 'request', 'archive', 'feed', 'self', 'watched', 'deleted', 'answered', 'forgotten']) {
+  test(`quiet cards respect ${reason} on draw and after selection, including pending counts`, async () => {
+    using w = chatWorld();
+    const sample = fitQuiet(w);
+    const at = now - 4 * HOUR;
+    const { id, cid, identity } = await w.make('quiet', false, at);
+    const { db, account, loud } = w;
+    const change = () => {
+      switch (reason) {
+        case 'mute': db.query("INSERT INTO notify_rule VALUES ('rule', 'conversation', ?, 'none', ?)").run(cid, now); break;
+        case 'native mute': db.query('UPDATE vantage SET native_mute = ? WHERE target_id = ?').run(JSON.stringify({ muted: true }), cid); break;
+        case 'ignore': db.query('INSERT INTO person_ignore VALUES (?, ?)').run(account.id, identity); break;
+        case 'block': db.query("INSERT INTO person_link VALUES (?, ?, 'blocked', ?)").run(account.id, identity, now); break;
+        case 'request': db.query(`INSERT INTO add_request(id, account_id, native_id, kind, target_kind, target_id, ts, answers)
+          VALUES ('request', ?, 'request', 'message', 'conversation', ?, ?, '[]')`).run(account.id, cid, now); break;
+        case 'archive': db.query('UPDATE conversation SET archived = 1 WHERE id = ?').run(cid); break;
+        case 'feed': db.query("UPDATE conversation SET variant = 'feed' WHERE id = ?").run(cid); break;
+        case 'self': db.query("UPDATE conversation SET shape = 'self' WHERE id = ?").run(cid); break;
+        case 'watched': db.query(`INSERT INTO visit (id, device, view, conversation_id, start_at, end_at, source, updated_at)
+          VALUES ('watch','device','conversation',?,?,?,'inbox',?)`).run(cid, at - 1, at, now); break;
+        case 'deleted': db.query('UPDATE message SET deleted = 1 WHERE id = ?').run(id); break;
+        case 'answered': loud.answer({ messageId: id, answer: 'louder', source: 'sheet' }, now); break;
+        case 'forgotten': w.model.forget('chat:' + cid, true, now); break;
+      }
+    };
+    expect(sample()).toEqual([id]);
+    expect(loud.feed.pendingCount(now)).toBe(1);
+    change();
+    expect(loud.feed.pendingCount(now)).toBe(0);
+    expect(sample()).toEqual([]);
+    db.exec('DELETE FROM cal_item');
+    expect(sample()).toEqual([]);
+  });
+}

@@ -178,7 +178,9 @@ the hub has no notifications, so it is free of the old model's bias, but the wee
 **More → Notification** replays the arrival with current preferences. Each new decision saves its original
 content and topology scores, interruption context, applicable rule and delay costs in `loud_view`. Why and
 calibration apply the same calculation to those inputs without rerunning the local judge or sending anything.
-The reasons include the learned adjustment and its strongest source. The delivery record still describes what
+A late judgment updates the inputs for replay even when it lowers the score. The initial snapshot remains
+available for historical ranking. The reasons include the learned adjustment and its strongest source, grouped
+by subject and source. The delivery record still describes what
 actually happened. For older rows without replay inputs the hub can only show the recorded explanation.
 
 ### Answers
@@ -258,7 +260,9 @@ page says how far along it is, with a bar.
 **What it asks about.** Most cards come from notifications that reached a device or sounds that were held
 back. Once a week at most, the feed can spend one of the same daily slots on a quiet chat. It considers recent
 Inbox or Unread messages between three hours and two days old in chats with no notification in the last two
-weeks. It excludes rules, previous questions, messages you wrote and messages you already rated. Among chats
+weeks. It checks mutes, rules, blocks, held requests, archived chats and forgotten chats or authors both
+when drawing a card and when showing it. Self chats, feeds, messages that arrived while you were watching,
+previous questions, deleted messages and messages you already rated are excluded. Among chats
 with less than half an effective answer for both worth and urgency it picks the largest uncertainty, breaking
 ties by recency. This writes only a question. It never sends a trial notification.
 
@@ -290,7 +294,8 @@ worth asking = regret × 2^(−age / 1 day)
 A sound you needed and did not get costs most, a sound you did not want next, a silent mix-up (shown when the inbox
 would do, or the other way) barely: no silent mix-up can reach the bar for a card (0.3). The chances are the loudness
 blurred by how few answers there are about that person or chat (a normal spread of 30 points with none, down to 4),
-cut at the bands. At each round (once an hour, and when the page or the inbox row asks) the most worth asking over 0.3
+cut at the bands. Live previews use the smaller effective count for worth and urgency. A correction to
+urgency alone cannot make the model more confident about worth. At each round (once an hour, and when the page or the inbox row asks) the most worth asking over 0.3
 among the last two days become **cards**, at most two in any 24 hours (*Ask me*: never, one a day, up to two); the
 rest are kept unseen, scored once. A card is picked outright, so its answer counts once (`cal_item.chance` 1). A card
 waits two days; you would hardly remember the moment after that.
@@ -357,7 +362,11 @@ outcomes to observations of **worth** (log multiplier), **urgency** (log odds of
 **timing** (log interruption cost). A chat and a person can both contribute. A topic correction applies to
 the words it names. Mail can draw on the thread, linked person, sender and account, and notices on the group
 and actor. An unscoped observation splits its weight across related subjects. A scoped correction puts the
-whole weight on its target. Choosing a different explanation replaces the earlier interpretation.
+whole weight on its target. Selecting several parts of a feed answer shares one weight budget per aspect.
+Moving down from Sound reduces urgency, including when you still wanted a silent notification. Choosing
+a different explanation replaces the earlier interpretation. A later independent mark replaces a plain
+direction answer. Mail session questions record the original message, so later senders in a thread do
+not inherit that rating.
 
 `preferences.ts` starts each correction at zero with variance 0.49. A row contributes precision
 `weight × 2^(−age / 60 days)`. The posterior mean is the sum of precision times value divided by total
@@ -366,11 +375,15 @@ precision count as one effective answer. The conversation worth menu uses a conv
 with the same estimator. A reply can modestly raise worth (0.25 precision) and a dismissal can lower it
 (0.1). Even together, passive signals are capped at one unit per estimate. A deliberate answer normally
 contributes four. Reading, dwelling and opening alone never raise worth. A tap or confirmed foreground
-exposure can inform timing. Inbox opens and replies still train the separate [inbox ranker](inbox.md).
+exposure can inform timing. The general switch cost applies everywhere, with a separate additive
+adjustment at the desk. Only observations already made and still in effect count. Inbox opens and
+replies still train the separate [inbox ranker](inbox.md).
 
 **Forget** sets `revoked_at` for the selected subject, aspect or answer and invalidates cached observations
 immediately. The other subjects stay independent. The exclusion survives restart and applies to later imports.
 Allowing a factor again respects other exclusions, expired answers, replacements and undo.
+Merging people moves their evidence and exclusions together. Splitting moves message evidence with its
+author and keeps an existing exclusion on both people until you allow it again.
 
 The original `attn_answer`, `triage`, `session_feedback`, `mail_triage`, `notice` and `notification` records
 remain readable and writable by earlier hubs. The first import runs in short background slices. Database

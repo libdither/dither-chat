@@ -290,7 +290,7 @@ describe('notices on the fake source', () => {
     w.fake.attach(w.notices);
     for (const id of ['a', 'b']) w.fake.emit(GH, note({ id, urgency: 'high' }));
     await w.notices.idle();
-    for (const id of ['a', 'b']) expect(w.votes.mark(noticeId(GH, id), { alert: false }).marks).toEqual({ alert: false });
+    for (const id of ['a', 'b']) expect(w.votes.mark(noticeId(GH, id), { alert: false }, w.clock.now()).marks).toEqual({ alert: false });
     expect(w.votes.examples().filter((e) => e.id?.startsWith('ntc_'))).toHaveLength(2);
     w.fake.emit(GH, note({ id: 'c', urgency: 'high', at: T0 + 1 }));
     await w.notices.idle();

@@ -281,3 +281,31 @@ describe('the scorecard: the order shown against the order with mail', () => {
     expect(rows['inbox.mail_mrr_shadow'].value).toBeCloseTo((1 + 1 / 5) / 2, 9);
   });
 });
+
+test('mail replay applies drops to both the level and unknown-sender eligibility only from feedback time', async () => {
+  const at = T0 + 10 * DAY;
+  const w = await world((put) => {
+    put({ messageId: '<known@x>', from: [SAM], to: [ME], subject: 'Lunch?', receivedAt: at - H, flags: { seen: false } });
+    put({ messageId: '<stranger@x>', from: [JO], to: [ME], subject: 'Trip?', receivedAt: at - H, flags: { seen: false } });
+  });
+  const known = w.tid('<known@x>'), unknown = w.tid('<stranger@x>');
+  const { db } = w.chat;
+  for (const id of [known, unknown]) {
+    db.query(`INSERT OR REPLACE INTO mail_triage
+      (message_id, thread_id, account_id, decision, level, reasons, decided_by, created_at, feedback, feedback_at)
+      SELECT id, thread_id, account_id, 'quiet', 'quiet', '[]', 'model', received_at, 'drop', ?
+      FROM mail_message WHERE thread_id = ?`).run(at, id);
+    db.query('INSERT INTO mail_feature(thread_id, unknown) VALUES (?, ?) ON CONFLICT DO UPDATE SET unknown = excluded.unknown')
+      .run(id, +(id === unknown));
+  }
+  const worldAt = loadWorld(db, mutedBy(w.triage), 0, undefined, { mail: true });
+  worldAt.logStart = at - 2 * H;
+  const seen = new Map<number, Map<string, ScoreInput['level']>>();
+  new Rebuild(db, worldAt, [at - 1, at], (time, world) => {
+    seen.set(time, new Map(seenAt(world, time).map((x) => [x.conv.id, x.input.level])));
+  }).run();
+  expect(seen.get(at - 1)!.get(known)).toBe('quiet');
+  expect(seen.get(at - 1)!.get(unknown)).toBe('quiet');
+  expect(seen.get(at)!.get(known)).toBe('drop');
+  expect(seen.get(at)!.has(unknown)).toBe(false);
+});

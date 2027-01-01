@@ -77,7 +77,7 @@ export class LoudLearner {
   /** The local model, for your words (main.ts: jev; a demo hub: keywords). */
   ask: Ask | null = null;
   /** Mirrors Louder / Quieter onto triage marks (and votes.ts for mail/notices). */
-  mark: ((messageId: string, marks: P.TriageMarks) => void) | null = null;
+  mark: ((messageId: string, marks: P.TriageMarks, now: number) => void) | null = null;
   namer: Namer | null = null;
   /** Called after the model refits so the inbox can rescore conversations whose affinity moved. */
   onLearn?: () => void;
@@ -95,7 +95,6 @@ export class LoudLearner {
       this.rejected = saved.rejected;
     }
     const model = preferences(store.db);
-    for (const key of this.rejected) model.rejectLegacy(key);
     this.feed = new CalibrationFeed(store.db, (id) => this.describe(id), {
       preview: (id, now) => this.preview(id, now), signals: (now) => this.signals(now),
     });
@@ -185,8 +184,8 @@ export class LoudLearner {
     const model = preferences(this.store.db);
     model.sync(now);
     return this.store.one<Row>(`SELECT COUNT(DISTINCT source_key) AS n FROM evidence
-      WHERE revoked_at IS NULL AND source IN ('notification','sheet','mark','vote','checkin','session','delay')
-        AND (expires_at IS NULL OR expires_at > ?)`, now)!.n;
+      WHERE revoked_at IS NULL AND at <= ? AND source IN ('notification','sheet','mark','vote','checkin','session','delay')
+        AND (expires_at IS NULL OR expires_at > ?)`, now, now)!.n;
   }
 
   /** Notices' and mail's marks as what they teach (markRouted), read again at most every ten minutes. */
@@ -367,7 +366,7 @@ export class LoudLearner {
     if (this.mark && !(mail && b.scope) && t.decision && t.decision !== 'silent' && (asMark || correction)) {
       try {
         // Switching sides must clear the previous mark even when the new direction uses the other field.
-        this.mark(b.messageId, correction ? { alert: null, less: false, ...(asMark ?? {}) } : asMark!);
+        this.mark(b.messageId, correction ? { alert: null, less: false, ...(asMark ?? {}) } : asMark!, now);
         if (mail) this.otherCache = null;
       } catch (e) {
         console.error('attention: the mark could not be kept', e);
@@ -385,7 +384,7 @@ export class LoudLearner {
    * learned at once (or debounced off-main-thread when `defer` is set).
    */
   fromMark(messageId: string, marks: P.TriageMarks, now = Date.now(), o?: { defer?: boolean }) {
-    if (marks.alert === null) this.clearDirection(messageId);
+    if (marks.alert !== undefined || marks.less) this.clearDirection(messageId);
     else if (marks.less === false) {
       this.store.db.query(`DELETE FROM attn_answer WHERE message_id = ? AND source = 'sheet' AND scope IS NULL AND reason IS NULL AND answer = 'quieter'`).run(messageId);
     }
@@ -458,10 +457,10 @@ export class LoudLearner {
     const answerId = newId('ans');
     s.db
       .query(`INSERT INTO attn_answer (id, message_id, conversation_id, author, answer, source, checkin_id, band, sounded, chance, at) VALUES (?, ?, ?, ?, ?, 'feed', ?, ?, ?, ?, ?)`)
-      .run(answerId, it.message_id, t?.conversation_id ?? it.conversation_id, t?.author ?? it.author, answer, id, bandOf(it.loud), it.did === 'sound' ? 1 : 0, it.chance, now);
+      .run(answerId, it.message_id, t?.conversation_id ?? it.conversation_id, t?.author ?? it.author, answer, id, it.did, it.did === 'sound' ? 1 : 0, it.chance, now);
     this.feed.answered(id, answer, answerId, base, now, it.p);
     const mark = feedMark(it.did, answer);
-    if (mark && this.mark && t?.decision && t.decision !== 'silent') this.tryMark(it.message_id, mark);
+    if (mark && this.mark && t?.decision && t.decision !== 'silent') this.tryMark(it.message_id, mark, now);
     return { it, answerId };
   }
 
@@ -530,9 +529,9 @@ export class LoudLearner {
     if (it.answer && feedMark(it.did, it.answer)) this.tryMark(it.message_id, { alert: null });
   }
 
-  private tryMark(messageId: string, marks: P.TriageMarks) {
+  private tryMark(messageId: string, marks: P.TriageMarks, now = Date.now()) {
     try {
-      this.mark?.(messageId, marks);
+      this.mark?.(messageId, marks, now);
     } catch (e) {
       console.error('attention: the mark could not be kept', e);
     }
@@ -557,7 +556,7 @@ export class LoudLearner {
       s.db.query('DELETE FROM attn_answer WHERE id = ?').run(id);
       void this.scheduleLearn(now);
     } else {
-      if (this.clearDirection(messageId)) this.mark?.(messageId, { alert: null, less: false });
+      if (this.clearDirection(messageId)) this.mark?.(messageId, { alert: null, less: false }, now);
       const repeats = s.one<Row>(
         `SELECT COUNT(*) AS n FROM attn_answer WHERE conversation_id = ? AND band = ? AND vote = 'down' AND id != ? AND at >= ?`,
         row.cid, band, id, now - 90 * DAY,

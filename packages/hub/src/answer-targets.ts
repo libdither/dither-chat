@@ -110,7 +110,7 @@ export function isNegativeAnswer(r: Row): boolean {
   if (r.reason && NEGATIVE_REASONS.has(r.reason)) return true;
   if (r.source === 'feed' && (CAL_ANSWERS as readonly string[]).includes(r.answer)) {
     const ans = r.answer as P.CalAnswer;
-    return ans === 'inbox' || RANK[ans] < RANK[asAnswer(r.band)];
+    return ans === 'inbox' || RANK[ans] < RANK[asAnswer(r.sounded ? 'sound' : r.band)];
   }
   if (r.source === 'vote') return r.answer === 'less' || r.answer === 'inbox' || (r.band === 'sound' && r.answer === 'show');
   if (r.source === 'mark' && r.answer === 'inbox') return true;
@@ -126,7 +126,7 @@ const FEED_WAIT: Record<P.CalAnswer, AttnExample['wait']> = { sound: [1, 1, 1], 
  */
 export function feedRouted(a: Row, base: AttnExample, e: (x: Partial<AttnExample>) => AttnExample, keys: string[]): AttnExample[] {
   const ans = a.answer as P.CalAnswer;
-  const gave = asAnswer(a.band);
+  const gave = asAnswer(a.sounded ? 'sound' : a.band);
   const dir = Math.sign(RANK[ans] - RANK[gave]);
   const y: 0 | 1 = dir > 0 ? 1 : dir < 0 ? 0 : ans === 'inbox' ? 0 : 1;
   let parts: P.CalPart[] = [];
@@ -134,7 +134,7 @@ export function feedRouted(a: Row, base: AttnExample, e: (x: Partial<AttnExample
     parts = a.parts ? (JSON.parse(a.parts) as P.CalPart[]) : [];
   } catch {}
   const nudge = dir && (ans === 'sound' || gave === 'sound') ? { moment: { keys, by: dir > 0 ? -MOMENT_NUDGE : MOMENT_NUDGE } } : {};
-  if (!parts.length) return [e({ ...(ans === 'inbox' ? {} : { want: 1 as const }), wait: FEED_WAIT[ans], ...nudge })];
+  if (!parts.length) return [e({ ...(dir < 0 || ans === 'inbox' ? {} : { want: 1 as const }), wait: FEED_WAIT[ans], ...nudge })];
   const out: AttnExample[] = [];
   for (const p of parts) {
     if (p === 'person') out.push(e({ want: y, owed: y, only: 'author' }));

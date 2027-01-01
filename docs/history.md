@@ -158,7 +158,8 @@ does not steer default send or sidebar previews); expired disappearing messages 
 Both kinds drop out of the [reply timer](inbox.md#owed-reply) even if the hub keeps a copy.
 
 **Forget deleted or disappeared messages** removes the words, earlier edits, previews, file references, poll
-details, forwarded content on that message and conflicting versions from imports. It updates search, clears
+details, forwarded content on that message and conflicting versions from imports. It removes linked topic
+words from preference evidence, including revoked or withdrawn versions. It updates search, clears
 notification text and saved-message summaries linked to that ID, and replaces a matching sent entry with a
 receipt. The saved reminder, its due time and your own note remain. Messages of the other kind and their
 earlier edits stay as they were. The same transaction records the message ID and its

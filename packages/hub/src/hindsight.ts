@@ -4,7 +4,7 @@ import type * as P from '@dither-chat/protocol';
 import { hubId } from '@dither-chat/protocol/ids';
 import { bondAt, bondScale, groupBondAt } from './bonds.ts';
 import { preferences, PRIOR_VARIANCE as PRIOR_VAR } from './preferences.ts';
-import { ratings as SESSION_RATING_MULT, RATING_PRECISION, type Subjects } from './evidence.ts';
+import { mailAt, messageContext, ratings as SESSION_RATING_MULT, RATING_PRECISION, type Subjects } from './evidence.ts';
 import { overlapMs, readEffectiveGaps, readHubGaps } from './downtime.ts';
 import { smoothOverNeighbors, type GraphPriors, type NeighborObservation } from './graph-priors.ts';
 
@@ -55,7 +55,6 @@ interface BehavioralEstimate {
 
 export class Hindsight {
   private behCache = new Map<string, BehavioralEstimate>();
-  private asOf = Date.now();
   private revision = -1;
   private askBar = DEFAULT_ASK_BAR;
 
@@ -67,10 +66,9 @@ export class Hindsight {
   /** Called after answering or dismissing a question so the inbox/triage updates immediately. */
   onChange?: (conversationId: string) => void;
 
-  constructor(private db: Database, private rejected: readonly string[] = []) {
+  constructor(private db: Database, private rejected: readonly string[] = [], private clock = () => Date.now()) {
     this.loadAskBar();
     const model = preferences(db);
-    for (const key of rejected) model.rejectLegacy(key);
     this.revision = model.revision;
   }
 
@@ -96,18 +94,23 @@ export class Hindsight {
 
   /** Learned positive-preserving log adjustments on inferred attention pricing. */
   get priceParams(): HindsightPricing {
-    const cost = (place: string) => preferences(this.db).estimate({ place }, this.asOf, 'timing').mean;
+    const now = this.clock();
+    const cost = (place: string) => preferences(this.db).estimate({ place }, now, 'timing').mean;
     const switchLog = cost('moment:all');
-    return { switchLog, deskSwitchLog: cost('moment:desk') - switchLog };
+    return { switchLog, deskSwitchLog: cost('moment:desk') };
   }
 
   /** Map of personKey -> neighbor log-multiplier observation for GraphPriors smoothing. */
   get neighborLogMult(): ReadonlyMap<string, NeighborObservation> {
+    return this.neighborsAt(this.clock());
+  }
+
+  private neighborsAt(now: number) {
     const model = preferences(this.db);
     const out = new Map<string, NeighborObservation>();
-    for (const row of model.active(this.asOf)) {
+    for (const row of model.active(now)) {
       if (row.subject_kind !== 'person' || row.aspect !== 'worth' || out.has(row.subject_id)) continue;
-      const post = model.estimate({ person: row.subject_id }, this.asOf);
+      const post = model.estimate({ person: row.subject_id }, now);
       out.set(row.subject_id, { mean: post.mean, weight: post.effectiveN });
     }
     return out;
@@ -121,7 +124,6 @@ export class Hindsight {
 
   /** Flush corrections before the caller reads results, independently of the rollback worker. */
   refit(now = Date.now(), rejected = this.rejected) {
-    this.asOf = now;
     this.rejected = rejected;
     const model = preferences(this.db);
     model.sync(now);
@@ -236,12 +238,10 @@ export class Hindsight {
           effect: 'neutral',
         });
       } else if (proRate <= 0.25 && avgSec < 25) {
-        const w = Math.min(1.6, 0.35 * Math.log1p(totalVisits));
-        addPassive(Math.log(0.45), w, 0.5);
         factors.push({
           label: 'Quick notification bounces',
           detail: `Mostly opened from alerts (~${Math.round(avgSec)}s avg)`,
-          effect: 'down',
+          effect: 'neutral',
         });
       } else {
         factors.push({
@@ -306,21 +306,7 @@ export class Hindsight {
 
     // 5. Social closeness bond (`bondsOf`) + soft graph neighbors (`priorsOf`)
     const bonds = this.bondsOf?.() ?? null;
-    let resolvedPerson = personKey;
-    if (!resolvedPerson && shape === 'direct') {
-      const peerRow = this.db
-        .query(
-          `SELECT COALESCE(i.person_id, pa.identity_id) AS k
-           FROM participant pa JOIN identity i ON i.id = pa.identity_id
-           LEFT JOIN person p ON p.id = i.person_id
-           WHERE pa.conversation_id = ? AND i.is_bot = 0 AND (p.is_self IS NULL OR p.is_self = 0)
-             AND pa.identity_id NOT IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL)
-           LIMIT 1`,
-        )
-        .get(conversationId) as { k: string } | null;
-      resolvedPerson = peerRow?.k ?? null;
-    }
-
+    const resolvedPerson = personKey ?? (shape === 'direct' ? this.peer(conversationId) : null);
     if (bonds) {
       let bondVal = 0;
       if (resolvedPerson) {
@@ -350,7 +336,7 @@ export class Hindsight {
     }
 
     const priors = this.priorsOf?.() ?? null;
-    const neighbors = priors ? this.neighborLogMult : null;
+    const neighbors = priors ? this.neighborsAt(now) : null;
     if (priors && resolvedPerson && neighbors?.size) {
       const smoothed = smoothOverNeighbors(priors, resolvedPerson, neighbors, 0, 2.0);
       if (smoothed.effectiveN >= 0.3 && Math.abs(smoothed.value) >= 0.05) {
@@ -467,8 +453,7 @@ export class Hindsight {
       if (proRate >= 0.55 && proactiveVisits >= 2) {
         factors.push({ label: 'Proactive opens', detail: `${proactiveVisits} of ${totalVisits} visits opened on your own`, effect: 'neutral' });
       } else if (proRate <= 0.25 && avgSec < 25) {
-        addPassive(Math.log(0.45), Math.min(1.4, 0.35 * Math.log1p(totalVisits)), 0.5);
-        factors.push({ label: 'Quick notification bounces', detail: `Mostly opened from alerts (~${Math.round(avgSec)}s avg)`, effect: 'down' });
+        factors.push({ label: 'Quick notification bounces', detail: `Mostly opened from alerts (~${Math.round(avgSec)}s avg)`, effect: 'neutral' });
       }
     }
 
@@ -533,7 +518,7 @@ export class Hindsight {
       }
     }
     const priors = this.priorsOf?.() ?? null;
-    const neighbors = priors ? this.neighborLogMult : null;
+    const neighbors = priors ? this.neighborsAt(now) : null;
     if (priors && resolvedPerson && neighbors?.size) {
       const smoothed = smoothOverNeighbors(priors, resolvedPerson, neighbors, 0, 2.0);
       if (smoothed.effectiveN >= 0.3 && Math.abs(smoothed.value) >= 0.05) {
@@ -614,24 +599,35 @@ export class Hindsight {
     return { mean, variance, evidence: evidence * obsCov, ambiguousDwell: false, factors, at: now };
   }
 
-  private targets(cid: string, person: string | null): Subjects {
+  private peer(cid: string) {
+    return this.db.query<{ id: string }, [string]>(`SELECT COALESCE(i.person_id, i.id) AS id
+      FROM participant pa JOIN conversation c ON c.id = pa.conversation_id JOIN identity i ON i.id = pa.identity_id
+      LEFT JOIN person p ON p.id = i.person_id
+      WHERE c.id = ? AND c.shape = 'direct' AND i.is_bot = 0 AND COALESCE(p.is_self, 0) = 0
+        AND i.id NOT IN (SELECT self_identity FROM account WHERE self_identity IS NOT NULL) LIMIT 1`).get(cid)?.id;
+  }
+
+  private targets(cid: string, person: string | null, now: number): Subjects {
     if (cid.startsWith('ntg_')) return { place: cid, sender: person ?? undefined };
     if (cid.startsWith('mth_') && this.hasMailTables()) {
-      const r = this.db.query(`SELECT address, account_id FROM mail_triage WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`).get(cid) as Row | null;
-      return { chat: cid, person: person ?? undefined, sender: r?.address ? hubId('idn', 'email', r.address.toLowerCase()) : undefined, place: r?.account_id };
+      const id = mailAt(this.db, cid, person, now);
+      const r = id ? messageContext(this.db, id) : null;
+      const sender = r?.address ? hubId('idn', 'email', r.address.toLowerCase()) : undefined;
+      return { chat: cid, person: r?.person ?? person ?? sender, sender, place: r?.account_id };
     }
-    return { chat: cid, person: person ?? undefined, ambient: !person };
+    const peer = person ?? this.peer(cid);
+    return { chat: cid, person: peer, ambient: !peer };
   }
 
   posteriorFor(conversationId: string, personKey: string | null, now = Date.now()): Posterior {
-    const post = preferences(this.db).estimate(this.targets(conversationId, personKey), now);
+    const post = preferences(this.db).estimate(this.targets(conversationId, personKey, now), now);
     return { mean: post.mean, variance: post.variance, n: post.effectiveN };
   }
 
   /** The conversation prior replaces the per-message topology prior for this aggregate view. */
   worthDetail(conversationId: string, personKey: string | null, now = Date.now()): P.ConversationWorthView {
     const beh = this.behavioralEstimate(conversationId, personKey, now);
-    const targets = this.targets(conversationId, personKey);
+    const targets = this.targets(conversationId, personKey, now);
     const post = preferences(this.db).estimate(targets, now, 'worth', beh);
     const { mean: absMean, variance } = post;
     const totalPrec = 1 / variance;
@@ -643,8 +639,8 @@ export class Hindsight {
     const uncertaintyPct = Math.round(clamp((variance / PRIOR_VAR) * 100, 5, 100));
     const varAfter = 1 / (totalPrec + RATING_PRECISION);
     const dropPct = Math.round(100 * Math.max(0, 1 - varAfter / variance));
-    const ratings = (this.db.query(`SELECT COUNT(*) AS n FROM evidence WHERE subject_kind = ? AND subject_id = ?
-      AND revoked_at IS NULL AND aspect = 'worth' AND source = 'session'`).get(targets.chat ? 'chat' : 'place', conversationId) as Row).n;
+    const ratings = !preferences(this.db).available ? 0 : (this.db.query(`SELECT COUNT(*) AS n FROM evidence WHERE subject_kind = ? AND subject_id = ?
+      AND revoked_at IS NULL AND at <= ? AND aspect = 'worth' AND source = 'session'`).get(targets.chat ? 'chat' : 'place', conversationId, now) as Row).n;
     const factors: P.WorthFactor[] = [...beh.factors];
     for (const r of post.top) {
       factors.push({
@@ -707,10 +703,10 @@ export class Hindsight {
       this.db
         .query(
           `INSERT INTO session_feedback
-             (id, kind, conversation_id, person_key, actual_min, pred_mult, evoi_min, uncertainty_drop, sample_prob, sample_kind, created_at, rating, rated_at)
-           VALUES (?, 'session', ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
+             (id, kind, conversation_id, person_key, message_id, actual_min, pred_mult, evoi_min, uncertainty_drop, sample_prob, sample_kind, created_at, rating, rated_at)
+           VALUES (?, 'session', ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?)`,
         )
-        .run(id, conversationId, personKey, actualMin, before.multiplier, 0, before.dropPct, 1.0, now, rating, now);
+        .run(id, conversationId, personKey, mailAt(this.db, conversationId, personKey, now), actualMin, before.multiplier, 0, before.dropPct, 1.0, now, rating, now);
     }
 
     this.refit(now);
@@ -786,8 +782,8 @@ export class Hindsight {
     const need = MAX_PENDING - active.length;
     const ins = this.db.query(
       `INSERT INTO session_feedback
-         (id, kind, conversation_id, person_key, visit_id, actual_min, pred_mult, evoi_min, uncertainty_drop, sample_prob, sample_kind, created_at)
-       VALUES (?, 'session', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (id, kind, conversation_id, person_key, visit_id, message_id, actual_min, pred_mult, evoi_min, uncertainty_drop, sample_prob, sample_kind, created_at)
+       VALUES (?, 'session', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     for (const pick of scored.slice(0, need)) {
       const id = `sfb_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -796,6 +792,7 @@ export class Hindsight {
         pick.row.cid as string,
         (pick.row.pid as string | null) ?? null,
         pick.row.visit_id as string,
+        mailAt(this.db, pick.row.cid, pick.row.pid, pick.row.at),
         pick.actualMin,
         pick.predMult,
         pick.evoiMin,

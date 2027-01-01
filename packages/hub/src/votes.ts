@@ -77,7 +77,6 @@ export class TriageVotes {
       learnedAt: ok ? (saved.learnedAt ?? null) : null,
       lastReason: ok ? (saved.lastReason ?? null) : null,
     };
-    for (const key of this.state.rejected) preferences(store.db).rejectLegacy(key);
     if (!ok && saved.model) {
       // Start over at once from the marks and the old votes, which is quick. What you did is two weeks of messages
       // to read, seconds on a busy hub: the first tick does that (`daily`, which finds nothing learned yet).

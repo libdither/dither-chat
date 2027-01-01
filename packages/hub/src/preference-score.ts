@@ -56,7 +56,9 @@ export function scorePreference(replay: Replay, facts: Facts, part: Participatio
     ...replay, facts, part, explicitLogMult: log, priceParams: { switchLog: cost },
   });
   const loudness = rule === 'always' ? decision.band === 'sound' ? 100 : 79 : valueLoudness(decision);
-  const reasons = valueReasons(decision, { rule: ruleLabel, silently: replay.silently, part });
+  const silenced = replay.silently && (rule === 'always' ||
+    (decision.band === 'show' && decision.spoilageSoundMin > decision.interruptCostMin && !price.quietHours));
+  const reasons = valueReasons(decision, { rule: ruleLabel, silently: silenced, part });
   if (pref) {
     for (const aspect of ['worth', 'urgency', 'timing'] as const) {
       const { mean, top } = pref[aspect];
@@ -86,6 +88,7 @@ export function preview(db: Database, id: string, now: number, readily: P.Attent
   }
   const replay = view?.replay;
   if (!replay || !view.live || !view.part || !f || !Array.isArray(topics)) return null;
+  if (r.person) f.author = r.person;
   const s = subjects(f, topics, r.address);
   const model = preferences(db);
   const pref = model.forMessage(s, replay.price.desk, now);

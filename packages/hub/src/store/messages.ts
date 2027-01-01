@@ -2,6 +2,7 @@
  * Messages, reactions, receipts, members, change history, forwards, triage writes, and history imports
  * domain module extracted from `Store`.
  */
+import { preferences } from '../preferences.ts';
 import type * as P from '@dither-chat/protocol';
 import { addSystemIdentities, originalSources } from '@dither-chat/protocol';
 import { BELOW_DAYS, canonicalReactionKey, inboxGroup, INBOX_LIMITS, REACTION_RULES, withoutHiddenGuests } from '@dither-chat/protocol';
@@ -753,6 +754,7 @@ function invalidateRemovedMessage(host: MessagesHost, cid: string, id: string) {
 // Deleting without retention and explicitly forgetting a retained message remove the same related
 // content. Only Forget records a decision that also blocks an intentional backup import.
 function clearMessageCopies(host: MessagesHost, idsJson: string) {
+  preferences(host.db).eraseTopics(idsJson);
   for (const table of ['attachment', 'forward_sent', 'poll_state', 'poll_vote', 'import_conflict']) {
     host.db.query(`DELETE FROM ${table} WHERE message_id IN (SELECT value FROM json_each(?))`).run(idsJson);
   }

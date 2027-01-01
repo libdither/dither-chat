@@ -198,7 +198,11 @@ class MailTriage {
         `SELECT t.message_id AS id FROM mail_triage t JOIN mail_message m ON m.id = t.message_id WHERE m.thread_id = ? AND t.decision != 'silent' ORDER BY m.received_at DESC LIMIT 1`,
         e.threadId,
       );
-      if (r) this.deps.votes.mark(r.id, { less: true }, undefined, { defer: true });
+      if (r) {
+        const marks = { less: true };
+        this.deps.votes.mark(r.id, marks, this.now(), { defer: true });
+        this.deps.votes.onMark?.(r.id, marks);
+      }
     });
     this.seams();
     // The thread's newest decision goes with its view (the board's mail rows), and each message's with its own.

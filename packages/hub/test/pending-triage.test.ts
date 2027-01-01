@@ -9,7 +9,8 @@ import { HubTimers } from '../src/runtime/timers.ts';
 import { createNotifications } from '../src/runtime/notifications.ts';
 import { Store } from '../src/store.ts';
 import { type Attrs, setTraceSink } from '../src/trace.ts';
-import type { Decision } from '../src/triage.ts';
+import { preview } from '../src/preference-score.ts';
+import { Triage, type Decision } from '../src/triage.ts';
 import { memTempDir } from './fixtures/memdir.ts';
 
 const now = Date.UTC(2026, 9, 1);
@@ -531,4 +532,33 @@ test('a skipped desktop toast still allows a late Sound upgrade', async () => {
   expect(f.decision(id)).toBe('push');
   expect(f.sent).toEqual([id]);
   await w.stop();
+});
+
+test('a lower late judgment updates the replay in Why without changing what was delivered', async () => {
+  using f = fixture();
+  const [id] = f.message('refinement');
+  f.store.db.exec("UPDATE conversation SET shape = 'direct' WHERE native_id = 'room'");
+  const triage = new Triage(f.store);
+  triage.momentOf = () => ({ desk: false, sinceSound: null });
+  triage.judge = async () => 0.45;
+  const fast = (await triage.decide(id, now))!;
+  triage.judge = async () => 0.001;
+  let refined!: Decision;
+  const w = f.worker(async () => {
+    if (f.judged.length === 1) return { ...fast, decision: 'quiet', pendingJudge: true };
+    refined = (await triage.decide(id, now, { refine: new AbortController().signal }))!;
+    return { ...refined, decision: 'digest' };
+  });
+  w.start();
+  await w.pending();
+  await w.judgments();
+  expect(f.errors).toEqual([]);
+  expect(f.decision(id)).toBe('quiet');
+  const saved = f.store.one<{ initial_json: string; value_json: string }>('SELECT initial_json, value_json FROM triage WHERE message_id = ?', id)!;
+  expect(JSON.parse(saved.initial_json)).toMatchObject({ level: 'quiet', value: fast.value });
+  expect(JSON.parse(saved.value_json)).toEqual(refined.value);
+  const current = preview(f.store.db, id, now, 'learned')!.loud;
+  expect(fast.loud!.loudness).toBeGreaterThan(refined.loud!.loudness);
+  expect(current.messageValue).toEqual(refined.value);
+  expect(current.loudness).toBe(refined.loud!.loudness);
 });

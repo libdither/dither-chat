@@ -1,9 +1,10 @@
 # The activity log: what you open, how you got there, and what notifications led to
 
-The activity log records notification outcomes and visits. The hub projects each notification’s most
-informative outcome into the [preference log](notifications.md#what-it-learns-from). A reply or dismissal
-is weak evidence about worth. A tap or confirmed foreground read supplies timing only. If a reply arrives
-later it replaces that notification’s earlier observation. Clearing the log also removes these derived
+The activity log records notification outcomes and visits. The hub combines all delivery attempts for a
+message in the [preference log](notifications.md#what-it-learns-from). A dismissal is weak evidence
+against worth. A later reply replaces that dismissal. Taps and confirmed foreground reads supply timing
+only, leaving dismissal evidence intact. An explicit correction supersedes passive evidence for the
+same message while the correction is active. Clearing the log also removes these derived
 observations. Time spent reading and opening a chat alone cannot increase its worth.
 
 Visits still help the [inbox ranker](inbox.md#a-learned-order) predict opens and replies. The hub also

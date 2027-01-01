@@ -102,7 +102,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   const loud = new LoudLearner(store, triage.inbox);
   rollback.defer(() => loud.stop());
   triage.loud = loud;
-  loud.mark = (id, marks) => void votes.mark(id, marks, undefined, { defer: true });
+  loud.mark = (id, marks, now) => void votes.mark(id, marks, now, { defer: true });
   loud.namer = votes.namer();
   votes.onMark = (id, marks) => loud.fromMark(id, marks, undefined, { defer: true });
   // For you (docs/foryou.md): served items and their events are logged only while the activity log is on.

@@ -2091,6 +2091,10 @@ CREATE TABLE IF NOT EXISTS evidence_pending (
   id TEXT NOT NULL,
   PRIMARY KEY(kind, id)
 );
+-- Also honor erasure by an older binary during a code-only rollback.
+CREATE TRIGGER IF NOT EXISTS evidence_erase_topics AFTER INSERT ON message_forget BEGIN
+  DELETE FROM evidence WHERE message_id = new.message_id AND subject_kind = 'topic';
+END;
 CREATE TRIGGER IF NOT EXISTS evidence_answer_insert AFTER INSERT ON attn_answer BEGIN
   INSERT INTO evidence_pending VALUES ('answer', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
@@ -2129,11 +2133,11 @@ CREATE TRIGGER IF NOT EXISTS evidence_notice_delete AFTER DELETE ON notice WHEN 
   INSERT INTO evidence_pending VALUES ('mark', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS evidence_notification_insert AFTER INSERT ON notification WHEN new.tapped_at IS NOT NULL OR new.dismissed_at IS NOT NULL OR new.replied_at IS NOT NULL OR new.visible_at IS NOT NULL BEGIN
-  INSERT INTO evidence_pending VALUES ('outcome', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+  INSERT INTO evidence_pending SELECT 'outcome', new.message_id WHERE new.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS evidence_notification_update AFTER UPDATE OF tapped_at, dismissed_at, replied_at, visible_at ON notification BEGIN
-  INSERT INTO evidence_pending VALUES ('outcome', new.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+  INSERT INTO evidence_pending SELECT 'outcome', new.message_id WHERE new.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;
 CREATE TRIGGER IF NOT EXISTS evidence_notification_delete AFTER DELETE ON notification WHEN old.tapped_at IS NOT NULL OR old.dismissed_at IS NOT NULL OR old.replied_at IS NOT NULL OR old.visible_at IS NOT NULL BEGIN
-  INSERT INTO evidence_pending VALUES ('outcome', old.id) ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
+  INSERT INTO evidence_pending SELECT 'outcome', old.message_id WHERE old.message_id IS NOT NULL ON CONFLICT DO UPDATE SET rowid = excluded.rowid;
 END;

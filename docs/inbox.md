@@ -721,7 +721,8 @@ The open and reply ranker stays separate from the [notification preference model
 It takes the current worth correction (`tanh` of its posterior mean) as the signed `preference` feature and
 uses it for the formula’s affinity points. Forget changes the live input immediately. Historical replay uses
 the value stored at decision time, including the initial value before refinement. Older snapshots supply zero
-so a later answer cannot change what the ranker saw then.
+so a later answer cannot change what the ranker saw then. Mail replay applies feedback to a thread’s
+level and unknown-sender eligibility only at or after the recorded feedback time.
 
 **Learning in the hub** (`ranker.ts`)
 

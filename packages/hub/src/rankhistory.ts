@@ -222,6 +222,18 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   let level: P.TriageDecision | null = null;
   let valueEndorsed: number | null = null;
   let affinity = 0;
+  const levelAt = (x: Conv['incoming'][number]) => x.vote && x.votedAt != null && x.votedAt <= t ? x.vote : x.level;
+  if (m.unknown) {
+    let latest;
+    for (let i = c.incoming.length - 1; i >= 0; i--) {
+      const x = c.incoming[i];
+      if (x.level && (x.triagedAt == null || x.triagedAt <= t)) {
+        latest = x;
+        break;
+      }
+    }
+    if (!latest || !inTier(levelAt(latest))) return null;
+  }
   for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
     const x = c.incoming[i];
     unread++;
@@ -229,7 +241,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     const triaged = x.triagedAt == null || x.triagedAt <= t;
     if (x.pushed && triaged && x.ts > dismissed) told ??= x;
     if (!level && x.level && triaged) {
-      level = x.level;
+      level = levelAt(x);
       affinity = x.value?.preference ?? 0;
       if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
     }
@@ -495,19 +507,17 @@ const hasMail = (db: Database) => !!db.query(`SELECT 1 FROM sqlite_master WHERE 
 
 /**
  * Mail threads the one-list inbox may have listed (mail/attention.ts): from a person, in Inbox, not muted, on an
- * account not hidden, and, personal only by rule 11, rated by mail triage now. Their people and closeness.
+ * account not hidden. mailSeen applies the unknown-sender rule as of each sample.
  */
 function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTallies' | 'personOf'> {
   const lc = (x: string | null) => (x ?? '').trim().toLowerCase();
   for (const r of db
     .query(
-      `SELECT t.id, t.participants, t.flagged, a.kind, COALESCE(f.unknown, 0) AS unknown, a.address,
-              (SELECT COALESCE(mt.feedback, mt.level, mt.decision) FROM mail_triage mt JOIN mail_message mm ON mm.id = mt.message_id WHERE mm.thread_id = t.id ORDER BY mm.received_at DESC, mm.id DESC LIMIT 1) AS rated
+      `SELECT t.id, t.participants, t.flagged, a.kind, COALESCE(f.unknown, 0) AS unknown, a.address
        FROM mail_thread t JOIN mail_account a ON a.id = t.account_id LEFT JOIN mail_feature f ON f.thread_id = t.id
        WHERE t.class = 'personal' AND t.muted = 0 AND a.hidden = 0 AND EXISTS (SELECT 1 FROM json_each(t.roles) WHERE value = 'inbox')`,
     )
     .all() as Row[]) {
-    if (r.unknown && !['push', 'quiet', 'digest'].includes(r.rated)) continue;
     const selfAddr = new Set([lc(r.address)]);
     let parts: { e?: string }[] = [];
     try {
@@ -564,7 +574,7 @@ const MAIL_FOLD = `
          json_array_length(m.to_json) AS to_count,
          mt.decision, mt.level, mt.score, mt.created_at AS triaged_at, CASE WHEN m.received_at >= ?1 THEN json_extract(mt.loud_view, '$.messageValue') END AS value_json,
          CASE WHEN m.received_at >= ?1 AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
-         mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
+         mt.delivered, mt.feedback, mt.feedback_at, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
 
@@ -662,8 +672,8 @@ export class Rebuild {
     }
     m.addressed = r.addressed === 'to' || r.addressed === 'cc' ? r.addressed : 'hidden';
     m.from = r.author || null;
-    if (r.ts >= w.logStart) {
-      const level = r.feedback ?? r.level ?? r.decision;
+    if (r.ts >= w.logStart || (m.unknown && r.decision)) {
+      const level = r.level ?? r.decision;
       c.incoming.push({
         ts: r.ts,
         mention: directTo,
@@ -673,8 +683,8 @@ export class Rebuild {
         score: r.delivered ? (r.score ?? null) : null,
         ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
         ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
-        vote: null,
-        votedAt: null,
+        vote: r.feedback ?? null,
+        votedAt: r.feedback_at ?? null,
       });
     }
   }

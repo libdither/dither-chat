@@ -1,7 +1,7 @@
 /** Translate the rollback-compatible source records once, at the boundary. No fitting or scoring here. */
 import type { Database } from 'bun:sqlite';
 import { hubId } from '@dither-chat/protocol/ids';
-import { MIRRORS_MARK, routed } from './answer-targets.ts';
+import { isNegativeAnswer, MIRRORS_MARK, routed } from './answer-targets.ts';
 import { words, type Facts } from './learn.ts';
 import type { TableRow } from './store/rows.generated.ts';
 
@@ -33,8 +33,10 @@ interface Measurement {
   value: number;
   weight: number;
   ambient?: boolean;
+  at?: number;
+  source?: string;
 }
-export interface Observation {
+interface Observation {
   key: string;
   source: string;
   at: number;
@@ -52,11 +54,15 @@ export function messageContext(db: Database, id: string): Row | null {
     if (!db.query("SELECT 1 FROM sqlite_master WHERE name = 'mail_triage'").get()) return null;
     return db.query<Row, [string]>(`SELECT t.*, t.thread_id AS cid, COALESCE(i.person_id, i.id) AS person, 'mail' AS shape
       FROM mail_triage t LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(t.address)
-      WHERE t.message_id = ?`).get(id);
+      WHERE t.message_id = ?`).get(id) ?? db.query<Row, [string]>(`SELECT m.thread_id AS cid, m.account_id,
+      lower(m.from_addr) AS address, COALESCE(i.person_id, i.id) AS person, 'mail' AS shape
+      FROM mail_message m LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
+      WHERE m.id = ?`).get(id);
   }
   if (id.startsWith('ntc_')) return db.query<Row, [string]>("SELECT *, grp AS cid, 'notice' AS shape FROM notice WHERE id = ?").get(id);
   return db.query<Row, [string]>(`SELECT m.conversation_id AS cid, COALESCE(i.person_id, m.author_id) AS person, c.shape,
-      t.feedback, t.feedback_at, t.alert_mark, t.less_mark, t.marked_at, t.facts, t.loud_view, m.body
+      t.feedback, t.feedback_at, t.alert_mark, t.less_mark, t.marked_at, t.facts, t.loud_view, CASE WHEN NOT EXISTS
+      (SELECT 1 FROM message_forget WHERE message_id = m.id) THEN m.body END AS body
     FROM message m JOIN conversation c ON c.id = m.conversation_id LEFT JOIN identity i ON i.id = m.author_id
     LEFT JOIN triage t ON t.message_id = m.id WHERE m.id = ?`).get(id);
 }
@@ -114,10 +120,16 @@ function answerRows(r: Row, a: Row, weight: number): Measurement[] {
     if (ex.wait && !(less && !targets.sender)) {
       const [minutes, hour, day] = ex.wait;
       const urgency = a.answer === 'alert_wrong' ? (facts.shape === 'notice' ? -5.5 : -2) : a.answer === 'should_alert' ? 1.4 :
-        minutes === 1 ? 3 : hour === 0 ? -2.5 : hour === 1 ? 1.6 : day === 0 ? -1.5 : day === 1 ? 0.4 : -2;
+        minutes === 1 ? 3 : hour === 0 ? -2.5 : minutes === 0 && isNegativeAnswer(a) ? -1.2 :
+        hour === 1 ? 1.6 : day === 0 ? -1.5 : day === 1 ? 0.4 : -2;
       distribute(rows, targets, 'urgency', urgency, weight, ex.only);
     }
     if (ex.moment) rows.push({ kind: 'place', id: `moment:${keys[0]}`, aspect: 'timing', value: ex.moment.by, weight: weight * 0.25 });
+  }
+  // Parts selected together share the precision of one answer, including a topic's word shares.
+  for (const aspect of ['worth', 'urgency'] as const) {
+    const total = rows.reduce((sum, row) => sum + (row.aspect === aspect ? row.weight : 0), 0);
+    if (total > weight) for (const row of rows) if (row.aspect === aspect) row.weight *= weight / total;
   }
   // A quiet-stream correction applies only to the stream, never to the actor's other notices.
   if (facts.shape === 'notice' && !a.reason && a.answer === 'could_wait') distribute(rows, targets, 'worth', -0.55, weight, 'conv');
@@ -127,15 +139,27 @@ function answerRows(r: Row, a: Row, weight: number): Measurement[] {
 export const ratings = { more: 2, worth: 1, less: 0.4, waste: 0.1 };
 export const RATING_PRECISION = 1 / 0.22;
 
+export function mailAt(db: Database, cid: string, person: string | null, at: number) {
+  if (!cid.startsWith('mth_') || !db.query("SELECT 1 FROM sqlite_master WHERE name = 'mail_message'").get()) return null;
+  return db.query<{ id: string }, [string, number, string | null]>(`SELECT m.id FROM mail_message m
+    LEFT JOIN identity i ON i.network = 'email' AND i.native_id = lower(m.from_addr)
+    WHERE m.thread_id = ?1 AND m.received_at <= ?2 AND m.addressed != 'self' AND m.draft = 0
+      AND (?3 IS NULL OR ?3 IN (i.person_id, i.id, lower(m.from_addr)))
+    ORDER BY m.received_at DESC, m.id DESC LIMIT 1`).get(cid, at, person)?.id ?? null;
+}
+
 function session(db: Database, id: string): Observation | null {
   const r = db.query<TableRow<'session_feedback'>, [string]>('SELECT * FROM session_feedback WHERE id = ?').get(id);
   if (!r?.rating || r.rated_at == null) return null;
   const cid = r.conversation_id;
   const rows: Measurement[] = [];
+  let message = r.message_id;
   let target: Subjects = cid.startsWith('ntg_') ? { place: cid, sender: r.person_key ?? undefined } : { chat: cid, person: r.person_key ?? undefined };
   if (cid.startsWith('mth_') && db.query("SELECT 1 FROM sqlite_master WHERE name = 'mail_triage'").get()) {
-    const mail = db.query<{ message_id: string }, [string]>('SELECT message_id FROM mail_triage WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1').get(cid);
-    if (mail) target = context(messageContext(db, mail.message_id)!).targets;
+    // Older session ratings carried a thread and sometimes a peer, but no message id.
+    message ??= mailAt(db, cid, r.person_key, r.rated_at);
+    const mail = message && messageContext(db, message);
+    if (mail) target = context(mail).targets;
   }
   if (r.kind === 'delay') {
     distribute(rows, target, 'urgency', r.rating === 'interrupt' ? 2 : -2, RATING_PRECISION);
@@ -143,34 +167,35 @@ function session(db: Database, id: string): Observation | null {
   } else if (Object.hasOwn(ratings, r.rating)) {
     distribute(rows, target, 'worth', Math.log(ratings[r.rating as keyof typeof ratings]), RATING_PRECISION);
   }
-  return { key: `session:${id}`, source: r.kind, at: r.rated_at, rows };
+  return { key: `session:${id}`, source: r.kind, at: r.rated_at, message, rows };
 }
 
+// A single exposure can be reported against several push attempts. Keep timing and worth independent.
 function outcome(db: Database, id: string): Observation | null {
-  const n = db.query<TableRow<'notification'>, [string]>('SELECT * FROM notification WHERE id = ?').get(id);
-  if (!n?.conversation_id || !n.message_id) return null;
-  const cid = n.conversation_id;
-  const kind = cid.startsWith('ntg_') ? 'place' : 'chat';
-  const at = n.replied_at ?? n.tapped_at ?? n.visible_at ?? n.dismissed_at;
-  if (at == null) return null;
-  const base = { key: `outcome:${id}`, at, message: n.message_id };
-  if (n.replied_at != null) return { ...base, source: 'reply', rows: [{ kind, id: cid, aspect: 'worth', value: 0.4, weight: 0.25 }] };
-  if (n.tapped_at != null || n.visible_at != null) {
-    // Seeing a row tells us how soon it reached the reader, never how much it mattered.
-    return { ...base, source: n.tapped_at != null ? 'tap' : 'read', rows: [
-      { kind, id: cid, aspect: 'timing', value: at - n.sent_at < 600_000 ? -0.15 : 0.15, weight: 0.05 },
-    ] };
-  }
-  return { ...base, source: 'dismiss', rows: [{ kind, id: cid, aspect: 'worth', value: -0.55, weight: 0.1 }] };
+  const n = db.query<Row, [string]>(`SELECT conversation_id, MIN(sent_at) AS sent, MIN(replied_at) AS reply,
+    MIN(tapped_at) AS tap, MIN(visible_at) AS seen, MIN(dismissed_at) AS dismiss
+    FROM notification WHERE message_id = ? AND conversation_id IS NOT NULL GROUP BY conversation_id`).get(id);
+  if (!n) return null;
+  const subject = { kind: n.conversation_id.startsWith('ntg_') ? 'place' as const : 'chat' as const, id: n.conversation_id };
+  const rows: Measurement[] = [];
+  if (n.reply != null) rows.push({ ...subject, aspect: 'worth', value: 0.4, weight: 0.25, at: n.reply, source: 'reply' });
+  else if (n.dismiss != null) rows.push({ ...subject, aspect: 'worth', value: -0.55, weight: 0.1, at: n.dismiss, source: 'dismiss' });
+  const at = n.tap ?? n.seen;
+  if (at != null) rows.push({ ...subject, aspect: 'timing', value: at - n.sent < 600_000 ? -0.15 : 0.15,
+    weight: 0.05, at, source: n.tap != null ? 'tap' : 'read' });
+  return rows.length ? { key: `outcome:${id}`, at: n.sent, message: id, source: 'outcome', rows } : null;
 }
 
 /** Raw marks have one owner. The synthetic mk_* rows exist for older hubs and must not vote again. */
 function mark(db: Database, id: string): Observation | null {
   const r = messageContext(db, id);
   if (!r || (r.feedback == null && r.alert_mark == null && !r.less_mark)) return null;
-  if (db.query(`SELECT 1 FROM attn_answer a WHERE a.message_id = ? AND ${MIRRORS_MARK}
-      AND NOT (? AND a.scope IS NOT NULL) LIMIT 1`).get(id, +id.startsWith('mml_'))) return null;
   const at = r.marked_at ?? r.feedback_at ?? 0;
+  const down = r.alert_mark === 0 || !!r.less_mark || r.feedback === 'drop';
+  const mirrors = db.query<Row, [string, number, number]>(`SELECT a.* FROM attn_answer a
+    WHERE a.message_id = ? AND a.at >= ? AND ${MIRRORS_MARK}
+      AND NOT (? AND a.scope IS NOT NULL)`).all(id, at, +id.startsWith('mml_'));
+  if (mirrors.some((a) => isNegativeAnswer({ ...a, reason: null }) === down)) return null;
   const vote = r.feedback === 'push' ? 'sound' : r.feedback === 'quiet' ? 'show' : r.feedback === 'digest' ? 'inbox' : 'less';
   const answers = [];
   if (r.less_mark || (r.feedback === 'drop' && r.marked_at == null)) answers.push('less');
