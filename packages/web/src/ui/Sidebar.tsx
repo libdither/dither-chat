@@ -7,6 +7,7 @@ import { personInput } from '../searchInput.ts';
 import { setInboxView } from '../activity.ts';
 import { ago, since } from '../format.ts';
 import { convLabel, convTitle, directsOf, heldByRequest, kindLabel, plainBody, threadWords } from '../model/conversation.ts';
+import { chatTitle } from '../model/nicknames.ts';
 import { authorName, netName } from '../model/identity.ts';
 import { accountsNeedingYou, inboxKeyOf, mailRowsWaiting, rowConvs, unreadThreadsOf, type InboxRow } from '../model/inbox.ts';
 import { communitiesOf, placeConv } from '../model/places.ts';
@@ -227,6 +228,7 @@ export const ConvRow = memo(function ConvRow({
   const lvl = effectiveLevel(c);
   const place = showPlace ? placeLine(c) : '';
   const isChannel = c.shape === 'channel' || c.shape === 'thread';
+  const title = chatTitle(c);
   const com = communitiesOf(c)[0];
   const ctx = useMenu((nav) => (chat ? chatMenu(chat.person, chat.routes, why, nav) : conversationMenu(c, why, false, nav)));
   return (
@@ -247,7 +249,7 @@ export const ConvRow = memo(function ConvRow({
         <span class="row-avatar">
           <Avatar
             id={c.peerPersonId ?? c.id}
-            name={convTitle(c)}
+            name={title}
             url={c.shape === 'direct' && c.peerPersonId ? (db.persons.get(c.peerPersonId)?.avatar ?? c.avatar) : c.avatar}
             size={36}
             square={c.shape !== 'direct'}
@@ -263,7 +265,7 @@ export const ConvRow = memo(function ConvRow({
         <span class="row-top">
           <span class="row-title">
             {isChannel && <Icon name={variantIcon(c.variant, c.shape)} size={13} class="row-kind" />}
-            {isChannel ? convTitle(c) : convLabel(c)}
+            {title}
           </span>
           <CallMark convIds={chat ? chat.routes.map((r) => r.id) : [c.id]} />
           {chat ? (

@@ -8,7 +8,6 @@ import {
   AUTOMATIC,
   AUTOMATIC_HELP,
   convLabel,
-  convTitle,
   crumbs,
   effectiveLevel,
   heldHere,
@@ -21,6 +20,7 @@ import {
   ruleOn,
   visibleAccount,
 } from '../../model.ts';
+import { chatTitle } from '../../model/nicknames.ts';
 import { fitsSplit } from '../../panes.ts';
 import { phone } from '../../phone.ts';
 import { accountsRev, convNamesRev, convRev, db, globalRulesRev, identitiesRev, metaRev, pref, route, setPrefs, setRule, spacesRev } from '../../state.ts';
@@ -334,10 +334,11 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
   const person = chat?.person ?? (c.peerPersonId ? db.persons.get(c.peerPersonId) : null);
   // All chats together: the header is the person's, not one conversation's.
   const all = !!chat?.all;
-  const whoTitle = person && isDirect ? `${person.name}'s profile` : `About ${convTitle(c)}`;
   // A one-route chat edits the person's nickname here. Multi-route chats link to the profile instead.
   const peer = isDirect && !chat ? db.identities.get(peerIdentity(c) ?? '') : null;
   const peerPerson = peer && c.peerPersonId ? db.persons.get(c.peerPersonId) : undefined;
+  const name = chatTitle(c);
+  const whoTitle = person && isDirect ? `${chat?.person.name ?? name}'s profile` : `About ${name}`;
   const openWho = () => nav.go(person && isDirect ? { view: 'profile', person: person.id } : { view: 'profile', conv: c.id });
   return (
     <header class="conv-head" data-track-area="chat header" onContextMenu={onMenu((scope) => (all ? personMenuLazy(chat!.person, undefined, scope) : conversationMenuLazy(c, undefined, false, scope)), nav)}>
@@ -351,7 +352,7 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
         {isDirect || c.shape === 'group' || c.shape === 'self' ? (
           <Avatar
             id={person?.id ?? c.id}
-            name={convTitle(c)}
+            name={name}
             url={person?.avatar ?? c.avatar}
             size={34}
             square={!isDirect}
@@ -371,10 +372,10 @@ export function ConvHeader({ c, onBack, chat }: { c: P.ConversationView; onBack?
               {chat.person.name}
             </button>
           ) : nicknamable(peer) && !peer.isBot ? (
-            <NicknamedName key={peerPerson?.id ?? peer.id} i={peer} person={peerPerson} label={convTitle(c)} title={(peerPerson?.nickname ?? peer.nickname) ? `${whoTitle} (your nickname for ${ownName(peer)})` : whoTitle} onOpen={openWho} />
+            <NicknamedName key={peerPerson?.id ?? peer.id} i={peer} person={peerPerson} label={name} title={(peerPerson?.nickname ?? peer.nickname) ? `${whoTitle} (your nickname for ${ownName(peer)})` : whoTitle} onOpen={openWho} />
           ) : (
             <button class="conv-head-name" data-track="name" title={whoTitle} onClick={openWho}>
-              {convTitle(c)}
+              {name}
             </button>
           )}
           {c.encrypted && !all && (

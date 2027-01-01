@@ -171,8 +171,11 @@ opens (docs/profile.md, "Choosing from the hero"), with Set Nickname… and Remo
 one route has the pencil by its name, for the person at the other end. A chat of several routes has none in its header
 (it links to the profile). In the chat header and on the account tile, the field opens with the displayed name and
 the cursor at the end. To save, press Enter, tap the checkmark or leave the editor. To cancel, press Escape or tap ×.
-Clearing the field removes the nickname. Opening and closing it without changes creates no nickname. Your own profile
-uses the same hero picker for your default name. Individual accounts of yours do not take separate local nicknames.
+Clearing the field removes the nickname. Opening and closing it without changes creates no nickname. When you save in
+the chat header, the header and inbox row show the new name right away. The pencil shows a spinner while saving and a
+brief checkmark when the hub accepts the change. If the save fails, the last synced name returns and an error appears.
+You can edit again while saving. Your own profile uses the same hero picker for your default name. Individual accounts
+of yours do not take separate local nicknames.
 
 `person.name_source` says where a person's name came from:
 

@@ -135,14 +135,26 @@ check(await p.eval<boolean>(`!!document.querySelector('.conv-head .pair-nick-edi
 await click('.conv-head .pair-nick-edit');
 await p.until(`document.activeElement?.classList.contains('pair-nick-input')`, 3000);
 check(await p.eval('document.activeElement.value') === solo.name, 'the chat opens with the displayed name as text');
+// Hold just this PATCH to check both labels before the hub can update them.
+await p.eval(`(() => {
+  const send = window.fetch;
+  window.fetch = (url, opts) => {
+    if (opts?.method !== 'PATCH' || !String(url).endsWith('/api/persons/${solo.id}')) return send(url, opts);
+    window.fetch = send;
+    return new Promise(resolve => { window.releaseNickname = () => resolve(send(url, opts)); });
+  };
+})()`);
 await typeEnter('Buddy');
-await p.until(`document.querySelector('.conv-head .conv-head-name')?.innerText === 'Buddy'`, 5000).catch(() => {});
+const status = `document.querySelector('.conv-head [role="status"]')?.textContent`;
+await p.until(`!!window.releaseNickname && ${status} === 'Saving nickname…'`, 5000);
 check((await p.eval<string>(`document.querySelector('.conv-head .conv-head-name')?.innerText ?? ''`)) === 'Buddy', 'the header says the nickname');
 // The line under it says where a message goes (the network, your account), not the name again (docs/chats.md, The page).
 const line = await p.eval<string>(`document.querySelector('.conv-head .send-line')?.innerText ?? ''`);
 check(!!line && !line.includes('Buddy') && !line.includes(solo.name), 'the line under it says where a message goes, not the name again', line);
 const r1 = await row();
 check(r1.includes('Buddy'), 'the inbox row follows', r1.slice(0, 80));
+await p.eval('window.releaseNickname()');
+await p.until(`${status} === 'Nickname saved'`, 5000);
 const sb = (await fetch(`${hub}/api/bootstrap`).then((r) => r.json())) as any;
 check(sb.persons.find((x: any) => x.id === solo.id)?.name === 'Buddy', 'their person is named by it on the hub', sb.persons.find((x: any) => x.id === solo.id)?.name);
 check(sb.persons.find((x: any) => x.id === solo.id)?.nickname === 'Buddy' && !sb.identities.find((x: any) => x.id === solo.identityIds[0])?.nickname, 'as your nickname for the person, not their account', sb.persons.find((x: any) => x.id === solo.id)?.nickname);
@@ -151,7 +163,7 @@ await click('.conv-head .pair-nick-edit');
 await p.until(`document.activeElement?.classList.contains('pair-nick-input')`, 3000);
 await clearFocused();
 await typeEnter('');
-await p.until(`document.querySelector('.conv-head .conv-head-name')?.innerText === ${JSON.stringify(solo.name)}`, 5000).catch(() => {});
+await p.until(`${status} === 'Nickname saved' && document.querySelector('.conv-head .conv-head-name')?.innerText === ${JSON.stringify(solo.name)}`, 5000);
 const back = (await fetch(`${hub}/api/bootstrap`).then((r) => r.json())) as any;
 check(
   (await p.eval<string>(`document.querySelector('.conv-head .conv-head-name')?.innerText ?? ''`)) === solo.name && back.persons.find((x: any) => x.id === solo.id)?.name === solo.name && !back.persons.find((x: any) => x.id === solo.id)?.nickname,
