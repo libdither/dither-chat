@@ -93,6 +93,9 @@ describe('BootstrapThread (GET /api/bootstrap)', () => {
     store.presenceNow.set(idn, 'online', ['desktop'], 'acc_demo-signal');
 
     const { server, base } = makeServer(store, dir);
+    // Publish the pending presence frame before the worker snapshots the journal. Otherwise
+    // the frame can become due between that snapshot and the comparison on the main thread.
+    server.flush(true);
     expect(server.bootstrapThread.usingWorker).toBe(true);
 
     const res = await fetch(`${base}/api/bootstrap`);
