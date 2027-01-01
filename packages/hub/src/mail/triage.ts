@@ -49,7 +49,7 @@ import { BAND_DECISION, readAffinityOf, type Participation } from '../loudness.t
 import { storedReason } from '../store/shared.ts';
 import { loudViewOf, type Store, type StoredLoud } from '../store.ts';
 import { URGENT, type Triage } from '../triage.ts';
-import { mailWaitVector, scoreValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
+import { mailWaitVector, computeMessageValue, decideInterrupt, scoreValue, storedValue, valueLoudness, valueReasons, type MailKind } from '../value.ts';
 import type { InboxSource } from '../sources/types.ts';
 import type { TriageVotes } from '../votes.ts';
 import { mailAttention, type MailTriageFacts } from './attention.ts';
@@ -700,7 +700,7 @@ class MailTriage {
     } else if (mailKind === 'automated') {
       pReply = Math.max(0, Math.min(0.8, actionOrInvite * 0.65));
     } else {
-      const owed = d.triage.owedOf?.(m.thread_id) ?? null;
+      const owed = d.triage.owedOf?.(m.thread_id, now)?.chance ?? null;
       const baseP =
         mailKind === 'direct'
           ? (known ? 0.35 : 0.03) + (f.reply ? 0.25 : 0) + (f.question ? 0.15 : 0) + actionOrInvite * 0.25
@@ -771,7 +771,8 @@ class MailTriage {
       spoofed: !!body.spoof,
       ...(rule ? { rule } : {}),
     };
-    const shadowVal = scoreValue(valInput);
+    const messageValue = computeMessageValue({ ...valInput, confidence: contentScores ? 0.9 : 0.5 });
+    const shadowVal = decideInterrupt(messageValue, undefined, valInput.priceCtx, valInput);
     const finalLoudness = rule === 'always' ? (body.spoof ? 79 : 100) : valueLoudness(shadowVal);
     const ruleLabel = starred ? `From ${name}, who is set to always alert` : code ? 'A sign-in code: you are waiting for it' : listOnly ? 'List only' : undefined;
     const valReasons = valueReasons(shadowVal, { rule: ruleLabel, part });
@@ -781,6 +782,7 @@ class MailTriage {
       live: d.triage.valueLive,
       reasons: valReasons,
       part,
+      messageValue,
       shadowVal,
       ...(ruleLabel ? { rule: ruleLabel } : {}),
     };
@@ -957,8 +959,8 @@ class MailTriage {
   factsOf(ids: string[]): Map<string, MailTriageFacts> {
     const out = new Map<string, MailTriageFacts>();
     if (!ids.length) return out;
-    for (const r of this.hub.store.all<Row>('SELECT message_id, delivered, decision, score, facts, reasons FROM mail_triage WHERE message_id IN (SELECT value FROM json_each(?))', JSON.stringify(ids))) {
-      out.set(r.message_id, { pushed: !!r.delivered, alert: !!r.delivered && r.decision === 'push', importance: r.delivered ? (r.score ?? null) : null, question: !!json<Partial<Facts>>(r.facts, {}).question, reason: json<string[]>(r.reasons, [])[0] ?? null });
+    for (const r of this.hub.store.all<Row>(`SELECT message_id, delivered, decision, score, facts, reasons, json_extract(loud_view, '$.messageValue') AS value_json FROM mail_triage WHERE message_id IN (SELECT value FROM json_each(?))`, JSON.stringify(ids))) {
+      out.set(r.message_id, { value: storedValue(r.value_json), pushed: !!r.delivered, alert: !!r.delivered && r.decision === 'push', importance: r.delivered ? (r.score ?? null) : null, question: !!json<Partial<Facts>>(r.facts, {}).question, reason: json<string[]>(r.reasons, [])[0] ?? null });
     }
     return out;
   }

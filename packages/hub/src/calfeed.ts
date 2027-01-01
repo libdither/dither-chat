@@ -27,6 +27,7 @@
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
 import { bandOf, calAnswerOf } from '@dither-chat/protocol';
+import { attemptSounded } from './notification-attempts.ts';
 import { carrier, seenContext } from './seen.ts';
 
 type Row = Record<string, any>;
@@ -287,7 +288,7 @@ export class CalibrationFeed {
   situation(messageId: string, conv: string, ts: number, author: string | null, loud: number, now: number): Situation {
     const db = this.db;
     const n = carrier(db, messageId, conv, ts);
-    const did: P.CalAnswer = !n ? 'inbox' : n.alert === 1 ? 'sound' : 'show';
+    const did: P.CalAnswer = !n ? 'inbox' : attemptSounded(n) ? 'sound' : 'show';
     const ev = (event: string) => (n ? ((db.query('SELECT MIN(at) AS at FROM notification_event WHERE notification_id = ? AND event = ?').get(n.id, event) as Row)?.at ?? null) : null) as number | null;
     const first = (...xs: (number | null | undefined)[]) => {
       const ok = xs.filter((x): x is number => typeof x === 'number');

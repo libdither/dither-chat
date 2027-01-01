@@ -32,7 +32,7 @@ Opens are visits to the chat of 5 s or more in use (`labels.ts` `OPEN_DWELL`), o
 
 | Metric | Value | n |
 | --- | --- | --- |
-| `alert.opened`, `conversation.opened`, `list.opened` | the share of notifications after which you opened that chat within 3 hours | notifications that day that a push server took (`accepted`), by the tier of their message (push = Alert, quiet = Conversation, digest = List) |
+| `alert.opened`, `conversation.opened`, `list.opened` | the share of notifications after which you opened that chat within 3 hours | notifications that day that a push server took (`accepted`), by the tier of each attempt (push = Alert, quiet = Conversation, digest = List), falling back to the message tier for older records |
 | `importance.auc` / `_start` / `_candidate` | for each chat with messages that day outside the Conversation tier, its highest importance against whether you opened it within a day of one of them: the chance an opened chat outranks one not opened (AUC) | chats |
 | `importance.ap` / `_start` / `_candidate` | the same chats sorted by importance: average precision, how near the top the opened ones are | chats |
 | `alert.auc` / `_start` / `_candidate` | Messages the local model read (and not kept to the list): the alert chance against whether you wrote in that chat within 3 hours | messages |
@@ -81,7 +81,9 @@ no budget: the counts are kept and shown as they are.
   the first push about its chat in five minutes, one after only silent ones, or one to you, and none while a computer
   was in use in the last two minutes), a call ringing, a reminder. The hub keeps it with the notification
   (`notification.alert`, written when the push servers answer: notify.ts `sounded`), and counts it when a push server
-  took the push. Before that was kept, the scorecard plays the hub's rule back over the log: the chat's triage
+  took the push. An attempt still warming or superseded before acceptance does not count. Only legacy records
+  without an attempt tier can count without acceptance data.
+  Before sound outcomes were kept, the scorecard plays the hub's rule back over the log: the chat's triage
   decision, the burst, a mention of you, and the computer stays then; mail's and notices' alerts have no triage row
   there and are not played back, so days before the column count none of theirs. A device in Do Not Disturb, or a
   phone set silent, still counts: the hub cannot know.

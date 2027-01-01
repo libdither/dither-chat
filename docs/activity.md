@@ -92,8 +92,9 @@ before 2026-11-12 each such start was logged as another tap of that push, a stay
 
 `notification` keeps the kind (`message`, `held` for the quiet-hours summary, `request` for a request waiting on you,
 docs/add.md; `ring` for a call ringing you, docs/calls.md; rows of kind `digest` are from before the tiers, when a daily digest notification existed), the message and
-conversation, when it was sent, how many registrations it went to and how many push servers took it, the first
-time any device said each outcome, and the visit the tap led to; for 15 days also the words it went out with
+conversation, the tier of that attempt, when it was sent, how many registrations it went to and how many push
+servers took it, the first time any device reported each outcome, and the visit the tap led to. For 15 days
+it also keeps the words it went out with
 (`title`, `body`, `look`) and whether a computer was in use, for the Notification calibration page
 ([notifications.md](notifications.md#where-you-saw-it)). `notification_device` keeps each registration it went to,
 by its label then. `notification_event` keeps each device's word, once per device and outcome, and with `shown` (or
@@ -171,7 +172,8 @@ counts so a consumer can weigh small numbers (smoothing toward a prior is the co
 `ActivityStore.features(conversationId)` gives `{ conversation, person }` and caches it for 5 minutes. A busy channel's
 90 days are tens of thousands of messages, most of a second to read, so triage uses `featuresSliced`, which reads
 them a page at a time with a turn of the hub's event loop between (docs/perf.md, "Live traffic"); the features are
-the same. Settings →
+the same. Live triage uses a warm cache immediately. On a miss it proceeds without those optional features.
+The hub starts a sliced scan on a later event-loop turn, after the decision and notification have committed. Settings →
 Privacy → "What it has learned" shows them for the busiest places; `GET /api/activity/features` returns them.
 
 ### Where they plug in
@@ -213,9 +215,11 @@ Both are JSON lines, downloadable from Settings → Privacy.
 - **`GET /api/activity/export`**: the log as kept. A header line `{type: 'activity-log', settings}`, then every
   visit `{type: 'visit', ...}` and every notification `{type: 'notification', ..., events: [{device, event, at}]}`.
 - **`GET /api/activity/examples`**: one line per triaged message within retention, for training and evaluating the
-  model. Its metadata (conversation, network, shape, variant, members, kind, mentions you, replies to you, in a
+  model. Both training and this export prefer a Sound that reached a device over an earlier Show. They keep
+  observations such as a display, a tap and the visit it opened from either attempt.
+  Each line includes metadata (conversation, network, shape, variant, members, kind, mentions you, replies to you, in a
   thread, bot, starred (`authorStarred`: false for everyone since stars were cleared on 2026-11-10), author's
-  person), triage's decision (the tier's code), score (its importance), reasons (a model's reason is replaced by
+  person), triage's decision (the tier's code), score (delivery loudness divided by 100), reasons (a model's reason is replaced by
   "Model", since it may paraphrase the message), and `feedback`; `inputs`, what triage knew from the log then (if
   kept); and `outcome`: notified, delivered, shown, suppressed, in-app, tapped, time to tap, dismissed, replied from
   the notification, seen live, opened after, dwell, replied after, and how long it was observed (up to a day). Then a

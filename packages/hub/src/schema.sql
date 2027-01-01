@@ -556,6 +556,7 @@ CREATE TABLE IF NOT EXISTS notify_state (
   band TEXT NOT NULL CHECK (band IN ('push', 'quiet', 'digest')),
   message_id TEXT,                           -- null for rows adopted from an older hub
   trigger_ts INTEGER NOT NULL,
+  alert_id TEXT,                             -- newest Sound trigger, retained across silent updates
   read_ts INTEGER NOT NULL DEFAULT 0,
   phone_sound_at INTEGER,
   desk_sound_at INTEGER,
@@ -630,7 +631,7 @@ CREATE TABLE IF NOT EXISTS notify_rule (
 CREATE TABLE IF NOT EXISTS triage (
   message_id  TEXT PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
   decision    TEXT NOT NULL CHECK (decision IN ('push', 'quiet', 'digest', 'drop', 'silent')),
-  score       REAL,                          -- its importance, 0 to 1: the list and the inbox sort by it
+  score       REAL,                          -- delivery loudness / 100, also the fallback for rows without value_json
   reasons     TEXT NOT NULL,                 -- JSON string[]
   decided_by  TEXT NOT NULL,                 -- 'rules' | 'model' | 'learned'
   feedback    TEXT CHECK (feedback IN ('push', 'quiet', 'digest', 'drop')),  -- a vote from before the tiers: the level you voted it to
@@ -647,6 +648,9 @@ CREATE TABLE IF NOT EXISTS triage (
   marked_at   INTEGER,
   loud        REAL,                          -- its loudness on the one scale, 0 to 100 (loudness.ts), deciding or in shadow
   loud_view   TEXT,                          -- JSON { band, live, parts, reasons, why, moment }: what the loudness was worked out from
+  value_json  TEXT,                          -- MessageValue, independent of delivery price
+  alert_at    INTEGER,                       -- when a Sound was planned, for historical inbox replay
+  initial_json TEXT,                         -- fast tier and ranking inputs until the refinement timestamp
   message_ts  INTEGER                        -- the message's ts, kept with the decision (setTriage) for both inbox indexes
 );
 CREATE INDEX IF NOT EXISTS triage_created ON triage(created_at);
@@ -899,6 +903,7 @@ CREATE TABLE IF NOT EXISTS notification (
   visible_at      INTEGER,                   -- first confirmed foreground exposure of this message
   replied_at      INTEGER,
   visit_id        TEXT,                      -- the visit the tap led to
+  tier            TEXT,                      -- tier of this attempt, retained after its preview expires
   alert           INTEGER,                   -- 1: it sounded where it went (an alert's first push of a burst, a ring); NULL: from before this was kept
   -- What the devices drew, for the Notification calibration page (docs/notifications.md, "Where you saw it"): the words
   -- the hub sent, kept WORDS_KEPT (activity.ts) and then cleared; the rest stays with the row.

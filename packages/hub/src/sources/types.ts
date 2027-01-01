@@ -10,6 +10,7 @@ export interface InboxSource {
   readTs?(id: string): number | null;
   gatherDelivery?(id: string, messageId: string): Omit<Grouped, 'alert'> | null;
   attention?: AttentionSource;
+  changed?(): void;
   tallies?(author: string): Tally[];
   voteExamples?(now: number): Example[];
   mark?(id: string, marks: TriageMarks, now: number): TriageMarks | undefined;

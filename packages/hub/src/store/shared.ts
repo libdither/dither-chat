@@ -8,7 +8,7 @@ import type * as P from '@dither-chat/protocol';
 import { foldSearch as fold } from '@dither-chat/protocol';
 import { sharedLine } from '../feed.ts';
 import { alertBar, type Facts } from '../learn.ts';
-import type { ValueDecision } from '../value.ts';
+import type { MessageValue, ValueDecision } from '../value.ts';
 import type { TableRow } from './rows.generated.ts';
 
 /** Use TableRow for tables and projections. Dynamic joins and computed expressions have their own result shapes. */
@@ -178,6 +178,8 @@ export interface StoredLoud extends P.LoudView {
   why?: string[];
   moment?: string[];
   shadowVal?: ValueDecision;
+  /** Mail and notices store their value alongside their existing breakdown. */
+  messageValue?: MessageValue;
   legacyBand?: P.LoudBand;
 }
 

@@ -245,7 +245,7 @@ export class NotifyQueue {
     const group = delivery.plan(s.tag, id, 'quiet', addressed, now);
     if (!group) return;
     const words = delivery.words(s.tag, id, group)!;
-    const nid = activity.notification({ kind: 'message', messageId: id, conversationId: s.tag }, now);
+    const nid = activity.notification({ kind: 'message', messageId: id, conversationId: s.tag, tier: 'quiet' }, now);
     const look = store.notifyLook(s.tag, id);
     if (nid) activity.composed(nid, { title: words.title, body: words.body, look: lookOf({ ...group, ...look }, 'quiet'), computerInUse: delivery.inUse(now) });
     this.stage(s.tag, group, devices.quietOn(s.tag, addressed), nid, m.score, {}, words.title, words.body);
@@ -434,11 +434,33 @@ export class NotifyQueue {
     const trigger = original && original.id !== s.message_id ? this.source(tag, original.id) : previewSource;
     const soundUntil = original ? Math.min(original.ts + STALE_SOUND_MS, trigger.until) : 0;
     const owedForced = !!original?.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, original.id, level));
-    const owed = original && original.ts > read && now < soundUntil && allowed(original.addressed) &&
+    // A swipe can arrive while warming, backing off, or waiting to leave the desk.
+    // Scope dismissal to notifications that actually carried or could have included the item,
+    // so swiping an old notification during transit/polling lag never drops a brand-new message.
+    const wasDismissed = (msgId: string, msgTs: number, itemNid: string | null, fallbackAt: number) => {
+      const knownAt = store.one<{ at: number | null }>(
+        `SELECT COALESCE(
+           (SELECT created_at FROM triage WHERE message_id = ?),
+           (SELECT sent_at FROM notification WHERE id = ?),
+           ?
+         ) AS at`, msgId, itemNid, fallbackAt,
+      )?.at ?? fallbackAt;
+      const floor = Math.max(msgTs, knownAt);
+      return !!store.one(
+        `SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at IS NOT NULL
+         AND (message_id = ? OR (sent_at >= ? AND dismissed_at >= ?)) LIMIT 1`,
+        tag, msgId, floor, floor,
+      );
+    };
+    const owedDismissed = original ? wasDismissed(original.id, original.ts, original.nid, original.ts) : false;
+    const previewDismissed = s.message_id === original?.id
+      ? owedDismissed
+      : wasDismissed(s.message_id, s.trigger_ts, s.nid, s.updated_at);
+    const owed = original && original.ts > read && !owedDismissed && now < soundUntil && allowed(original.addressed) &&
       !trigger.list && !trigger.quiet && level !== 'quiet' && (level !== 'digest' || owedForced) &&
       (!watched || owedForced) ? original : undefined;
     const previewForced = !!s.forced && (!chat || level !== 'digest' || delivery.chatForced(tag, s.message_id, level));
-    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > read && now < previewSource.until &&
+    const preview = (phone(r) || s.band === 'push') && s.trigger_ts > read && !previewDismissed && now < previewSource.until &&
       (s.band === 'digest' || (!previewSource.list && (level !== 'digest' || previewForced))) &&
       allowed(!!s.addressed) && (!watched || previewForced);
     const id = preview ? s.message_id : owed?.id;

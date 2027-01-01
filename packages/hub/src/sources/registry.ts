@@ -20,6 +20,10 @@ export class InboxSourceRegistry {
     delivery.restore();
   }
 
+  changed(id: string) {
+    this.sources.get(id)?.changed?.();
+  }
+
   get attention(): readonly AttentionSource[] {
     return this.rows;
   }

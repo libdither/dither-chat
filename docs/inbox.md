@@ -110,9 +110,9 @@ group chat, named by its subject: the envelope tile, the subject without Re: or 
 `threadName`, `threadSnippet`). Ctrl+K and search's Jump to find it by its people's names too. The Mail filter keeps rows with mail in them; Direct messages keeps people's rows, mail or not; Groups the
 rest. With no mail account nothing here changes.
 
-The score uses metadata only: who wrote, when, who replied to whom, mentions, the conversation's shape and member
-count, unread state, triage's stored decisions (the tier and the importance) and time spent and where you were
-(`usage.ts`). It never reads message text. "Asks a question" comes from triage's stored decision, not from the text.
+The score uses metadata about participants, replies, mentions, conversation shape, unread state and time
+spent in each place (`usage.ts`). It also uses triage's stored decisions and message values. The inbox never
+reads message text. Even the question flag comes from triage.
 
 Code: `packages/hub/src/attention.ts` (features and score), `rank.ts`, `rankhistory.ts` and `ranker.ts` (the
 learned order), `packages/web/src/inbox.ts` (the order on screen), `ordering.ts` (the snapshot rules, shared with
@@ -121,7 +121,7 @@ the sidebar, and the filter: `filterKeeps`), `ui/Sidebar.tsx` (`InboxSidebar`).
 ## Inbox sources
 
 The hub shares one [InboxSourceRegistry](../packages/hub/src/sources/registry.ts) through `triage.inbox`.
-At startup `main.ts` supplies requests, approvals, mail and notices in that order, then the registry calls
+At startup `runtime/create-hub.ts` supplies requests, approvals, mail and notices in that order, then the registry calls
 `delivery.restore()` so it can consult every read marker. A source supplies only the
 [operations](../packages/hub/src/sources/types.ts) it supports.
 
@@ -130,6 +130,14 @@ rules. For other IDs the first source with a result wins, including an empty cha
 Read markers fall back to the chat database when no source claims the ID. Attention rows, author tallies and
 training examples include every participating source in registration order. The first source to accept a
 mark handles it, with chat as the fallback.
+
+The hub also [scores approvals and message requests](../packages/hub/src/sources/actions.ts). Waiting approvals
+start at 72 points and requests at 68. Each waiting item adds two points up to eight. Spam and requests for
+other people do not count. With nothing waiting, unread approvals and recent history decay with a three-day
+half-life. The hub sends scores and reasons in the same attention snapshot and updates as chats. On an older
+hub without those scores, the web app falls back to unread state and recency. Bootstrap sends a shared
+`attentionAt` for scores computed together. Rows updated separately retain their own `at`. The client
+restores each timestamp before storing its snapshot.
 
 ## The score
 
@@ -144,7 +152,7 @@ score = max(owed, unread + pinged, live) + importance + relationship + noise + a
 owed         = 60 × P(needs a reply)                                  needsreply.ts, over the owed table (owed.ts)
 unread       = 8 + 12 × min(addressed, 3) + 3 × min(other, 3)         when anything is unread
 pinged       = 15, and 40 more for an alert                            an alert or Conversation message, unread, unseen
-importance   = 25 × triage's importance, 0..1                          of the newest message in a tier, unread, unseen
+importance   = 25 × current importance, 0..1                          of the unread alert or latest unread tiered message
 live         = 30 × 2^(−since your last message / 30 min)              you and they wrote within an hour of each other
 relationship = 25 × strength                                           strength 0..1
 noise        = 20 × fit if fit < 0, else 8 × fit                       fit −1..1
@@ -322,7 +330,10 @@ A mark says that outright, and overrides it (replymarks.ts, since 2026-11-12):
 - **Reply needed** (`needs`) keeps the turn owed in full (60 points, `owed.held`) at any age for a week from the mark
   (`NEEDS_HOLD`), until you answer. On a message that was not meant for you (a group's chatter) it makes a turn of
   its own (`kind: 'marked'`). The row says "You marked it Reply needed", and its `AttentionView` has
-  `replyMark: 'needs'`. It moves the row and never notifies: triage and the phone do not read it.
+  `replyMark: 'needs'`. Marking the message moves the row without sending a notification. For future messages,
+  `Attention.openReply` pairs the chance with the open turn's author key and message ID. In a DM the chance
+  applies to the conversation. In groups and channels the same person's follow-ups inherit it. Other people's
+  messages inherit it only when they quote or reply to the open message or belong to its linked thread.
 
 A mark is on a message, and covers the whole chat as you see it. On a DM of a chat of several routes
 (docs/chats.md), No reply needed also settles each other route whose open turn began by then, up to its newest
@@ -371,18 +382,22 @@ you never take part in therefore does not need you, and a mention in it lifts it
 
 For a shared conversation the inbox and delivery both use the furthest read marker across accounts. Reading on
 one account clears the alert even if another account's badge is behind. Network badge counts remain separate.
-When a tiered message is unread, the hub looks for the newest Sound after both that marker and the last swipe,
-within the past day. It supplies the pin and its reason even if a quieter message followed. Without one, the
-latest tiered unread supplies the usual score ([notifications.md](notifications.md), `Attention.input`).
+When a tiered message is unread, `Attention.input` checks the Sound trigger in `notify_state.alert_id` against
+the read position, the delivery watermark, the last swipe and the one-day window. It supplies the pin and its
+reason even if a quieter preview followed. If the trigger was deleted or there is no state row, the hub looks
+for surviving unread Sounds with a recorded plan, falling back to legacy decisions without a value.
+A modern Sound rating skipped during delivery cannot pin the row.
+Without a fresh alert the latest tiered unread supplies the usual score ([notifications.md](notifications.md), `Attention.input`).
 
 - **A Conversation message** adds `pinged`, 15 points, and the row's reason is triage's first reason for it.
 - **An alert** adds those 15 and 40 more (`alerted`), and 1,000 on top of the whole score, the formula's or the
   learned one (`ALERT_PIN`): a conversation with an alert you have not seen sorts before everything else, whatever
   the order learned. Its reason starts "Alerted you:". The pin lasts a day at most (`PIN_FOR`): what could not wait
   an hour is, a day later, an unread message like any other.
-- **Its loudness**, over 100 (`loudness.ts`, [notifications.md](notifications.md#one-scale-loudness)), adds 25 times
-  itself: how loud it is now, with a person owed a reply already in it. The learned order and its exploring stay as
-  they are.
+- **Importance** adds up to 25 points. [MessageValue](notifications.md#notifications-and-message-value) is
+  independent of the price of interrupting you. `inboxImportance(value, now - ts)` combines the value of
+  reading (a week's half-life), urgency lost over the next hour and the chance of owing a reply (a day's
+  half-life), weighted by worth. The old loudness divided by 100 or the stored score covers legacy rows.
 
 **The loudness edge.** A row whose latest message the page holds with a loudness of 30 or more (Show and above)
 has a thin bar on its left while it is unread, stronger the louder it was (`loudness.ts` `loudByConv`, `loudEdge`).
@@ -574,7 +589,7 @@ in the order on screen, a DM as its person, then the rest by the latest message.
 
 | | |
 |---|---|
-| bootstrap `attention` | `AttentionView[]`: `{ id, score, needs, reasons, owedSince, replyMark?, needsReply?, at }` for every listed conversation, and `kind: 'mail'` with a mail thread's id for each listed thread |
+| bootstrap `attention` | `{ id, score, needs, reasons, owedSince, replyMark?, needsReply?, at? }` (missing `at` uses `attentionAt`) for every listed conversation, with `kind` set for mail, notices, approvals and requests (`mail`, `notice`, `approval`, `requests`) |
 | event `{ t: 'attention', items, removed }` | changed scores, and conversations no longer listed |
 | `GET /api/attention` | `{ now, items }` |
 | `GET /api/attention/:conversationId` | everything about one score: the formula's parts, noise, relationship, reply rate, usual reply time; `learned`: the model's open and send chances and points, and the sampled points the inbox sorts by while exploring |
@@ -673,9 +688,14 @@ and `chatter` (log-compressed trailing messages/day from `ConvState.received`) s
 megagroups separate cleanly. Sign constraints (`FLOORED` on `formula`, `unread`, `mentions`, `owed`, `live`, `pinged`,
 `direct`, `mailTo`, `mailFlagged`; `CEILED` on `group`, `groupSize`, `chatter`, `muted`, `unreadOther`) keep
 lurk-opens in busy groups from overpowering DMs, owed replies, and direct emails. Never what was said. Triage's importance reaches it
-only through the formula's score. The inbox as rebuilt for learning (`seenAt` in `rankhistory.ts`) reads alerts,
-Conversations and importance as the live score does; it does not replay a swipe, so a row swiped away counts a
-little more there than it did.
+through the formula's score. The separate endorsed-minutes feature retains its fitted scale. Replay
+(`seenAt` in `rankhistory.ts`) evaluates the same value at each historical age. It uses `triage.alert_at` to
+tell a planned Sound from a skipped one after the durable trigger has moved on. A late judgment preserves the
+original decision time and saves the first value, tier and time of the change in `triage.initial_json`. The
+replay uses that first version until the change. A message entering a notified tier starts to count in the
+decayed notification total then, weighted by its original age. Show to Sound still counts once.
+Replay applies recorded swipes only from the time they happened,
+removing the notification bonus and pin while leaving the unread count intact.
 
 **What triage knows, tried as features (2026-11-10, before the tiers).** Under the four levels the tiers replaced:
 where triage put the newest unread message it decided on (Important, Active, Digest, Not interesting, or none: your
@@ -766,7 +786,9 @@ invert them. Both the open and send chances use the same `FLOORED` and `CEILED` 
 
 Unread notices rated `inbox`, `show`, or `sound` also join the unified inbox (`notices/attention.ts`,
 `AttentionView.kind = 'notice'`) under the `All` filter, alongside chats, personal mail, and triaged bulk mail
-(automated invites and regularly-read newsletters).
+(automated invites and regularly-read newsletters). For new values, a notice scores 18 plus 72 times current
+importance, before any alert pin. Bulk mail has a floor of 18 plus 35 times current importance, with up to
+25 more points for a delivered notification that remains unread and undismissed.
 
 **Why.** A week of opens once taught the model that unread DMs you owe a reply in are opened less. They were at the
 top of the list anyway, so every open of something else counted against them, and a fresh DM sank to row 14.

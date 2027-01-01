@@ -48,3 +48,13 @@ test('thousands of topics in a few channels index as the copying version did', (
   expect([...db.threads]).toEqual([...old]);
   expect(db.threads.get('c')!.length).toBe(3000);
 });
+
+test('bootstrap restores shared inbox score times and retains individual and legacy times', () => {
+  const db = emptyDb();
+  const item = { id: 'requests', kind: 'requests' as const, needs: true, score: 70, reasons: [], owedSince: 100 };
+  applyBootstrapTo(db, boot({ attentionAt: 200, attention: [item, { ...item, id: 'other', at: 250 }] }));
+  expect(db.attention.get(item.id)).toEqual({ ...item, at: 200 });
+  expect(db.attention.get('other')?.at).toBe(250);
+  applyBootstrapTo(db, boot({ attention: [{ ...item, at: 300 }] }));
+  expect(db.attention.get(item.id)?.at).toBe(300);
+});

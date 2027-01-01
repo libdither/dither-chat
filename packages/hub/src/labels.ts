@@ -10,6 +10,7 @@
  */
 import type { Database } from 'bun:sqlite';
 import type * as P from '@dither-chat/protocol';
+import { attemptSql, messageOutcome } from './notification-attempts.ts';
 import { SELF_SQL } from './interact.ts';
 
 type Head = P.TriageHead;
@@ -151,7 +152,11 @@ export function gatherOutcomes(db: Database, from: number, to: number, opts: Gat
     (db.query(`SELECT DISTINCT r.message_id FROM reaction r JOIN message m ON m.id = r.message_id WHERE m.ts >= ? AND m.ts < ? AND r.identity_id IN ${SELF_SQL}`).all(from, to) as Row[]).map((r) => r.message_id as string),
   );
   const notes = new Map<string, Row>();
-  for (const n of db.query(`SELECT * FROM notification WHERE kind = 'message' AND message_id IS NOT NULL AND sent_at >= ?`).all(from - HOUR) as Row[]) if (!notes.has(n.message_id)) notes.set(n.message_id, n);
+  const attempts = db.query(`SELECT n.*, n.rowid AS rid, ${attemptSql(db).tier} AS attempt FROM notification n
+    WHERE kind = 'message' AND message_id IS NOT NULL AND sent_at >= ?`);
+  for (const n of attempts.iterate(from - HOUR) as Iterable<Row>) {
+    notes.set(n.message_id, messageOutcome(notes.get(n.message_id), n));
+  }
   const visitById = new Map<string, Row>();
   const visitsByConv = new Map<string, Row[]>();
   const visitsByPerson = new Map<string, Row[]>();

@@ -7,6 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type * as P from '@dither-chat/protocol';
+import { inboxImportance } from '../src/value.ts';
 import { ActivityStore } from '../src/activity.ts';
 import { Attention, freshState, scoreConversation, VOTE_HALF_LIFE, voteDirection, votesAt, type ScoreInput } from '../src/attention.ts';
 import { EXPLORE_REASON } from '@dither-chat/protocol';
@@ -358,7 +359,12 @@ describe('what triage knows, as features', () => {
       turnFacts: [],
     };
     const world: World = { convs: new Map([['c1', conv]]), stays: [], logStart: 0, tallies: new Map(), self: new Set(), selfPerson: null, votes: new Map([['c1', [{ at: T0 + HOUR, dir: -1 }]]]) };
+    const value = conv.incoming[0].value = { worth: 1, urgency: [0.2, 0.5, 0.2, 0.1], owed: 0.4, addressed: true, version: 1, confidence: 0.9 };
+    conv.incoming[0].alertAt = null;
+    expect(seenAt(world, T0)[0].input.alerted).toBe(false);
+    conv.incoming[0].alertAt = T0;
     const now = seenAt(world, T0)[0].input;
+    expect(now.importance).toBe(inboxImportance(value, 30 * MIN));
     // Not decided (the newest) and not yet triaged (triagedAt > T0) are both passed over, falling back to the earlier
     // already-triaged unread message (just as live scoring would before the newer triage row exists).
     expect(now.level).toBe('push');
@@ -368,6 +374,8 @@ describe('what triage knows, as features', () => {
     expect(later.level).toBe('digest');
     expect(later.alerted).toBe(true);
     expect(later.valueEndorsed).toBe(6.4);
+    expect(later.importance).toBe(inboxImportance(value, 30 * MIN + 2 * HOUR));
+    expect(later.importance!).toBeLessThan(now.importance!);
     conv.incoming[1].level = 'digest';
     const inboxFollowup = seenAt(world, T0 + 2 * HOUR)[0].input;
     expect(inboxFollowup.alerted).toBe(true);

@@ -150,7 +150,7 @@ async function main() {
     await page.goto('about:blank');
     await page.goto(`${base}/#/inbox`);
     await until(`${size}: the inbox list`, () => page.eval(`!!document.querySelector('.sidebar .conv-row')`));
-    await click(page, '.sidebar .conv-row', `${size}: a conversation in the list`);
+    await click(page, '.sidebar .conv-row[data-row^="cnv_"], .sidebar .conv-row[data-row^="person:"]', `${size}: a conversation in the list`);
     await until(`${size}: a conversation's messages`, () => page.eval(`location.hash.startsWith('#/inbox/c/') && !!document.querySelector('.timeline-scroll .msg')`));
     if (phone) {
       await click(page, '.icon-btn.back', `${size}: back from the conversation`);

@@ -205,7 +205,7 @@ export class Notifier {
     const quiet = devices.quietOn(conversationId, addressed);
     const planned = held ? null : delivery.plan(conversationId, messageId, tier, addressed, now, !!hold.rule, downgraded, !!jobs);
     if (!held && jobs && !planned) return false;
-    const nid = activity.notification({ kind: held ? 'held' : 'message', messageId, conversationId });
+    const nid = activity.notification({ kind: held ? 'held' : 'message', messageId, conversationId, tier });
     const look = n.look ?? store.notifyLook(conversationId, held ? undefined : messageId);
     const pageLook = look.network === 'notice' ? {} : look;
     const keep = held ? { keep: true as const } : {};

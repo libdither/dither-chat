@@ -62,7 +62,7 @@ export const FEATURES = [
   'notInteresting',
   'votedUp',
   'votedDown',
-  // Physical attention-value signal from value.ts (endorsed minutes on the latest unread message).
+  // Preserve the fitted scale of endorsed minutes. Age-dependent importance enters through the formula.
   'valueEndorsed',
   // A mail thread's row (MAIL_FEATURES): 0 on every conversation's.
   'mail',
@@ -91,6 +91,7 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
   // Split unread into addressed (DMs and direct mentions) vs background group/channel chatter so 100 unaddressed
   // group messages do not masquerade as unread DMs.
   const { addressed: unreadAddressed, wild, other: unreadOther } = splitUnread(x);
+  const endorsed = x.valueEndorsed ?? 0;
   return {
     bias: 1,
     formula: s.score / 10,
@@ -125,7 +126,7 @@ export function rankFeatures(x: ScoreInput, s: Scored, bond = 0): Features {
     notInteresting: x.level === 'drop' ? 1 : 0,
     votedUp: Math.log1p(x.votes?.up ?? 0),
     votedDown: Math.log1p(x.votes?.down ?? 0),
-    valueEndorsed: x.valueEndorsed && x.valueEndorsed > 0 ? Math.min(2, Math.log1p(x.valueEndorsed) / 3) : 0,
+    valueEndorsed: endorsed > 0 ? Math.min(2, Math.log1p(endorsed) / 3) : 0,
     ...NO_MAIL,
   };
 }

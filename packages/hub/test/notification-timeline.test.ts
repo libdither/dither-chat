@@ -7,6 +7,8 @@ import { BrowserClears } from '../src/clears.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { Notifier } from '../src/notify.ts';
+import { loadWorld, Rebuild, seenAt } from '../src/rankhistory.ts';
+import { inboxImportance, storedValue } from '../src/value.ts';
 import { SendQueue } from '../src/sendqueue.ts';
 import { pushPayload } from '../src/webpush.ts';
 import { Store } from '../src/store.ts';
@@ -67,11 +69,11 @@ function timeline() {
     const d = (await triage.decide(id, now))!;
     store.setTriage(id, d, d.facts);
     att.triaged(id, d);
-    sync();
     if (d.decision === 'push' || d.decision === 'quiet') {
       notifier.message(d.title, d.body, cid(name), id, d.reasons, {}, 'message', d.decision, d.score, { rule: d.forced });
       await notifier.last;
     }
+    sync();
     return d;
   }
   return { store, att, activity, triage, delivery, sync, ingest, arrive, pushes, phone, left: cid('left'), right: cid('right'), [Symbol.dispose]: () => store.db.close() };
@@ -112,6 +114,7 @@ test('DM timeline through triage, grouped delivery, read receipts, presence and 
   f.phone.watching = f.right;
   await f.arrive(44, 'right', 'call now');
   expect(f.pushes).toHaveLength(7);
+  expect(score(f.right)).toBeLessThan(ALERT_PIN);
   expect(f.store.one('SELECT why FROM push_skip WHERE conversation_id = ?', f.right)).toEqual({ why: 'watched' });
   f.store.markRead(f.right, start + 44 * MIN);
   f.sync();
@@ -199,6 +202,7 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     accepted.set(a + '/show', Promise.withResolvers<void>());
     runtime.start();
     await runtime.pending();
+    await runtime.judgments();
     await accepted.get(a + '/show')!.promise;
     expect(client.shown[0].o).toMatchObject({ tag: f.left, silent: true, data: { ts: start, messageId: a } });
     expect(checks.has(20_000)).toBe(true);
@@ -209,6 +213,7 @@ test('a recovered Sound for A updates the row through B and reaches the worker a
     accepted.set(b + '/show', Promise.withResolvers<void>());
     runtime.triageLater([b]);
     await runtime.pending();
+    await runtime.judgments();
     await accepted.get(b + '/show')!.promise;
     expect(client.shown[1].o).toMatchObject({ tag: f.left, silent: true, data: { ts: start + 10_000, messageId: b } });
     visible.push({ tag: f.left, data: client.shown[1].o.data });
@@ -274,5 +279,110 @@ test('inline reply watermark follows live arrival order when two messages share 
     expect(queue.accept(f.left, { body: 'Stale watermark', seenUpTo: { id: firstId } }, { answered: true }).state).toBe('held');
   } finally {
     queue.stop();
+  }
+});
+
+test('a full model pool never stalls fast delivery, then judges a DM before one coalesced group burst', async () => {
+  setSystemTime(new Date(start));
+  using f = timeline();
+  const { store, activity, triage, delivery } = f;
+  const account = store.accounts()[0]!;
+  const calls: string[] = [];
+  const blocked = Promise.withResolvers<number>();
+  activity.featuresInTriage = true;
+  const warmed = Promise.withResolvers<boolean>();
+  const scan = activity.featuresSliced.bind(activity);
+  activity.featuresSliced = async (cid, ...args) => {
+    if (cid === f.left) warmed.resolve(!!store.one(`SELECT 1 FROM triage JOIN notification USING(message_id)
+      WHERE conversation_id = ? AND value_json IS NOT NULL`, cid));
+    return scan(cid, ...args);
+  };
+  const bothStarted = Promise.withResolvers<void>();
+  const dmStarted = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<number>();
+  const events: { messageId: string; level?: string; alert?: boolean }[] = [];
+  const shutdownStarted = Promise.withResolvers<AbortSignal>();
+  triage.judge = async (body, signal) => {
+    calls.push(body);
+    if (calls.length === 2) bothStarted.resolve();
+    if (body.startsWith('busy')) return blocked.promise;
+    if (body === 'dm') {
+      dmStarted.resolve();
+      return answer.promise;
+    }
+    if (body === 'shutdown') {
+      shutdownStarted.resolve(signal!);
+      return new Promise<number>(() => {});
+    }
+    return 0.01;
+  };
+  const add = (room: string, body: string) => store.ingest(account, {
+    t: 'message', live: true, message: { nativeId: body, conversation: room, author: 'peer', ts: start, body, mentionsSelf: true },
+  })[0]!;
+  const server = {
+    presence: () => ({ desktops: 0 }), usingChat: () => false, watched: () => false,
+    notify: (event: typeof events[number]) => events.push(event), warm: async () => {},
+  };
+  const runtime = createNotifications({
+    store, activity, triage, delivery, attention: f.att, devices: new Devices(store, triage),
+    loud: { prefs: () => ({ computerFirst: true }) }, timers: { every() {} },
+  } as unknown as Parameters<typeof createNotifications>[0]);
+  runtime.connect(server as any, { browsers: new BrowserClears(store.db) } as any);
+  try {
+    for (const nativeId of ['a', 'b', 'burst']) {
+      store.ingest(account, { t: 'conversation', conversation: { nativeId, shape: 'group', participants: ['self', 'peer'] } });
+    }
+    add('a', 'busy-a');
+    add('b', 'busy-b');
+    runtime.start();
+    await bothStarted.promise;
+    const burst = Array.from({ length: 10 }, (_, i) => add('burst', 'group-' + i));
+    const dm = f.ingest(0, 'left', 'dm');
+    runtime.triageLater([...burst, dm]);
+    await runtime.pending();
+    expect(store.takePendingTriage(0)).toEqual([]);
+    expect(calls).toEqual(['busy-a', 'busy-b']);
+    const row = () => store.one(`SELECT decision, json_extract(value_json, '$.confidence') AS confidence FROM triage WHERE message_id = ?`, dm);
+    expect(row()).toEqual({ decision: 'quiet', confidence: 0.5 });
+    expect(delivery.state(f.left)).toMatchObject({ band: 'quiet', revision: 1 });
+    expect(events.filter((e) => e.messageId === dm)).toMatchObject([{ level: 'quiet' }]);
+    expect(await warmed.promise).toBe(true);
+    const initial = storedValue(store.one<{ value_json: string }>('SELECT value_json FROM triage WHERE message_id = ?', dm)!.value_json)!;
+    blocked.resolve(0.01);
+    await dmStarted.promise;
+    expect(calls[2]).toBe('dm');
+    setSystemTime(new Date(start + 10_000));
+    answer.resolve(0.95);
+    await runtime.judgments();
+    expect(calls).toEqual(['busy-a', 'busy-b', 'dm', 'group-9']);
+    expect(row()).toEqual({ decision: 'push', confidence: 0.9 });
+    expect(delivery.state(f.left)).toMatchObject({ band: 'push', revision: 2, alert_id: dm });
+    expect(events.filter((e) => e.messageId === dm && !e.level && e.alert !== false)).toHaveLength(1);
+    expect(store.one('SELECT created_at, alert_at FROM triage WHERE message_id = ?', dm))
+      .toEqual({ created_at: start, alert_at: start + 10_000 });
+    expect(store.db.query('SELECT tier FROM notification WHERE message_id = ? ORDER BY sent_at').all(dm))
+      .toEqual([{ tier: 'quiet' }, { tier: 'push' }]);
+    store.db.query("UPDATE notification SET dismissed_at = ? WHERE message_id = ? AND tier = 'push'").run(start + 20_000, dm);
+    const world = loadWorld(store.db, () => null);
+    world.logStart = start - 1;
+    const inputs: ReturnType<typeof seenAt>[number]['input'][] = [];
+    const replay = new Rebuild(store.db, world, [start + 5000, start + 15_000, start + 25_000], (t, w) => {
+      inputs.push(seenAt(w, t).find(x => x.conv.id === f.left)!.input);
+    });
+    while (!replay.step(Infinity)) {}
+    expect(inputs).toMatchObject([
+      { unread: 1, level: 'quiet', importance: inboxImportance(initial, 5000), alerted: false },
+      { unread: 1, level: 'push', pinged: 'a push', alerted: true },
+      { unread: 1, level: 'push', pinged: null, alerted: false, importance: null },
+    ]);
+    const stopping = f.ingest(1, 'right', 'shutdown');
+    runtime.triageLater([stopping]);
+    await runtime.pending();
+    const stoppingSignal = await shutdownStarted.promise;
+    await runtime.stop();
+    expect(stoppingSignal.aborted).toBe(true);
+  } finally {
+    await runtime.stop();
+    setSystemTime();
   }
 });

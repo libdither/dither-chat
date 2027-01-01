@@ -14,7 +14,8 @@ import type * as P from '@dither-chat/protocol';
 import { decayed, EXPLORE_REASON, USAGE_HALF_LIFE } from '@dither-chat/protocol';
 import { readPosition } from './readposition.ts';
 import type { ReplyMarkChange, Store } from './store.ts';
-import type { Triage } from './triage.ts';
+import type { OpenReply, Triage } from './triage.ts';
+import { inboxImportance, storedValue } from './value.ts';
 import type { ActivityStore } from './activity.ts';
 import type { MailSide } from './rank.ts';
 import { requestHeld } from './add.ts';
@@ -66,6 +67,8 @@ export interface Turn {
   kind: OwedKind | null;
   author: string | null;
   authorKey: string | null;
+  /** The first addressed message. Older folds only kept its timestamp. */
+  messageId?: string;
   /** When you marked one of its messages "Reply needed": owed in full for NEEDS_HOLD from then, until you answer. */
   held?: number | null;
 }
@@ -221,7 +224,7 @@ export function foldMessage(s: ConvState, tallyOf: (key: string) => Tally, m: Fo
     settle(s, tallyOf, null, true, onSettle, place.window);
     s.turn = { since: m.ts, count: 1, addressed: null, kind: null, author: null, authorKey: null };
   }
-  if (s.turn.addressed === null) Object.assign(s.turn, { addressed: m.ts, kind, author: m.author, authorKey: m.authorKey });
+  if (s.turn.addressed === null) Object.assign(s.turn, { addressed: m.ts, messageId: m.id, kind, author: m.author, authorKey: m.authorKey });
   acknowledge(s, tallyOf, m, onSettle, place.window);
   if (m.neededByMe != null && s.turn) s.turn.held = Math.max(s.turn.held ?? 0, m.neededByMe);
 }
@@ -251,18 +254,23 @@ function dismiss(s: ConvState, tallyOf: (key: string) => Tally, m: FoldMessage, 
   s.turn = null;
 }
 
+/** Count the first transition into a notified tier at the original message age. */
+export function foldLatePush(s: ConvState, id: string, ts: number) {
+  s.pushed += ts >= s.at ? 1 : toward(ts, s.at);
+  if (!s.lastPush || ts >= s.lastPush.ts) s.lastPush = { ts, id };
+}
+
 /** Triage decided after the message was folded: a push counts, and a question in a small group opens what you owe. */
 function lateTriage(s: ConvState, place: Place, m: Pick<FoldMessage, 'id' | 'ts' | 'author' | 'authorKey'>, d: { pushed: boolean; question: boolean }): boolean {
   let changed = false;
   if (d.pushed) {
-    s.pushed += m.ts >= s.at ? 1 : toward(m.ts, s.at);
-    if (!s.lastPush || m.ts >= s.lastPush.ts) s.lastPush = { ts: m.ts, id: m.id };
+    foldLatePush(s, m.id, m.ts);
     changed = true;
   }
   const small = place.shape === 'group' && place.members > 0 && place.members <= SMALL_GROUP;
   const t = s.turn;
   if (d.question && small && t && t.addressed === null && m.ts >= t.since) {
-    Object.assign(t, { addressed: m.ts, kind: 'question', author: m.author, authorKey: m.authorKey });
+    Object.assign(t, { addressed: m.ts, messageId: m.id, kind: 'question', author: m.author, authorKey: m.authorKey });
     changed = true;
   }
   return changed;
@@ -351,7 +359,7 @@ export interface ScoreInput {
   pinged: string | null;
   /** That message is an alert. */
   alerted?: boolean;
-  /** The importance, 0 to 1, of the newest unread message triage put in a tier (triage's `score`), until you swipe it away. */
+  /** The importance, 0 to 1, of the selected unread message at its current age, until you swipe it away. */
   importance?: number | null;
   /** Where the mute comes from, when the place is muted or kept to the list. */
   muted: string | null;
@@ -1131,7 +1139,7 @@ export class Attention {
       if (m.is_bot || this.mine(m.author_id, m.person_id)) return false;
       if (!s.turn || m.ts < s.turn.since) return false;
       if (s.turn.addressed !== null && m.ts - s.turn.addressed > (place.window ?? REPLY_WINDOW)) return false;
-      if (s.turn.addressed === null) Object.assign(s.turn, { addressed: m.ts, kind: 'marked', author: m.author_id, authorKey: m.person_id ?? m.author_id });
+      if (s.turn.addressed === null) Object.assign(s.turn, { addressed: m.ts, messageId: ch.messageId, kind: 'marked', author: m.author_id, authorKey: m.person_id ?? m.author_id });
       s.turn.held = Math.max(s.turn.held ?? 0, ch.at);
       db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
       return true;
@@ -1144,6 +1152,7 @@ export class Attention {
       if (otherNeeds) return false;
       if (s.turn.kind === 'marked' && s.turn.addressed === m.ts) {
         Object.assign(s.turn, { addressed: null, kind: null, author: null, authorKey: null });
+        delete s.turn.messageId;
         delete s.turn.held;
         db.query('UPDATE conv_feature SET state = ? WHERE conversation_id = ?').run(JSON.stringify(s), cid);
         return true;
@@ -1292,6 +1301,27 @@ export class Attention {
     return overlapMs(merged, from, now);
   }
 
+  private unreadAlert(cid: string, read: number, dismissed: number, now: number) {
+    const db = this.store.db;
+    const delivery = db.query('SELECT alert_id, band, message_id, read_ts, desk_sound_at FROM notify_state WHERE tag = ?').get(cid) as Row | null;
+    const since = Math.max(read + 1, (delivery?.read_ts ?? 0) + 1, dismissed + 1, now - PIN_FOR);
+    const alertId = delivery?.alert_id ?? (delivery?.band === 'push' ? delivery.message_id : null);
+    if (alertId) {
+      const current = db.query(
+        `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m JOIN triage t ON t.message_id = m.id
+         WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = 0 AND m.kind != 'system'`,
+      ).get(alertId, cid) as Row | null;
+      if (current) return current.ts >= since ? current : null;
+      // The trigger was deleted. An earlier unread Sound can still be outstanding.
+    } else if (delivery?.message_id && delivery.desk_sound_at == null) return null;
+    return db.query(
+      `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m CROSS JOIN triage t ON t.message_id = m.id
+       WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
+         AND (t.alert_at IS NOT NULL OR t.value_json IS NULL)
+       ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
+    ).get(cid, since) as Row | null;
+  }
+
   private input(cid: string, now: number): (ScoreInput & { listed: boolean; peerKey: string | null }) | null {
     const db = this.store.db;
     const c = db.query(`SELECT c.*, ${LISTED} AS listed FROM conversation c WHERE c.id = ?`).get(cid) as Row | null;
@@ -1318,16 +1348,12 @@ export class Attention {
     let valueEndorsed: number | null = null;
     const dismissed = pushedUnread ? (db.query('SELECT MAX(dismissed_at) AS at FROM notification WHERE conversation_id = ?').get(cid) as Row).at ?? 0 : 0;
     if (pushedUnread && state.lastPush!.ts > dismissed) {
-      // A quieter follow-up cannot displace an unseen alert. Seek only within the pin window in this chat.
-      const alert = db.query(
-        `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view FROM message m CROSS JOIN triage t ON t.message_id = m.id
-         WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
-         ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
-      ).get(cid, Math.max(read + 1, dismissed + 1, now - PIN_FOR)) as Row | null;
+      const alert = this.unreadAlert(cid, read, dismissed, now);
       alerted = !!alert;
-      const t = alert ?? db.query('SELECT decision, score, reasons, loud, loud_view FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
-      importance = t?.loud != null ? t.loud / 100 : (t?.score ?? null);
-      if (!t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
+      const t = alert ?? db.query('SELECT decision, score, reasons, loud, loud_view, value_json FROM triage WHERE message_id = ?').get(state.lastPush!.id) as Row | null;
+      const value = storedValue(t?.value_json);
+      importance = value ? inboxImportance(value, now - (alert?.ts ?? state.lastPush!.ts)) : t?.loud != null ? t.loud / 100 : (t?.score ?? null);
+      if (alerted || !t || t.decision === 'push' || t.decision === 'quiet') pinged = (t ? (JSON.parse(t.reasons) as string[])[0] : null) ?? 'a message you have not read';
       if (t?.loud_view) {
         try {
           const sv = JSON.parse(t.loud_view)?.shadowVal;
@@ -1643,8 +1669,8 @@ export class Attention {
       this.passHeldRequests = null;
     }
     this.scored = true;
-    // A live sync during a yield can already have sent a newer answer for this chat.
-    return this.event(items.filter((v) => v.kind || this.views.get(v.id) === v), removed.filter((id) => !this.views.has(id)));
+    // A live sync during a yield can already have sent a newer answer for any source.
+    return this.event(items.filter(v => this.view(v.id) === v), removed.filter(id => !this.view(id)));
   }
 
   private *fromSourcesSteps(now: number, all: boolean, items: P.AttentionView[], removed: string[]): Generator<number, void> {
@@ -1694,6 +1720,28 @@ export class Attention {
          LIMIT 1`,
       )
       .get();
+  }
+
+  /** Pair the cached chance with the exact turn that earned it. Never force a full rescore on arrival. */
+  openReply(cid: string, now: number): OpenReply | null {
+    if (!this.hasScores) return null;
+    const view = this.view(cid);
+    if (view?.owedSince == null) return null;
+    const p = view.replyMark === 'needs' ? 1 : view.needsReply;
+    if (!p) return null;
+    const chance = Math.min(1, p * (1 + Math.min(1, Math.max(0, now - view.owedSince) / DAY)));
+    if (view.kind === 'mail') return { chance, openAuthor: null, messageId: null, openTs: view.owedSince, openRid: null };
+    const row = this.store.one<{ state: string }>('SELECT state FROM conv_feature WHERE conversation_id = ? AND stale_at IS NULL', cid);
+    const turn: Turn | null = row && JSON.parse(row.state).turn;
+    if (!turn || turn.addressed !== view.owedSince) return null;
+    const first = turn.messageId
+      ? this.store.one<{ id: string; rid: number }>('SELECT id, rowid AS rid FROM message WHERE id = ? AND deleted = 0', turn.messageId)
+      : this.store.one<{ id: string; rid: number }>(
+          'SELECT id, rowid AS rid FROM message WHERE conversation_id = ? AND ts = ? AND author_id IS ? AND deleted = 0 ORDER BY rowid LIMIT 1',
+          cid, turn.addressed, turn.author,
+        );
+    if (!first) return null;
+    return { chance, openAuthor: turn.authorKey, messageId: first.id, openTs: view.owedSince, openRid: first.rid };
   }
 
   /** One conversation's score as last sent, if the inbox lists it. */

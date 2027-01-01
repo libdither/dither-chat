@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { Database } from 'bun:sqlite';
+import { loadWorld, Rebuild, seenAt } from '../src/rankhistory.ts';
+import { carrier } from '../src/seen.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -173,6 +176,71 @@ describe('scoring a day', () => {
     expect(s['alert.opened']).toMatchObject({ value: 0.5, n: 2 });
     expect(s['conversation.opened']).toMatchObject({ value: 0, n: 1 });
     expect(s['list.opened']).toMatchObject({ value: 0, n: 1 });
+  });
+
+  test('an earlier Show on an upgraded message stays in the silent tier', () => {
+    store.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, accepted, alert, tier)
+      SELECT 'original-show', kind, message_id, conversation_id, sent_at - 1, 1, 0, 'quiet' FROM notification
+      WHERE conversation_id = ? ORDER BY sent_at LIMIT 1`).run(conv('alerts'));
+    try {
+      const s = score();
+      expect(s['alert.opened']).toMatchObject({ n: 2 });
+      expect(s['conversation.opened']).toMatchObject({ value: 0.5, n: 2 });
+    } finally {
+      store.db.exec("DELETE FROM notification WHERE id = 'original-show'");
+    }
+  });
+
+  test('a superseded Show still warming cannot count as a reached push, sound or stale attempt', () => {
+    const before = score();
+    store.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, tier)
+      SELECT 'warming-show', kind, message_id, conversation_id, sent_at - ?, 'quiet' FROM notification
+      WHERE conversation_id = ? ORDER BY sent_at LIMIT 1`).run(HOUR, conv('alerts'));
+    try {
+      const after = score();
+      for (const key of ['alert.opened', 'conversation.opened', 'attn.sounds', 'attn.stale']) {
+        expect(before[key]).toBeDefined();
+        expect(after[key]).toEqual(before[key]);
+      }
+      store.db.exec("UPDATE notification SET accepted = 1 WHERE id = 'warming-show'");
+      const reached = score();
+      expect(reached['attn.sounds'].value).toBe(before['attn.sounds'].value);
+      expect(reached['conversation.opened'].n).toBe(before['conversation.opened'].n + 1);
+    } finally {
+      store.db.exec("DELETE FROM notification WHERE id = 'warming-show'");
+    }
+  });
+
+  test('offline scorecard, carrier and inbox replay read a snapshot from before message values', () => {
+    const path = join(dir, 'legacy.sqlite');
+    store.db.query('VACUUM INTO ?').run(path);
+    const old = new Database(path);
+    old.exec(`ALTER TABLE notification DROP COLUMN tier;
+      ALTER TABLE triage DROP COLUMN initial_json;
+      ALTER TABLE triage DROP COLUMN value_json;
+      ALTER TABLE triage DROP COLUMN alert_at;`);
+    const chat = conv('alerts');
+    old.query("UPDATE notification SET look = ? WHERE conversation_id = ?").run(
+      JSON.stringify({ tier: 'push', lines: [{ ts: at(9) }] }), chat,
+    );
+    old.close();
+    const snapshot = new Database(path, { readonly: true });
+    try {
+      const rows = whole(scoreAll(snapshot, now)).filter(r => r.day === day);
+      expect(rows.find(r => r.metric === 'alert.opened')).toMatchObject({ n: 2 });
+      expect(carrier(snapshot, msg('m1'), chat, at(9))?.attempt).toBe('push');
+      expect(carrier(snapshot, 'part-of-burst', chat, at(9))?.attempt).toBe('push');
+      const world = loadWorld(snapshot, () => null);
+      world.logStart = from;
+      const alerts: boolean[] = [];
+      const replay = new Rebuild(snapshot, world, [at(9.5)], (t, w) => {
+        alerts.push(!!seenAt(w, t).find(x => x.conv.id === chat)?.input.alerted);
+      });
+      while (!replay.step(Infinity)) {}
+      expect(alerts).toEqual([true]);
+    } finally {
+      snapshot.close();
+    }
   });
 
   test('importance against what you opened: as learned, as the start, as the candidate', () => {

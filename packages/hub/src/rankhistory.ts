@@ -16,12 +16,14 @@ import type { Database } from 'bun:sqlite';
 import { QUIET_VARIANTS_SQL } from './feed.ts';
 import type * as P from '@dither-chat/protocol';
 import { decayed } from '@dither-chat/protocol';
-import { emptyTally, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
+import { hasColumn } from './store/columns.ts';
+import { emptyTally, foldLatePush, foldMessage, freshState, PIN_FOR, scoreConversation, sumTallies, voteDirection, votesAt, type ConvState, type ScoreInput, type Scored, type Tally } from './attention.ts';
 import { bondAt, chatBondAt, mergeBonds } from './bonds.ts';
 import { observedFraction, overlapMs, readHubGaps, type Interval } from './downtime.ts';
 import { HORIZON, mailRankFeatures, rankFeatures, type MailFacts, type Moment, type Opened } from './rank.ts';
 import { MAIL_DIRECT_TO_MAX, MAIL_INBOX, MAIL_WINDOW } from './mail/attention.ts';
 import type { Triage } from './triage.ts';
+import { inboxImportance, storedValue, type MessageValue } from './value.ts';
 import { DEFAULT_MAIL_OWED_TABLE, type OwedTable } from './owed.ts';
 import { FACTS_SQL, factsOf, type MessageFacts, type NeedsModel } from './needsreply.ts';
 
@@ -32,6 +34,13 @@ export const SELF_SQL = `(SELECT self_identity FROM account WHERE self_identity 
 /** What the inbox always lists (attention.ts LISTED). */
 const LISTED = `(c.variant NOT IN ${QUIET_VARIANTS_SQL} AND (c.shape IN ('direct', 'group', 'self') OR (c.shape = 'channel' AND NOT EXISTS (
   SELECT 1 FROM space_edge e WHERE e.child_kind = 'conversation' AND e.child_id = c.id))))`;
+
+interface RankingInputs {
+  level: P.TriageDecision | null;
+  score: number | null;
+  value?: MessageValue | null;
+  valueEndorsed?: number | null;
+}
 
 /** One conversation the inbox may list. */
 export interface Conv {
@@ -50,7 +59,13 @@ export interface Conv {
    * (`pushed`), which (null: not decided, or silent) and its importance, with your vote and when. Older ones count as
    * read.
    */
-  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
+  incoming: (RankingInputs & {
+    ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; alertAt?: number | null;
+    triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null;
+    initial?: RankingInputs & { until: number };
+  })[];
+  /** Swipes in reverse time order. A swipe never marks the chat read. */
+  dismissals?: number[];
   /** When you last wrote. */
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
@@ -200,6 +215,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const u = usage.get(c.usageKey) ?? null;
   const there = u ? Math.max(u.at, u.lastVisit ?? 0) : null;
   const read = Math.max(c.lastOwn ?? 0, there ?? 0, w.logStart);
+  const dismissed = c.dismissals?.find(at => at <= t) ?? 0;
   let unread = 0;
   let mentions = 0;
   let told: (typeof c.incoming)[number] | null = null;
@@ -210,7 +226,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     unread++;
     if (x.mention) mentions++;
     const triaged = x.triagedAt == null || x.triagedAt <= t;
-    if (x.pushed && triaged) told ??= x;
+    if (x.pushed && triaged && x.ts > dismissed) told ??= x;
     if (!level && x.level && triaged) {
       level = x.level;
       if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
@@ -252,7 +268,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
       mentions,
       pinged: told && told.level === 'push' ? 'a push' : null,
       alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
-      importance: told?.score ?? null,
+      importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
       muted: null,
       usage: u,
       level,
@@ -283,19 +299,27 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     let unread = 0;
     let mentions = 0;
     let wildcards = 0;
+    const dismissed = c.dismissals?.find(at => at <= t) ?? 0;
     let pushedUnread = false;
     let level: P.TriageDecision | null = null;
     // A fresh unread Sound takes precedence over quieter follow-ups, as in Attention.input.
+    let alerted = false;
     let told: (typeof c.incoming)[number] | null = null;
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
-      const m = c.incoming[i];
+      const line = c.incoming[i];
+      const early = line.initial && t < line.initial.until ? line.initial : null;
+      const m = early ? { ...line, ...early, pushed: inTier(early.level) } : line;
       unread++;
       if (m.mention) mentions++;
       if (m.wildcard) wildcards++;
       const triaged = m.triagedAt == null || m.triagedAt <= t;
-      if (m.pushed && triaged) {
-        pushedUnread = true;
-        if (!told || (told.level !== 'push' && m.level === 'push' && t - m.ts <= PIN_FOR)) told = m;
+      if (m.pushed && triaged) pushedUnread = true;
+      if (m.pushed && triaged && m.ts > dismissed) {
+        told ??= m;
+        if (!alerted && m.level === 'push' && t - m.ts <= PIN_FOR && (m.alertAt === undefined || (m.alertAt !== null && m.alertAt <= t))) {
+          told = m;
+          alerted = true;
+        }
       }
       // The newest one triage decided on by moment `t`, with your vote only once you had cast it.
       if (!level && m.level && triaged) level = m.vote && m.votedAt != null && m.votedAt <= t ? m.vote : m.level;
@@ -320,11 +344,10 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         unread,
         mentions,
         wildcards,
-        // As the live inbox has it: an alert or a Conversation is pinged, an alert is pinned while fresh, and any tier
-        // brings its importance. (A swipe since is not replayed: the row then counts a little more than it did.)
+        // A swipe removes the notification bonus and pin, leaving unread counts intact.
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
-        alerted: !!told && told.level === 'push' && t - told.ts <= PIN_FOR,
-        importance: told?.score ?? null,
+        alerted,
+        importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
         ...(told?.valueEndorsed && told.valueEndorsed > 0 ? { valueEndorsed: told.valueEndorsed } : {}),
         muted: c.muted,
         usage: u,
@@ -464,7 +487,6 @@ interface WorldOptions {
 }
 
 const hasMail = (db: Database) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mail_triage'`).get();
-const hasColumn = (db: Database, table: string, col: string) => (db.query(`SELECT 1 FROM pragma_table_info(?) WHERE name = ?`).get(table, col) as Row | null) !== null;
 
 /**
  * Mail threads the one-list inbox may have listed (mail/attention.ts): from a person, in Inbox, not muted, on an
@@ -508,22 +530,35 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
   return { mailTallies: new Map(), personOf };
 }
 
-const FOLD = `
+const inTier = (level: P.TriageDecision | null) => level === 'push' || level === 'quiet' || level === 'digest';
+
+function initialInputs(raw: string) {
+  const input: RankingInputs & { until: number } = JSON.parse(raw);
+  input.value = storedValue(input.value);
+  return input;
+}
+
+function chatFold(db: Database) {
+  const optional = (column: string) => hasColumn(db, 'triage', column) ? 't.' + column : 'NULL';
+  return `
   SELECT m.id, m.ts, m.conversation_id AS cid, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id,
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
-         t.decision, t.score, t.created_at AS triaged_at,
-         CASE WHEN m.ts >= ? AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, ${optional('alert_at')} AS alert_at, t.created_at AS triaged_at,
+         CASE WHEN m.ts >= ?1 THEN ${optional('value_json')} END AS value_json,
+         ${optional('initial_json')} AS initial_json,
+         CASE WHEN m.ts >= ?1 AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
   WHERE m.conversation_id IN (SELECT value FROM json_each(?)) ORDER BY m.ts, m.rowid`;
+}
 
 const MAIL_FOLD = `
   SELECT m.id, m.thread_id AS cid, m.received_at AS ts, lower(trim(m.from_addr)) AS author, m.addressed, m.in_reply_to, m.message_id_hdr, m.class,
          json_array_length(m.to_json) AS to_count,
-         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at,
-         CASE WHEN m.received_at >= ? AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
+         mt.decision, mt.level, mt.score, mt.created_at AS triaged_at, CASE WHEN m.received_at >= ?1 THEN json_extract(mt.loud_view, '$.messageValue') END AS value_json,
+         CASE WHEN m.received_at >= ?1 AND mt.loud_view IS NOT NULL THEN json_extract(mt.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          mt.delivered, mt.feedback, mt.facts LIKE '%"question":true%' AS question
   FROM mail_message m LEFT JOIN mail_triage mt ON mt.message_id = m.id
   WHERE m.thread_id IN (SELECT value FROM json_each(?)) AND m.draft = 0 ORDER BY m.received_at, m.id`;
@@ -541,6 +576,8 @@ export class Rebuild {
   private mailRows: Iterator<Row> | null = null;
   private chatHead: Row | null | undefined = undefined;
   private mailHead: Row | null | undefined = undefined;
+  // Refinements arrive out of message order. Only drop → tier changes add to the decayed tally.
+  private upgrades: { until: number; state: ConvState; id: string; ts: number }[] = [];
   private next = 0;
   private done = false;
 
@@ -553,7 +590,13 @@ export class Rebuild {
     const chats = [...w.convs.values()].filter((c) => !c.mail).map((c) => c.id);
     const mails = [...w.convs.values()].filter((c) => c.mail).map((c) => c.id);
     const sinceLog = Number.isFinite(w.logStart) ? w.logStart : Number.MAX_SAFE_INTEGER;
-    this.rows = (db.query(FOLD).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
+    for (const c of w.convs.values()) delete c.dismissals;
+    for (const r of db.query(`SELECT conversation_id AS cid, dismissed_at AS at FROM notification
+        WHERE dismissed_at >= ? ORDER BY dismissed_at DESC`).iterate(sinceLog) as Iterable<{ cid: string; at: number }>) {
+      const c = w.convs.get(r.cid);
+      if (c) (c.dismissals ??= []).push(r.at);
+    }
+    this.rows = (db.query(chatFold(db)).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
     if (mails.length) this.mailRows = (db.query(MAIL_FOLD).iterate(sinceLog, JSON.stringify(mails)) as IterableIterator<Row>)[Symbol.iterator]();
   }
 
@@ -621,6 +664,7 @@ export class Rebuild {
         mention: directTo,
         pushed: !!r.delivered,
         level: level && level !== 'silent' ? level : null,
+        value: storedValue(r.value_json),
         score: r.delivered ? (r.score ?? null) : null,
         ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
         ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),
@@ -628,6 +672,19 @@ export class Rebuild {
         votedAt: null,
       });
     }
+  }
+
+  private advance(to: number) {
+    while (this.upgrades.length && this.upgrades[this.upgrades.length - 1].until <= to) {
+      const u = this.upgrades.pop()!;
+      foldLatePush(u.state, u.id, u.ts);
+    }
+  }
+
+  private sample() {
+    const t = this.at[this.next++];
+    this.advance(t);
+    this.visit(t, this.w);
   }
 
   step(maxMs = 30): boolean {
@@ -638,12 +695,13 @@ export class Rebuild {
     while (!this.done && (++n % 256 || performance.now() - start < maxMs)) {
       const it = this.take();
       if (!it) {
-        while (this.next < this.at.length) this.visit(this.at[this.next++], w);
+        while (this.next < this.at.length) this.sample();
         this.done = true;
         break;
       }
       const r = it.r;
-      while (this.next < this.at.length && this.at[this.next] < r.ts) this.visit(this.at[this.next++], w);
+      while (this.next < this.at.length && this.at[this.next] < r.ts) this.sample();
+      this.advance(r.ts);
       if (it.mail) {
         this.foldMail(r);
         continue;
@@ -651,6 +709,14 @@ export class Rebuild {
       const c = w.convs.get(r.cid)!;
       const me = mine(r.author_id, r.person_id);
       const ignore = !!r.deleted || r.kind === 'system';
+      const initial = r.initial_json ? initialInputs(r.initial_json) : undefined;
+      const pushed = initial ? inTier(initial.level) : !!r.pushed;
+      if (!me && !ignore && initial && !pushed && r.pushed) {
+        // Keep the next transition at the tail. The live pool limits refinements to fresh messages.
+        let i = this.upgrades.length;
+        while (i > 0 && this.upgrades[i - 1].until < initial.until) i--;
+        this.upgrades.splice(i, 0, { until: initial.until, state: c.state, id: r.id, ts: r.ts });
+      }
       foldMessage(
         c.state,
         (k) => {
@@ -670,7 +736,7 @@ export class Rebuild {
           mentionsMe: !!r.mentions_self && !r.mentions_all,
           repliesToMe: mine(r.reply_author, null),
           question: !!r.question,
-          pushed: !!r.pushed,
+          pushed,
           ignore,
           reactedByMe: !!r.reacted,
         },
@@ -694,6 +760,9 @@ export class Rebuild {
           ...(r.mentions_self && r.mentions_all ? { wildcard: true } : {}),
           pushed: !!r.pushed,
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
+          value: storedValue(r.value_json),
+          ...(initial ? { initial } : {}),
+          ...(r.value_json ? { alertAt: r.alert_at } : {}),
           score: r.score ?? null,
           ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),
           ...(typeof r.triaged_at === 'number' ? { triagedAt: r.triaged_at } : {}),

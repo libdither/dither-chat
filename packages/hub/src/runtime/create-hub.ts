@@ -6,6 +6,7 @@ import { clearLateShown } from '../clears.ts';
 import { ActivityStore } from '../activity.ts';
 import { ForYou } from '../foryou.ts';
 import { Attention } from '../attention.ts';
+import { ActionAttention, requestSummary } from '../sources/actions.ts';
 import { InboxRanker } from '../ranker.ts';
 import { DemoManager, type ManagerLink } from '../accounts-manager.ts';
 import { loadDemoRuntime } from '../demo-loader.ts';
@@ -95,8 +96,6 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   activity.prune(Date.now(), true);
   startup.mark('activity log');
   const triage = new Triage(store, activity);
-  // Cap cold-cache activity feature scans so a 200k-message channel warming after restart never stalls live triage.
-  triage.activityTimeoutMs = 500;
   const votes = new TriageVotes(store, triage);
   rollback.defer(() => votes.stop());
   // One loudness scale (loudness.ts, docs/notifications.md): decides what sounds, shows silently, waits in the inbox, or stays unread.
@@ -155,14 +154,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   const delivery = new Delivery(store, triage);
   // A chat's row keeps its loudest band for an hour.
   delivery.keepTop = 3_600_000;
-  // A person waiting on you: the inbox's needs-reply chance, more the longer they have waited (up to twice, at a day).
-  triage.owedOf = (cid) => {
-    // Before the first (sliced) scores are in, view() would score every chat at once on triage's thread.
-    if (!attention.hasScores) return null;
-    const v = attention.view(cid);
-    if (!v?.needsReply || !v.owedSince) return null;
-    return v.needsReply * (1 + Math.min(1, Math.max(0, Date.now() - v.owedSince) / 86_400_000));
-  };
+  triage.owedOf = (cid, now) => attention.openReply(cid, now);
   triage.estimateTimeOf = (cid, shape, personKey, pReply, now) => {
     if (!attention.hasScores) return null;
     return attention.estimateTime(cid, shape, personKey, { pReply, owed: pReply > 0.2 }, now);
@@ -329,9 +321,11 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   if (sup instanceof RoutedSupervisor) sup.approvals = approvals;
   // Device rule precedence is requests, approvals, mail, notices. A missing request still owns its prefix.
   const mailSource = mailTriaged?.source() ?? mailAttention(mail)?.source();
+  const requests = new ActionAttention('requests', () => requestSummary(store));
+  const approvalChats = new ActionAttention('approval', () => approvals.chatSummaries());
   triage.inbox.start([
-    { id: 'requests', resolveChain: (id) => id.startsWith('req_') ? requestChain(store.db, id) ?? [] : null },
-    { id: 'approvals', resolveChain: (id) => id.startsWith('apv_chat:') ? [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'] : null },
+    { id: 'requests', attention: requests, changed: () => requests.touch(), resolveChain: (id) => id.startsWith('req_') ? requestChain(store.db, id) ?? [] : null },
+    { id: 'approvals', attention: approvalChats, resolveChain: (id) => id.startsWith('apv_chat:') ? [`conversation:${id}`, `account:${APPROVALS_ACCOUNT}`, 'network:notice'] : null },
     ...(mailSource ? [mailSource] : []),
     ...(notices ? [notices.source(noticeAttention ?? undefined)] : []),
   ], delivery);
@@ -416,7 +410,14 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
 
   rollback.defer(() => server.auth.close());
   rollback.defer(() => server.stop());
-  approvals.onChange = (id, chatId) => server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
+  approvals.onChange = (id, chatId) => {
+    approvalChats.touch();
+    // Expiry can emit changes inside a rescore. Defer until that rescore has returned.
+    queueMicrotask(() => {
+      if (!stopping && approvalChats.busy) server.broadcast(attention.sync([]));
+    });
+    server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
+  };
   notifications.connect(server, push);
 
   // A calendar account alone does not make a hub a real one: a demo world reopened with a calendar beside it keeps its world.
@@ -464,7 +465,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     demoRuntime.applyDemoOverlay(store);
   }
   startup.mark('adapters');
-  rollback.defer(() => { stopping = true; notifications.stop(); });
+  rollback.defer(async () => { stopping = true; await notifications.stop(); });
   server.start();
   startup.mark('http listen');
   // How long the stop before this one took to come back to here: the usual time a stopping hub tells the pages (restarts.ts).
@@ -584,8 +585,8 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     server.stop();
     // Nothing new comes after this: the manager's client is closed and the adapters here are stopped.
     await Promise.all([sup.stopAll(), closingCheckpointer]);
-    // Approvals' sweeper and its own SQLite handle close once HTTP and manager events have stopped.
-    approvals.stop();
+    // The final flush can still score changed approvals.
+    approvals.stopSweeper();
     // Adapter events still queued or held (a backlog after a gap, a locked database): the manager handed them over and
     // keeps no copy, so they are applied now, and what does not make it by stopBy is carried over to the next start.
     // From here to exit nothing awaits, so no event can come in between.
@@ -615,6 +616,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     timers.stop();
     readQueue.stop();
     server.auth.close();
+    approvals.stop();
     store.db.close();
     if (!exiting) await copying;
   };

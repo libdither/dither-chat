@@ -9,6 +9,7 @@
  */
 import type * as P from '@dither-chat/protocol';
 import { DEFAULT_ACTIVITY, NOTIFICATION_EVENTS, RETENTION_CHOICES, VISIT_EXITS, VISIT_SOURCES, VISIT_VIEWS } from '@dither-chat/protocol';
+import { attemptSql, messageOutcome } from './notification-attempts.ts';
 import type { Store } from './store.ts';
 import type { NumericFeatures } from './interact.ts';
 import { sliced, whole, type SliceOptions } from './slices.ts';
@@ -413,11 +414,11 @@ export class ActivityStore {
   // ---------------------------------------------------------------- notifications
 
   /** A new notification's id, for the payload; null when the log is off (then nothing is recorded). */
-  notification(n: { kind: NotificationKind; messageId?: string | null; conversationId?: string | null }, now = Date.now()): string | null {
+  notification(n: { kind: NotificationKind; tier?: ComposedLook['tier']; messageId?: string | null; conversationId?: string | null }, now = Date.now()): string | null {
     if (!this.enabled) return null;
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
     const active = this.usingChat?.(now);
-    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, app_active) VALUES (?, ?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now, active == null ? null : +active);
+    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, app_active, tier) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now, active == null ? null : +active, n.tier ?? null);
     this.changed(n.conversationId);
     this.maybePrune(now);
     return id;
@@ -885,6 +886,8 @@ export class ActivityStore {
   async featuresInBudget(cid: string, now = Date.now(), timeoutMs?: number | null, o: SliceOptions = this.slices): Promise<Features | null> {
     const hit = this.cache.get(cid);
     if (hit && now - hit.at < FEATURE_TTL) return hit.v;
+    // Even the first slice can be expensive. Live triage starts it after committing delivery.
+    if (timeoutMs === 0) return null;
     const alreadyWarming = this.inflight.has(cid);
     const p = this.featuresSliced(cid, now, o);
     if (timeoutMs == null) return p;
@@ -980,7 +983,7 @@ export class ActivityStore {
    */
   *examples(now = Date.now(), since = now - this.settings().retentionDays * DAY): Generator<string> {
     const db = this.db;
-    const notif = db.query('SELECT * FROM notification WHERE message_id = ? ORDER BY sent_at LIMIT 1');
+    const notif = db.query(`SELECT n.*, n.rowid AS rid, ${attemptSql(db).tier} AS attempt FROM notification n WHERE message_id = ?`);
     const input = db.query('SELECT features FROM triage_input WHERE message_id = ?');
     const rating = db.query(`SELECT vote, band, answer, at, effect FROM attn_answer WHERE id = 'vote_' || ?`);
     const visitAfter = db.query(
@@ -1005,7 +1008,8 @@ export class ActivityStore {
       const cid = r.conversation_id as string;
       if (!peers.has(cid)) peers.set(cid, r.shape === 'direct' ? this.peerOf(cid) : null);
       const peer = peers.get(cid)!;
-      const n = notif.get(r.message_id) as Row | null;
+      const attempts = notif.all(r.message_id) as Row[];
+      const n = attempts.length ? attempts.reduce(messageOutcome) : null;
       const horizon = Math.min(now, r.ts + DAY);
       const vs = visitAfter.all(cid, peer, peer, r.ts, horizon) as Row[];
       const seenLive = vs.some((v) => v.start_at <= r.ts && v.end_at >= r.ts);
@@ -1024,13 +1028,13 @@ export class ActivityStore {
         delivered: n?.delivered_at != null,
         shown: n?.shown_at != null,
         suppressed: n?.suppressed_at != null,
-        inApp: !!n && !!db.query(`SELECT 1 FROM notification_event WHERE notification_id = ? AND event = 'inapp'`).get(n.id),
+        inApp: !!n && !!db.query(`SELECT 1 FROM notification n2 JOIN notification_event e ON e.notification_id = n2.id WHERE n2.message_id = ? AND e.event = 'inapp' LIMIT 1`).get(r.message_id),
         dismissed: n?.dismissed_at != null,
         tapped: n?.tapped_at != null,
         displayToOpen: fromDisplay(opened),
         displayToVisible: fromDisplay(n?.visible_at),
         displayToReply: fromDisplay(reply),
-        timeToTap: n?.tapped_at != null ? n.tapped_at - n.sent_at : null,
+        timeToTap: n?.tapped_at != null ? n.tapped_at - (n.tapSentAt ?? n.sent_at) : null,
         repliedFromNotification: n?.replied_at != null,
         seenLive,
         openedAfter: opened != null ? opened - r.ts : null,

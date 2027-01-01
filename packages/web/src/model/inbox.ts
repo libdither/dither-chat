@@ -108,11 +108,14 @@ const inboxShape = (c: P.ConversationView) => c.shape === 'direct' || c.shape ==
  * Before the hub has scored a conversation (a fresh one, or a hub that predates scores): unread first, then the
  * latest, much as the inbox used to be.
  */
+function fallbackScore(needs: boolean, lastAt: number) {
+  return (needs ? 30 : 0) + 10 * 2 ** (-Math.max(0, Date.now() - lastAt) / 86_400_000);
+}
+
 function unscored(c: P.ConversationView): ConvInboxRow {
   const u = unreadOf(c);
   const needs = !u.muted && u.badge > 0;
-  const age = Math.max(0, Date.now() - (c.lastMessageAt ?? 0));
-  return { kind: 'conv', key: c.id, conv: c, score: (needs ? 30 : 0) + 10 * 2 ** (-age / 86_400_000) - (u.muted ? 50 : 0), needs, reasons: [], owedSince: null };
+  return { kind: 'conv', key: c.id, conv: c, score: fallbackScore(needs, c.lastMessageAt ?? 0) - (u.muted ? 50 : 0), needs, reasons: [], owedSince: null };
 }
 
 /**
@@ -286,48 +289,24 @@ function noticeRows(): NoticeInboxRow[] {
   return out;
 }
 
+function actionScore(key: string, needs: boolean, lastAt: number, owedSince: number | null): InboxScore {
+  const a = db.attention.get(key);
+  return { key, score: a?.score ?? fallbackScore(needs, lastAt), needs, reasons: a?.reasons ?? [], owedSince };
+}
+
 function approvalRows(): ApprovalInboxRow[] {
-  const list = approvalChats.peek();
-  if (!list.length) return [];
-  const now = Date.now();
-  return list.map((c) => {
-    const ageDays = Math.max(0, (now - c.lastAt) / 86_400_000);
-    const decay = 2 ** (-ageDays / 3);
-    const score = c.waiting > 0 ? 72 + Math.min(8, c.waiting * 2) : c.unread > 0 ? 38 * (0.4 + 0.6 * decay) : 14 * decay;
-    const reasons = c.waiting > 0 ? [`${c.waiting} approval${c.waiting === 1 ? '' : 's'} waiting`] : c.unread > 0 ? [`${c.unread} unread`] : [`Recent ${c.name.toLowerCase()}`];
-    return {
-      kind: 'approval',
-      key: c.id,
-      approvalChat: c,
-      score: Math.round(score * 10) / 10,
-      needs: c.waiting > 0 || c.unread > 0,
-      reasons,
-      owedSince: c.waiting > 0 ? c.lastAt : null,
-    };
-  });
+  return approvalChats.peek().map((c) => ({
+    kind: 'approval', approvalChat: c,
+    ...actionScore(c.id, c.waiting > 0 || c.unread > 0, c.lastAt, c.waiting > 0 ? c.lastAt : null),
+  }));
 }
 
 function requestsInboxRows(): RequestsInboxRow[] {
   const summary = requestsChatSummary(db.requests, requestSummary.peek(), (id) => (id ? identityName(id) : 'Someone'));
-  if (!summary) return [];
-  const ageDays = Math.max(0, (Date.now() - summary.lastAt) / 86_400_000);
-  const decay = 2 ** (-ageDays / 3);
-  const score = summary.waiting > 0 ? 68 + Math.min(8, summary.waiting * 2) : 14 * decay;
-  const reasons =
-    summary.waiting > 0
-      ? [`${summary.waiting} request${summary.waiting === 1 ? '' : 's'} waiting`]
-      : [summary.spam > 0 ? `${summary.spam} filed as spam` : 'Recent requests'];
-  return [
-    {
-      kind: 'requests',
-      key: 'requests',
-      summary,
-      score: Math.round(score * 10) / 10,
-      needs: summary.waiting > 0,
-      reasons,
-      owedSince: summary.lastWaitingAt,
-    },
-  ];
+  return summary ? [{
+    kind: 'requests', summary,
+    ...actionScore('requests', summary.waiting > 0, summary.lastAt, summary.lastWaitingAt),
+  }] : [];
 }
 
 /** Every inbox row, in no particular order: arrange it with inbox.ts. A hidden group only shows while it needs you. */

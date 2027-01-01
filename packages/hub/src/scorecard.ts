@@ -17,6 +17,8 @@ import { bandOf } from '@dither-chat/protocol';
 import { prior, type Facts } from './learn.ts';
 import { OPEN_DWELL } from './labels.ts';
 import { sliced } from './slices.ts';
+import { attemptSql } from './notification-attempts.ts';
+import { hasColumn } from './store/columns.ts';
 import { jobFailed } from './errors.ts';
 import { needsOutcomes } from './needsreply.ts';
 import { REPLY_WINDOW } from './tally.ts';
@@ -181,10 +183,12 @@ const TIER_METRIC: Record<string, string> = { push: 'alert', quiet: 'conversatio
  * opened that chat within 3 hours. Each counts: a busy chat's row brought up to date ten times is ten.
  */
 function* notified(c: DayContext): Generator<number, ScoreRow[]> {
+  const { tier, accepted } = attemptSql(c.db);
   const rows = c.db
     .query(
-      `SELECT n.conversation_id AS conv, n.sent_at AS at, n.tapped_at AS tapped, t.decision FROM notification n LEFT JOIN triage t ON t.message_id = n.message_id
-       WHERE n.sent_at >= ? AND n.sent_at < ? AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND COALESCE(n.accepted, 1) > 0 LIMIT 50000`,
+      `SELECT n.conversation_id AS conv, n.sent_at AS at, n.tapped_at AS tapped, COALESCE(${tier}, t.decision) AS decision
+       FROM notification n LEFT JOIN triage t ON t.message_id = n.message_id
+       WHERE n.sent_at >= ? AND n.sent_at < ? AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND ${accepted} LIMIT 50000`,
     )
     .all(c.from, c.to) as Row[];
   yield rows.length;
@@ -346,7 +350,7 @@ function* unprompted(c: DayContext): Generator<number, ScoreRow[]> {
     .all(c.from, c.to, OPEN_DWELL) as Row[];
   yield firsts.length;
   const sent = new OpenIndex();
-  for (const r of c.db.query(`SELECT conversation_id AS conv, sent_at AS at FROM notification WHERE sent_at >= ? AND sent_at < ? AND conversation_id IS NOT NULL LIMIT 50000`).all(c.from - UNPROMPTED_AFTER, c.to) as Row[]) sent.add(r.conv, r.at);
+  for (const r of c.db.query(`SELECT conversation_id AS conv, sent_at AS at FROM notification n WHERE sent_at >= ? AND sent_at < ? AND conversation_id IS NOT NULL AND ${attemptSql(c.db).accepted} LIMIT 50000`).all(c.from - UNPROMPTED_AFTER, c.to) as Row[]) sent.add(r.conv, r.at);
   sent.seal();
   const listed = c.db.query(
     `SELECT 1 FROM message m JOIN triage t ON t.message_id = m.id WHERE m.conversation_id = ? AND m.ts >= ? AND m.ts < ? AND t.decision IN ('digest', 'quiet', 'push') LIMIT 1`,
@@ -522,7 +526,6 @@ const PEOPLE_GROUP = 6;
 export const PEOPLE_SQL = (c: string) =>
   `(${c}.network NOT IN ('calendar', 't3') AND (${c}.shape = 'direct' OR (${c}.shape = 'group' AND (SELECT COUNT(*) FROM participant pp WHERE pp.conversation_id = ${c}.id) BETWEEN 1 AND ${PEOPLE_GROUP})))`;
 
-const hasColumn = (db: Database, table: string, col: string) => (db.query(`PRAGMA table_info(${table})`).all() as Row[]).some((r) => r.name === col);
 const hasTable = (db: Database, name: string) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 
 /** A sorted list's quantile (nearest rank), or null of nothing. */
@@ -547,11 +550,12 @@ function computerStays(db: Database, a: number, b: number): [number, number][] {
  * was, over those hours.
  */
 function* sounds(c: DayContext): Generator<number, ScoreRow[]> {
+  const { tier, accepted } = attemptSql(c.db);
   const alertCol = hasColumn(c.db, 'notification', 'alert') ? 'n.alert' : 'NULL';
   const q = c.db.query(
-    `SELECT n.kind, n.conversation_id AS conv, n.sent_at AS at, ${alertCol} AS alert, COALESCE(n.accepted, 1) AS accepted, t.decision, m.mentions_self AS me
+    `SELECT n.kind, n.conversation_id AS conv, n.sent_at AS at, ${alertCol} AS alert, COALESCE(${tier}, t.decision) AS decision, m.mentions_self AS me
      FROM notification n LEFT JOIN triage t ON t.message_id = n.message_id LEFT JOIN message m ON m.id = n.message_id
-     WHERE n.sent_at >= ? AND n.sent_at < ? ORDER BY n.sent_at LIMIT 50000`,
+     WHERE n.sent_at >= ? AND n.sent_at < ? AND ${accepted} ORDER BY n.sent_at LIMIT 50000`,
   );
   const rows: Row[] = [];
   for (let w = c.from - BURST_MS; w < c.to; w += NOTICE_WINDOW) {
@@ -581,7 +585,7 @@ function* sounds(c: DayContext): Generator<number, ScoreRow[]> {
       est = level === 'push' && (!fresh || fresh.top !== 'push' || !!r.me) && !atComputer(r.at);
       showing.set(r.conv, { at: r.at, top: fresh && ORDER[fresh.top] > ORDER[level] ? fresh.top : level });
     }
-    if (r.at < c.from || r.accepted <= 0) continue;
+    if (r.at < c.from) continue;
     n++;
     const s = r.alert === null ? est : !!r.alert;
     if (!s) continue;
@@ -602,10 +606,11 @@ function* sounds(c: DayContext): Generator<number, ScoreRow[]> {
  *    and a notification left alone says nothing, so this counts only those you then had to tap or swipe.
  */
 function* stale(c: DayContext): Generator<number, ScoreRow[]> {
+  const { accepted } = attemptSql(c.db);
   const q = c.db.query(
     `SELECT n.conversation_id AS conv, n.sent_at AS at, m.ts, n.visit_id AS visit, MIN(COALESCE(n.tapped_at, n.dismissed_at), COALESCE(n.dismissed_at, n.tapped_at)) AS gone
      FROM notification n LEFT JOIN message m ON m.id = n.message_id
-     WHERE n.sent_at >= ? AND n.sent_at < ? AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND COALESCE(n.accepted, 1) > 0 LIMIT 50000`,
+     WHERE n.sent_at >= ? AND n.sent_at < ? AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND ${accepted} LIMIT 50000`,
   );
   const rows: Row[] = [];
   for (let w = c.from; w < c.to; w += NOTICE_WINDOW) {

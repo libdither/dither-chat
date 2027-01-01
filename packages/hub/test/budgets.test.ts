@@ -20,6 +20,9 @@ import { hubId } from '@dither-chat/protocol/ids';
 import { checkBudgets, type Measure } from '../../../scripts/budgets.ts';
 import { seedWorld, type World } from '../../../scripts/perf-world.ts';
 import { ActivityStore } from '../src/activity.ts';
+import limits from '../../../budgets.json';
+import { Approvals } from '../src/approvals.ts';
+import { ActionAttention, requestSummary } from '../src/sources/actions.ts';
 import { Attention } from '../src/attention.ts';
 import { DEMO_MAIL_ACCOUNT, seedDemoMail } from '../src/demo.ts';
 import { Devices } from '../src/devices.ts';
@@ -54,6 +57,11 @@ let world: World;
 let store: Store;
 let triage: Triage;
 let attention: Attention;
+let approvals: Approvals;
+let actionClock = NOW;
+const approvalChats = new ActionAttention('approval', () => approvals.chatSummaries());
+const requests = new ActionAttention('requests', () => requestSummary(store));
+const ask = () => approvals.create({ admin: true, page: true }, { kind: 'deploy', asker: 'example', title: 'Confirm', expiresIn: 60 });
 let mail: MailHub;
 let hub: HubServer;
 let base = '';
@@ -95,6 +103,19 @@ beforeAll(async () => {
   store = new Store(join(dir, 'hub.sqlite'), mediaSigner('budgets'));
   triage = new Triage(store);
   attention = new Attention(store, triage);
+  // Two pending message requests belong in Requests, not as separate DMs. Keep the full set of conversations.
+  const held = store.raw<{ id: string; account: string }>(`SELECT c.id, v.account_id AS account FROM conversation c
+    JOIN vantage v ON v.target_id = c.id AND v.target_kind = 'conversation'
+    WHERE c.shape = 'direct' AND c.id <> ? ORDER BY c.last_message_at, c.id LIMIT 2`, world.open[0].id);
+  expect(held).toHaveLength(2);
+  for (const [i, r] of held.entries()) {
+    store.db.query(`INSERT INTO add_request(id, account_id, native_id, kind, target_kind, target_id, ts, answers)
+      VALUES (?, ?, ?, 'message', 'conversation', ?, ?, '[]')`).run('pending-' + i, r.account, 'pending-' + i, r.id, NOW);
+  }
+  approvals = new Approvals({ dataDir: dir, now: () => actionClock });
+  ask();
+  attention.inbox.register({ id: 'approvals', attention: approvalChats });
+  attention.inbox.register({ id: 'requests', attention: requests });
   // The learned order with its prior and no sampling: the same order every run.
   attention.judge = new InboxRanker(store, triage, 'model', undefined, Date.now, false);
   const activity = new ActivityStore(store);
@@ -121,6 +142,7 @@ afterAll(() => {
   ws?.close();
   hub?.stop();
   mail?.stop();
+  approvals?.stop();
   store?.db.close();
   setSystemTime();
   rmSync(dir, { recursive: true, force: true });
@@ -147,6 +169,10 @@ test('a cold start', async () => {
   const inbox = await call('/api/inbox');
   got.push(await call('/api/read-all'), inbox, await call('/api/mail/triage'), await call('/api/usage'), await call('/api/retention'));
 
+  expect(b.attention).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'apv_chat:example', score: 74 }),
+    expect.objectContaining({ id: 'requests', score: 72 }),
+  ]));
   payload('bootstrap', boot);
   count('bootstrap.conversations', b.conversations.length);
   count('bootstrap.identities', b.identities.length);
@@ -211,6 +237,24 @@ test('one message arriving: the live frames, and a relaunch that missed it', asy
   if (r.full) throw new Error(`the hub wanted a full bootstrap: ${r.reason}`);
   payload('sync.missed', sync);
   count('sync.missed.events', r.events.length);
+});
+
+test('an approval and a request fit one live attention update', async () => {
+  const made = ask();
+  store.db.query("UPDATE add_request SET resolved_at = ? WHERE id = 'pending-0'").run(NOW);
+  approvalChats.touch();
+  requests.touch();
+  frames.length = 0;
+  hub.flush();
+  await barrier();
+  expect(frames).toHaveLength(1);
+  const events = JSON.parse(frames[0]);
+  const scores = [expect.objectContaining({ id: made.chatId, score: 76 }), expect.objectContaining({ id: 'requests', score: 70 })];
+  expect(events).toMatchObject([{ t: 'attention', items: expect.arrayContaining(scores) }, { t: 'sync' }]);
+  expect(Buffer.byteLength(frames[0])).toBeLessThanOrEqual(limits.hub['live.triaged.bytes'].budget);
+  expect(fields(events)).toBeLessThanOrEqual(limits.hub['live.triaged.fields'].budget);
+  actionClock += 60_000;
+  expect(approvals.chatSummaries()).toMatchObject([{ id: made.chatId, waiting: 0 }]);
 });
 
 test('within budget', () => {

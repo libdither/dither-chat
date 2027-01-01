@@ -15,7 +15,7 @@ export interface TriageView {
   rating?: 'up' | 'down';
   /** Latest unscoped notification correction on this message, when set. */
   answer?: BellAnswer;
-  /** Its importance, 0 to 1 (the model's `important` chance): the phone's list and the inbox sort by it. */
+  /** Delivery loudness on a 0 to 1 scale. The hub scores the inbox separately. */
   score: number | null;
   reasons: string[];
   /** 'learned': what your marks taught moved it from where it started (docs/notifications.md). */
@@ -182,10 +182,10 @@ export interface DeviceView {
 export const EXPLORE_REASON = 'Shown higher to learn: not much history with this one yet';
 
 export interface AttentionView {
-  /** A conversation's id, a mail thread's (`mth_`) when `kind` is 'mail', or a notice's (`ntc_`) when `kind` is 'notice'. */
+  /** The row key, including `apv_chat:<slug>` for approvals and `requests` for the request feed. */
   id: HubId;
-  /** A mail thread or notice in the unified inbox (docs/mail.md, docs/notices.md); a conversation without it. */
-  kind?: 'mail' | 'notice';
+  /** Absent for a chat conversation. */
+  kind?: 'mail' | 'notice' | 'approval' | 'requests';
   /** The inbox's order: higher first. Roughly 0..100; muted places sit below 0. */
   score: number;
   /** It needs you: something to answer or read, or a conversation going on. Not where you were. */
