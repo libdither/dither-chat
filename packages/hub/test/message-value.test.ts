@@ -318,3 +318,21 @@ test('replay adds pushed history only when a drop becomes a tier, even for out-o
   expect(samples[2][1]).toBe(ids[1]);
   expect(samples[3]).toEqual(samples[2]);
 });
+
+test('a Sound downgraded only for age still pins the chat within the pin window', async () => {
+  using w = world();
+  const { store, delivery, attention, cid, send, triage } = w;
+  const dm = cid('dm');
+  const older = afternoon - 60 * minute;
+  const id = send('stale-sound', 'dm', 'peer', older);
+  const d = (await triage.decide(id, afternoon))!;
+  const decided = { ...d, decision: 'push' as const, reasons: ['Always alert'] };
+  store.setTriage(id, decided, d.facts);
+  attention.triaged(id, decided);
+  delivery.plan(dm, id, 'quiet', true, afternoon, true, true);
+  expect(delivery.state(dm)).toMatchObject({ band: 'quiet', alert_id: id });
+  expect(store.one('SELECT alert_at FROM triage WHERE message_id = ?', id)).toEqual({ alert_at: afternoon });
+  attention.rescoreAll(afternoon);
+  attention.sync([dm]);
+  expect(attention.view(dm)?.score).toBeGreaterThan(ALERT_PIN);
+});

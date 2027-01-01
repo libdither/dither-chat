@@ -234,8 +234,9 @@ export class Delivery {
         ? [prev.desk_muted_ts, prev.desk_muted_revision, prev.desk_muted_id, prev.desk_muted_addressed, prev.desk_muted_forced, prev.desk_muted_nid]
         : [null, null, null, null, null, null];
     // The current preview can be quieter, or an older message can escalate after a newer Sound.
+    // A Sound downgraded only for age (capTier) still earned its inbox pin while within PIN_FOR.
     let alertId = prior?.alert_id ?? (prior?.band === 'push' ? prior.message_id : null);
-    if (level === 'push') {
+    if (level === 'push' || capTier) {
       const current = alertId && this.store.one<{ ts: number }>('SELECT ts FROM message WHERE id = ? AND deleted = 0', alertId);
       if (!current && alertId) {
         // The latest trigger was deleted. An older upgrade must not displace a surviving newer Sound.
@@ -249,7 +250,7 @@ export class Delivery {
     }
     const db = this.store.db;
     // Once another alert replaces the trigger, replay still needs to distinguish Sound from a skipped rating.
-    if (level === 'push') db.query('UPDATE triage SET alert_at = ? WHERE message_id = ? AND alert_at IS NULL').run(now, messageId);
+    if (level === 'push' || capTier) db.query('UPDATE triage SET alert_at = ? WHERE message_id = ? AND alert_at IS NULL').run(now, messageId);
     db.query(`INSERT OR REPLACE INTO notify_state
       (tag, revision, newest_ts, trigger_ts, band, message_id, alert_id, read_ts, forced, addressed, updated_at,
        phone_sound_at, desk_sound_at, desk_muted_ts, desk_muted_revision, desk_muted_id, desk_muted_addressed, desk_muted_forced, desk_muted_nid,
