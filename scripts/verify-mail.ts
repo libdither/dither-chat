@@ -886,7 +886,9 @@ async function inThread(themeName: string) {
   await page.eval(
     `(() => { window.__pillBack = 0; window.__pillWatch = new MutationObserver(() => { if (document.querySelector('${PANE} .mail-draft-pill')) window.__pillBack++; }); window.__pillWatch.observe(document.body, { childList: true, subtree: true }); })()`,
   );
-  await click(await at(`${ED} .mc-discard`));
+  // The cached draft appears before the original arrives. That adds the quote row, moves the header
+  // and enables Discard once the hub copy has been checked.
+  await click(await at(`${ED} .mc-discard:enabled`));
   await page.until(`!!document.querySelector(${JSON.stringify(BOX)}) && !document.querySelector('.mc-layer') && !!document.querySelector('.mc-out.discarded .mc-undo')`, 15000);
   check(`${tag}: discarded, the box is back with no Draft over it, and the strip offers Undo`, !(await has(`${PANE} .mail-draft-pill`)));
   const left = await settles(draftOf, (d) => !d);
