@@ -20,6 +20,9 @@ import { hubId } from '@dither-chat/protocol/ids';
 import { checkBudgets, type Measure } from '../../../scripts/budgets.ts';
 import { seedWorld, type World } from '../../../scripts/perf-world.ts';
 import { ActivityStore } from '../src/activity.ts';
+import limits from '../../../budgets.json';
+import { Approvals } from '../src/approvals.ts';
+import { ActionAttention, requestSummary } from '../src/sources/actions.ts';
 import { Attention } from '../src/attention.ts';
 import { DEMO_MAIL_ACCOUNT, seedDemoMail } from '../src/demo.ts';
 import { Devices } from '../src/devices.ts';
@@ -211,6 +214,33 @@ test('one message arriving: the live frames, and a relaunch that missed it', asy
   if (r.full) throw new Error(`the hub wanted a full bootstrap: ${r.reason}`);
   payload('sync.missed', sync);
   count('sync.missed.events', r.events.length);
+});
+
+test('an approval and a request fit one live attention update and reach bootstrap', async () => {
+  let clock = NOW;
+  const approvals = new Approvals({ dataDir: dir, now: () => clock });
+  try {
+    const made = approvals.create({ admin: true, page: true }, { kind: 'deploy', asker: 'example', title: 'Confirm', expiresIn: 60 });
+    store.db.query(`INSERT INTO add_request(id,account_id,native_id,kind,ts,answers,spam,for_others)
+      VALUES ('pending',?,'pending','message',?,'[]',0,0)`).run(world.open[0].accountId, NOW);
+    attention.inbox.register({ id: 'approvals', attention: new ActionAttention('approval', () => approvals.chatSummaries()) });
+    attention.inbox.register({ id: 'requests', attention: new ActionAttention('requests', () => requestSummary(store)) });
+    frames.length = 0;
+    hub.flush();
+    await barrier();
+    expect(frames).toHaveLength(1);
+    const events = JSON.parse(frames[0]);
+    const scores = [expect.objectContaining({ id: made.chatId, score: 74 }), expect.objectContaining({ id: 'requests', score: 70 })];
+    expect(events).toMatchObject([{ t: 'attention', items: expect.arrayContaining(scores) }, { t: 'sync' }]);
+    expect(Buffer.byteLength(frames[0])).toBeLessThanOrEqual(limits.hub['live.triaged.bytes'].budget);
+    expect(fields(events)).toBeLessThanOrEqual(limits.hub['live.triaged.fields'].budget);
+    const boot = await call('/api/bootstrap?edges=spaces');
+    expect((boot.json as P.Bootstrap).attention).toEqual(expect.arrayContaining(scores));
+    clock += 60_000;
+    expect(approvals.chatSummaries()).toMatchObject([{ id: made.chatId, waiting: 0 }]);
+  } finally {
+    approvals.stop();
+  }
 });
 
 test('within budget', () => {

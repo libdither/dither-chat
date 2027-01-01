@@ -192,6 +192,22 @@ describe('the feed', () => {
     loud.setPrefs({ ask: 'often' });
   });
 
+  test('a successful Sound upgrade is the attempt shown and calibrated after Show', async () => {
+    const T = Date.now();
+    const m = await delivered(T - MIN, 90, { alert: false }, 'dm');
+    store.db.query("UPDATE notification SET tier = 'quiet' WHERE message_id = ?").run(m.id);
+    store.db.query(`INSERT INTO notification(id,kind,message_id,conversation_id,sent_at,alert,accepted,tier)
+      VALUES (?, 'message', ?, ?, ?, 1, 1, 'push')`).run('upgrade-' + m.id, m.id, m.conversation_id, T);
+    const seen = () => seenContext(store.db, m.id, { title: 'Example', preview: '', at: T - MIN, network: 'signal', shape: 'direct', conversationId: m.conversation_id });
+    const situation = () => loud.feed.situation(m.id, m.conversation_id, T - MIN, null, 90, T);
+    expect(seen().sent).toMatchObject({ at: T, tier: 'push', sounded: true });
+    expect(situation()).toMatchObject({ did: 'sound', reached: true, held: false });
+    // A failed upgrade must not erase the successful Show from calibration.
+    store.db.query('UPDATE notification SET accepted = 0, alert = 0 WHERE id = ?').run('upgrade-' + m.id);
+    expect(seen().sent).toMatchObject({ tier: 'quiet', sounded: false });
+    expect(situation()).toMatchObject({ did: 'show', reached: true, held: true });
+  });
+
   test('only notifications that reached a device, and sounds the model held back; never an inbox-only message', async () => {
     fitWith(FITTED_AT);
     const T = Date.now();
@@ -214,8 +230,8 @@ describe('the feed', () => {
     // Shown, its group opened a minute later: nothing says what you made of this one message.
     const opened = await delivered(T - 5 * HOUR, 50, {}, 'g');
     visit(opened.conversation_id, T - 5 * HOUR + MIN);
-    const tapped = await delivered(T - 5 * HOUR + 2 * MIN, 50, { tapped: 20 * MIN });
-    const swiped = await delivered(T - 5 * HOUR + 3 * MIN, 50, { dismissed: 4000 });
+    const tapped = await delivered(T - 5 * HOUR + 2 * MIN, 50, { tapped: 20 * MIN }, 'dm');
+    const swiped = await delivered(T - 5 * HOUR + 3 * MIN, 50, { dismissed: 4000 }, 'g');
     const quick = await delivered(T - 5 * HOUR + 4 * MIN, 50, {}, 'dm');
     post('dm', 'me', T - 5 * HOUR + 6 * MIN, 'on my way');
     // Not settled yet and nothing known: it waits.

@@ -31,19 +31,25 @@ export class JudgePool {
     if (expires <= Date.now() || this.stopSignal.signal.aborted) return;
     const direct = d.facts?.shape === 'direct';
     const key = direct ? 'message:' + id : 'chat:' + chat;
-    const priority = (direct ? 8 : d.facts?.mention || d.facts?.reply ? 4 : 0) + (d.value?.worth ?? 0);
-    const prev = this.pending.get(key);
+    const targeted = d.value?.addressed || d.facts?.mention || d.facts?.reply || d.facts?.followed || d.facts?.urgent || d.facts?.keyword;
+    const priority = (direct ? 8 : targeted ? 4 : 0) + (d.value?.worth ?? 0);
+    this.admit({ key, id, expires, priority, toasted: !!d.deskToast, delay: FIRST_RETRY, waiting: false });
+  }
+
+  /** A retry competes for the same slots as arrivals. At equal priority the newer message wins. */
+  private admit(task: Task): boolean {
+    const prev = this.pending.get(task.key);
     if (prev) {
-      // Preserve the targeted question if an unrelated aside follows it.
-      if (prev.priority >= 4 && priority < 4) return;
+      if (task.waiting ? prev.priority >= task.priority : prev.priority >= 4 && task.priority < 4) return false;
       this.remove(prev);
     } else if (this.pending.size >= CAPACITY) {
       let lowest: Task | undefined;
       for (const item of this.pending.values()) if (!lowest || item.priority < lowest.priority) lowest = item;
-      if (!lowest || lowest.priority > priority) return;
+      if (!lowest || lowest.priority > task.priority || (task.waiting && lowest.priority === task.priority)) return false;
       this.remove(lowest);
     }
-    this.pending.set(key, { key, id, expires, priority, toasted: !!d.deskToast, delay: FIRST_RETRY, waiting: false });
+    this.pending.set(task.key, task);
+    return true;
   }
 
   private remove(task: Task) {
@@ -65,10 +71,9 @@ export class JudgePool {
       this.pending.delete(task.key);
       if (task.expires <= Date.now()) continue;
       const work = this.judge(task, signal).then((retry) => {
-        if (!retry || signal.aborted || this.pending.has(task.key) || this.pending.size >= CAPACITY ||
-            Date.now() + task.delay >= task.expires) return;
+        if (!retry || signal.aborted || Date.now() + task.delay >= task.expires) return;
         task.waiting = true;
-        this.pending.set(task.key, task);
+        if (!this.admit(task)) return;
         const delay = task.delay;
         task.timer = this.timers.after(() => {
           if (this.pending.get(task.key) !== task || !task.waiting || task.delay !== delay) return;

@@ -422,9 +422,11 @@ describe('the log on the hub', () => {
     const t = new Triage(store, a);
     t.activityTimeoutMs = 0;
     try {
-      // First message exceeds budget: returns promptly without features while warming continues in background.
+      // Zero budget only probes the cache. Delivery can invalidate it before warming begins.
       const d1 = await t.decide(m1, NOW);
       expect(d1!.features).toBeUndefined();
+      expect(pauses).toBe(0);
+      const warming = a.featuresSliced(busyId, NOW);
       expect(pauses).toBeGreaterThan(0);
       // Burst follow-up while warm is already in flight returns immediately without starting a second scan.
       const pausesBefore = pauses;
@@ -433,7 +435,7 @@ describe('the log on the hub', () => {
       expect(pauses).toBe(pausesBefore);
       // Let background warm finish into the cache; subsequent decision hits cache immediately.
       release();
-      await a.featuresSliced(busyId, NOW);
+      await warming;
       const d3 = await t.decide(m2, NOW + 2000);
       expect(d3!.features).toBeDefined();
       // Silenced places skip activity scans altogether even when uncached.

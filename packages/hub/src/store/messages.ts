@@ -1013,7 +1013,7 @@ export function setTriage(
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, (SELECT ts FROM message WHERE id = ?1))
        ON CONFLICT (message_id) DO UPDATE SET decision = excluded.decision, score = excluded.score, reasons = excluded.reasons,
          decided_by = excluded.decided_by, facts = COALESCE(excluded.facts, facts), probs = excluded.probs, shadow = excluded.shadow,
-         loud = excluded.loud, loud_view = excluded.loud_view, value_json = excluded.value_json, created_at = excluded.created_at, message_ts = excluded.message_ts`,
+         loud = excluded.loud, loud_view = excluded.loud_view, value_json = excluded.value_json, created_at = COALESCE(triage.created_at, excluded.created_at), message_ts = excluded.message_ts`,
     )
     .run(
       messageId,

@@ -28,7 +28,7 @@ import { describeActivity, type ActivityStore, type Features } from './activity.
 import { alertBar, emptyModel, judgedAlert, THRESHOLDS, UNJUDGED, words, type Facts, type Level, type Model, type Namer } from './learn.ts';
 import { InteractionLog } from './interact.ts';
 import { BAND_DECISION, chatterScale, emptyAttnModel, loudness, momentKeys, participationOf, readAffinityOf, residualWantDelta, wantPrior, type Participation } from './loudness.ts';
-import { computeMessageValue, decideInterrupt, groupInboxOnly, isValueLive, valueLoudness, valueReasons, type MessageValue } from './value.ts';
+import { computeMessageValue, decideInterrupt, storedValue, groupInboxOnly, isValueLive, valueLoudness, valueReasons, type MessageValue } from './value.ts';
 import { observedFraction, readEffectiveGaps } from './downtime.ts';
 import type { GraphPriors } from './graph-priors.ts';
 import type { Hindsight } from './hindsight.ts';
@@ -392,11 +392,12 @@ export class Triage {
   async decide(messageId: string, now = Date.now(), pass: 'fast' | 'complete' | { refine: AbortSignal } = 'complete'): Promise<Decision | null> {
     let d = this.decideByRules(messageId);
     if (!d) return null;
+    let arrivalOwed: number | undefined;
     if (typeof pass === 'object') {
       // Eligibility was established on arrival. Counting the rest of the burst now could erase first contact.
       if (pass.refine.aborted || !d.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
-      const original = this.store.one<{ body: string; novel: number | null }>(
-        `SELECT m.body, json_extract(t.facts, '$.novel') AS novel FROM message m JOIN triage t ON t.message_id = m.id WHERE m.id = ?`, messageId,
+      const original = this.store.one<{ body: string; novel: number | null; value_json: string | null }>(
+        `SELECT m.body, t.value_json, json_extract(t.facts, '$.novel') AS novel FROM message m JOIN triage t ON t.message_id = m.id WHERE m.id = ?`, messageId,
       );
       if (!original) return null;
       const j = await this.ask(original.body, pass.refine);
@@ -409,13 +410,14 @@ export class Triage {
       if (!d?.facts || d.forced || d.facts.cap || groupInboxOnly(d.facts)) return null;
       d.facts.judge = round(j);
       if (original.novel) d.facts.novel = true;
-      now = Date.now();
+      // A later turn cannot retroactively make an earlier message addressed.
+      arrivalOwed = storedValue(original.value_json)?.owed;
     } else {
       if (d.decision !== 'silent') await this.withActivity(d, messageId, now, pass === 'fast' ? 0 : this.activityTimeoutMs);
       await this.store.callSetup.wait();
     }
     const silently = d.decision !== 'silent' && this.sentSilently(messageId);
-    await this.withLoudness(d, messageId, now, silently, pass === 'fast');
+    await this.withLoudness(d, messageId, now, silently, pass === 'fast', arrivalOwed);
     return d;
   }
 
@@ -451,7 +453,7 @@ export class Triage {
    * Decide loudness (loudness.ts), asking the local model where eligible, applying @silent and quiet hours.
    * Your rules stay absolute: Always alert is 100, Mute is 0, List only / natively muted caps at Inbox.
    */
-  private async withLoudness(d: Decision, messageId: string, now: number, silently: boolean, fast: boolean) {
+  private async withLoudness(d: Decision, messageId: string, now: number, silently: boolean, fast: boolean, arrivalOwed?: number) {
     if (d.decision === 'silent' || !d.facts) {
       d.loud = { loudness: 0, band: 'unread', live: true, rule: 'Silenced', reasons: [{ text: d.reasons[0] ?? 'Silenced', by: 0 }] };
       return;
@@ -526,7 +528,7 @@ export class Triage {
       words: ws,
       ...(alert !== undefined ? { alert } : {}),
       part,
-      owed: this.messageOwed(f, m.reply_to_id, now),
+      owed: arrivalOwed ?? this.messageOwed(f, m.reply_to_id, now),
       moment,
       ...(d.forced ? { rule: 'always' as const } : f.cap ? { rule: 'list' as const } : {}),
     };
@@ -686,7 +688,8 @@ export class Triage {
       if (root && root.messageId && (root.messageId === replyTo ||
           this.store.one('SELECT 1 FROM message WHERE id = ? AND thread_id = ?', root.messageId, f.conversation))) return root.chance;
     }
-    return open ? 0 : null;
+    // Keep this message's own prior, including a direct question from a different sender.
+    return null;
   }
 
   /** Timeout and shutdown both release the worker, even if a judge ignores its signal. */

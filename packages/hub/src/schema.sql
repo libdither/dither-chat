@@ -650,6 +650,7 @@ CREATE TABLE IF NOT EXISTS triage (
   loud_view   TEXT,                          -- JSON { band, live, parts, reasons, why, moment }: what the loudness was worked out from
   value_json  TEXT,                          -- MessageValue, independent of delivery price
   alert_at    INTEGER,                       -- when a Sound was planned, for historical inbox replay
+  initial_json TEXT,                         -- fast tier and ranking inputs until the refinement timestamp
   message_ts  INTEGER                        -- the message's ts, kept with the decision (setTriage) for both inbox indexes
 );
 CREATE INDEX IF NOT EXISTS triage_created ON triage(created_at);
@@ -902,6 +903,7 @@ CREATE TABLE IF NOT EXISTS notification (
   visible_at      INTEGER,                   -- first confirmed foreground exposure of this message
   replied_at      INTEGER,
   visit_id        TEXT,                      -- the visit the tap led to
+  tier            TEXT,                      -- tier of this attempt, retained after its preview expires
   alert           INTEGER,                   -- 1: it sounded where it went (an alert's first push of a burst, a ring); NULL: from before this was kept
   -- What the devices drew, for the Notification calibration page (docs/notifications.md, "Where you saw it"): the words
   -- the hub sent, kept WORDS_KEPT (activity.ts) and then cleared; the rest stays with the row.

@@ -34,6 +34,13 @@ export const SELF_SQL = `(SELECT self_identity FROM account WHERE self_identity 
 const LISTED = `(c.variant NOT IN ${QUIET_VARIANTS_SQL} AND (c.shape IN ('direct', 'group', 'self') OR (c.shape = 'channel' AND NOT EXISTS (
   SELECT 1 FROM space_edge e WHERE e.child_kind = 'conversation' AND e.child_id = c.id))))`;
 
+interface RankingInputs {
+  level: P.TriageDecision | null;
+  score: number | null;
+  value?: MessageValue | null;
+  valueEndorsed?: number | null;
+}
+
 /** One conversation the inbox may list. */
 export interface Conv {
   id: string;
@@ -51,7 +58,13 @@ export interface Conv {
    * (`pushed`), which (null: not decided, or silent) and its importance, with your vote and when. Older ones count as
    * read.
    */
-  incoming: { ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; level: P.TriageDecision | null; score: number | null; value?: MessageValue | null; alertAt?: number | null; valueEndorsed?: number | null; triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null }[];
+  incoming: (RankingInputs & {
+    ts: number; mention: boolean; wildcard?: boolean; pushed: boolean; alertAt?: number | null;
+    triagedAt?: number | null; vote: P.TriageDecision | null; votedAt: number | null;
+    initial?: RankingInputs & { until: number };
+  })[];
+  /** Swipes in time order. A swipe never marks the chat read. */
+  dismissals?: number[];
   /** When you last wrote. */
   lastOwn: number | null;
   /** The open turn's messages from others as facts (needsreply.ts), with when, up to TURN_FACTS of them. */
@@ -201,6 +214,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
   const u = usage.get(c.usageKey) ?? null;
   const there = u ? Math.max(u.at, u.lastVisit ?? 0) : null;
   const read = Math.max(c.lastOwn ?? 0, there ?? 0, w.logStart);
+  const dismissed = c.dismissals?.find(at => at <= t) ?? 0;
   let unread = 0;
   let mentions = 0;
   let told: (typeof c.incoming)[number] | null = null;
@@ -211,7 +225,7 @@ function mailSeen(w: World, c: Conv, m: MailConv, t: number, usage: Map<string, 
     unread++;
     if (x.mention) mentions++;
     const triaged = x.triagedAt == null || x.triagedAt <= t;
-    if (x.pushed && triaged) told ??= x;
+    if (x.pushed && triaged && x.ts > dismissed) told ??= x;
     if (!level && x.level && triaged) {
       level = x.level;
       if (x.valueEndorsed && x.valueEndorsed > 0) valueEndorsed = x.valueEndorsed;
@@ -284,19 +298,22 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
     let unread = 0;
     let mentions = 0;
     let wildcards = 0;
+    const dismissed = c.dismissals?.find(at => at <= t) ?? 0;
     let pushedUnread = false;
     let level: P.TriageDecision | null = null;
     // A fresh unread Sound takes precedence over quieter follow-ups, as in Attention.input.
     let alerted = false;
     let told: (typeof c.incoming)[number] | null = null;
     for (let i = c.incoming.length - 1; i >= 0 && c.incoming[i].ts > read; i--) {
-      const m = c.incoming[i];
+      const line = c.incoming[i];
+      const early = line.initial && t < line.initial.until ? line.initial : null;
+      const m = early ? { ...line, ...early, pushed: early.level === 'push' || early.level === 'quiet' || early.level === 'digest' } : line;
       unread++;
       if (m.mention) mentions++;
       if (m.wildcard) wildcards++;
       const triaged = m.triagedAt == null || m.triagedAt <= t;
-      if (m.pushed && triaged) {
-        pushedUnread = true;
+      if (m.pushed && triaged) pushedUnread = true;
+      if (m.pushed && triaged && m.ts > dismissed) {
         told ??= m;
         if (!alerted && m.level === 'push' && t - m.ts <= PIN_FOR && (m.alertAt === undefined || (m.alertAt !== null && m.alertAt <= t))) {
           told = m;
@@ -326,8 +343,7 @@ export function seenAt(w: World, t: number, usage = usageAt(w.stays, t)): Seen[]
         unread,
         mentions,
         wildcards,
-        // As the live inbox has it: an alert or a Conversation is pinged, an alert is pinned while fresh, and any tier
-        // brings its importance. (A swipe since is not replayed: the row then counts a little more than it did.)
+        // A swipe removes the notification bonus and pin, leaving unread counts intact.
         pinged: told && (told.level === 'push' || told.level === 'quiet') ? 'a push' : null,
         alerted,
         importance: told?.value ? inboxImportance(told.value, t - told.ts) : told?.score ?? null,
@@ -514,12 +530,20 @@ function loadMail(db: Database, convs: Map<string, Conv>): Pick<World, 'mailTall
   return { mailTallies: new Map(), personOf };
 }
 
+function initialInputs(raw: string) {
+  const input: RankingInputs & { until: number } = JSON.parse(raw);
+  input.value = storedValue(input.value);
+  return input;
+}
+
 const FOLD = `
   SELECT m.id, m.ts, m.conversation_id AS cid, m.author_id, m.mentions_self, m.mentions_all, m.kind, m.deleted, i.is_bot, i.person_id,
          r.author_id AS reply_author,
          EXISTS (SELECT 1 FROM reaction x WHERE x.message_id = m.id AND x.identity_id IN ${SELF_SQL}) AS reacted,
          t.decision IN ('push', 'quiet', 'digest') AS pushed, json_extract(t.facts, '$.question') AS question,
-         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, t.alert_at, CASE WHEN m.ts >= ?1 THEN t.value_json END AS value_json, t.created_at AS triaged_at,
+         t.decision, COALESCE(t.loud / 100.0, t.score) AS score, t.alert_at, t.created_at AS triaged_at,
+         CASE WHEN m.ts >= ?1 THEN t.value_json END AS value_json,
+         CASE WHEN m.ts >= ?1 THEN t.initial_json END AS initial_json,
          CASE WHEN m.ts >= ?1 AND t.decision IN ('push', 'quiet', 'digest') THEN json_extract(t.loud_view, '$.shadowVal.endorsedMin') END AS value_endorsed,
          t.feedback, t.feedback_at, ${FACTS_SQL}
   FROM message m INDEXED BY message_ts LEFT JOIN identity i ON i.id = m.author_id LEFT JOIN message r ON r.id = m.reply_to_id LEFT JOIN triage t ON t.message_id = m.id
@@ -559,6 +583,12 @@ export class Rebuild {
     const chats = [...w.convs.values()].filter((c) => !c.mail).map((c) => c.id);
     const mails = [...w.convs.values()].filter((c) => c.mail).map((c) => c.id);
     const sinceLog = Number.isFinite(w.logStart) ? w.logStart : Number.MAX_SAFE_INTEGER;
+    for (const c of w.convs.values()) delete c.dismissals;
+    for (const r of db.query(`SELECT conversation_id AS cid, dismissed_at AS at FROM notification
+        WHERE dismissed_at >= ? ORDER BY dismissed_at DESC`).iterate(sinceLog) as Iterable<{ cid: string; at: number }>) {
+      const c = w.convs.get(r.cid);
+      if (c) (c.dismissals ??= []).push(r.at);
+    }
     this.rows = (db.query(FOLD).iterate(sinceLog, JSON.stringify(chats)) as IterableIterator<Row>)[Symbol.iterator]();
     if (mails.length) this.mailRows = (db.query(MAIL_FOLD).iterate(sinceLog, JSON.stringify(mails)) as IterableIterator<Row>)[Symbol.iterator]();
   }
@@ -702,6 +732,7 @@ export class Rebuild {
           pushed: !!r.pushed,
           level: r.decision && r.decision !== 'silent' ? r.decision : null,
           value: storedValue(r.value_json),
+          ...(r.initial_json ? { initial: initialInputs(r.initial_json) } : {}),
           ...(r.value_json ? { alertAt: r.alert_at } : {}),
           score: r.score ?? null,
           ...(typeof r.value_endorsed === 'number' && r.value_endorsed > 0 ? { valueEndorsed: r.value_endorsed } : {}),

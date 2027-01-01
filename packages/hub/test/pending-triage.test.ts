@@ -391,3 +391,107 @@ test('a bounded pool retains mentions and high-worth groups, and cancels schedul
     timers.stop();
   }
 });
+
+test('a retrying DM evicts a low priority group in a full queue', async () => {
+  const first = Promise.withResolvers<boolean>();
+  const second = Promise.withResolvers<boolean>();
+  const retries: (() => void)[] = [];
+  const admitted = Promise.withResolvers<void>();
+  const timers = new HubTimers();
+  const after = spyOn(timers, 'after').mockImplementation((fn) => {
+    retries.push(fn);
+    admitted.resolve();
+    return undefined as unknown as ReturnType<HubTimers['after']>;
+  });
+  const judged: string[] = [];
+  const pool = new JudgePool(timers, async ({ id }) => {
+    judged.push(id);
+    if (id === 'busy') return second.promise;
+    if (id === 'dm' && judged.filter(x => x === 'dm').length === 1) return first.promise;
+    return false;
+  });
+  try {
+    pool.add('dm', 'peer', now + halfHour, { ...alert, facts: { shape: 'direct' } as Decision['facts'] });
+    pool.add('busy', 'busy', now + halfHour, alert);
+    pool.run();
+    for (let i = 0; i < 64; i++) pool.add('group' + i, 'room' + i, now + halfHour, alert);
+    first.resolve(true);
+    await admitted.promise;
+    second.resolve(false);
+    await pool.settled();
+    expect(retries).toHaveLength(1);
+    expect(judged.filter(id => id.startsWith('group'))).toHaveLength(63);
+    retries[0]!();
+    await pool.settled();
+    expect(judged.filter(id => id === 'dm')).toHaveLength(2);
+  } finally {
+    await pool.stop();
+    after.mockRestore();
+  }
+});
+
+for (const target of ['mention', 'urgent', 'followed', 'keyword', 'owed']) {
+  test(`a pending and retrying ${target} keeps the group slot over an aside`, async () => {
+    const timers = new HubTimers();
+    const retry = Promise.withResolvers<() => void>();
+    const after = spyOn(timers, 'after').mockImplementation((fn) => {
+      retry.resolve(fn);
+      return undefined as unknown as ReturnType<HubTimers['after']>;
+    });
+    const failed = Promise.withResolvers<boolean>();
+    const judged: string[] = [];
+    const pool = new JudgePool(timers, async ({ id }) => {
+      judged.push(id);
+      return judged.length === 1 ? failed.promise : false;
+    });
+    try {
+      pool.add('question', 'room', now + halfHour, {
+        ...alert, facts: { ...({ shape: 'group' } as NonNullable<Decision['facts']>), [target]: true },
+        value: { worth: 1, owed: target === 'owed' ? 1 : 0, addressed: target === 'owed', version: 1, urgency: [0, 0, 0, 1], confidence: 0.5 },
+      });
+      pool.add('aside', 'room', now + halfHour, alert);
+      pool.run();
+      pool.add('later', 'room', now + halfHour, alert);
+      failed.resolve(true);
+      await pool.settled();
+      expect(judged).toEqual(['question']);
+      (await retry.promise)();
+      await pool.settled();
+      expect(judged).toEqual(['question', 'question']);
+    } finally {
+      await pool.stop();
+      after.mockRestore();
+    }
+  });
+}
+
+test('a late ordinary Show in a group still uses the conversation cap', async () => {
+  using f = fixture();
+  const [id] = f.message('group-show');
+  const w = f.worker(async () => f.judged.length === 1
+    ? { ...alert, decision: 'digest', pendingJudge: true }
+    : { ...alert, decision: 'quiet', facts: { shape: 'group' } as Decision['facts'] });
+  await w.judgments();
+  w.start();
+  await w.pending();
+  await w.judgments();
+  expect(f.sent).toEqual([id]);
+  expect(f.send.mock.calls[0][9]).toMatchObject({ capped: true });
+  await w.stop();
+});
+
+for (const desktop of [false, true]) {
+  test(`an outage after an alert needs no further retry (desktop=${desktop})`, async () => {
+    using f = fixture();
+    f.message('outage-alert');
+    const w = f.worker(async () => ({
+      ...alert, decision: desktop ? 'quiet' : 'push', deskToast: desktop,
+      pendingJudge: f.judged.length === 1, unjudged: f.judged.length > 1,
+    }));
+    w.start();
+    await w.pending();
+    await w.judgments();
+    expect(f.delays).toEqual([]);
+    await w.stop();
+  });
+}

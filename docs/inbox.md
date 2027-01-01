@@ -382,8 +382,9 @@ For a shared conversation the inbox and delivery both use the furthest read mark
 one account clears the alert even if another account's badge is behind. Network badge counts remain separate.
 When a tiered message is unread, `Attention.input` checks the Sound trigger in `notify_state.alert_id` against
 the read position, the delivery watermark, the last swipe and the one-day window. It supplies the pin and its
-reason even if a quieter preview followed. For older rows the hub can use the stored Sound trigger or, without
-one, search legacy decisions lacking a value. A modern Sound rating skipped during delivery cannot pin the row.
+reason even if a quieter preview followed. If the trigger was deleted or there is no state row, the hub looks
+for surviving unread Sounds with a recorded plan, falling back to legacy decisions without a value.
+A modern Sound rating skipped during delivery cannot pin the row.
 Without a fresh alert the latest tiered unread supplies the usual score ([notifications.md](notifications.md), `Attention.input`).
 
 - **A Conversation message** adds `pinged`, 15 points, and the row's reason is triage's first reason for it.
@@ -687,8 +688,10 @@ megagroups separate cleanly. Sign constraints (`FLOORED` on `formula`, `unread`,
 lurk-opens in busy groups from overpowering DMs, owed replies, and direct emails. Never what was said. Triage's importance reaches it
 through the formula's score. The separate endorsed-minutes feature retains its fitted scale. Replay
 (`seenAt` in `rankhistory.ts`) evaluates the same value at each historical age. It uses `triage.alert_at` to
-tell a planned Sound from a skipped one after the durable trigger has moved on. Replay still lacks historical
-swipes, so a row swiped away can count a little more there than it did.
+tell a planned Sound from a skipped one after the durable trigger has moved on. A late judgment preserves the
+original decision time and saves the first value, tier and time of the change in `triage.initial_json`. The
+replay uses that first version until the change. It applies recorded swipes only from the time they happened,
+removing the notification bonus and pin while leaving the unread count intact.
 
 **What triage knows, tried as features (2026-11-10, before the tiers).** Under the four levels the tiers replaced:
 where triage put the newest unread message it decided on (Important, Active, Digest, Not interesting, or none: your

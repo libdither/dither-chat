@@ -175,6 +175,19 @@ describe('scoring a day', () => {
     expect(s['list.opened']).toMatchObject({ value: 0, n: 1 });
   });
 
+  test('an earlier Show on an upgraded message stays in the silent tier', () => {
+    store.db.query(`INSERT INTO notification(id, kind, message_id, conversation_id, sent_at, accepted, alert, tier)
+      SELECT 'original-show', kind, message_id, conversation_id, sent_at - 1, 1, 0, 'quiet' FROM notification
+      WHERE conversation_id = ? ORDER BY sent_at LIMIT 1`).run(conv('alerts'));
+    try {
+      const s = score();
+      expect(s['alert.opened']).toMatchObject({ n: 2 });
+      expect(s['conversation.opened']).toMatchObject({ value: 0.5, n: 2 });
+    } finally {
+      store.db.exec("DELETE FROM notification WHERE id = 'original-show'");
+    }
+  });
+
   test('importance against what you opened: as learned, as the start, as the candidate', () => {
     const s = score();
     // Chats outside the Conversation tier: x, y, z, list and w (both opened). Learned: 0.9 and 0.65 and 0.7 against

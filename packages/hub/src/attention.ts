@@ -1301,15 +1301,18 @@ export class Attention {
     const delivery = db.query('SELECT alert_id, band, message_id, read_ts, desk_sound_at FROM notify_state WHERE tag = ?').get(cid) as Row | null;
     const since = Math.max(read + 1, (delivery?.read_ts ?? 0) + 1, dismissed + 1, now - PIN_FOR);
     const alertId = delivery?.alert_id ?? (delivery?.band === 'push' ? delivery.message_id : null);
-    if (alertId) return db.query(
-      `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m JOIN triage t ON t.message_id = m.id
-       WHERE m.id = ? AND m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system'`,
-    ).get(alertId, cid, since) as Row | null;
-    // Only legacy rows lack a durable trigger. A skipped or stale Sound rating must never create a pin.
-    if (delivery?.message_id && delivery.desk_sound_at == null) return null;
+    if (alertId) {
+      const current = db.query(
+        `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m JOIN triage t ON t.message_id = m.id
+         WHERE m.id = ? AND m.conversation_id = ? AND m.deleted = 0 AND m.kind != 'system'`,
+      ).get(alertId, cid) as Row | null;
+      if (current) return current.ts >= since ? current : null;
+      // The trigger was deleted. An earlier unread Sound can still be outstanding.
+    } else if (delivery?.message_id && delivery.desk_sound_at == null) return null;
     return db.query(
       `SELECT t.decision, t.score, t.reasons, t.loud, t.loud_view, t.value_json, m.ts FROM message m CROSS JOIN triage t ON t.message_id = m.id
-       WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push' AND t.value_json IS NULL
+       WHERE m.conversation_id = ? AND m.ts >= ? AND m.deleted = 0 AND m.kind != 'system' AND t.decision = 'push'
+         AND (t.alert_at IS NOT NULL OR t.value_json IS NULL)
        ORDER BY m.ts DESC, m.id DESC LIMIT 1`,
     ).get(cid, since) as Row | null;
   }
@@ -1661,8 +1664,8 @@ export class Attention {
       this.passHeldRequests = null;
     }
     this.scored = true;
-    // A live sync during a yield can already have sent a newer answer for this chat.
-    return this.event(items.filter((v) => v.kind || this.views.get(v.id) === v), removed.filter((id) => !this.views.has(id)));
+    // A live sync during a yield can already have sent a newer answer for any source.
+    return this.event(items.filter(v => this.view(v.id) === v), removed.filter(id => !this.view(id)));
   }
 
   private *fromSourcesSteps(now: number, all: boolean, items: P.AttentionView[], removed: string[]): Generator<number, void> {

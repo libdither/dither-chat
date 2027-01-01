@@ -61,6 +61,17 @@ export function createNotifications({ store, activity, attention, devices, deliv
   let pool: JudgePool;
   let sweep: Timer | undefined;
   let queue = Promise.resolve();
+  const warming = new Map<string, Promise<void>>();
+
+  // Warming before plan() would invalidate its own result when the notification is logged.
+  function warmAfterCommit(cid: string) {
+    if (!activity.featuresInTriage || !activity.enabled || warming.has(cid)) return;
+    const work = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      if (running) await activity.featuresSliced(cid);
+    }).catch(e => jobFailed('activity features', e)).finally(() => warming.delete(cid));
+    warming.set(cid, work);
+  }
+
   function start() {
     if (running) return;
     const ids = store.takePendingTriage(Date.now() - MAX_WAIT_MS);
@@ -74,7 +85,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
     running = false;
     if (sweep) timers.cancel(sweep);
     sweep = undefined;
-    return Promise.all([jobs?.stop(), pool?.stop(), queue]);
+    return Promise.all([jobs?.stop(), pool?.stop(), queue, ...warming.values()]);
   }
   function triageLater(ids: string[]) {
     if (!running || !ids.length) return;
@@ -165,6 +176,7 @@ export function createNotifications({ store, activity, attention, devices, deliv
       committed = true;
       sp.set({ outcome: 'decided', decision: d.decision, unjudged: !!d.pendingJudge });
       store.dirty.messages.set(id, true);
+      if (d.decision !== 'silent' && !d.features) warmAfterCommit(conversationId);
       if (d.pendingJudge) {
         const expires = Math.min(work.at + MAX_WAIT_MS, work.ts + STALE_SOUND_MS);
         pool.add(id, conversationId, expires, d);
@@ -192,16 +204,23 @@ export function createNotifications({ store, activity, attention, devices, deliv
       await store.callSetup.wait();
       if (!eligible()) return false;
       const d = await triage.decide(id, Date.now(), { refine: signal });
-      if (!d || !eligible()) return false;
-      if (d.unjudged) return true;
-      if (d.decision === 'silent') return false;
-      timedWrite('late triage decision', () =>
+      if (!d || d.decision === 'silent') return false;
+      if (d.unjudged) {
+        const prior = eligible();
+        return !!prior && prior.decision !== 'push' && !toasted;
+      }
+      const updated = timedWrite('late triage decision', () =>
         store.db.transaction(() => {
           const prior = eligible();
-          if (!prior) return;
+          if (!prior) return false;
+          // Replay uses these inputs until the answer actually arrived, including across midnight.
+          store.db.query(`UPDATE triage SET initial_json = json_object(
+            'until', ?, 'level', decision, 'score', COALESCE(loud / 100.0, score), 'value', json(value_json),
+            'valueEndorsed', json_extract(loud_view, '$.shadowVal.endorsedMin'))
+            WHERE message_id = ? AND initial_json IS NULL`).run(Date.now(), id);
           const upgrade = tier[d.decision] > tier[prior.decision] || (d.decision === 'quiet' && !!d.deskToast);
           // Preserve the tier already delivered. A second judgment can refine the inbox even after a Sound.
-          if (tier[d.decision] < tier[prior.decision] || toasted && d.decision === 'push') {
+          if (tier[d.decision] < tier[prior.decision] || (toasted && d.decision === 'push')) {
             store.db.query('UPDATE triage SET value_json = ?, facts = ?, probs = ? WHERE message_id = ?')
               .run(JSON.stringify(d.value), JSON.stringify(d.facts), JSON.stringify(d.probs), id);
           } else {
@@ -210,10 +229,11 @@ export function createNotifications({ store, activity, attention, devices, deliv
           attention.triaged(id, d, prior.decision);
           if (upgrade && !toasted && prior.decision !== 'push' && !store.one(
             'SELECT 1 FROM notification WHERE conversation_id = ? AND dismissed_at >= ? LIMIT 1', prior.conversation_id, prior.ts,
-          )) plan(prior.conversation_id, id, d, true);
+          )) plan(prior.conversation_id, id, d, d.decision === 'push' || !!d.deskToast);
+          return true;
         }).immediate(),
       );
-      store.dirty.messages.set(id, true);
+      if (updated) store.dirty.messages.set(id, true);
     } catch (e) {
       console.error('late alert check failed', id, e);
       jobFailed('late alert check', e, { messageId: id });
@@ -334,5 +354,5 @@ export function createNotifications({ store, activity, attention, devices, deliv
   }
 
   const clearDevice = (device: string, tag: string, upTo: number) => jobs.clearDevice(device, tag, upTo);
-  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, clearDevice, pending: () => queue, judgments: () => pool.settled() };
+  return { connect, start, stop, triageLater, deliver, deliverNotice, deliverMail, clearDevice, pending: () => queue, judgments: () => pool?.settled() ?? Promise.resolve() };
 }

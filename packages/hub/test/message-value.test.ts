@@ -5,7 +5,7 @@ import { ReplyMarks } from '../src/replymarks.ts';
 import { ActionAttention, requestSummary } from '../src/sources/actions.ts';
 import { Store } from '../src/store.ts';
 import { Triage } from '../src/triage.ts';
-import { inboxImportance, storedValue } from '../src/value.ts';
+import { inboxImportance, storedValue, type MessageValue } from '../src/value.ts';
 
 const afternoon = new Date(2026, 4, 12, 14).getTime();
 const minute = 60_000;
@@ -24,7 +24,7 @@ function world() {
   const triage = new Triage(store);
   const delivery = new Delivery(store, triage);
   const attention = new Attention(store, triage, () => afternoon);
-  const send = (nativeId: string, conversation: string, author: string, ts: number, extra: { replyTo?: string; threadRoot?: string } = {}) =>
+  const send = (nativeId: string, conversation: string, author: string, ts: number, extra: { replyTo?: string; threadRoot?: string; mentionsSelf?: boolean } = {}) =>
     store.ingest(acc, { t: 'message', live: true, message: { nativeId, conversation, author, body: 'Hello', ts, ...extra } })[0]!;
   return { store, acc, cid, send, triage, attention, delivery, [Symbol.dispose]() { store.db.close(); } };
 }
@@ -68,6 +68,9 @@ test('a group reply belongs to its author, quoted chain and attached thread', as
   expect(attention.openReply(cid('room'), afternoon)).toEqual({ messageId: root, openAuthor: person, chance: 1 });
   const evaluate = async (id: string) => (await triage.decide(id, afternoon))!.value;
   expect(await evaluate(send('aside', 'room', 'bob', afternoon))).toMatchObject({ owed: 0, addressed: false });
+  const mention = send('new-question', 'room', 'bob', afternoon, { mentionsSelf: true });
+  store.db.query('UPDATE message SET body = ? WHERE id = ?').run('Ready?', mention);
+  expect(await evaluate(mention)).toMatchObject({ owed: 0.35, addressed: true });
   expect(await evaluate(send('follow', 'room', 'alice', afternoon))).toMatchObject({ owed: 1, addressed: true });
   expect(await evaluate(send('quote', 'room', 'bob', afternoon, { replyTo: 'root' }))).toMatchObject({ owed: 1, addressed: true });
   expect(await evaluate(send('nested', 'room', 'bob', afternoon, { replyTo: 'quote' }))).toMatchObject({ owed: 1 });
@@ -147,4 +150,87 @@ test('an edit during local inference invalidates the answer', async () => {
   w.store.db.query('UPDATE message SET body = ? WHERE id = ?').run('Updated', id);
   answer.resolve(1);
   expect(await pending).toBeNull();
+});
+
+test('a later turn cannot make earlier chatter a debt when a judgment returns', async () => {
+  using w = world();
+  const { send, triage, store, attention, cid } = w;
+  const id = send('aside', 'room', 'alice', afternoon);
+  triage.owedOf = (chat, at) => attention.openReply(chat, at);
+  triage.judge = async () => 0.2;
+  const fast = (await triage.decide(id, afternoon, 'fast'))!;
+  store.setTriage(id, fast, fast.facts);
+  expect(fast.value).toMatchObject({ owed: 0, addressed: false });
+  const next = send('later', 'room', 'alice', afternoon + minute);
+  new ReplyMarks(store).setMessage(next, 'needs', { surface: 'message', now: afternoon + minute });
+  attention.rescoreAll(afternoon + minute);
+  attention.sync([cid('room')]);
+  expect(attention.openReply(cid('room'), afternoon + minute)?.chance).toBe(1);
+  const at = afternoon + 2 * minute;
+  triage.momentOf = (now) => {
+    expect(now).toBe(at);
+    return { desk: false, sinceSound: null };
+  };
+  const refined = await triage.decide(id, at, { refine: new AbortController().signal });
+  expect(refined?.value).toMatchObject({ confidence: 0.9, owed: 0, addressed: false });
+});
+
+test('deleting the newest Sound restores an earlier planned Sound and ignores skipped ratings', async () => {
+  using w = world();
+  const { send, triage, store, delivery, attention, cid } = w;
+  const dm = cid('dm');
+  const ids = ['first', 'skipped', 'last'].map((name, i) => send(name, 'dm', 'peer', afternoon + i * minute));
+  for (const [i, id] of ids.entries()) {
+    const at = afternoon + i * minute;
+    const d = (await triage.decide(id, at))!;
+    store.setTriage(id, { ...d, decision: 'push', reasons: ['attempt ' + i] }, d.facts);
+    if (i !== 1) delivery.plan(dm, id, 'push', true, at);
+  }
+  expect(delivery.state(dm)?.alert_id).toBe(ids[2]);
+  store.db.query('UPDATE message SET deleted = 1 WHERE id = ?').run(ids[2]);
+  attention.rescoreAll(afternoon + 3 * minute);
+  attention.sync([dm]);
+  expect(attention.view(dm)?.score).toBeGreaterThan(ALERT_PIN);
+  expect(attention.view(dm)?.reasons.join(' ')).toContain('attempt 0');
+  store.markRead(dm, afternoon);
+  attention.rescoreAll(afternoon + 3 * minute);
+  expect(attention.view(dm)?.score).toBeLessThan(ALERT_PIN);
+});
+
+test('a sliced rescore discards obsolete action updates and removals', async () => {
+  using w = world();
+  const approval = { id: 'apv_chat:example', waiting: 1, unread: 1, lastAt: afternoon };
+  const rows = [approval];
+  const source = new ActionAttention('approval', () => rows);
+  w.attention.inbox.register({ id: 'approvals', attention: source });
+  w.attention.rescoreAll();
+  for (const remove of [false, true]) {
+    if (remove) rows.pop();
+    else approval.waiting = 3;
+    source.touch();
+    let changed = false;
+    const events = await w.attention.rescoreAllSliced(afternoon, { budgetMs: 0, pause: async () => {
+      if (changed || source.busy) return;
+      changed = true;
+      if (remove) rows.push(approval);
+      approval.waiting = 0;
+      approval.unread = 0;
+      source.touch();
+      expect(w.attention.sync([])).toMatchObject([{ t: 'attention', items: [{ id: approval.id, score: 14 }] }]);
+    } });
+    expect(changed).toBe(true);
+    expect(events).toEqual([]);
+  }
+});
+
+test('invalid or future message values fall back, and a nonfinite age cannot poison ranking', () => {
+  const v: MessageValue = { version: 1, confidence: 0.5, owed: 0, addressed: false, worth: 1, urgency: [0, 0, 0, 1] };
+  const valid = storedValue(v)!;
+  expect(valid).toEqual(v);
+  expect(inboxImportance(valid, NaN)).toBe(inboxImportance(valid, 0));
+  for (const fields of [{ version: 2 }, { confidence: 2 }, { owed: -1 }, { addressed: 1 }, { worth: -1 },
+    { urgency: [0, 1, 0, 1] }, { urgency: [0, 0, -1, 2] }, { urgency: [1] }]) {
+    expect(storedValue(JSON.stringify({ ...v, ...fields }))).toBeNull();
+  }
+  expect(storedValue('{')).toBeNull();
 });

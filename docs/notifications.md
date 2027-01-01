@@ -438,11 +438,12 @@ transaction. A failure before commit leaves the pending entry for startup. The w
 entries older than half an hour and messages older than 24 hours. A repeated callback cannot plan a second alert.
 
 After commit, eligible messages enter a [priority pool](../packages/hub/src/runtime/judge-pool.ts) with two
-workers and up to 64 waiting entries. DMs go first, then mentions and direct replies. Higher worth goes first
-within each class. Each group has one pending slot, including during backoff. The latest eligible message
-represents the burst, preserving a targeted message over a subsequent aside. The pool drops lower-priority
-work when full. Each message keeps its own fast decision even if no model answer follows. A restart resumes
-durable delivery jobs and discards in-memory model work.
+workers and up to 64 waiting entries. DMs go first, followed by messages addressed to you, mentions, replies,
+followed threads, urgent messages and keyword matches. Higher worth goes first within each class. Each group
+has one pending slot, including during backoff. The latest eligible message represents the burst, preserving
+a targeted message over a subsequent aside. A retry keeps its priority and can displace a lower-priority
+message even in a full pool. Each message keeps its own fast decision even if no model answer follows.
+A restart resumes durable delivery jobs and discards in-memory model work.
 
 ## Conversation
 
@@ -524,14 +525,17 @@ in, most urgent messages stay silent Conversations until a mark of yours raises 
 sounding many times a day.
 
 **When it is slow or absent.** Each background call has a three-second timeout (`judgeTimeoutMs`).
-Timeouts and transport failures retry after 20 seconds, doubling up to five minutes. Empty messages, a disabled
+Timeouts and transport failures retry after 20 seconds, doubling up to five minutes. A message that already
+sounded or produced a desktop toast has no further escalation to try. Empty messages, a disabled
 model and an empty answer need no retry. Both the original arrival and the message must still be younger than
 30 minutes when the answer returns. Shutdown cancels outstanding calls and retry timers.
 
 A fresh answer refines the value and checks current rules and interruption cost. An increase from Inbox or Show
 can produce a Sound through the same durable `NotifyQueue` transaction. A prior Sound or desktop toast cannot
-ring again. Read, watched or dismissed messages do not ring on escalation. A lower estimate can still refine
-inbox importance while preserving the delivery already made.
+ring again. Read, watched or dismissed messages do not ring on escalation. A silent Show upgrade still respects
+the ten-minute group cap. A lower estimate can refine inbox importance while preserving the delivery already
+made. If Show and Sound both went out, calibration uses the sounding attempt and the scorecard counts each
+attempt in its own tier.
 
 `DITHER_ALERT_MODEL` chooses what reads: `jev` (the default), `keyword` (a demo hub's default, so its world is the
 same every time: 0.6 for a text with an urgent word such as "urgent", "asap", "call me" or "tonight", 0.01 without),

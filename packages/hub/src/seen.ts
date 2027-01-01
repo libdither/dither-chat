@@ -28,9 +28,19 @@ const parse = <T>(s: unknown): T | null => {
 
 const hasTable = (db: Database, name: string) => !!db.query(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 
-/** The notification that carried a message: its own, else a later one of its chat whose lines show it. */
+/** Attempt tier survives preview pruning. Older attempts only have their composed look. */
+export const ATTEMPT_TIER = `COALESCE(n.tier, CASE WHEN json_valid(n.look) THEN json_extract(n.look, '$.tier') END)`;
+
+// An explicit silent result wins over a Sound plan coalesced on every device.
+export function attemptSounded(n: Row): boolean {
+  return n.alert === 1 || (n.alert == null && n.attempt === 'push' && n.accepted > 0);
+}
+
+/** Among attempts that reached a device, prefer a Sound to the initial silent attempt. */
 export function carrier(db: Database, messageId: string, conversationId: string | null, ts: number): Row | null {
-  const own = db.query('SELECT * FROM notification WHERE message_id = ? ORDER BY sent_at LIMIT 1').get(messageId) as Row | null;
+  const own = db.query(`SELECT n.*, ${ATTEMPT_TIER} AS attempt FROM notification n WHERE message_id = ?
+    ORDER BY (n.accepted > 0 OR n.delivered_at IS NOT NULL OR n.shown_at IS NOT NULL OR n.tapped_at IS NOT NULL) DESC,
+             n.alert IS 1 DESC, ${ATTEMPT_TIER} IS 'push' DESC, n.sent_at, n.rowid LIMIT 1`).get(messageId) as Row | null;
   if (own || !conversationId) return own;
   // A line in a later push of the same chat (one notification per conversation): the first whose lines reach it.
   const later = db.query('SELECT * FROM notification WHERE conversation_id = ? AND sent_at >= ? AND sent_at < ? ORDER BY sent_at LIMIT 20').all(conversationId, ts, ts + 60 * MIN) as Row[];
@@ -102,8 +112,8 @@ export function seenContext(db: Database, messageId: string, row: SeenRow): P.Se
       conv: look?.conv ?? null,
       network: look?.network ?? row.network,
       icon: look?.icon ?? null,
-      tier: look?.tier ?? (n.alert ? 'push' : 'quiet'),
-      sounded: n.alert === 1,
+      tier: n.attempt ?? n.tier ?? look?.tier ?? (n.alert ? 'push' : 'quiet'),
+      sounded: attemptSounded(n),
       computerInUse: n.computer_in_use === null || n.computer_in_use === undefined ? null : !!n.computer_in_use,
       devices,
     };

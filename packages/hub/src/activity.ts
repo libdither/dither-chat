@@ -413,11 +413,11 @@ export class ActivityStore {
   // ---------------------------------------------------------------- notifications
 
   /** A new notification's id, for the payload; null when the log is off (then nothing is recorded). */
-  notification(n: { kind: NotificationKind; messageId?: string | null; conversationId?: string | null }, now = Date.now()): string | null {
+  notification(n: { kind: NotificationKind; tier?: ComposedLook['tier']; messageId?: string | null; conversationId?: string | null }, now = Date.now()): string | null {
     if (!this.enabled) return null;
     const id = Buffer.from(crypto.getRandomValues(new Uint8Array(9))).toString('base64url');
     const active = this.usingChat?.(now);
-    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, app_active) VALUES (?, ?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now, active == null ? null : +active);
+    this.db.query('INSERT INTO notification (id, kind, message_id, conversation_id, sent_at, app_active, tier) VALUES (?, ?, ?, ?, ?, ?, ?)').run(id, n.kind, n.messageId ?? null, n.conversationId ?? null, now, active == null ? null : +active, n.tier ?? null);
     this.changed(n.conversationId);
     this.maybePrune(now);
     return id;
@@ -885,10 +885,12 @@ export class ActivityStore {
   async featuresInBudget(cid: string, now = Date.now(), timeoutMs?: number | null, o: SliceOptions = this.slices): Promise<Features | null> {
     const hit = this.cache.get(cid);
     if (hit && now - hit.at < FEATURE_TTL) return hit.v;
+    // Even the first slice can be expensive. Live triage starts it after committing delivery.
+    if (timeoutMs === 0) return null;
     const alreadyWarming = this.inflight.has(cid);
     const p = this.featuresSliced(cid, now, o);
     if (timeoutMs == null) return p;
-    if (alreadyWarming || timeoutMs === 0) {
+    if (alreadyWarming) {
       p.catch(() => {});
       return null;
     }

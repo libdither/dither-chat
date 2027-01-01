@@ -245,7 +245,7 @@ export class NotifyQueue {
     const group = delivery.plan(s.tag, id, 'quiet', addressed, now);
     if (!group) return;
     const words = delivery.words(s.tag, id, group)!;
-    const nid = activity.notification({ kind: 'message', messageId: id, conversationId: s.tag }, now);
+    const nid = activity.notification({ kind: 'message', messageId: id, conversationId: s.tag, tier: 'quiet' }, now);
     const look = store.notifyLook(s.tag, id);
     if (nid) activity.composed(nid, { title: words.title, body: words.body, look: lookOf({ ...group, ...look }, 'quiet'), computerInUse: delivery.inUse(now) });
     this.stage(s.tag, group, devices.quietOn(s.tag, addressed), nid, m.score, {}, words.title, words.body);

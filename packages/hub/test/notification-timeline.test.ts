@@ -7,6 +7,8 @@ import { BrowserClears } from '../src/clears.ts';
 import { Delivery } from '../src/delivery.ts';
 import { Devices } from '../src/devices.ts';
 import { Notifier } from '../src/notify.ts';
+import { loadWorld, Rebuild, seenAt } from '../src/rankhistory.ts';
+import { inboxImportance, storedValue } from '../src/value.ts';
 import { SendQueue } from '../src/sendqueue.ts';
 import { pushPayload } from '../src/webpush.ts';
 import { Store } from '../src/store.ts';
@@ -287,6 +289,14 @@ test('a full model pool never stalls fast delivery, then judges a DM before one 
   const account = store.accounts()[0]!;
   const calls: string[] = [];
   const blocked = Promise.withResolvers<number>();
+  activity.featuresInTriage = true;
+  const warmed = Promise.withResolvers<boolean>();
+  const scan = activity.featuresSliced.bind(activity);
+  activity.featuresSliced = async (cid, ...args) => {
+    if (cid === f.left) warmed.resolve(!!store.one(`SELECT 1 FROM triage JOIN notification USING(message_id)
+      WHERE conversation_id = ? AND value_json IS NOT NULL`, cid));
+    return scan(cid, ...args);
+  };
   const bothStarted = Promise.withResolvers<void>();
   const dmStarted = Promise.withResolvers<void>();
   const answer = Promise.withResolvers<number>();
@@ -336,15 +346,35 @@ test('a full model pool never stalls fast delivery, then judges a DM before one 
     expect(row()).toEqual({ decision: 'quiet', confidence: 0.5 });
     expect(delivery.state(f.left)).toMatchObject({ band: 'quiet', revision: 1 });
     expect(events.filter((e) => e.messageId === dm)).toMatchObject([{ level: 'quiet' }]);
+    expect(await warmed.promise).toBe(true);
+    const initial = storedValue(store.one<{ value_json: string }>('SELECT value_json FROM triage WHERE message_id = ?', dm)!.value_json)!;
     blocked.resolve(0.01);
     await dmStarted.promise;
     expect(calls[2]).toBe('dm');
+    setSystemTime(new Date(start + 10_000));
     answer.resolve(0.95);
     await runtime.judgments();
     expect(calls).toEqual(['busy-a', 'busy-b', 'dm', 'group-9']);
     expect(row()).toEqual({ decision: 'push', confidence: 0.9 });
     expect(delivery.state(f.left)).toMatchObject({ band: 'push', revision: 2, alert_id: dm });
     expect(events.filter((e) => e.messageId === dm && !e.level && e.alert !== false)).toHaveLength(1);
+    expect(store.one('SELECT created_at, alert_at FROM triage WHERE message_id = ?', dm))
+      .toEqual({ created_at: start, alert_at: start + 10_000 });
+    expect(store.db.query('SELECT tier FROM notification WHERE message_id = ? ORDER BY sent_at').all(dm))
+      .toEqual([{ tier: 'quiet' }, { tier: 'push' }]);
+    store.db.query("UPDATE notification SET dismissed_at = ? WHERE message_id = ? AND tier = 'push'").run(start + 20_000, dm);
+    const world = loadWorld(store.db, () => null);
+    world.logStart = start - 1;
+    const inputs: ReturnType<typeof seenAt>[number]['input'][] = [];
+    const replay = new Rebuild(store.db, world, [start + 5000, start + 15_000, start + 25_000], (t, w) => {
+      inputs.push(seenAt(w, t).find(x => x.conv.id === f.left)!.input);
+    });
+    while (!replay.step(Infinity)) {}
+    expect(inputs).toMatchObject([
+      { unread: 1, level: 'quiet', importance: inboxImportance(initial, 5000), alerted: false },
+      { unread: 1, level: 'push', pinged: 'a push', alerted: true },
+      { unread: 1, level: 'push', pinged: null, alerted: false, importance: null },
+    ]);
     const stopping = f.ingest(1, 'right', 'shutdown');
     runtime.triageLater([stopping]);
     await runtime.pending();

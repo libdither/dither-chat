@@ -22,7 +22,7 @@
  * Folding is from the start each time a thread changes: threads are short, and it keeps nothing to go stale.
  */
 import type * as P from '@dither-chat/protocol';
-import { inboxImportance, type MessageValue } from '../value.ts';
+import { inboxImportance, storedValue, type MessageValue } from '../value.ts';
 import { decayed, EXPLORE_REASON } from '@dither-chat/protocol';
 import type { InboxSource } from '../sources/types.ts';
 import { ALERT_PIN, emptyTally, foldMessage, freshState, PIN_FOR, RESCORE_STEP, sameView, scoreConversation, sumTallies, type Attention, type AttentionSource, type ConvState, type FoldMessage, type Place, type ScoreInput, type Scored, type Settled, type Tally } from '../attention.ts';
@@ -462,7 +462,7 @@ class MailAttention implements AttentionSource {
       push = {
         pushed: true,
         alert: latest.decision === 'push',
-        value: latest.loudView?.messageValue,
+        value: storedValue(latest.loudView?.messageValue),
         importance: latest.score,
         question: false,
         reason: latest.loudView?.reasons?.[0]?.text ?? latest.reasons[0] ?? null,
@@ -484,7 +484,7 @@ class MailAttention implements AttentionSource {
       mentions: unread.filter((m) => m.addressed === 'to' && (place.shape === 'direct' || (m.to_count ?? 1) <= MAIL_DIRECT_TO_MAX)).length,
       pinged: push?.pushed && push.alert ? (push.reason ?? 'a message you have not read') : null,
       alerted: !!push?.pushed && !!push.alert && now - pushTs <= PIN_FOR,
-      importance: push?.value ? inboxImportance(push.value, now - pushTs) : push?.pushed ? (push.importance ?? null) : null,
+      importance: push?.pushed ? (push.value ? inboxImportance(push.value, now - pushTs) : push.importance ?? null) : null,
       muted: null,
       // You were here: opened_at (MailStore.opened), and the time spent there once something counts it.
       usage: t.opened_at ? { score: (t.opened_ms ?? 0) / 1000, visitScore: 1, at: t.opened_at, lastVisit: t.opened_at } : null,
@@ -551,7 +551,7 @@ class MailAttention implements AttentionSource {
     if (x.thread.class === 'bulk' && band && band !== 'unread') {
       const endorsed = Math.max(0, sv?.endorsedMin ?? 0);
       const decay = 2 ** (-Math.max(0, now - x.thread.last_at) / (5 * DAY));
-      const value = x.latest?.loudView?.messageValue;
+      const value = storedValue(x.latest?.loudView?.messageValue);
       // A delivered invitation gets the same unread importance points as personal mail.
       const phys = value ? 18 + 35 * inboxImportance(value, now - x.latest!.receivedAt) + 25 * (x.importance ?? 0) :
         (band === 'sound' ? 75 + Math.min(20, endorsed * 3) : band === 'show' ? 42 + Math.min(24, endorsed * 6) : 18 + Math.min(24, endorsed * 8)) *

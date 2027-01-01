@@ -412,6 +412,10 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
   rollback.defer(() => server.stop());
   approvals.onChange = (id, chatId) => {
     approvalChats.touch();
+    // Expiry can emit changes inside a rescore. Defer until that rescore has returned.
+    queueMicrotask(() => {
+      if (!stopping && approvalChats.busy) server.broadcast(attention.sync([]));
+    });
     server.broadcast([{ t: 'approvalChange', ...(id ? { id } : {}), chatId }]);
   };
   notifications.connect(server, push);
@@ -581,8 +585,8 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     server.stop();
     // Nothing new comes after this: the manager's client is closed and the adapters here are stopped.
     await Promise.all([sup.stopAll(), closingCheckpointer]);
-    // Approvals' sweeper and its own SQLite handle close once HTTP and manager events have stopped.
-    approvals.stop();
+    // The final flush can still score changed approvals.
+    approvals.stopSweeper();
     // Adapter events still queued or held (a backlog after a gap, a locked database): the manager handed them over and
     // keeps no copy, so they are applied now, and what does not make it by stopBy is carried over to the next start.
     // From here to exit nothing awaits, so no event can come in between.
@@ -612,6 +616,7 @@ export async function createHub(config: HubConfig): Promise<HubInstance> {
     timers.stop();
     readQueue.stop();
     server.auth.close();
+    approvals.stop();
     store.db.close();
     if (!exiting) await copying;
   };

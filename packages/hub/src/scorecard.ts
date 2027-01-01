@@ -17,6 +17,7 @@ import { bandOf } from '@dither-chat/protocol';
 import { prior, type Facts } from './learn.ts';
 import { OPEN_DWELL } from './labels.ts';
 import { sliced } from './slices.ts';
+import { ATTEMPT_TIER } from './seen.ts';
 import { jobFailed } from './errors.ts';
 import { needsOutcomes } from './needsreply.ts';
 import { REPLY_WINDOW } from './tally.ts';
@@ -183,7 +184,8 @@ const TIER_METRIC: Record<string, string> = { push: 'alert', quiet: 'conversatio
 function* notified(c: DayContext): Generator<number, ScoreRow[]> {
   const rows = c.db
     .query(
-      `SELECT n.conversation_id AS conv, n.sent_at AS at, n.tapped_at AS tapped, t.decision FROM notification n LEFT JOIN triage t ON t.message_id = n.message_id
+      `SELECT n.conversation_id AS conv, n.sent_at AS at, n.tapped_at AS tapped, COALESCE(${ATTEMPT_TIER}, t.decision) AS decision
+       FROM notification n LEFT JOIN triage t ON t.message_id = n.message_id
        WHERE n.sent_at >= ? AND n.sent_at < ? AND n.kind = 'message' AND n.conversation_id IS NOT NULL AND COALESCE(n.accepted, 1) > 0 LIMIT 50000`,
     )
     .all(c.from, c.to) as Row[];

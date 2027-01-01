@@ -39,6 +39,42 @@ test('an embedded demo hub serves health and bootstrap and disposes without chan
   await expect(fetch(hub.url + '/api/health')).rejects.toThrow();
 }, 30_000);
 
+test('an approval scores on change and remains readable through the final dirty flush', async () => {
+  const { startTestHub } = await import('./fixtures/hub.ts');
+  await using hub = await startTestHub();
+  const approvals = hub.server['opts'].approvals!;
+  const attention = hub.server['opts'].attention!;
+  await attention.firstScores;
+  const scored = Promise.withResolvers<void>();
+  const broadcast = hub.server.broadcast.bind(hub.server);
+  hub.server.broadcast = events => {
+    if (events.some(e => e.t === 'attention' && e.items.some(x => x.id === 'apv_chat:example' && x.needs))) scored.resolve();
+    return broadcast(events);
+  };
+  const made = approvals.create({ admin: true, page: true }, { kind: 'deploy', asker: 'example', title: 'Confirm' });
+  await scored.promise;
+  expect(attention.view(made.chatId)).toMatchObject({ score: 74, needs: true });
+  const summaries = approvals.chatSummaries.bind(approvals);
+  let flushing = false;
+  let read = false;
+  approvals.chatSummaries = () => {
+    const list = summaries();
+    if (flushing) read = list.some(a => a.id === made.chatId);
+    return list;
+  };
+  const flush = hub.server.flush.bind(hub.server);
+  hub.server.flush = all => {
+    if (all) {
+      flushing = true;
+      approvals.onChange?.(made.id, made.chatId);
+    }
+    flush(all);
+  };
+  await hub.stop();
+  expect(read).toBe(true);
+  expect(approvals.chatSummaries()).toEqual([]);
+}, 30_000);
+
 test('immediate disposal leaves no timers, workers or listeners keeping a plain Bun process alive', async () => {
   // bun test exits even with live handles. A plain script must reach its last line and exit by itself.
   const child = Bun.spawn([process.execPath, '-e', `

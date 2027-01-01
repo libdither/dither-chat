@@ -398,21 +398,27 @@ export function computeMessageValue(input: MessageInput): MessageValue {
 
 /** Remaining urgency over the next hour, plus the slower-fading value of reading and replying. */
 export function inboxImportance(value: MessageValue, ageMs: number): number {
-  const age = Math.max(0, ageMs) / 60_000;
+  const age = Number.isFinite(ageMs) ? Math.max(0, ageMs) / 60_000 : 0;
   const near = waitSpoilageFrac(value.urgency, age + 60) - waitSpoilageFrac(value.urgency, age);
   const read = (value.addressed ? 0.32 : 0.2) * 2 ** (-age / HALF_LIFE_MIN[3]);
   const reply = value.owed * 2 ** (-age / 1440);
-  return Math.min(1, value.worth * (read + 0.65 * near + 0.4 * reply));
+  return Math.max(0, Math.min(1, value.worth * (read + 0.65 * near + 0.4 * reply)));
 }
 
-export function storedValue(raw: string | null): MessageValue | null {
-  if (!raw) return null;
-  try {
-    const v: MessageValue = JSON.parse(raw);
-    if (v.version === 1 && Number.isFinite(v.worth) && Number.isFinite(v.owed) &&
-        Array.isArray(v.urgency) && v.urgency.length === 4 && v.urgency.every(Number.isFinite)) return v;
-  } catch {}
-  return null;
+const probability = (n: unknown): n is number => typeof n === 'number' && n >= 0 && n <= 1;
+
+/** Chat stores JSON, mail and notices can supply the decoded field from their breakdown. */
+export function storedValue(raw: unknown): MessageValue | null {
+  if (typeof raw === 'string') {
+    try { raw = JSON.parse(raw); } catch { return null; }
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const v = raw as MessageValue;
+  if (v.version !== 1 || !Number.isFinite(v.worth) || v.worth < 0 ||
+      typeof v.addressed !== 'boolean' || !probability(v.owed) || !probability(v.confidence) ||
+      !Array.isArray(v.urgency) || v.urgency.length !== 4 || !v.urgency.every(probability)) return null;
+  // The four probabilities are each rounded to three decimal places.
+  return Math.abs(v.urgency.reduce((a, b) => a + b, 0) - 1) <= 0.0021 ? v : null;
 }
 
 /** Average loss, including misses. Each observation replaces one of thirty prior delays. */
